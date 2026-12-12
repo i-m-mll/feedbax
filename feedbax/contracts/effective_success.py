@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Container, Mapping
 from typing import Annotated, Literal, Protocol, TypeGuard
 
 from pydantic import AwareDatetime, ConfigDict, Field, JsonValue, model_validator
@@ -447,19 +447,22 @@ class UncommittedReceipt(ValueError):
     """The Store commits no attempt to this receipt."""
 
 
-def kept_form(products: Products) -> Products:
-    """``products`` with each not-kept product in its kept form, its bytes then in the Store."""
+def kept_form(products: Products, names: Container[str] | None = None) -> Products:
+    """``products`` with each not-kept product in its kept form, its bytes then in the Store; with ``names``, only the
+    products so named."""
     return {
-        name: tuple(
-            Product(name=product.name, content=product.recorded, descriptor=product.descriptor) for product in members
+        role: tuple(
+            Product(name=product.name, content=product.recorded, descriptor=product.descriptor)
+            if names is None or product.name in names else product
+            for product in members
         )
-        for name, members in products.items()
+        for role, members in products.items()
     }
 
 
 def not_kept_form(products: Products, descriptors: Mapping[Sha256, ContentObjectRef]) -> Products:
-    """``products`` with each kept dataset in its not-kept form, naming its descriptor object from ``descriptors``
-    (by descriptor digest). Other products stay as they are."""
+    """``products`` with each kept dataset whose descriptor digest ``descriptors`` names in its not-kept form, naming
+    that descriptor object. Other products stay as they are."""
     return {
         name: tuple(
             NotKeptProduct(
@@ -467,7 +470,7 @@ def not_kept_form(products: Products, descriptors: Mapping[Sha256, ContentObject
                 descriptor_object=descriptors[product.descriptor["descriptor_sha256"]],  # type: ignore[index]
                 kept=False,
             )
-            if releasable(product) else product
+            if releasable(product) and product.descriptor["descriptor_sha256"] in descriptors else product  # type: ignore[index]
             for product in members
         )
         for name, members in products.items()

@@ -204,13 +204,18 @@ def resolve(
 
 def attempts_of(store: SuccessView, ref: ContentObjectRef, receipt: Success) -> Iterator[tuple[ContentObjectRef, Success]]:
     """``receipt`` and then each receipt it supersedes in turn while they have its effective id: the attempts of one
-    result (the same request on the same inputs), newest first, each of which made some of its outputs."""
+    result (the same request on the same inputs), newest first, each of which made some of its outputs. Another attempt
+    is entered at its newest receipt, which states where its outputs are now: a later attempt names the receipt it
+    replaced, which a release or Keep Result may since have superseded."""
     yield ref, receipt
     current = receipt
     while (older := current.supersedes) is not None and store.store.holds(older):
+        attempt = current.attempt
         current = store.read_receipt(older)
         if current.effective != receipt.effective:
             return
+        if current.attempt != attempt and (newest := store.attempt_ref(current.attempt)) not in (None, older):
+            older, current = newest, store.read_receipt(newest)
         yield older, current
 
 

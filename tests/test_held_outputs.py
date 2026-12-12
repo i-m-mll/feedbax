@@ -23,7 +23,6 @@ from tests.support.inline_host import deliveries_held, inline_host_at, serving_a
 from tests.support.saved_project import save_project
 from tests.support.held_outputs import LAST, PRODUCER, READER, Session, _definition, _session
 from feedbax.contracts.effective_success import NotKeptProduct
-from feedbax.contracts.rollout import CannotRun
 from tests.support.refusals import placed
 
 pytest_plugins = ["tests.support.held_outputs"]
@@ -65,22 +64,6 @@ def evaluate_holds(monkeypatch):
         }
 
     monkeypatch.setattr(EvaluationFields, "produces", produces)
-
-
-@pytest.fixture
-def evaluate_reader_fails(monkeypatch):
-    """While the returned set holds ``True``, the Evaluate's reader fails after reading its input."""
-    failing = {True}
-    original = light_worker.run_operation
-
-    def run_operation(operation, *args, **kwargs):
-        result = original(operation, *args, **kwargs)
-        if failing and operation.key != "feedbax.summarize":
-            raise CannotRun("/inputs/states", "Failing on purpose.")
-        return result
-
-    monkeypatch.setattr(light_worker, "run_operation", run_operation)
-    return failing
 
 
 def _held_states(session: Session, job: dict) -> list[NotKeptProduct]:

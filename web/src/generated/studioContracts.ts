@@ -18570,7 +18570,7 @@ export const StudioRemoveKeptRequestSchema: z.ZodType<StudioRemoveKeptRequest> =
   z.object({
     "command": z.union([z.literal("stopKeepingResult"), z.literal("removeKeptResult")]),
     "steps": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).min(1),
-    "element": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
+    "element": z.union([z.string().min(1), z.null()]).optional(),
     "plan": z.union([Sha256Schema, z.null()]).optional(),
   }).strict()
 );
@@ -18646,7 +18646,7 @@ export const StudioResultKeepEditSchema: z.ZodType<StudioResultKeepEdit> = z.laz
 export const StudioResultKeepHeldRequestSchema: z.ZodType<StudioResultKeepHeldRequest> = z.lazy(() =>
   z.object({
     "steps": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))),
-    "element": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
+    "element": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 );
 
@@ -18654,7 +18654,7 @@ export const StudioResultKeepRequestSchema: z.ZodType<StudioResultKeepRequest> =
   z.object({
     "revision": Sha256Schema,
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
-    "element": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
+    "element": z.union([z.string().min(1), z.null()]).optional(),
     "keep": z.boolean(),
     "chosen_steps": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).optional(),
   }).strict()

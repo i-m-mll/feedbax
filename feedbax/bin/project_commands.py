@@ -62,7 +62,7 @@ PROJECT_COMMANDS = {
         configure="configure_side_run_parser", backend=True,
     ),
     "result": ProjectCommand(
-        "result", "Keep, stop keeping or recompute Analyze results, list those kept that are marked not kept, or list the outputs of results.",
+        "result", "Keep or stop keeping outputs, recompute Analyze results, list kept outputs marked not kept, or list the outputs of results.",
         configure="configure_result_parser", backend=True,
     ),
     "describe": ProjectCommand("describe", "Show authored schemas and registry declarations."),
@@ -348,16 +348,30 @@ def configure_result_parser(parser: argparse.ArgumentParser) -> None:
         add_home_argument(command)
 
     for name, summary in (
-        ("keep", "Keep the outputs of these Analyze operations, or of a step's, in the Store, with those the Host holds."),
-        ("stop-keeping", "Stop keeping the outputs of these Analyze operations, or of a step's, from their next run."),
+        (
+            "keep",
+            "Keep the outputs of these Analyze operations or Evaluate steps, or of a step's, in the Store, with those "
+            "the Host holds.",
+        ),
+        (
+            "stop-keeping",
+            "Stop keeping the outputs of these Analyze operations or Evaluate steps, or of a step's, from their next "
+            "run.",
+        ),
         ("recompute", "Make again the outputs of these results that were not kept, and hold them for ten minutes."),
     ):
         command = commands.add_parser(name, help=summary)
         command.add_argument("addresses", nargs="+", metavar="[card/]element[@row][:label=value,...]")
+        if name != "recompute":
+            command.add_argument(
+                "--output", metavar="NAME",
+                help="One output of each addressed Evaluate step, by its name as `feedbax result outputs` lists it "
+                "after the role, or the outputs under a name prefix ending in /.",
+            )
         if name == "stop-keeping":
             command.add_argument(
                 "--remove-kept", action="store_true",
-                help="Also remove from the Store the kept results of the nodes it marks, and record the removal.",
+                help="Also remove from the Store the kept outputs it marks, and record the removal.",
             )
         common(command)
     outputs = commands.add_parser(
@@ -368,7 +382,7 @@ def configure_result_parser(parser: argparse.ArgumentParser) -> None:
     listed = commands.add_parser("list", help="List results.")
     listed.add_argument(
         "--marked-not-kept", action="store_true", required=True,
-        help="Each result the Store keeps whose node is now marked not kept, with its request and size.",
+        help="Each output the Store keeps that is now marked not kept, with its result's request and its size.",
     )
     common(listed)
 
@@ -461,7 +475,7 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
     retire.add_argument("--until", metavar="TIME", help="With --host-db, jobs queued at or before this ISO time.")
     retire.add_argument(
         "--not-kept", nargs="?", const="", metavar="ADDRESS",
-        help="Release the kept output of each result whose node is now marked not kept, or of those of ADDRESS.",
+        help="Release each kept output now marked not kept, or those of ADDRESS.",
     )
     retire.add_argument("--apply", metavar="PLAN_ID", help="Remove what the plan with this id lists.")
     retire.add_argument("--reason", help="Why the results are retired; required with --apply.")

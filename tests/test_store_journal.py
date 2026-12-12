@@ -19,7 +19,7 @@ from feedbax.persistence import artifact_custody, store_journal
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import encode_dataset, publish_dataset
 from feedbax.persistence.effective_success import PublishedSuccess, SuccessView, store_request
-from feedbax.persistence.retirement import Selection, apply_retirement, plan_release, plan_retirement, select_attempts
+from feedbax.persistence.retirement import Released, Selection, apply_retirement, plan_release, plan_retirement, select_attempts
 from feedbax.persistence.store_damage import clear_damage, record_damage
 from scripts.proofs.effective_binding_witness import report_request
 from tests.support.hang import HANG_SECONDS
@@ -84,7 +84,7 @@ def test_every_writer_names_what_it_changes_before_it_writes(tmp_path):
     _journaled(store, lambda: _published(store, "linearisation", "rerun", gain=2.0))
     not_kept = _not_kept(store, "gain", "gain")
     publish_dataset(store, _dataset(3.0))
-    _journaled(store, lambda: SuccessView(store).keep(not_kept.ref))
+    _journaled(store, lambda: SuccessView(store).keep(not_kept.ref, {"output"}))
     damaged = store.store_object(b"damaged")
     _journaled(store, lambda: record_damage(store, damaged, ValueError("changed"), verifier="test"))
     _journaled(store, lambda: clear_damage(store, damaged.sha256))
@@ -93,7 +93,7 @@ def test_every_writer_names_what_it_changes_before_it_writes(tmp_path):
     path.write_bytes(b"corrupt!")
     _journaled(store, lambda: store.store_object(b"damaged"))
 
-    selection = Selection(selectors=("test",), attempts=(), releases={request: "output"})
+    selection = Selection(selectors=("test",), attempts=(), releases={request: Released("output", frozenset({"output"}))})
     released = plan_release(store, selection)
     _journaled(store, lambda: apply_retirement(released, released.plan.id, reason="test", source="test", keep_removed=Days(14)))
     planned = plan_retirement(store, select_attempts(store, attempts=["first", "other", "rerun", "gain"], selectors=("test",)))

@@ -1,5 +1,5 @@
-"""Keep, stop keeping and recompute Analyze results, list the kept results marked not kept, and list the outputs of
-results, in the project's backend."""
+"""Keep and stop keeping the outputs of Analyze operations and Evaluates, recompute Analyze results, list the kept
+outputs marked not kept, and list the outputs of results, in the project's backend."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
 
 
 def _keep(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend, *, keep: bool) -> int:
-    from feedbax.contracts.result_address import AddressProblem, ResultAddress, project_holders
+    from feedbax.contracts.result_address import AddressProblem, ResultAddress, ResultTarget, project_holders
     from feedbax.contracts.jobs import StudioSubmissionActor
     from feedbax.contracts.refusal import KeepOfRow, Place, Refused, UnknownAddress
     from feedbax.contracts.result_keeping import StudioKeptRemoved, StudioResultKeepSaved
@@ -44,6 +44,13 @@ def _keep(args: argparse.Namespace, output: CommandOutput, backend: CommandBacke
             raise Refused(UnknownAddress(detail=target.detail, at=Place(path=text)))
         if target.row is not None or target.labels:
             raise Refused(KeepOfRow(at=Place(path=text)))
+        if args.output is not None:
+            if target.element is not None:
+                raise Refused(UnknownAddress(
+                    detail="--output names an output of an Evaluate step; this address names an operation.",
+                    at=Place(path=text),
+                ))
+            target = ResultTarget(target.card, args.output)
         targets.append(target)
     reached: dict[str, None] = {}
     kept: list[str] = []
@@ -120,21 +127,27 @@ def _recompute(args: argparse.Namespace, output: CommandOutput, backend: Command
 
 
 def _list(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
-    from feedbax.contracts.result_keeping import StudioMarkedNotKept, StudioMarkedNotKeptResult
+    from feedbax.contracts.result_keeping import (
+        StudioMarkedNotKept, StudioMarkedNotKeptOutput, StudioMarkedNotKeptResult,
+    )
 
     from .project_plan import _address
 
     plan, marked = backend.state.result_keeping.marked_not_kept(backend.open_project(args.project_dir))
     found = [
-        StudioMarkedNotKeptResult(address=_address(item.key, plan), request_id=item.request, size_bytes=item.size)
+        StudioMarkedNotKeptResult(
+            address=_address(item.key, plan), request_id=item.request, size_bytes=item.size,
+            outputs=[StudioMarkedNotKeptOutput(name=name, size_bytes=size) for name, size in sorted(item.outputs.items())],
+        )
         for item in marked
     ]
     if output.json:
         output.response(StudioMarkedNotKept(results=found))
         return 0
-    output.write("ADDRESS\tREQUEST\tBYTES")
+    output.write("ADDRESS\tOUTPUT\tREQUEST\tBYTES")
     for result in found:
-        output.write(f"{result.address}\t{result.request_id}\t{result.size_bytes}")
+        for item in result.outputs:
+            output.write(f"{result.address}\t{item.name}\t{result.request_id}\t{item.size_bytes}")
     return 0
 
 

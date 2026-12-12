@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Container, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import os
@@ -649,27 +649,31 @@ class SuccessView:
             execution_evidence=execution_evidence, excluded=excluded,
         )
 
-    def keep(self, ref: ContentObjectRef) -> PublishedSuccess:
-        """Supersede the authored receipt `ref`, whose not-kept products' bytes are now in the Store, with the same
-        result kept: the same attempt, inputs and execution evidence, each product in its kept form. The products'
-        objects are verified first. Keeping a result kept already returns its receipt."""
+    def keep(self, ref: ContentObjectRef, names: Container[str]) -> PublishedSuccess:
+        """Supersede ``ref``, the newest receipt of its attempt, whose not-kept products ``names`` have their bytes in
+        the Store now, with the same result keeping them: the same attempt, inputs and execution evidence. The
+        products' objects are verified first. The run ref moves with it when ``ref`` is the authored result. Keeping
+        products kept already returns ``ref``'s receipt."""
         with self.store._exclusive_lock():
             self._committed.forget()
             receipt = self.read_receipt(ref)
-            if self.authored_ref(receipt.request.id) != ref:
-                raise PublicationConflict(f"Receipt {ref.sha256} is no longer the authored result of its request")
-            products = kept_form(receipt.products)
+            if self.attempt_ref(receipt.attempt) != ref:
+                raise PublicationConflict(f"Receipt {ref.sha256} is no longer the newest of attempt {receipt.attempt}")
+            products = kept_form(receipt.products, names)
             if products == receipt.products:
                 return PublishedSuccess(ref, receipt)
             kept = receipt.model_copy(update={"products": products, "supersedes": ref})
             for members in products.values():
                 for product in members:
-                    verify_success_content(self.store, product)
+                    if product.name in names:
+                        verify_success_content(self.store, product)
+            authored = self.authored_ref(receipt.request.id) == ref
             kept_ref = self.store.store_object(canonical_json_v2_bytes(kept.model_dump(mode="json")))
             self._move_attempt(receipt.attempt, ref, kept_ref)
-            self._publish_run_ref(
-                receipt.request.id, StoreClosureRef(roots=(ReceiptRoot(receipt=kept_ref),)), previous=ref,
-            )
+            if authored:
+                self._publish_run_ref(
+                    receipt.request.id, StoreClosureRef(roots=(ReceiptRoot(receipt=kept_ref),)), previous=ref,
+                )
         return PublishedSuccess(kept_ref, kept)
 
     def _publish(

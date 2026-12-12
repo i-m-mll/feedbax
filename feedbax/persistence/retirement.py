@@ -1,8 +1,8 @@
 """Retire chosen attempts from a Store: what only they own leaves it whole, with a record of what and why.
 
-A retirement names a set of attempts, or releases the kept output of results whose nodes are now marked not kept: each
-such result's newest receipt is superseded by the same result not kept, and the output's objects that nothing else
-holds leave the Store. `OWNERSHIP` declares, per namespace, how to find what an attempt owns; a new attempt-keyed
+A retirement names a set of attempts, or releases kept outputs of results that are now marked not kept: each such
+result's newest receipt is superseded by the same result with those outputs not kept, and their objects that nothing
+else holds leave the Store. `OWNERSHIP` declares, per namespace, how to find what an attempt owns; a new attempt-keyed
 namespace adds a row there. The plan is computed without the Store lock, and reads what the selection names; whether
 anything else holds an object is a lookup by digest in the summaries of receipts (`receipt_summaries`) and in the few
 roots that name objects directly. `apply_retirement` computes the plan
@@ -121,8 +121,9 @@ class AttemptRetirement(StrictModel):
 
 
 class Release(StrictModel):
-    """The kept output of one result released: its newest receipt ``kept`` is superseded by ``released``, the same
-    result not kept, which names the output's descriptor objects ``descriptors``. The producer is not retired."""
+    """Kept outputs of one result released: its newest receipt ``kept`` is superseded by ``released``, the same
+    result with those outputs not kept, which names their descriptor objects ``descriptors``. The producer is not
+    retired."""
 
     attempt: str
     request: str
@@ -132,7 +133,7 @@ class Release(StrictModel):
     released: ContentObjectRef
     descriptors: tuple[ContentObjectRef, ...]
     output: tuple[ContentObjectRef, ...]
-    """The output's objects; those no remaining root holds are among the plan's ``objects``."""
+    """The released outputs' objects; those no remaining root holds are among the plan's ``objects``."""
     index: tuple[IndexEntry, ...] = Field(default=(), exclude_if=lambda entries: not entries)
     refs: tuple[RefEntry, ...] = ()
 
@@ -162,7 +163,8 @@ class RetirementCommand(StrictModel):
 
     command: Literal["stopKeepingResult", "removeKeptResult"]
     subject: str
-    """The node or step it was invoked on, as ``/steps/<step>[/<operation>]``."""
+    """What it was invoked on: ``/steps/<step>``, an operation as ``/steps/<step>/<operation>``, or an Evaluate output
+    as the pointer to its ``keep_outputs`` entry."""
     actor: StudioSubmissionActor
     revision: Sha256
     """The saved revision whose marks it released."""
@@ -210,6 +212,15 @@ class Refusal:
 
 
 @dataclass(frozen=True)
+class Released:
+    """The outputs of one request's results that a release drops, by name, and the request's step and node or run as
+    Studio shows them."""
+
+    label: str | None
+    outputs: frozenset[str]
+
+
+@dataclass(frozen=True)
 class Selection:
     """The attempts a command's selectors name, with what the Host knew of each, or the results whose kept outputs it
     releases."""
@@ -219,8 +230,8 @@ class Selection:
     requests: Mapping[str, str] = field(default_factory=dict)
     live: tuple[str, ...] = ()
     """Attempts the selecting Host database still has queued or running."""
-    releases: Mapping[str, str | None] | None = None
-    """For a release, the requests whose current results' kept outputs are released, each with its step and node."""
+    releases: Mapping[str, Released] | None = None
+    """For a release, the requests whose current results' kept outputs are released, each with what it drops."""
 
 
 @dataclass(frozen=True)
@@ -841,11 +852,11 @@ def plan_release(
     bindings: Sequence[JobBinding] = (),
     summaries: ReceiptSummaries | None = None,
 ) -> Planned:
-    """Plan the release of the kept output of ``selection.releases``, without the Store lock.
+    """Plan the release of the kept outputs ``selection.releases`` names, without the Store lock.
 
-    A release covers each committed attempt of a selected request whose newest receipt keeps its output, found by
-    following ``supersedes`` from the request's current result: each such receipt is superseded by the same result
-    not kept. The plan removes the output's objects that no root holds once they are. ``bindings`` are the Host's
+    A release covers each committed attempt of a selected request whose newest receipt keeps one of those outputs,
+    found by following ``supersedes`` from the request's current result: each such receipt is superseded by the same
+    result with them not kept. The plan removes their objects that no root holds once they are. ``bindings`` are the Host's
     jobs of the Store that may still run: the release of an output one of them reads is refused, and what they bind
     is kept. ``summaries`` keeps receipt summaries for later plans."""
     bound = tuple(bindings)
@@ -877,12 +888,12 @@ def _plan_release(
         for request in binding.reads:
             readers.setdefault(request, binding)
     releases: list[Release] = []
-    for request, label in (selection.releases or {}).items():
+    for request, released in (selection.releases or {}).items():
         if (reader := readers.get(request)) is not None:
             refusals.append(Refusal(request, f"{reader.name} is {reader.state} and reads this output from the Store"))
             continue
         try:
-            releases.extend(_releases(roots, request, label))
+            releases.extend(_releases(roots, request, released))
         except ValueError as error:
             refusals.append(Refusal(request, str(error)))
     phases.mark("release receipts", results=len(releases))
@@ -913,9 +924,9 @@ def _plan_release(
     return Planned(plan, selection, store, tuple(refusals), {}, again)
 
 
-def _releases(roots: _Roots, request: str, label: str | None) -> list[Release]:
-    """The release of the current result of ``request``, then of each earlier attempt its ``supersedes`` reach whose
-    newest receipt keeps its output."""
+def _releases(roots: _Roots, request: str, released: Released) -> list[Release]:
+    """The release of ``released``'s outputs from the current result of ``request``, and from each earlier attempt
+    its ``supersedes`` reach, each at its newest receipt; refused when none keeps one of them."""
     index = roots.results
     ref = index.authored_ref(request)
     if ref is None and (found := index.run(request)) is not None:
@@ -927,15 +938,15 @@ def _releases(roots: _Roots, request: str, label: str | None) -> list[Release]:
         raise ValueError("has no current result in the Store")
     if index.attempt_ref(receipt.attempt) != ref:
         raise ValueError("its current result is not its attempt's newest receipt")
-    current = _release(roots, ref, receipt, request, label)
-    if current is None:
-        raise ValueError("its result keeps no dataset output")
-    releases = [current]
-    for newest in _earlier_attempts(roots, receipt.attempt, receipt.supersedes):
-        if (earlier := _receipt(roots, newest)) is not None and (
-            release := _release(roots, newest, earlier, request, label)
-        ) is not None:
-            releases.append(release)
+    releases = [
+        release for newest, held in (
+            (ref, receipt),
+            *((newest, _receipt(roots, newest)) for newest in _earlier_attempts(roots, receipt.attempt, receipt.supersedes)),
+        )
+        if held is not None and (release := _release(roots, newest, held, request, released)) is not None
+    ]
+    if not releases:
+        raise ValueError("its result keeps none of these outputs")
     return releases
 
 
@@ -959,33 +970,38 @@ def _earlier_attempts(roots: _Roots, attempt: str, previous: ContentObjectRef | 
 
 def kept_outputs(
     store: ImmutableArtifactBlobProvider, current: Mapping[str, ContentObjectRef], summaries: ReceiptSummaries,
-) -> dict[str, tuple[ContentObjectRef, ...]]:
-    """For each request's current receipt in ``current``, the objects a release of the request would drop: the kept
-    datasets of that result and of each earlier result the release covers. Read from summaries, so a warm call opens
-    no receipt."""
+) -> dict[str, dict[str, tuple[ContentObjectRef, ...]]]:
+    """For each request's current receipt in ``current``, each kept dataset output by name, with the objects a release
+    of it would drop: those of that result and of each earlier result the release covers. Read from summaries, so a
+    warm call opens no receipt."""
     roots = _Roots(store, summaries)
-    found: dict[str, tuple[ContentObjectRef, ...]] = {}
+    found: dict[str, dict[str, tuple[ContentObjectRef, ...]]] = {}
     for request, ref in current.items():
         summary = roots.summary(ref)
         if summary.attempt is None:
             continue
         newest = roots.results.attempt_ref(summary.attempt) or ref
-        objects = {item.sha256: item for _, item in roots.summary(newest).releasable}
-        for earlier in _earlier_attempts(roots, summary.attempt, summary.supersedes):
-            objects.update((item.sha256, item) for _, item in roots.summary(earlier).releasable)
-        found[request] = tuple(objects.values())
+        outputs: dict[str, dict[str, ContentObjectRef]] = {}
+        for receipt in (newest, *_earlier_attempts(roots, summary.attempt, summary.supersedes)):
+            for name, item in roots.summary(receipt).releasable:
+                outputs.setdefault(name, {})[item.sha256] = item
+        found[request] = {name: tuple(objects.values()) for name, objects in outputs.items()}
     return found
 
 
 def _release(
-    roots: _Roots, ref: ContentObjectRef, receipt: Success, request: str, label: str | None,
+    roots: _Roots, ref: ContentObjectRef, receipt: Success, request: str, released: Released,
 ) -> Release | None:
-    """The release of the newest receipt ``ref`` of an attempt of ``request``; None when it keeps no dataset output."""
+    """The release of ``released``'s outputs from the newest receipt ``ref`` of an attempt of ``request``; None when it
+    keeps none of them as a dataset."""
     from feedbax.contracts.effective_success import not_kept_form, releasable
     from feedbax.persistence.array_container import open_array_container
 
     store = roots.store
-    outputs = [product for members in receipt.products.values() for product in members if releasable(product)]
+    outputs = [
+        product for members in receipt.products.values() for product in members
+        if releasable(product) and product.name in released.outputs
+    ]
     if not outputs:
         return None
     descriptors: dict[str, ContentObjectRef] = {}
@@ -1000,10 +1016,10 @@ def _release(
             raise ValueError("its output is not in the Store") from None
         descriptors[digest] = ContentObjectRef((sha256(header).hexdigest(), len(header)))
         output.append(content)
-    released = receipt.model_copy(update={
+    released_receipt = receipt.model_copy(update={
         "products": not_kept_form(receipt.products, descriptors), "supersedes": ref,
     })
-    raw = canonical_json_v2_bytes(released.model_dump(mode="json"))
+    raw = canonical_json_v2_bytes(released_receipt.model_dump(mode="json"))
     released_ref = ContentObjectRef((sha256(raw).hexdigest(), len(raw)))
     attempt = roots.ref(attempt_name := attempt_ref_name(receipt.attempt))
     if attempt is None or (held := read_attempt_ref(attempt)).receipt != ref:
@@ -1016,7 +1032,7 @@ def _release(
                 after=StoreClosureRef(roots=(ReceiptRoot(receipt=released_ref),)).model_dump(mode="json"),
             ))
     return Release(
-        attempt=receipt.attempt, request=request, label=label, kept=ref, released=released_ref,
+        attempt=receipt.attempt, request=request, label=released.label, kept=ref, released=released_ref,
         descriptors=tuple(descriptors.values()), output=tuple(output), refs=tuple(refs),
     )
 

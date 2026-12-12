@@ -1,5 +1,5 @@
-"""Keep Result, Stop Keeping Result and Recompute Result: whether the Store keeps an Analyze node's output, and making
-an output it did not keep again for a viewer."""
+"""Keep Result, Stop Keeping Result and Recompute Result: whether the Store keeps an Analyze node's output or an
+Evaluate's output, and making an output it did not keep again for a viewer."""
 
 from __future__ import annotations
 
@@ -16,12 +16,12 @@ from feedbax.contracts.studio_project import CreateNamedDocument, StudioProjectF
 
 
 class StudioResultKeepRequest(StrictModel):
-    """Set whether the Store keeps the output of the operation ``element`` of the Analyze step ``step``, or, with no
-    element, of the step's operations that do not set their own."""
+    """Set whether the Store keeps ``element`` of ``step``: an Analyze step's operation, or an Evaluate step's output
+    by name or by a name prefix ending in ``/``; with no element, the step's outputs that set nothing of their own."""
 
     revision: Sha256
     step: ProjectName
-    element: ProjectName | None = None
+    element: Name | None = None
     keep: bool
     chosen_steps: list[ProjectName] = Field(default_factory=list)
     """The steps an edit of the element's Analysis document is for; none means every step that reads it."""
@@ -50,13 +50,13 @@ class StudioResultKeepEdit(StrictModel):
 
 class StudioRemoveKeptRequest(StrictModel):
     """Remove Kept Result, or the first choice Stop Keeping Result offers once its mark is saved: release the kept
-    outputs of the current results of the nodes the saved project marks not kept, of ``element`` of ``steps`` or of
-    the steps' operations when there is no element."""
+    outputs of the current results of ``steps`` that the saved project marks not kept, of ``element`` when given."""
 
     command: Literal["stopKeepingResult", "removeKeptResult"]
     steps: list[ProjectName] = Field(min_length=1)
     """The step it was invoked on, then the steps the edit reached."""
-    element: ProjectName | None = None
+    element: Name | None = None
+    """An Analyze step's operation, or an Evaluate step's output by name or by a name prefix ending in ``/``."""
     plan: Sha256 | None = None
     """The results the edit named; refused when they changed since."""
 
@@ -71,11 +71,11 @@ class StudioKeptRemoved(StrictModel):
 
 
 class StudioResultKeepHeldRequest(StrictModel):
-    """Give the Store each output the Host holds of the kept requests of ``element`` of ``steps``, or of the steps'
-    operations when there is no element: the addressed step and the steps its edit reached."""
+    """Give the Store each output the Host holds that the saved project marks kept, of ``element`` of ``steps`` or of
+    every output of the steps when there is no element: the addressed step and the steps its edit reached."""
 
     steps: list[ProjectName]
-    element: ProjectName | None = None
+    element: Name | None = None
 
 
 class StudioResultsKept(StrictModel):
@@ -120,11 +120,19 @@ class StudioResultHoldRequest(StrictModel):
     request_ids: list[RequestId] = Field(min_length=1)
 
 
+class StudioMarkedNotKeptOutput(StrictModel):
+    """A kept output now marked not kept, with the bytes a release of it drops."""
+
+    name: Name
+    size_bytes: int = Field(ge=0)
+
+
 class StudioMarkedNotKeptResult(StrictModel):
-    """A result the Store keeps whose node is now marked not kept."""
+    """A result the Store keeps with outputs now marked not kept."""
 
     address: str
     request_id: RequestId
+    outputs: list[StudioMarkedNotKeptOutput] = Field(min_length=1)
     size_bytes: int = Field(ge=0)
 
 
