@@ -178,7 +178,7 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host
         assert after["layout"]["meta"] == before["layout"]["meta"]
         mean = json_object(client.post(f"{url}/figures/mean", json={
             "revision": revision, "job_id": current["result"]["job_id"], "mean": {"by": ["target"], "align": "move"},
-        }))
+        }))["figure"]
         assert mean["layout"]["meta"]["panels"]["position"]["time"]["zero_epoch"] == "move"
         assert mean["layout"]["yaxis"]["title"]["text"] == "Renamed target (m)"
         assert [trace["name"] for trace in mean["data"] if trace.get("showlegend", True)] == [
@@ -1580,11 +1580,12 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(inline_host, tmp_
             "revision": revision, "job_id": by_trial["result"]["job_id"], "mean": {"by": [], "align": "move"},
         })
         assert averaged.status_code == 200, averaged.text
-        assert averaged.json()["layout"]["meta"]["panels"]["speed"]["time"] == {"zero_epoch": "move"}
+        averaged_figure = averaged.json()["figure"]
+        assert averaged_figure["layout"]["meta"]["panels"]["speed"]["time"] == {"zero_epoch": "move"}
         for member, condition in zip(members, conditions, strict=True):
             originals = [trace.y for trace in product.data if trace.meta.group["condition"] == condition]
             band = [
-                trace for trace in averaged.json()["data"]
+                trace for trace in averaged_figure["data"]
                 if trace["meta"]["group"] == {"member": member, "condition": condition}
             ]
             assert len(band) == 3

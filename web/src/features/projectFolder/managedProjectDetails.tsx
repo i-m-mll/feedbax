@@ -12,7 +12,7 @@ import { SceneAxesToggle, SceneCanvas, SceneDrawer, SceneElementInspector, Scene
 import { meanInitialPose, recordedStates, trialScene, type SceneReason, type SceneTrial, type StateValues } from '@/components/scene/trialScene';
 import { emptyScene, fittedCamera, sceneElements, zoomScene, type Scene, type SceneCamera, type SceneLayer, type SceneTool, type SceneView } from '@/components/scene/sceneView';
 import { atRest, useSceneGeometry, type SceneDraw } from '@/components/scene/useSceneGeometry';
-import { ApiRequestError, answerKind } from '@/api/request';
+import { answerKind } from '@/api/request';
 import { studioRegionIssue, type StudioRegionIssue } from '@/components/activity/StudioRegion';
 import type { PlanStepView, RunAddress } from '@/features/pipeline/planView';
 import type { PipelineSelection } from '@/features/pipeline/selection';
@@ -28,7 +28,7 @@ import { modelDocumentId, ownDefinition } from './authoredEdits';
 import { placeMember, type Reveal } from './projectWindowProblems';
 import { addressKey } from './model/modelGraph';
 import type { ProjectEditController } from './projectEditController';
-import { useResultHold } from './resultKeeping';
+import { notKept, useResultHold } from './resultKeeping';
 import type { StepTrials } from './useStepTrials';
 import { useStoredModelView, type ModelEntryScope, type ModelReadOnly } from './model/ModelView';
 import { useSetProjectionOn } from './set/SetView';
@@ -265,10 +265,6 @@ export function useSavedEvaluationScene(projectId: string, revision: string, eva
 
 const aggregateShown: ReplaySelection = { kind: 'aggregate' };
 
-/** Whether a read was refused because an output it reads is not kept and not held. */
-function notKept(error: unknown) {
-  return error instanceof ApiRequestError && error.refusals.some(({ code }) => code === 'output_not_kept');
-}
 
 /** The query key of a saved evaluation's replays at `checkpoint` and `replicate`, before the trials they show. */
 function replayQueryKey(projectId: string, revision: string, evaluation: EvaluationRow | undefined,

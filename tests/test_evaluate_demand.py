@@ -203,7 +203,7 @@ def test_replay_of_an_evaluate_whose_positions_are_not_kept_answers_not_kept_unt
         assert refused.status_code == 422 and not_kept["code"] == "output_not_kept", refused.text
 
         first_ref, first = _receipt(session, evaluate)
-        (submission,) = recompute("recompute-once")
+        (submission,) = recompute("replay-recompute-once")
         made = _evaluate(session.settle(submission))
         assert made["state"] == "succeeded" and made["id"] != evaluate["id"], made
         made_ref, receipt = _receipt(session, made)
@@ -222,7 +222,7 @@ def test_replay_of_an_evaluate_whose_positions_are_not_kept_answers_not_kept_unt
         assert all(
             len(trial.get("states", {}) | drawn["shared"].get("states", {})) == len(positions) for trial in drawn["trials"]
         ) and positions, drawn
-        assert recompute("recompute-held") == []
+        assert recompute("replay-recompute-held") == []
 
         monkeypatch.setattr(held_outputs, "HOLD_SECONDS", 0.0)
         renewed = session.client.post(f"{api}/result-keeping/holds", json={"request_ids": [evaluate["request"]]})
@@ -230,7 +230,7 @@ def test_replay_of_an_evaluate_whose_positions_are_not_kept_answers_not_kept_unt
         wait_until(lambda: replay(made).status_code == 422)
 
         monkeypatch.setattr(held_outputs, "HOLD_SECONDS", 3600.0)
-        (submission,) = recompute("recompute-lapsed")
+        (submission,) = recompute("replay-recompute-lapsed")
         again = _evaluate(session.settle(submission))
         _, remade = _receipt(session, again)
         assert remade.supersedes == made_ref and remade.effective == first.effective
@@ -264,3 +264,54 @@ def test_a_figure_on_its_trial_clock_reads_each_evaluate_output_from_the_attempt
             )["states"]
             clock, _ = recorded.read_trial("left", (0, 0))
         assert clock.timeline
+
+
+def test_a_figures_mean_over_positions_not_kept_answers_not_kept_until_recompute_result_makes_them_held(
+    inline_host, tmp_path, monkeypatch,
+):
+    """Caught: a figure's Mean read after its job released the Evaluate's positions fails as a conflict instead of
+    answering not kept; Recompute Result on the figure starts nothing, or leaves the positions released once the figure
+    has run again; the Mean does not name the Evaluate as a request whose outputs the window holds."""
+    from feedbax.contracts.rollout_dataset import EPOCH_FIELDS
+
+    definition = _keeping_task_fields()
+    definition["steps"]["baseline"]["keep_outputs"] |= dict.fromkeys(EPOCH_FIELDS, True)
+    definition["documents"]["velocity-analysis"]["payload"]["views"] = {"path": {
+        "label": "Path", "inputs": {"states": {"input": "states"}}, "figure": {
+            "data": ["states"], "layout": {"path": {"row": 1, "col": 1}},
+            "layers": {"path": {"role": "states", "panel": "path", "mark": "line", "group": ["condition", "trial"], "encode": {
+                "x": "state_time",
+                "y": {"variable": "/v1/model/state/plant/effector~1position", "select": {"xy": {"index": 0}}},
+            }}},
+        },
+    }}
+    with _session(tmp_path, inline_host, monkeypatch, "figure-mean", definition=definition) as session:
+        api = f"/api/projects/{session.project}"
+        revision = session.client.get(api).json()["revision"]
+        jobs = session.submit("first")
+        evaluate = _evaluate(jobs)["request"]
+        (figure,) = (job for request, job in jobs.items() if request.startswith("render:"))
+        assert figure["state"] == "succeeded", figure
+
+        def mean(job: dict):
+            return session.client.post(f"{api}/figures/mean", json={
+                "revision": revision, "job_id": job["id"], "mean": {"align": "move"},
+            })
+
+        refused = mean(figure)
+        assert refused.status_code == 422, refused.text
+        (not_kept,) = refused.json()["refusals"]
+        assert (not_kept["code"], not_kept["producer"]) == ("output_not_kept", evaluate), not_kept
+
+        response = session.client.post(f"{api}/result-keeping/recompute", json={
+            "revision": revision, "token": "recompute-figure",
+            "key": {"variant": "default", "step": "analyze", "row": "default"}, "request_ids": [figure["request"]],
+        })
+        assert response.status_code == 202, response.text
+        (submission,) = response.json()["submissions"]
+        again = session.settle(submission)[figure["request"]]
+        assert again["state"] == "succeeded" and again["id"] != figure["id"], again
+
+        drawn = mean(again)
+        assert drawn.status_code == 200, drawn.text
+        assert evaluate in drawn.json()["holds"] and drawn.json()["figure"]["data"]

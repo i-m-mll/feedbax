@@ -2539,17 +2539,25 @@ class ProjectPlanService:
             return StudioOperationDatasetPage(field=field, offset=offset, total=total, values=values)
 
     def figure_mean(self, project: str, body: StudioSavedFigureMeanRequest) -> SavedLightProduct:
-        from feedbax.host.light_worker import render_saved_figure
+        """The figure of job ``body.job_id`` drawn as each condition's mean, as `StudioFigureMean`. It renews the hold on
+        the outputs of every request it reads, which the window renews while it shows it; an output the Store does not
+        keep and the Host no longer holds is refused as `output_not_kept`."""
+        from feedbax.host.light_worker import dataset_producers, render_saved_figure
 
         saved = self._saved_light_receipt(project, body.revision, body.job_id, PLOTLY_FIGURE_ROLE)
         store, receipt = saved.store, saved.receipt
         try:
+            holds = sorted(dataset_producers(SuccessView(store), receipt.inputs))
+            self.jobs.hold(store, holds)
             request = read_effective_request(receipt, store.get_object)
             content = render_saved_figure(
                 store, request, receipt.inputs, mean=body.mean, task_names=saved.view_names(),
                 held=ImmutableArtifactBlobProvider(self.jobs.host.root / HELD_DIRECTORY),
             )
-            return SavedLightProduct(content, "application/json")
+            # The figure is embedded as rendered, not parsed again.
+            return SavedLightProduct(
+                b'{"figure":' + content + b',"holds":' + json.dumps(holds).encode() + b"}", "application/json",
+            )
         except CannotRun as error:
             raise ProjectFolderInvalid(str(error)) from error
         except (OSError, TypeError, ValueError, KeyError) as error:

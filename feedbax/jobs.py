@@ -1611,6 +1611,16 @@ class JobService(PlanJobReader):
             raise job_missing(job["id"])
         return _evaluation_result(view, standing, self._held_objects)
 
+    def hold(self, store: ImmutableArtifactBlobProvider, requests: Iterable[RequestId], *, start_host: bool = False) -> None:
+        """Place or renew a viewer's hold on the outputs of ``requests`` in ``store``. With no Host running, nothing is
+        held and nothing needs holding, unless ``start_host``."""
+        try:
+            for request in requests:
+                self.host.hold_output(store.store_id, request, start_host=start_host)
+        except Refused as error:
+            if start_host or not host_absent(error):
+                raise
+
     def _held_objects(self, store: ImmutableArtifactBlobProvider, request: RequestId) -> HeldObjects | None:
         """What the Host holds of ``request``'s outputs for ``store``, for a window that shows them: the hold is renewed
         as the window's own renewal would. None with no Host running."""

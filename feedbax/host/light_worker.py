@@ -19,10 +19,11 @@ from feedbax.analysis.operation_inputs import OperationParametersInvalid
 from feedbax.analysis.table_document import evaluate_table
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
+from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef, OutputNotKept
+from feedbax.contracts.refusal import Refused
 from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads
 from feedbax.contracts.effective_success import (
-    Bindings, BoundMember, NotKeptProduct, Product, Products, ReceiptProduct, success_content_ref,
+    Bindings, BoundMember, NotKeptProduct, Product, Products, ReceiptProduct, Selection, success_content_ref,
 )
 from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE, FigureBindingError, FigureDocument
 from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
@@ -89,8 +90,25 @@ def _open_input(
     if not member.kept:
         if held is None:
             raise ValueError(f"Input {member.key!r} is not kept, and this delivery has no held outputs to read it from.")
-        store = held
+        assert member.selection is not None
+        return _open_held(store, held, member.selection, dataset_member(member), stack)
     return stack.enter_context(open_stored_dataset(store, dataset_member(member)))
+
+
+def _open_held(
+    store: ImmutableArtifactBlobProvider, held: ImmutableArtifactBlobProvider, selection: Selection,
+    ref: DatasetProductRef, stack: ExitStack,
+) -> Dataset:
+    """Output ``selection``, which the Store does not keep, from the Host's held objects; refused as
+    `output_not_kept` when they no longer hold it."""
+    try:
+        return stack.enter_context(open_stored_dataset(held, ref))
+    except FileNotFoundError as error:
+        producer = SuccessView(store).read_receipt(selection.receipt)
+        (role,) = {role for role, items in producer.products.items() if any(item.name == selection.member for item in items)}
+        raise Refused(OutputNotKept(
+            producer=producer.request.id, outputs=(f"{role}/{selection.member}",),
+        )) from error
 
 
 def _open_member(
@@ -164,11 +182,12 @@ def _recorded_figure_trials(
         it."""
         for holder in holders:
             if (found := named_item(success, holder, success.read_receipt(holder), "states", name)) is not None:
-                _, product = found
-                provider = success.store if isinstance(product, Product) else held
-                if provider is None:
+                found_in, product = found
+                if isinstance(product, Product):
+                    return stack.enter_context(open_stored_dataset(success.store, dataset_member(product)))
+                if held is None:
                     raise ValueError(f"Output {name!r} is not kept, and this read has no held outputs to read it from.")
-                return stack.enter_context(open_stored_dataset(provider, dataset_member(product)))
+                return _open_held(success.store, held, Selection(receipt=found_in, member=name), dataset_member(product), stack)
         raise CannotRun("/mean", f"The run this figure reads recorded no {name!r}.")
 
     def recorded(
@@ -241,6 +260,30 @@ def render_saved_figure(
         document = figure.to_json()
         assert document is not None
         return project_figure_task_labels(document.encode(), spec.document, task_names, base_names=spec.names)
+
+
+def dataset_producers(view: SuccessView, bindings: Bindings) -> frozenset[str]:
+    """The requests whose datasets ``bindings`` read, and those whose datasets they read in turn: every request whose
+    outputs a figure drawn under Mean may read."""
+    found: set[str] = set()
+    seen: set[str] = set()
+
+    def walk(members: Iterable[BoundMember]) -> None:
+        for member in members:
+            if member.selection is None or member.content.media_type != DATASET_MEDIA_TYPE:
+                continue
+            ref = member.selection.receipt
+            if ref.sha256 in seen:
+                continue
+            seen.add(ref.sha256)
+            receipt = view.read_receipt(ref)
+            found.add(receipt.request.id)
+            for inputs in receipt.inputs.values():
+                walk(inputs)
+
+    for members in bindings.values():
+        walk(members)
+    return frozenset(found)
 
 
 def figure_source_runs(

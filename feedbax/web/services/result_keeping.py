@@ -22,6 +22,7 @@ from pydantic import JsonValue
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import NotKeptProduct
+from feedbax.contracts.figure_document import FigureDocument
 from feedbax.contracts.jobs import StudioJobSubmission, StudioSubmissionActor
 from feedbax.contracts.outputs import EVALUATE_STATES, SUMMARY, Custody, custody, marked_entry
 from feedbax.contracts.project import (
@@ -608,15 +609,9 @@ class ResultKeeping:
     def hold(self, project_id: str, requests: Iterable[str], *, start_host: bool = False) -> None:
         """Place or renew a viewer's hold on the outputs of ``requests``. With no Host running, nothing is held and
         nothing needs holding, unless ``start_host``."""
-        store_id = ImmutableArtifactBlobProvider(
+        self.jobs.hold(ImmutableArtifactBlobProvider(
             self.folders.read_authored_snapshot(project_id, revision=None).store_path,
-        ).store_id
-        try:
-            for request in requests:
-                self.jobs.host.hold_output(store_id, request, start_host=start_host)
-        except Refused as error:
-            if start_host or not host_absent(error):
-                raise
+        ), requests, start_host=start_host)
 
     def recompute(
         self, project_id: str, revision: str, run: RunKey, requests: Collection[str], *, token: str,
@@ -624,7 +619,8 @@ class ResultKeeping:
     ) -> StudioJobSubmission | None:
         """Hold the released outputs of ``requests``, of nodes of ``run`` or of the Evaluate run ``run``, for a viewer,
         and make them again; None when every one is held or kept. An Evaluate makes them in a later attempt of its
-        result, which writes no kept output again."""
+        result, which writes no kept output again. A figure among ``requests`` runs again, with the outputs its Mean
+        reads held, whatever the Host holds now."""
         read = self.plans.read(project_id, revision=revision, steps={(run.variant, run.step)})
         row = read.settled.plan.row(run)
         if isinstance(row, PlannedRun) and row.kind == "evaluate":
@@ -636,18 +632,35 @@ class ResultKeeping:
                 actor=actor,
             )
         released = [
-            node for node in read.settled.plan.elements_of({(run.variant, run.step)})
+            (node, history.result.job_id) for node in read.settled.plan.elements_of({(run.variant, run.step)})
             if node.key.run == run and node.request_id in requests
             and (history := read.light.get(node.key)) is not None and history.result is not None
-            and history.result.not_kept
+            and (history.result.not_kept or isinstance(node.view_document, FigureDocument))
         ]
         if not released:
             return None
-        self.hold(project_id, [node.request_id for node in released], start_host=True)
+        self.jobs.hold(
+            ImmutableArtifactBlobProvider(read.settled.store_path),
+            {held for node, job in released for held in self._read_outputs(read.settled.store_path, node, job)},
+            start_host=True,
+        )
         return admit_run_selection(
-            read, (run,), self.folders, self.jobs, token=token, named=(run,), again=[node.key for node in released],
+            read, (run,), self.folders, self.jobs, token=token, named=(run,), again=[node.key for node, _ in released],
             actor=actor,
         )
+
+    @staticmethod
+    def _read_outputs(store: Path, node: PlannedElement, job: str) -> frozenset[str]:
+        """The requests whose outputs Recompute Result on ``node`` makes again and holds: an output's own request, or
+        those a figure drawn under Mean reads (`dataset_producers`) of its result ``job``."""
+        if not isinstance(node.view_document, FigureDocument):
+            return frozenset({node.request_id})
+        from feedbax.host.light_worker import dataset_producers
+
+        view = SuccessView(ImmutableArtifactBlobProvider(store))
+        ref = view.attempt_ref(job)
+        assert ref is not None
+        return dataset_producers(view, view.read_receipt(ref).inputs)
 
     def _viewed_away(self, store: Path, run: PlannedRun) -> frozenset[str] | None:
         """The outputs Scene and trial replay read of Evaluate ``run``'s current result, when one of them is neither kept

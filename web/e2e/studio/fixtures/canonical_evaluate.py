@@ -223,6 +223,16 @@ def seed_mean_figure(home: str, project_id: str):
     return _seed(home, project_id, _mean_figure_project())
 
 
+def seed_not_kept_mean_figure(home: str, project_id: str):
+    """The Speed by trial Analyze over a baseline that keeps only its Task's fields and its epochs, so the velocity the
+    figure's Mean reads is not kept."""
+    from feedbax.contracts.rollout_dataset import EPOCH_FIELDS
+
+    raw = _mean_figure_project()
+    raw["steps"]["baseline"] |= {"keep": False, "keep_outputs": {"/v1/task/": True, **dict.fromkeys(EPOCH_FIELDS, True)}}
+    return _seed(home, project_id, raw)
+
+
 def seed_selected_figure(home: str, project_id: str):
     """The Speed by trial Analyze reading the first four trials of the baseline through a Select."""
     raw = _mean_figure_project()
@@ -549,6 +559,7 @@ ACTIONS = {
     "seed-mean-conditions": HomeSeed(seed_mean_conditions),
     "seed-mean-figure": HomeSeed(seed_mean_figure),
     "seed-selected-figure": HomeSeed(seed_selected_figure),
+    "seed-not-kept-mean-figure": HomeSeed(seed_not_kept_mean_figure),
     "seed-member-figure": HomeSeed(seed_member_figure),
     "seed-step-rename": HomeSeed(seed_step_rename),
     "seed-nested-groups": HomeSeed(seed_nested_groups),
