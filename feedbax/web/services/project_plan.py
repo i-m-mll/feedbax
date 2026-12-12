@@ -1534,12 +1534,14 @@ def saved_resumed_run(folders: SavedProjectPlans, project: str, key: RunKey) -> 
 def admit_run_selection(
     read: ProjectPlanRead, targets: Sequence[RunKey], folders: SavedProjectPlans, jobs: JobService, *,
     token: str, named: Collection[RunKey], confirmed: Collection[RunKey] = (), again: Collection[RunKey | ElementKey] = (),
+    viewed: Mapping[RunKey, Collection[str]] = MappingProxyType({}),
     actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"), until: int | None = None,
     side_run: tuple[SettledProjectPlan, SideRunAdmission] | None = None,
     status: Callable[[str], None] = lambda text: None,
 ) -> StudioJobSubmission:
     """Admit ``targets`` and the rows they wait for, making each current: a current result is reused, except for the
-    rows ``again``, and a long run starts only if the user ``named`` or ``confirmed`` it. With ``side_run``, the one
+    rows ``again``, and a long run starts only if the user ``named`` or ``confirmed`` it; an Evaluate that starts makes
+    the outputs ``viewed`` names of it for a window (`JobService.admit_plan`). With ``side_run``, the one
     target is the row a side run was launched from, and the side run's row in its edited plan is admitted in its
     place. ``status`` hears what the admission waits for."""
     named = set(named)
@@ -1571,7 +1573,7 @@ def admit_run_selection(
     phases.mark("selection", rows=len(keys))
     return jobs.admit_plan(
         folders, reviewed, run_keys=keys, token=token, actor=actor,
-        again=again, expanded=PlanRunAdmission(targets, named, confirmed, refused, to_confirm), until=until,
+        again=again, viewed=viewed, expanded=PlanRunAdmission(targets, named, confirmed, refused, to_confirm), until=until,
         side_run=side_run[1] if side_run is not None else None, steps=read.steps, status=status,
     )
 
@@ -2703,6 +2705,7 @@ class ProjectPlanService:
             return result.replay(
                 body.show, checkpoint=body.checkpoint, replicate=body.replicate,
                 components=self.folders.registries.components, set_choices=choices or None,
+                viewed=settled.plan.row(key).viewed,
             )
         except CannotRun as error:
             raise ProjectFolderInvalid(str(error)) from error

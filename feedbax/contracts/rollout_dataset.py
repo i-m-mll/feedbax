@@ -26,6 +26,9 @@ _SIGNAL_DTYPES: dict[ValueBase, FieldDType] = {
     ValueBase.REAL: "float", ValueBase.INTEGER: "int", ValueBase.BOOLEAN: "bool",
 }
 
+EPOCH_FIELDS = ("epoch_start", "epoch_end", "epoch_outcome")
+"""The fields of an Evaluate that hold each trial's epoch boundaries and outcomes."""
+
 
 def value_dtype(type_: ValueType) -> FieldDType:
     return _SIGNAL_DTYPES[type_.base]

@@ -130,7 +130,7 @@ if TYPE_CHECKING:
     from feedbax.persistence.store_sync import StoreEndpoint
     from feedbax.training.validation_placement import ValidationQualification
     from feedbax.component_registry import ComponentRegistry
-    from feedbax.persistence.canonical_evaluate import EvaluationResult
+    from feedbax.persistence.canonical_evaluate import EvaluationResult, HeldObjects
     from feedbax.planner.compile_session import StepAt
     from feedbax.project_folder import PlanEdit, SavedProjectPlans, SettledProjectPlan
 
@@ -798,6 +798,7 @@ class JobService(PlanJobReader):
         demanded: tuple[int, ...] = (),
         actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
         again: Collection[RunKey | ElementKey] = (),
+        viewed: Mapping[RunKey, Collection[str]] = MappingProxyType({}),
         placement: AttemptTarget = LOCAL_TARGET,
         automatic: bool = False,
         expanded: PlanRunAdmission | None = None,
@@ -807,8 +808,9 @@ class JobService(PlanJobReader):
         status: Callable[[str], None] = lambda text: None,
     ) -> StudioJobSubmission:
         """Admit selected rows from a server-issued saved Plan; each Train attempt stops at update ``until``. A row
-        with a current result is reused, except the rows and Analyze elements ``again``, which execute. ``status`` hears what the admission
-        waits for, as it starts waiting.
+        with a current result is reused, except the rows and Analyze elements ``again``, which execute. An Evaluate run
+        that starts makes the outputs ``viewed`` names of it, for a window, as it makes those its readers read: not kept
+        where its step does not keep them. ``status`` hears what the admission waits for, as it starts waiting.
 
         With ``steps``, ``reviewed`` is compiled for those steps and the steps they read, which hold every selected row.
         A Train that may launch also waits for the steps that read it and what those read, whose fixed updates its
@@ -846,6 +848,8 @@ class JobService(PlanJobReader):
         )
         if again:
             command["again"] = sorted(plan_attempt_key(key) for key in again)
+        if viewed:
+            command["viewed"] = {plan_attempt_key(key): sorted(names) for key, names in viewed.items()}
         if until is not None:
             command["until"] = until
         if automatic:
@@ -979,7 +983,7 @@ class JobService(PlanJobReader):
                         name, uuid4().hex, run.request_id, data,
                         partial(self._evaluation_job, project, current.plan, run, build),
                         terminal=terminal, held=held, sizes=run.kept_size.fields if run.kept_size is not None else {},
-                        produces=_demanded_outputs(run.produces, demand.get(key, ())),
+                        produces=_demanded_outputs(run.produces, {*demand.get(key, ()), *viewed.get(key, ())}),
                         read=frozenset(demand.get(key, ())),
                         last_checkpoint=checkpoint.request_id if isinstance(checkpoint, ProductRef)
                         and isinstance(checkpoint.select, LastMember) else None,
@@ -1586,8 +1590,7 @@ class JobService(PlanJobReader):
             raise job_missing(job_id)
         return LiveEvaluationObservation.model_validate(evidence)
 
-    @staticmethod
-    def _retained_store_evaluation(job_id: str, view: ResultView) -> EvaluationResult:
+    def _retained_store_evaluation(self, job_id: str, view: ResultView) -> EvaluationResult:
         ref = view.attempt_ref(job_id)
         if ref is None:
             raise job_missing(job_id)
@@ -1600,14 +1603,27 @@ class JobService(PlanJobReader):
             raise Refused(error.refusal()) from None
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict(f"The completed Evaluate receipt cannot be authenticated: {error}") from error
-        return _evaluation_result(view, standing)
+        return _evaluation_result(view, standing, self._held_objects)
 
-    @staticmethod
-    def _retained_evaluation(job: dict[str, Any], view: ResultView) -> EvaluationResult:
+    def _retained_evaluation(self, job: dict[str, Any], view: ResultView) -> EvaluationResult:
         standing = view.job_standing(job)
         if isinstance(standing, ResultRemoved):
             raise job_missing(job["id"])
-        return _evaluation_result(view, standing)
+        return _evaluation_result(view, standing, self._held_objects)
+
+    def _held_objects(self, store: ImmutableArtifactBlobProvider, request: RequestId) -> HeldObjects | None:
+        """What the Host holds of ``request``'s outputs for ``store``, for a window that shows them: the hold is renewed
+        as the window's own renewal would. None with no Host running."""
+        from feedbax.host.held_outputs import HELD_DIRECTORY
+        from feedbax.persistence.canonical_evaluate import HeldObjects
+
+        try:
+            held = self.host.hold_output(store.read_store_id(), request, start_host=False)
+        except Refused as error:
+            if host_absent(error):
+                return None
+            raise
+        return HeldObjects(ImmutableArtifactBlobProvider(self.host.root / HELD_DIRECTORY), frozenset(held.get("states", ())))
 
     def _training_item(
         self,
@@ -3449,8 +3465,12 @@ def _result_intact(view: ResultView, job: dict[str, Any]) -> bool | ResultRemove
     )
 
 
-def _evaluation_result(view: ResultView, standing: ResultStanding | str) -> EvaluationResult:
-    """The Evaluate result a reader opens, once its detail, which checks the objects the reader reads, is readable."""
+def _evaluation_result(
+    view: ResultView, standing: ResultStanding | str,
+    held: Callable[[ImmutableArtifactBlobProvider, RequestId], HeldObjects | None],
+) -> EvaluationResult:
+    """The Evaluate result a reader opens, once its detail, which checks the objects the reader reads, is readable;
+    ``held`` says what the Host holds of the outputs the Store does not keep."""
     from feedbax.persistence.canonical_evaluate import EvaluationResult
 
     if isinstance(standing, ObjectInTrash):
@@ -3472,10 +3492,11 @@ def _evaluation_result(view: ResultView, standing: ResultStanding | str) -> Eval
         view.store.root, success.attempt, success.request.id, standing.receipt,
         manifest_object=manifest, subject_input=subject,
         earlier=lambda: MappingProxyType({
-            name: dataset_member(product)
+            name: (dataset_member(product), isinstance(product, Product))
             for name, (holder, product) in result_items(view, standing.ref, success, "states").items()
-            if holder != standing.ref and isinstance(product, Product)
+            if holder != standing.ref
         }),
+        held=lambda: held(view.store, success.request.id),
     )
 
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { stepAddressId } from './planSteps';
-import { resultsRead, type ShownPlan } from './shownPlan';
+import { resultsRead, type EvaluationRow, type ShownPlan } from './shownPlan';
 import { editedRun, knownRun, namedRunOf, pendingRun, runOnceKnown } from './namedRun';
 import { useStore } from 'zustand';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -73,7 +73,7 @@ import { authoredPointer, declarationAddress, ownDefinition, modelDocumentId, pr
 import { withBaseDescendants } from './baseDescendants';
 import { documentPayload, stepDocument } from './documentPayload';
 import {
-  keepCommand, keepsMarkedResults, KeepRow, removeKept, removeKeptCommand, stepKeeps, storeKeep, useKeptResultsDialog,
+  keepCommand, keepsMarkedResults, KeepRow, recompute, removeKept, removeKeptCommand, stepKeeps, storeKeep, useKeptResultsDialog,
 } from './resultKeeping';
 import type { SceneMarking, SceneRelate } from '@/components/scene/SceneRegion';
 import { reasonOf } from '@/components/values/fieldModel';
@@ -1019,6 +1019,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     selectStep: (id: string) => selection.select(selectStep(latestState.current, id)),
     restoreScope: (key: string) => setExcludedUsers(({ [key]: _restored, ...kept }) => kept),
     variantId: variant, evaluation: selectedEvaluation, sceneTrial: trialClock.scene, checkpoints: evaluationReplay.checkpoints,
+    recomputeEvaluation: (evaluation: EvaluationRow) => void perform(async () => {
+      for (const submission of await recompute(editor, evaluation.key, [evaluation.request_id])) applySubmission(submission);
+    }).then(() => refetchPlan()),
     namedRun, documentScopes, planCurrent: plans.current, elements, trial: trial.view, valueEditing: !!selectedValue, evaluateScope: evaluateScope || undefined, stored, modelProblems, selectedSweepValues, confirmRunRemoval: runRemoval.confirm, askStore,
     drawerSections,
     sceneAxes: {

@@ -823,7 +823,9 @@ class KeepOfRow(
     pass
 
 
-class NoAnalyzeOperation(Refusal, code="no_analyze_operation", text="The addresses name no Analyze operation."):
+class NothingToRecompute(
+    Refusal, code="nothing_to_recompute", text="The addresses name no Analyze operation or Evaluate run.",
+):
     pass
 
 

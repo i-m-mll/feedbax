@@ -344,7 +344,7 @@ export interface SceneTrial {
   readonly frame: number;
   readonly task: SceneTask | undefined;
   readonly trails: boolean;
-  readonly failure?: { readonly kind: 'failed'; readonly issue: StudioRegionIssue; readonly retry: () => void };
+  readonly failure?: { readonly kind: 'failed'; readonly issue: StudioRegionIssue; readonly retry: () => void } | { readonly kind: 'notKept' };
 }
 
 /**

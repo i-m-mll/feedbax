@@ -264,7 +264,7 @@ export function useTrialClock({
     frame: frameAt(timeline.frameTimes, time),
     task: task && taskDocument ? { document: taskDocument, value: task } : undefined,
     ...mean && recordedTrial && { mean: { value: mean, time, stateTime: recordedTrial.stateTime } },
-    ...pick?.trials === 'recorded' && replay.read.kind === 'failed' && { failure: replay.read },
+    ...pick?.trials === 'recorded' && (replay.read.kind === 'failed' || replay.read.kind === 'notKept') && { failure: replay.read },
   };
   const recordedPick = pick?.trials === 'recorded' ? pick : undefined;
   const pickedTrial = recordedPick && recorded?.[recordedPick.showing.index]?.id;

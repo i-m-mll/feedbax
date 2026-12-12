@@ -18,7 +18,7 @@ from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.operation import DatasetPort, with_coordinate_value_labels
 from feedbax.contracts.outputs import SUMMARY
 from feedbax.contracts.rollout_dataset import (
-    XY, XY_NAMES, RolloutModelOutput, UpdateAxis, intervention_key, point_field, rollout_coordinates,
+    EPOCH_FIELDS, XY, XY_NAMES, RolloutModelOutput, UpdateAxis, intervention_key, point_field, rollout_coordinates,
     rollout_leading, rollout_signal_field, task_field, term_field, trial_variable_key, value_dtype,
 )
 from feedbax.contracts.semantic_values import model_state_address, semantic_key
@@ -120,6 +120,9 @@ class EvaluationFields:
     """Declared fields a run does not record (``narrowed``)."""
     labels: Mapping[str, str] = MappingProxyType({})
     """Each output's label as Plan names it, ``summary`` excepted."""
+    viewed: frozenset[str] = frozenset()
+    """The outputs Scene and trial replay cannot draw without: the epoch boundaries, and the Model states that are
+    positions or configurations."""
 
     def produces(self, kept: Callable[[str], bool], marked: Mapping[str, bool]) -> dict[str, bool | None]:
         """The outputs a run makes, all kept, as its launch names them: each declared output ``kept`` accepts; and for
@@ -157,7 +160,7 @@ class EvaluationFields:
             MappingProxyType({key: field for key, field in self.stored_variables.items() if key not in dropped}),
             self.clock, self.source, self.size,
             MappingProxyType({key: masks for key, masks in self.companions.items() if key not in dropped}),
-            self.opaque, self.unrecorded | dropped, self.labels,
+            self.opaque, self.unrecorded | dropped, self.labels, self.viewed,
         )
 
     def _groups(
@@ -420,4 +423,7 @@ def declare_evaluation_fields(
     return EvaluationFields(
         with_coordinate_value_labels(port, names), stored, clock, source, KeptSize(field_sizes),
         MappingProxyType(companions), tuple(pointer(("v1", "model", "state", *owner)) + "/" for owner in opaque_owners),
+        viewed=frozenset((
+            *EPOCH_FIELDS, *(state.key for state in model_states if state.position or state.configuration),
+        )),
     )

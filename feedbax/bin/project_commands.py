@@ -62,7 +62,7 @@ PROJECT_COMMANDS = {
         configure="configure_side_run_parser", backend=True,
     ),
     "result": ProjectCommand(
-        "result", "Keep or stop keeping outputs, recompute Analyze results, list kept outputs marked not kept, or list the outputs of results.",
+        "result", "Keep or stop keeping outputs, recompute Analyze and Evaluate results, list kept outputs marked not kept, or list the outputs of results.",
         configure="configure_result_parser", backend=True,
     ),
     "describe": ProjectCommand("describe", "Show authored schemas and registry declarations."),
