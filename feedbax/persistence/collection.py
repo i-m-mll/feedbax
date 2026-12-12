@@ -1,7 +1,8 @@
 """Apply a collection plan, put a removal back from the trash, and empty the trash.
 
 An apply takes the Store lock, computes the plan again and requires the id the caller reviewed. It retires the due
-results through the retirement's planning, so that the same refusals hold, and writes one retirement record that
+results through the retirement's planning, with the refusals every removal has (`removal_roots`), and writes one
+retirement record that
 also lists the unreferenced objects and leftovers it removes; every file it removes goes to ``trash/<record>/``.
 """
 
@@ -15,10 +16,11 @@ import os
 from feedbax.contracts.job_bindings import JobBinding
 from feedbax.persistence import trash
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.liveness import CollectionPlan, Days, DocumentRoot, Removal, plan_collection
+from feedbax.persistence.liveness import CollectionPlan, Days, DocumentRoot, Refusal, Removal, plan_collection
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
 from feedbax.persistence.retirement import (
-    RetirementRecord, RetirementRefused, Selection, StoreFile, commit, plan_retirement, retirement_record,
+    RetirementPlan, RetirementRecord, RetirementRefused, Selection, StoreFile, commit, forget_removed,
+    plan_retirement, retirement_record,
 )
 from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.persistence.store_refs import read_ref_file
@@ -68,7 +70,7 @@ def apply_collection(
     source: str,
     stated: Collection[str] | None,
     documents: Sequence[DocumentRoot] = (),
-    document_errors: Sequence[str] = (),
+    refusals: Sequence[Refusal] = (),
     bindings: Sequence[JobBinding] = (),
     keep: Days,
     keep_removed: Days,
@@ -82,7 +84,7 @@ def apply_collection(
     summaries = summaries if summaries is not None else ReceiptSummaries(None)
     with store._exclusive_lock(create=False), inspect_without_recording():
         plan = plan_collection(
-            store, stated=stated, documents=documents, document_errors=document_errors, bindings=bindings, keep=keep,
+            store, stated=stated, documents=documents, refusals=refusals, bindings=bindings, keep=keep,
             trash=removals(store), keep_removed=keep_removed, now=now, summaries=summaries,
         )
         if plan.id != plan_id:
@@ -90,16 +92,19 @@ def apply_collection(
         record = None
         if plan.due or plan.unreferenced or plan.leftovers:
             selectors = (f"gc --keep {keep.json()}",)
-            planned = plan_retirement(
-                store, Selection(selectors, tuple(item.attempt for item in plan.due)),
-                documents=documents, bindings=bindings, summaries=summaries,
-            )
-            if planned.refusals:
-                raise RetirementRefused(planned.refusals)
-            retired = {ref.sha256 for ref in (*planned.plan.objects, *planned.plan.shared)}
+            retiring = RetirementPlan()
+            if plan.due:
+                planned = plan_retirement(
+                    store, Selection(selectors, tuple(item.attempt for item in plan.due)),
+                    documents=documents, refusals=refusals, bindings=bindings, summaries=summaries,
+                )
+                if planned.refusals:
+                    raise RetirementRefused(planned.refusals)
+                retiring = planned.plan
+            retired = {ref.sha256 for ref in (*retiring.objects, *retiring.shared)}
             record = commit(
                 store,
-                planned.plan.model_copy(update={
+                retiring.model_copy(update={
                     "unreferenced": tuple(ref for ref in plan.unreferenced if ref.sha256 not in retired),
                     "leftovers": tuple(StoreFile(path=item.path, size=item.size) for item in plan.leftovers),
                 }),
@@ -111,8 +116,7 @@ def apply_collection(
         for removal in plan.emptied:
             trash.empty(store.root, removal.record)
     if record is not None:
-        summaries.sync(store)
-        summaries.forget({ref.sha256 for ref in (*record.plan.objects, *record.plan.unreferenced)})
+        forget_removed(store, (*record.plan.objects, *record.plan.unreferenced), summaries)
     return Applied(record, plan.emptied)
 
 

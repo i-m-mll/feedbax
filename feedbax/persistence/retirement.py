@@ -33,11 +33,12 @@ from feedbax.contracts.request_refs import Sha256
 from feedbax.contracts.effective_success import Success, read_attempt_ref
 from feedbax.contracts.job_bindings import JobBinding
 from feedbax.host.protocol import LIVE_STATES
-from feedbax.contracts.manifest import canonical_manifest_path, training_run_manifest_id
+from feedbax.contracts.project import Project
 from feedbax.contracts.side_run import SIDE_RUN_REFS, SideRunRecord
 from feedbax.contracts.store_closure import (
     ReceiptRoot, StoreClosureRef, read_store_closure_ref,
 )
+from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.strict_json import StrictJsonError, strict_json_loads
 from feedbax import phases
 from feedbax._atomic import sync_directory
@@ -47,8 +48,11 @@ from feedbax.persistence.artifact_custody import (
 from feedbax.persistence.committed import (
     ATTEMPT_REFS, CommittedResults, attempt_ref_name, attempt_value, run_ref_name, run_value,
 )
-from feedbax.persistence.liveness import Days, DocumentRoot, Holds, Roots
-from feedbax.persistence.store_refs import read_manifest_ref, read_ref_file, store_files
+from feedbax.persistence.liveness import (
+    BindingSource, Days, DocumentRoot, Holds, Refusal, Roots, attempt_files, custody, document_roots, job_bindings,
+    manifest_ids, owned_objects,
+)
+from feedbax.persistence.store_refs import read_manifest_ref, read_ref_file
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.receipt_content import success_content_objects
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
@@ -58,7 +62,6 @@ from feedbax.persistence.trash import Remover
 
 
 RECORD_SCHEMA = "feedbax.store.retirement.v1"
-_MANIFEST_KINDS = ("TrainingRunManifest", "EvaluationRunManifest")
 _ATTEMPT = re.compile(r"[A-Za-z0-9_-]+")
 
 
@@ -206,12 +209,6 @@ class RetirementRecord(StrictModel):
 
 
 @dataclass(frozen=True)
-class Refusal:
-    subject: str
-    detail: str
-
-
-@dataclass(frozen=True)
 class Released:
     """The outputs of one request's results that a release drops, by name, and the request's step and node or run as
     Studio shows them."""
@@ -242,6 +239,7 @@ class Planned:
     refusals: tuple[Refusal, ...]
     labels: Mapping[str, str]
     """The step and node of each attempt the Host knows, as Studio showed them, by attempt."""
+    summaries: ReceiptSummaries = field(repr=False, compare=False)
     again: Callable[[], Planned] = field(repr=False, compare=False)
     """The plan computed again from the same selection and roots, against the Store as it is then."""
 
@@ -435,17 +433,11 @@ def _receipt(roots: _Roots, ref: ContentObjectRef) -> Success | None:
         return None
 
 
-def _earlier_receipts(roots: _Roots, ref: ContentObjectRef) -> tuple[ContentObjectRef, ...]:
-    """The earlier custody receipts of the attempt whose newest receipt is at ``ref``; none when that receipt fails
-    the current format."""
-    return roots.committed.earlier_receipts(ref) if _receipt(roots, ref) is not None else ()
-
-
 def _fallback(context: _Context, ref: ContentObjectRef) -> ContentObjectRef | None:
     """The nearest remaining receipt down ``ref``'s supersession chain."""
     roots = context.roots
     committed = {item.sha256 for item in roots.results.attempt_refs().values()}
-    committed.update(item.sha256 for item in _earlier_receipts(roots, ref))
+    committed.update(item.sha256 for item in custody(roots, ref))
     receipt = _receipt(roots, ref)
     while receipt is not None and (previous := receipt.supersedes) is not None:
         if previous.sha256 not in committed:
@@ -516,52 +508,25 @@ def _attempt_refs(context: _Context, owned: _Owned) -> None:
             owned.refs.append(RefEntry(name=name, before=value))
 
 
-def _store_files(root: Path, directory: Path) -> list[StoreFile]:
-    return [
-        StoreFile(path=path.relative_to(root).as_posix(), size=path.lstat().st_size) for path in store_files(directory)
-    ]
+def _files(context: _Context, owned: _Owned) -> None:
+    found = attempt_files(context.roots.store, owned.attempt)
+    owned.files.extend(StoreFile(path=path, size=size) for path, size in found.files)
+    owned.manifest_refs.extend(found.manifest_refs)
 
 
-def _checkpoint_files(context: _Context, owned: _Owned) -> None:
-    root = context.roots.store.root
-    owned.files.extend(_store_files(root, root / "checkpoints" / owned.attempt))
-
-
-def _manifest_ids(attempt: str) -> set[str]:
-    from feedbax.persistence.canonical_evaluate import evaluation_manifest_id
-
-    return {training_run_manifest_id(attempt), evaluation_manifest_id(attempt)}
-
-
-def _manifests(context: _Context, owned: _Owned) -> None:
-    from feedbax.persistence.artifact_custody import _manifest_reference_key
-
-    store = context.roots.store
-    ids = _manifest_ids(owned.attempt)
-    for kind in _MANIFEST_KINDS:
-        for manifest_id in sorted(ids):
-            path = store._manifest_reference_path(_manifest_reference_key(kind, manifest_id))
-            if os.path.lexists(path):
-                name = path.relative_to(store.root).as_posix()
-                owned.manifest_refs.append(name)
-                owned.files.append(StoreFile(path=name, size=path.lstat().st_size))
-    owned.manifest_refs.sort()
-    owned.files.sort(key=lambda file: file.path)
-    for kind in _MANIFEST_KINDS:
-        for manifest_id in sorted(ids):
-            path = canonical_manifest_path(kind, manifest_id, root=store.root)
-            if os.path.lexists(path):
-                owned.files.append(StoreFile(path=path.relative_to(store.root).as_posix(), size=path.lstat().st_size))
-    database = store.root / "index" / "feedbax.sqlite"
-    if database.exists():
-        connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
-        try:
-            marks = ",".join("?" * len(ids))
-            owned.manifest_rows.extend(sorted(
-                row[0] for row in connection.execute(f"SELECT id FROM manifests WHERE id IN ({marks})", tuple(ids))
-            ))
-        finally:
-            connection.close()
+def _owned_manifest_rows(context: _Context, owned: _Owned) -> None:
+    database = context.roots.store.root / "index" / "feedbax.sqlite"
+    if not database.exists():
+        return
+    ids = manifest_ids(owned.attempt)
+    connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    try:
+        marks = ",".join("?" * len(ids))
+        owned.manifest_rows.extend(sorted(
+            row[0] for row in connection.execute(f"SELECT id FROM manifests WHERE id IN ({marks})", tuple(ids))
+        ))
+    finally:
+        connection.close()
 
 
 OWNERSHIP: tuple[tuple[str, _Finder], ...] = (
@@ -569,8 +534,8 @@ OWNERSHIP: tuple[tuple[str, _Finder], ...] = (
     ("run refs", _run_refs),
     ("side runs", _side_run_refs),
     ("job, checkpoint and execution refs", _attempt_refs),
-    ("checkpoint files", _checkpoint_files),
-    ("manifests", _manifests),
+    ("checkpoint and manifest files", _files),
+    ("manifest rows", _owned_manifest_rows),
 )
 """Per namespace, how to find what an attempt owns. The attempt ref comes first: the run refs are found by its receipt.
 """
@@ -648,22 +613,22 @@ def plan_retirement(
     selection: Selection,
     *,
     documents: Sequence[DocumentRoot] = (),
-    root_errors: tuple[str, ...] = (),
+    refusals: Sequence[Refusal] = (),
     bindings: Sequence[JobBinding] = (),
     labels: Mapping[str, str] | None = None,
     summaries: ReceiptSummaries | None = None,
 ) -> Planned:
     """Plan the retirement of ``selection`` without the Store lock.
 
-    ``documents`` are what the project's documents name; ``bindings`` are the
-    Host's jobs of the Store that may still run, which are roots; ``labels`` names the step and node of each attempt
+    ``documents`` are what the project's documents name; ``bindings`` are the Host's jobs of the Store that may still
+    run, which are roots; ``refusals`` are those of every removal (`removal_roots`); ``labels`` names the step and node of each attempt
     the Host knows. ``summaries`` keeps receipt summaries for later plans."""
     bound = tuple(bindings)
     summaries = summaries if summaries is not None else ReceiptSummaries(None)
 
     def plan() -> Planned:
         with inspect_without_recording():
-            return _plan(_Roots(store, summaries), selection, documents, root_errors, bound, labels or {}, plan)
+            return _plan(_Roots(store, summaries), selection, documents, tuple(refusals), bound, labels or {}, plan)
 
     return plan()
 
@@ -674,7 +639,11 @@ def _retired_receipts(roots: _Roots, retired: Iterable[str]) -> dict[str, str]:
     found = {}
     for attempt in retired:
         if (ref := roots.results.attempt_ref(attempt)) is not None:
-            for receipt in (ref, *_earlier_receipts(roots, ref)):
+            try:
+                chain = custody(roots, ref)
+            except (ValueError, OSError):
+                chain = (ref,)  # Refused as a result that cannot be walked.
+            for receipt in chain:
                 found[receipt.sha256] = attempt
     return found
 
@@ -747,11 +716,11 @@ def _lineage(roots: _Roots, owned: Sequence[_Owned], remaining: frozenset[str], 
 
 def _plan(
     roots: _Roots, selection: Selection, documents: Sequence[DocumentRoot],
-    root_errors: tuple[str, ...], bindings: tuple[JobBinding, ...], labels: Mapping[str, str],
+    refused: tuple[Refusal, ...], bindings: tuple[JobBinding, ...], labels: Mapping[str, str],
     again: Callable[[], Planned],
 ) -> Planned:
     store = roots.store
-    refusals = [Refusal("project", error) for error in root_errors]
+    refusals = list(refused)
     if roots.ref(RETIRING_REF) is not None:
         refusals.append(Refusal(f"refs/{RETIRING_REF}", "an earlier retirement is unfinished"))
     index = roots.results
@@ -784,15 +753,12 @@ def _plan(
     scanned: set[str] = set()
     for item in owned:
         if item.receipt is not None:
-            for ref in (item.receipt, *_earlier_receipts(roots, item.receipt)):
-                try:
-                    summary = roots.summary(ref)
-                except (ValueError, OSError) as error:
-                    refusals.append(Refusal(f"success:{item.attempt}", f"cannot be walked: {error}"))
-                    continue
-                if summary.scanned:
-                    scanned.add(ref.sha256)
-                removed.update(part.sha256 for part in (*summary.own, *(item for _, item in summary.products), *summary.inputs))
+            try:
+                removed.update(owned_objects(roots, item.receipt))
+                if roots.summary(item.receipt).scanned:
+                    scanned.add(item.receipt.sha256)
+            except (ValueError, OSError) as error:
+                refusals.append(Refusal(f"success:{item.attempt}", f"cannot be walked: {error}"))
         for entry in item.refs:
             if not entry.name.startswith(("runs/", f"{ATTEMPT_REFS}/")):
                 walk(f"ref:{entry.name}", lambda e=entry: holds.ref(e.name))
@@ -837,7 +803,7 @@ def _plan(
         shared=tuple(shared),
     )
     phases.mark("retire plan", objects=len(objects))
-    return Planned(plan, selection, store, tuple(refusals), labels, again)
+    return Planned(plan, selection, store, tuple(refusals), labels, roots.summaries, again)
 
 
 # Releasing kept outputs
@@ -848,7 +814,7 @@ def plan_release(
     selection: Selection,
     *,
     documents: Sequence[DocumentRoot] = (),
-    root_errors: tuple[str, ...] = (),
+    refusals: Sequence[Refusal] = (),
     bindings: Sequence[JobBinding] = (),
     summaries: ReceiptSummaries | None = None,
 ) -> Planned:
@@ -865,7 +831,7 @@ def plan_release(
     def plan() -> Planned:
         with inspect_without_recording():
             return _plan_release(
-                _Roots(store, summaries), selection, documents, root_errors, bound, plan,
+                _Roots(store, summaries), selection, documents, tuple(refusals), bound, plan,
             )
 
     return plan()
@@ -873,10 +839,10 @@ def plan_release(
 
 def _plan_release(
     roots: _Roots, selection: Selection, documents: Sequence[DocumentRoot],
-    root_errors: tuple[str, ...], bindings: tuple[JobBinding, ...], again: Callable[[], Planned],
+    refused: tuple[Refusal, ...], bindings: tuple[JobBinding, ...], again: Callable[[], Planned],
 ) -> Planned:
     store = roots.store
-    refusals = [Refusal("project", error) for error in root_errors]
+    refusals = list(refused)
     if roots.ref(RETIRING_REF) is not None:
         refusals.append(Refusal(f"refs/{RETIRING_REF}", "an earlier retirement is unfinished"))
     index = roots.results
@@ -904,7 +870,7 @@ def _plan_release(
     held = _held(
         roots, set(outputs), retired=frozenset(), retired_receipts={}, labels={}, remaining=remaining,
         owned_refs={entry.name for release in releases for entry in release.refs}, named_refs=(),
-        owned_manifest_rows={row for release in releases for row in _manifest_ids(release.attempt)},
+        owned_manifest_rows={row for release in releases for row in manifest_ids(release.attempt)},
         documents=documents, bindings=bindings,
         after={release.attempt: frozenset(ref.sha256 for ref in release.descriptors) for release in releases},
     )
@@ -921,7 +887,7 @@ def _plan_release(
         shared=tuple(shared),
     )
     phases.mark("release plan", objects=len(objects))
-    return Planned(plan, selection, store, tuple(refusals), {}, again)
+    return Planned(plan, selection, store, tuple(refusals), {}, roots.summaries, again)
 
 
 def _releases(roots: _Roots, request: str, released: Released) -> list[Release]:
@@ -1082,11 +1048,22 @@ def apply_retirement(
             raise RetirementRefused(current.refusals)
         if current.plan.id != plan_id:
             raise PlanChanged(current)
-        return commit(
+        record = commit(
             store, current.plan, source=source, reason=reason, command=command,
             act="retirement" if planned.selection.releases is None else "release",
             selectors=planned.selection.selectors, keep_removed=keep_removed,
         )
+    forget_removed(store, record.plan.objects, planned.summaries)
+    return record
+
+
+def forget_removed(
+    store: ImmutableArtifactBlobProvider, removed: Iterable[ContentObjectRef], summaries: ReceiptSummaries,
+) -> None:
+    """After a removal from ``store`` committed, outside the Store lock: bring the record up to date and delete the
+    summaries of the receipts among ``removed`` that no ref names any more."""
+    summaries.sync(store)
+    summaries.forget({ref.sha256 for ref in removed})
 
 
 def commit(
@@ -1095,7 +1072,8 @@ def commit(
     selectors: tuple[str, ...], keep_removed: Days,
 ) -> RetirementRecord:
     """Write the record of ``plan`` and remove what it lists, through the trash; the caller holds the Store lock and
-    computed ``plan`` under it. The one place Store bytes are removed."""
+    computed ``plan`` under it, and calls `forget_removed` once it is released. The one place Store bytes are
+    removed."""
     closures = ReceiptClosure(store).committed(CommittedResults(store))
     for release in plan.releases:
         _write_release(store, closures, release)
@@ -1301,6 +1279,7 @@ def finish_retirement(
 ) -> RetirementRecord | None:
     """Finish a retirement whose commit was interrupted, from its record. Every step makes something absent, so
     repeating one is safe; an object that a root now holds is kept."""
+    summaries = summaries if summaries is not None else ReceiptSummaries(None)
     with store._exclusive_lock(create=False), inspect_without_recording():
         record = unfinished_retirement(store)
         if record is None:
@@ -1309,7 +1288,7 @@ def finish_retirement(
         (ref,) = read_store_closure_ref(value).roots
         assert isinstance(ref, ContentObjectRef)
         _remove_roots(store, record)
-        roots = _Roots(store, summaries if summaries is not None else ReceiptSummaries(None))
+        roots = _Roots(store, summaries)
         refusals: list[Refusal] = []
         _summarise_committed(roots, refusals)
         listed = (*record.plan.objects, *record.plan.unreferenced)
@@ -1325,11 +1304,57 @@ def finish_retirement(
         if refusals:
             raise RetirementRefused(tuple(refusals))
         since = record.retired_at.timestamp()
-        _remove_files(store, record, Remover.resumed(store.root, ref.sha256), [
-            item for item in listed if item.sha256 not in held.objects and not _written_since(store, item, since)
-        ])
+        removed = [item for item in listed if item.sha256 not in held.objects and not _written_since(store, item, since)]
+        _remove_files(store, record, Remover.resumed(store.root, ref.sha256), removed)
         store.compare_and_swap_ref(RETIRING_REF, expected=value, replacement=None)
-        return record
+    forget_removed(store, removed, summaries)
+    return record
+
+
+@dataclass(frozen=True)
+class RemovalRoots:
+    """What a removal of Store bytes holds beside the Store's own roots, and what refuses it. Every removal reads them
+    here: `feedbax store retire`, a release of kept outputs and a collection."""
+
+    documents: tuple[DocumentRoot, ...]
+    bindings: tuple[JobBinding, ...]
+    host: tuple[str, ...]
+    """Why the Host could not say which of its jobs may still run."""
+    refusals: tuple[Refusal, ...]
+    """Why no removal can be made now."""
+    finished: RetirementRecord | None
+    """The unfinished retirement it finished."""
+
+
+def removal_roots(
+    store: ImmutableArtifactBlobProvider, project: Project, regions: StoredRegionResolver, host: BindingSource,
+    summaries: ReceiptSummaries,
+) -> RemovalRoots:
+    """The roots of a removal from ``store`` that its project's documents and the Host's jobs name, and the refusals of
+    `ready_for_removal`."""
+    bindings, host_errors = job_bindings(host, store)
+    documents, document_errors = document_roots(project, regions)
+    refusals, finished = ready_for_removal(
+        store, documents=documents, bindings=bindings, errors=(*document_errors, *host_errors), summaries=summaries,
+    )
+    return RemovalRoots(documents, bindings, host_errors, refusals, finished)
+
+
+def ready_for_removal(
+    store: ImmutableArtifactBlobProvider, *, documents: Sequence[DocumentRoot], bindings: Sequence[JobBinding],
+    errors: Sequence[str], summaries: ReceiptSummaries,
+) -> tuple[tuple[Refusal, ...], RetirementRecord | None]:
+    """What refuses every removal from ``store``, and the unfinished retirement it finished. Each of ``errors``, why
+    something that holds the Store's bytes (a document, the Host's jobs) could not be read, refuses. Without those, an
+    unfinished retirement is finished first, and refuses only when finishing it is refused."""
+    if errors:
+        return tuple(Refusal("project", error) for error in errors), None
+    if unfinished_retirement(store) is None:
+        return (), None
+    try:
+        return (), finish_retirement(store, documents=documents, bindings=bindings, summaries=summaries)
+    except RetirementRefused as refused:
+        return refused.refusals, None
 
 
 def _written_since(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, since: float) -> bool:

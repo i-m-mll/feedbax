@@ -162,9 +162,9 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.receipt_summaries import ReceiptSummaries
     from feedbax.application.stored_regions import StoredRegionRegistries
-    from feedbax.persistence.liveness import document_roots, job_bindings, keep_removed
+    from feedbax.persistence.liveness import keep_removed
     from feedbax.persistence.retirement import (
-        finish_retirement, plan_release, plan_retirement, select_attempts, unfinished_retirement,
+        plan_release, plan_retirement, removal_roots, select_attempts,
     )
 
     if (args.since or args.until) and args.host_db is None:
@@ -181,12 +181,9 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
     host = backend.state.job_service.host
     registries = backend.state.bootstrap_state.bundle
     summaries = ReceiptSummaries.studio()
-    bindings, binding_errors = job_bindings(host, store)
-    documents, document_errors = document_roots(text.project, StoredRegionRegistries(registries))
-    if args.apply is not None and unfinished_retirement(store) is not None:
-        finished = finish_retirement(store, documents=documents, bindings=bindings, summaries=summaries)
-        if finished is not None:
-            output.write(f"Finished the interrupted retirement of {len(finished.plan.attempts)} attempts")
+    roots = removal_roots(store, text.project, StoredRegionRegistries(registries), host, summaries)
+    if roots.finished is not None:
+        output.write(f"Finished the interrupted retirement of {len(roots.finished.plan.attempts)} attempts")
     if args.not_kept is not None:
         released = _not_kept(args, output, backend)
         if isinstance(released, int):
@@ -194,8 +191,8 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
         phases.mark("marked results", results=len(released.releases or {}))
         return _decide(
             plan_release(
-                store, released, documents=documents, root_errors=(*document_errors, *binding_errors),
-                bindings=bindings, summaries=summaries,
+                store, released, documents=roots.documents, refusals=roots.refusals, bindings=roots.bindings,
+                summaries=summaries,
             ),
             args, output, keep_removed(text.configuration.settings),
         )
@@ -217,7 +214,7 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
     )
     phases.mark("selection", attempts=len(selection.attempts))
     planned = plan_retirement(
-        store, selection, documents=documents, root_errors=(*document_errors, *binding_errors), bindings=bindings,
+        store, selection, documents=roots.documents, refusals=roots.refusals, bindings=roots.bindings,
         labels=_labels(host, text.root.name, set(selection.requests.values())), summaries=summaries,
     )
     return _decide(planned, args, output, keep_removed(text.configuration.settings))
@@ -300,7 +297,8 @@ def _show_collection(plan, output: CommandOutput) -> None:
             "written in the last day"
         )
     for gap in plan.gaps:
-        blocks = {"unreferenced": "blocks removing unreferenced objects", "unstated": "blocks finding unstated results",
+        blocks = {"removal": "blocks removing past results and unreferenced objects",
+                  "unreferenced": "blocks removing unreferenced objects", "unstated": "blocks finding unstated results",
                   "nothing": "blocks nothing"}[gap.blocks]
         output.write(f"gap\t{gap.subject}\t{gap.detail}\t{blocks}")
 

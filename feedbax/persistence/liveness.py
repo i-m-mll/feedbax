@@ -15,7 +15,7 @@ It opens no receipt the record has, lists the object directories once, and `stat
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import cached_property
 from hashlib import sha256
@@ -29,6 +29,7 @@ from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentio
 from feedbax.contracts.document_kinds import NAMES_NOTHING, document_kinds
 from feedbax.contracts.effective_success import CheckpointPublicationSource, RequestObject
 from feedbax.contracts.job_bindings import JobBinding
+from feedbax.contracts.manifest import canonical_manifest_path, training_run_manifest_id
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document
 from feedbax.contracts.refusal import Refused
@@ -40,6 +41,7 @@ from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.feeds import Cursor
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, _read_store_document
 from feedbax.persistence.committed import ATTEMPT_REFS, CommittedResults
+from feedbax.persistence.store_refs import store_files
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.receipt_content import success_content_objects
 from feedbax.persistence.receipt_summaries import ReceiptSummaries, ReceiptSummary
@@ -370,13 +372,22 @@ def job_bindings(host: BindingSource, store: ImmutableArtifactBlobProvider) -> t
 # The plan
 
 
-type Blocks = Literal["unreferenced", "unstated", "nothing"]
+@dataclass(frozen=True)
+class Refusal:
+    """Why a removal of Store bytes is refused: its subject and what about it."""
+
+    subject: str
+    detail: str
+
+
+type Blocks = Literal["removal", "unreferenced", "unstated", "nothing"]
 
 
 @dataclass(frozen=True)
 class Gap:
-    """Something the plan cannot say, and the part of it this blocks: removing unreferenced objects, finding results
-    past because their request is unstated, or nothing (a finding only)."""
+    """Something the plan cannot say, and the part of it this blocks: every removal of past results and unreferenced
+    objects (a refusal of removal), removing unreferenced objects, finding results past because their request is
+    unstated, or nothing (a finding only)."""
 
     subject: str
     detail: str
@@ -431,7 +442,8 @@ class CollectionPlan:
     due: tuple[PastResult, ...]
     """Past results the collection removes."""
     waiting: tuple[PastResult, ...]
-    """Past results not yet due, each with when it is."""
+    """Past results the collection leaves, each with when it is due: not yet due, read by one that is not, or due
+    while a refusal (a gap that blocks removal) stops every removal."""
     trains: tuple[PastResult, ...]
     """Past Train results: listed, and removed only by `feedbax store retire`."""
     train_entries: tuple[TrainEntry, ...]
@@ -505,26 +517,73 @@ def list_objects(store: ImmutableArtifactBlobProvider) -> Listing:
     return listing
 
 
-def _owned(roots: Roots, newest: ContentObjectRef) -> dict[str, int]:
-    """What an attempt whose newest receipt is ``newest`` owns, with sizes: each of its receipts and the objects they
-    name themselves (custody, products, inputs)."""
-    owned: dict[str, int] = {}
-    ref: ContentObjectRef | None = newest
-    attempt = None
-    while ref is not None:
+def custody(roots: Roots, newest: ContentObjectRef) -> tuple[ContentObjectRef, ...]:
+    """The receipts of the attempt whose newest receipt is ``newest``, newest first: it and each earlier custody
+    receipt it supersedes in turn, the same result with its outputs in another form, as the record summarises them."""
+    found = [newest]
+    summary = roots.summary(newest)
+    while not summary.scanned and (previous := summary.supersedes) is not None and roots.store.holds(previous):
+        earlier = roots.summary(previous)
+        if earlier.attempt != summary.attempt:
+            break  # The past result of another attempt.
+        found.append(previous)
+        summary = earlier
+    return tuple(found)
+
+
+def owned_objects(roots: Roots, newest: ContentObjectRef) -> dict[str, int]:
+    """What the attempt whose newest receipt is ``newest`` owns of the Store's objects, as every removal takes it, with
+    sizes: each of its custody receipts and what each names itself (custody, outputs, inputs). Some may be absent,
+    as a release's outputs are."""
+    found: dict[str, int] = {}
+    for ref in custody(roots, newest):
         summary = roots.summary(ref)
-        if attempt is not None and summary.attempt != attempt:
-            break
-        attempt = summary.attempt
-        owned[ref.sha256] = ref.size_bytes
         for item in (*summary.own, *(item for _, item in summary.products), *summary.inputs):
-            owned[item.sha256] = item.size_bytes
-        if summary.scanned:
-            break
-        ref = summary.supersedes
-        if ref is not None and not roots.store.holds(ref):
-            break  # The past result of another attempt, which the Store need not hold.
-    return owned
+            found[item.sha256] = item.size_bytes
+    return found
+
+
+_MANIFEST_KINDS = ("TrainingRunManifest", "EvaluationRunManifest")
+
+
+def manifest_ids(attempt: str) -> frozenset[str]:
+    """The ids of the manifests an attempt writes."""
+    from feedbax.persistence.canonical_evaluate import evaluation_manifest_id
+
+    return frozenset((training_run_manifest_id(attempt), evaluation_manifest_id(attempt)))
+
+
+@dataclass(frozen=True)
+class AttemptFiles:
+    """The Store files an attempt owns, as every removal takes them."""
+
+    files: tuple[tuple[str, int], ...]
+    """Each by its path in the Store, with its size: its checkpoint files, its manifests' reference files and its
+    manifest files."""
+    manifest_refs: tuple[str, ...]
+    """Those of ``files`` that are manifest reference files."""
+
+
+def attempt_files(store: ImmutableArtifactBlobProvider, attempt: str) -> AttemptFiles:
+    """The Store files ``attempt`` owns."""
+    from feedbax.persistence.artifact_custody import _manifest_reference_key
+
+    root = store.root
+    files = [(path.relative_to(root).as_posix(), path.lstat().st_size) for path in store_files(root / "checkpoints" / attempt)]
+    ids = sorted(manifest_ids(attempt))
+    references = []
+    for kind in _MANIFEST_KINDS:
+        for manifest_id in ids:
+            path = store._manifest_reference_path(_manifest_reference_key(kind, manifest_id))
+            if os.path.lexists(path):
+                references.append((path.relative_to(root).as_posix(), path.lstat().st_size))
+    files = sorted((*files, *references))
+    for kind in _MANIFEST_KINDS:
+        for manifest_id in ids:
+            path = canonical_manifest_path(kind, manifest_id, root=root)
+            if os.path.lexists(path):
+                files.append((path.relative_to(root).as_posix(), path.lstat().st_size))
+    return AttemptFiles(tuple(files), tuple(sorted(path for path, _ in references)))
 
 
 def _request_of_run(name: str) -> str:
@@ -536,7 +595,7 @@ def plan_collection(
     *,
     stated: Collection[str] | None,
     documents: Sequence[DocumentRoot] = (),
-    document_errors: Sequence[str] = (),
+    refusals: Sequence[Refusal] = (),
     bindings: Sequence[JobBinding] = (),
     keep: Days = DEFAULT_KEEP,
     trash: Sequence[Removal] = (),
@@ -548,15 +607,15 @@ def plan_collection(
 
     ``stated`` is every request the saved project states, or None when that is not known (some step did not compile):
     then no result is past for being unstated, and every run ref is a root. ``documents`` and ``bindings`` are the
-    roots the project's documents and the Host's jobs that may still run name; ``document_errors`` says why a document
-    could not be read, which blocks removing unreferenced objects. ``trash`` is what the trash holds, emptied of each
+    roots the project's documents and the Host's jobs that may still run name; ``refusals`` (`removal_roots`) say why
+    no removal can be made, which blocks every past result and unreferenced object. ``trash`` is what the trash holds, emptied of each
     removal older than ``keep_removed``. Records in ``summaries`` when each request with a result was first seen
     unstated."""
     now = datetime.now(UTC) if now is None else now
     summaries = summaries if summaries is not None else ReceiptSummaries(None)
     roots = Roots(store, summaries)
     key = roots.key
-    gaps: list[Gap] = [Gap("project", error, "unreferenced") for error in document_errors]
+    gaps: list[Gap] = [Gap(refusal.subject, refusal.detail, "removal") for refusal in refusals]
     committed = roots.results.attempt_refs()
     unsummarised = summaries.unsummarised(key)
     for digest, error in sorted(summaries.ensure(roots.closures, unsummarised.values()).items()):
@@ -621,43 +680,46 @@ def plan_collection(
             hold(f"result of attempt {attempt}", lambda newest=newest: holds.receipt(newest))
             continue
         since, why = min(times)
-        size = sum(_owned(roots, newest).values())
+        past = PastResult(attempt, summary.request, why, since, None, 0)
         if summary.request is not None and summary.request.startswith("train:"):
-            trains.append(PastResult(attempt, summary.request, why, since, None, size))
+            trains.append(past)
         elif due(since, keep, now):
-            candidates.append(PastResult(attempt, summary.request, why, since, since + timedelta(days=keep.days), size))
+            candidates.append(replace(past, due_at=since + timedelta(days=keep.days)))
         else:
-            waiting.append(PastResult(attempt, summary.request, why, since, since + timedelta(days=keep.days), size))
+            waiting.append(replace(past, due_at=since + timedelta(days=keep.days)))
     for item in (*trains, *waiting):
         hold(f"result of attempt {item.attempt}", lambda item=item: holds.receipt(committed[item.attempt]))
 
-    due_results: list[PastResult] = []
-    for item in candidates:
-        if committed[item.attempt].sha256 in live:
-            waiting.append(PastResult(
-                item.attempt, item.request, item.why, item.since, item.due_at, item.size, read_by_waiting=True,
-            ))
-        else:
-            due_results.append(item)
-    owned = {item.attempt: _owned(roots, committed[item.attempt]) for item in due_results}
-    removed: dict[str, int] = {}
-    for found in owned.values():
-        removed.update((digest, size) for digest, size in found.items() if digest not in live)
-    sharers: dict[str, int] = {}
-    for found in owned.values():
-        for digest in found:
-            sharers[digest] = sharers.get(digest, 0) + 1
-    due_results = [
-        PastResult(
-            item.attempt, item.request, item.why, item.since, item.due_at,
-            sum(size for digest, size in owned[item.attempt].items() if digest in removed and sharers[digest] == 1),
-        )
-        for item in due_results
-    ]
-
-    entries = _train_entries(roots, holds, committed, live)
     listing = list_objects(store)
     gaps.extend(listing.gaps)
+    owns = {
+        item.attempt: {
+            **{digest: size for digest, size in owned_objects(roots, committed[item.attempt]).items() if digest in listing.objects},
+            **dict(attempt_files(store, item.attempt).files),
+        }
+        for item in (*trains, *waiting, *candidates)
+    }
+    due_results: list[PastResult] = []
+    for item in candidates:
+        if committed[item.attempt].sha256 in live or refusals:
+            waiting.append(replace(item, read_by_waiting=committed[item.attempt].sha256 in live))
+        else:
+            due_results.append(item)
+    removed: dict[str, int] = {}
+    sharers: dict[str, int] = {}
+    for item in due_results:
+        for digest, size in owns[item.attempt].items():
+            if digest not in live:
+                removed[digest] = size
+                sharers[digest] = sharers.get(digest, 0) + 1
+    due_results = [
+        replace(item, size=sum(size for digest, size in owns[item.attempt].items() if sharers.get(digest) == 1))
+        for item in due_results
+    ]
+    trains = [replace(item, size=sum(owns[item.attempt].values())) for item in trains]
+    waiting = [replace(item, size=sum(owns[item.attempt].values())) for item in waiting]
+
+    entries = _train_entries(roots, holds, committed, live)
     unreferenced, young = [], []
     cutoff = (now - GRACE).timestamp()
     for digest in sorted(listing.objects - live - removed.keys()):
@@ -675,7 +737,7 @@ def plan_collection(
         if info.st_mtime <= cutoff:
             leftovers.append(Leftover(path.relative_to(store.root).as_posix(), info.st_size))
     gaps.extend(Gap("Store", error, "unreferenced") for error in roots.errors)
-    if any(gap.blocks == "unreferenced" for gap in gaps):
+    if any(gap.blocks in ("removal", "unreferenced") for gap in gaps):
         unreferenced = []
     emptied = tuple(
         removal for removal in trash
