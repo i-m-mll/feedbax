@@ -160,6 +160,17 @@ class Session:
         )
         return submission.model_dump(mode="json")
 
+    def admit_automatic(self, name: str, step: str) -> dict:
+        """Admit the row of ``step`` as maintenance's automatic run would, and return the submission."""
+        state = self.client.app.state
+        revision = self.client.get(f"/api/projects/{self.project}").json()["revision"]
+        admission = state.job_service.admit_plan(
+            state.project_folders,
+            state.project_plan.read(self.project, revision=revision, steps={("default", step)}).settled,
+            run_keys=[RunKey("default", step, "default")], token=token(f"{self.project}-{name}"), automatic=True,
+        )
+        return admission.model_dump(mode="json")
+
     def edit(self, path: str, value: object) -> None:
         """Change the analysis document at ``path``."""
         revision = self.client.get(f"/api/projects/{self.project}").json()["revision"]

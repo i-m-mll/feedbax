@@ -106,6 +106,32 @@ def test_a_reader_whose_evaluate_ends_without_its_field_ends_with_that_problem(i
         assert (reader["state"], reader["outcome"]["error"]["code"]) == ("blocked", "producer_ended_without"), reader
 
 
+def test_an_automatic_run_of_readers_of_a_field_not_held_admits_nothing(inline_host, tmp_path, monkeypatch):
+    """Caught: an automatic run admits a reader of an Evaluate's field that no attempt keeps and the Host no longer
+    holds, so it fails in its worker, or starts the Evaluate's later attempt; or the reader of that reader is sent to
+    the Host with an edge to a run it never admitted, which refuses the whole submission."""
+    from feedbax.jobs import JobService
+
+    with _demand(tmp_path, inline_host, monkeypatch) as session:
+        session.submit("first", steps=("baseline",))
+        jobs = session.submit("readers")
+        assert {job["state"] for job in jobs.values()} == {"succeeded"}, jobs
+        stale = {session.element(jobs, name)["request"] for name in ("align", "summarize")}
+        reusable = JobService._reusable
+        monkeypatch.setattr(JobService, "_reusable", lambda self, candidate, *args, **kwargs: (
+            "its input changed" if candidate.request in stale else reusable(self, candidate, *args, **kwargs)
+        ))
+        before = {job["id"] for job in session.host.jobs()}
+
+        submission = session.admit_automatic("automatic", "analyze")
+
+        items = {item["run_key"].rpartition("/")[2]: item for item in submission["items"]}
+
+        assert {key: item["disposition"] for key, item in items.items()} == {"align": "rejected", "summarize": "rejected"}
+        assert items["align"]["reason"]["code"] == "output_not_kept", items
+        assert {job["id"] for job in session.host.jobs()} == before
+
+
 def _reader_admission_calls(tmp_path, monkeypatch, host, *, kept: bool, others: int = 0, earlier: int = 2) -> Counter[str]:
     """The Host calls of admitting the reader of an Evaluate already run ``earlier`` times, which keeps the fields it
     reads if ``kept``, in a project with ``others`` more Evaluate steps. The backend's first admission reads the Host's

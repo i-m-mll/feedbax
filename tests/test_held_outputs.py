@@ -346,13 +346,7 @@ def _automatic_run(session: Session, monkeypatch, reader: str, step: str) -> dic
 
     monkeypatch.setattr(JobService, "_reusable", stale_reader)
     monkeypatch.setattr(deferred_reuse, "is_quick", lambda *args: False)
-    state = session.client.app.state
-    revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
-    admission = state.job_service.admit_plan(
-        state.project_folders, state.project_plan.read(session.project, revision=revision, steps={("default", step)}).settled,
-        run_keys=[RunKey("default", step, "default")], token=token(f"automatic-{step}"), automatic=True,
-    )
-    return session.settle(admission.model_dump(mode="json"))
+    return session.settle(session.admit_automatic(f"automatic-{step}", step))
 
 
 @pytest.mark.parametrize("later", [False, True], ids=["same step", "another step"])
