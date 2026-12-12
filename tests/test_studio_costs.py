@@ -26,6 +26,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from feedbax.persistence.liveness import Days
+from tests.support.store_opens import opened as _opened
 from feedbax.analysis.operations import RegisteredOperation
 from feedbax.compiler.model_document import COMPLETED
 from feedbax.compiler.model_signals import model_wire_paths
@@ -93,40 +94,6 @@ def _compiled(composed: Counter[str] | None = None) -> Iterator[Counter[str]]:
     work.update({name.rsplit(".", 1)[-1]: count.calls for name, count in counts.derivations.items() if count.calls})
     if composed is not None:
         composed.update(counts["compose_step"].inputs)
-
-
-@contextmanager
-def _opened(store: Path, monkeypatch) -> Iterator[Counter[str]]:
-    """Count the opens of each of the Store's objects while the block runs, by the object's digest.
-
-    An open counts by the file it opened, whatever name or reader it was opened through.
-    """
-    objects = {}
-    for path in (store / "artifacts" / "sha256").glob("*/*"):
-        state = path.stat()
-        objects[state.st_dev, state.st_ino] = path.name
-    assert objects
-    opened: Counter[str] = Counter()
-
-    def record(descriptor: int) -> None:
-        state = os.fstat(descriptor)
-        if (digest := objects.get((state.st_dev, state.st_ino))) is not None:
-            opened[digest] += 1
-
-    def counting(original: Callable, descriptor: Callable[..., int]):
-        @wraps(original)
-        def counted(*args, **kwargs):
-            result = original(*args, **kwargs)
-            record(descriptor(result))
-            return result
-        return counted
-
-    with monkeypatch.context() as patch:
-        stream = counting(io.open, lambda file: file.fileno())
-        patch.setattr(os, "open", counting(os.open, lambda file: file))
-        patch.setattr(io, "open", stream)
-        patch.setattr(builtins, "open", stream)
-        yield opened
 
 
 def _saved_results(window: dict, steps: int) -> list[dict]:
@@ -4393,27 +4360,6 @@ def test_a_save_applies_again_only_the_variant_rows_that_read_what_it_changed(tm
     assert not named["expanded"] and dict(named["rows"]) == {"r0": 1}, (named["expanded"], named["rows"])
 
 
-def _evaluate_reader(field: str, kept: list[str]) -> Project:
-    """A rollout that keeps the fields ``kept``, and a figure of ``field`` over time that reads it."""
-    from tests.support.evaluate_observations import evaluation_project
-
-    authored = evaluation_project(dict.fromkeys(kept, True))
-    authored["steps"]["rollout"]["keep"] = False
-    authored["documents"]["reader"] = {"schema": "feedbax.analysis_document.v2", "label": "Reader", "payload": {
-        "inputs": {"states": {"kind": "dataset"}}, "views": {"trace": {
-            "label": "Trace", "inputs": {"states": {"input": "states"}}, "figure": {
-                "data": ["states"], "layout": {"panel": {"row": 1, "col": 1}}, "layers": {"line": {
-                    "mark": "line", "role": "states", "panel": "panel", "encode": {"x": "transition_start", "y": field},
-                }},
-            },
-        }},
-    }}
-    authored["steps"]["read"] = {
-        "kind": "analyze", "label": "Read", "base": {"document": "reader"}, "inputs": {"states": {"step": "rollout"}},
-    }
-    return Project.model_validate(authored)
-
-
 def test_a_reader_opens_only_the_outputs_of_the_fields_it_names(inline_host, tmp_path, monkeypatch):
     """Caught: a reader of one field of an Evaluate opening the outputs of fields it does not name, so that its reads
     grow with what the Evaluate keeps."""
@@ -4421,7 +4367,7 @@ def test_a_reader_opens_only_the_outputs_of_the_fields_it_names(inline_host, tmp
     from feedbax.planner.project_plan import RunKey
     from tests.support.application_registry import new_application_registry_bundle
     from tests.support.host import run_rows
-    from tests.support.evaluate_observations import _STATE, _output
+    from tests.support.evaluate_observations import _STATE, _output, evaluate_reader
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     registry = new_application_registry_bundle()
@@ -4432,7 +4378,7 @@ def test_a_reader_opens_only_the_outputs_of_the_fields_it_names(inline_host, tmp
     for name, kept in (("few", [field]), ("many", [field, *others])):
         folders = ProjectFolderService(tmp_path / name, registry)
         try:
-            save_project(folders.root / name, _evaluate_reader(field, kept))
+            save_project(folders.root / name, evaluate_reader(field, kept))
             plan = folders.read_plan(name, revision=None)
             (rollout,) = run_rows(jobs, folders, plan, [RunKey("default", "rollout", "default")], name=name)
             receipt = SuccessView(ImmutableArtifactBlobProvider(plan.store_path)).read_attempt(rollout["id"]).receipt

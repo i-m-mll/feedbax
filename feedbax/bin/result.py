@@ -1,5 +1,5 @@
-"""Keep, stop keeping and recompute Analyze results, and list the kept results marked not kept, in the project's
-backend."""
+"""Keep, stop keeping and recompute Analyze results, list the kept results marked not kept, and list the outputs of
+results, in the project's backend."""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
     try:
         if args.result_command == "list":
             return _list(args, output, backend)
+        if args.result_command == "outputs":
+            return _outputs(args, output, backend)
         if args.result_command == "recompute":
             return _recompute(args, output, backend)
         return _keep(args, output, backend, keep=args.result_command == "keep")
@@ -133,4 +135,36 @@ def _list(args: argparse.Namespace, output: CommandOutput, backend: CommandBacke
     output.write("ADDRESS\tREQUEST\tBYTES")
     for result in found:
         output.write(f"{result.address}\t{result.request_id}\t{result.size_bytes}")
+    return 0
+
+
+def _outputs(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
+    from feedbax.contracts.result_keeping import StudioResultOutputList, StudioResultOutputs
+
+    from .project_plan import _address, _addressed, _targets
+
+    settled = backend.compile_steps(args.project_dir, args.addresses)
+    targets = _targets(settled.plan, args.addresses, None, backend.state.project_folders.regions)
+    at = {(variant, target.card) for variant, listed in (targets or {}).items() for target in listed}
+    keys = [
+        node.key for node in (*settled.plan.runs_of(at), *settled.plan.elements_of(at))
+        if _addressed(node.key, targets, settled.plan)
+    ]
+    plan, results = backend.state.result_keeping.outputs(settled.project_id, keys)
+    found = [
+        StudioResultOutputs(address=_address(result.key, plan), request_id=result.request, outputs=list(result.outputs))
+        for result in results
+    ]
+    if output.json:
+        output.response(StudioResultOutputList(results=found))
+        return 0
+    output.write("ADDRESS\tOUTPUT\tBYTES\tSTATE\tREAD BY")
+    for result in found:
+        if not result.outputs:
+            output.write(f"{result.address}\t-\t\tno result\t")
+        for item in result.outputs:
+            output.write(
+                f"{result.address}\t{item.role}/{item.name}\t{item.size_bytes}\t{item.custody.replace('_', ' ')}"
+                f"\t{','.join(item.read_by)}"
+            )
     return 0

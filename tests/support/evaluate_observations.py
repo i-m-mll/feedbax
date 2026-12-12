@@ -1,6 +1,7 @@
 """Builders shared by the tests of evaluate observations."""
 
 from feedbax.compiler.model_signals import boundary_signal_port
+from feedbax.contracts.project import Project
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.semantic_values import semantic_key
 from tests.support.environment_project import rollout_project
@@ -94,3 +95,22 @@ def evaluation_project(keep_outputs=None):
     if keep_outputs:
         step["keep_outputs"] = keep_outputs
     return authored
+
+
+def evaluate_reader(field: str, kept: list[str]) -> Project:
+    """A rollout that keeps the fields ``kept``, and a figure of ``field`` over time that reads it."""
+    authored = evaluation_project(dict.fromkeys(kept, True))
+    authored["steps"]["rollout"]["keep"] = False
+    authored["documents"]["reader"] = {"schema": "feedbax.analysis_document.v2", "label": "Reader", "payload": {
+        "inputs": {"states": {"kind": "dataset"}}, "views": {"trace": {
+            "label": "Trace", "inputs": {"states": {"input": "states"}}, "figure": {
+                "data": ["states"], "layout": {"panel": {"row": 1, "col": 1}}, "layers": {"line": {
+                    "mark": "line", "role": "states", "panel": "panel", "encode": {"x": "transition_start", "y": field},
+                }},
+            },
+        }},
+    }}
+    authored["steps"]["read"] = {
+        "kind": "analyze", "label": "Read", "base": {"document": "reader"}, "inputs": {"states": {"step": "rollout"}},
+    }
+    return Project.model_validate(authored)

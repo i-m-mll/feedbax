@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import hashlib
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import JsonValue
 
@@ -202,26 +202,70 @@ def resolve(
     return tuple(_named(read.role, name, store, current, receipt, host) for name in names)
 
 
+def _receipts(store: SuccessView, ref: ContentObjectRef, receipt: Success) -> Iterator[tuple[ContentObjectRef, Success]]:
+    """``receipt`` and the earlier receipts the Store holds that it supersedes while they bind the same effective
+    inputs, newest first."""
+    while True:
+        yield ref, receipt
+        older = receipt.supersedes
+        if older is None or not store.store.holds(older):
+            return
+        previous = store.read_receipt(older)
+        if previous.effective != receipt.effective:
+            return
+        ref, receipt = older, previous
+
+
+def _held(product: NotKeptProduct, host: HostFacts | None) -> bool:
+    """Whether the Host's scratch holds the bytes of ``product``, which its receipt records as not kept."""
+    return host is not None and product.recorded.sha256 in host.scratch
+
+
 def _named(
     role: Name, name: Name, store: SuccessView, ref: ContentObjectRef, receipt: Success, host: HostFacts | None,
 ) -> Resolved:
-    while True:
-        product = next((item for item in receipt.products.get(role, ()) if item.name == name), None)
-        if product is not None:
+    for held_ref, held in _receipts(store, ref, receipt):
+        if (product := next((item for item in held.products.get(role, ()) if item.name == name), None)) is not None:
             break
-        older = receipt.supersedes
-        if older is None or not store.store.holds(older):
-            return NoSuchOutput(producer=receipt.request.id, output=f"{role}/{name}")
-        previous = store.read_receipt(older)
-        if previous.effective != receipt.effective:
-            return NoSuchOutput(producer=receipt.request.id, output=f"{role}/{name}")
-        ref, receipt = older, previous
-    evidence = Selection(receipt=ref, member=name)
+    else:
+        return NoSuchOutput(producer=receipt.request.id, output=f"{role}/{name}")
+    evidence = Selection(receipt=held_ref, member=name)
     if isinstance(product, NotKeptProduct):
-        if host is not None and product.recorded.sha256 in host.scratch:
+        if _held(product, host):
             return Bound(name, product.recorded, product.descriptor, InScratch(), evidence)
-        return OutputNotKept(producer=receipt.request.id, outputs=(f"{role}/{name}",))
+        return OutputNotKept(producer=held.request.id, outputs=(f"{role}/{name}",))
     return Bound(name, product.content, product.descriptor, InStore(), evidence)
+
+
+type Custody = Literal["kept", "not_kept", "held"]
+"""Whether the Store keeps an output, or the Store does not and the Host holds it or does not."""
+
+
+@dataclass(frozen=True)
+class ListedOutput:
+    role: Name
+    name: Name
+    size: int
+    """The bytes the receipt records."""
+    custody: Custody
+
+
+def listed_outputs(
+    store: SuccessView, ref: ContentObjectRef, host: HostFacts | None = None,
+) -> tuple[ListedOutput, ...]:
+    """Each output of the result whose receipt is ``ref``, by role and name, in the version ``resolve`` reads: the
+    newest receipt's. Reads receipts only, never an output's bytes or descriptor."""
+    found: dict[tuple[Name, Name], ListedOutput] = {}
+    for _, receipt in _receipts(store, ref, store.read_receipt(ref)):
+        for role, products in receipt.products.items():
+            for product in products:
+                if (role, product.name) in found:
+                    continue
+                custody: Custody = "kept"
+                if isinstance(product, NotKeptProduct):
+                    custody = "held" if _held(product, host) else "not_kept"
+                found[role, product.name] = ListedOutput(role, product.name, product.recorded.size, custody)
+    return tuple(found.values())
 
 
 def _updates(

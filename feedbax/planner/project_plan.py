@@ -455,6 +455,12 @@ class PlannedInput:
             if self.producer and self.producer_element else None
         )
 
+    def reads(self, key: RunKey | ElementKey) -> bool:
+        """Whether the member reads the outputs of row or element ``key``."""
+        if isinstance(key, ElementKey):
+            return self.element == key
+        return self.element is None and key in self.sources
+
 
 def plan_document_input(
     reference: DocumentInputReference, document: RootDocument, objects: MutableMapping[str, bytes],
@@ -1331,6 +1337,21 @@ class ProjectPlan:
         for reader in (at, *self.step_readers(at)):
             if (part := self.parts.get(reader)) is not None:
                 yield from part.read_from.get(key, ())
+
+    def readings_of(self, key: RunKey | ElementKey) -> Iterator[tuple[RunKey | ElementKey, PlannedInput]]:
+        """The compiled rows and elements that read row or element ``key``, each with the member it reads it through.
+        An Analyze row is read for through its elements, which carry the items they read."""
+        run = key.run if isinstance(key, ElementKey) else key
+        at = run.variant, run.step
+        for reader in (at, *self.step_readers(at)):
+            if (part := self.parts.get(reader)) is None:
+                continue
+            for consumer, bindings in part.inputs.items():
+                if isinstance(part.rows_by_key.get(consumer), PlannedAnalyzeRun):
+                    continue
+                for binding in bindings:
+                    if binding.reads(key):
+                        yield consumer, binding
 
     def step_readers(self, at: tuple[str, str]) -> Iterator[tuple[str, str]]:
         """The compiled steps that read step ``at``."""

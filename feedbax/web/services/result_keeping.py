@@ -24,17 +24,19 @@ from feedbax.contracts.project import (
 )
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.refusal import NotAnOperation, Place, ReadByHeavyStep, Refusal, Refused, ReleaseRefused, UnknownResult
-from feedbax.contracts.result_keeping import StudioKeptResults
+from feedbax.contracts.request_refs import BestRank, InputMember, ProductRef
+from feedbax.contracts.result_keeping import StudioKeptResults, StudioResultOutput
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch, StudioProjectPatchBatch
 from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document
 from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.jobs import JobService, host_absent, run_label
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.outputs import HostFacts, listed_outputs
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
 from feedbax.persistence.retirement import Release, RetirementRecord, kept_outputs
 from feedbax.planner.project_plan import (
-    HEAVY_READERS, ElementKey, PlannedElement, ProjectPlan, RunKey, authored_sources, heavy_readers,
+    HEAVY_READERS, ElementKey, PlannedElement, PlannedRun, ProjectPlan, RunKey, authored_sources, heavy_readers,
 )
 from feedbax.studio.selection import StoredEdit
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -54,6 +56,15 @@ class MarkedNotKept:
     """Its step and node, as Studio shows them."""
     receipt: str
     """The digest of its kept receipt."""
+
+
+@dataclass(frozen=True)
+class ResultOutputs:
+    """The outputs of the result of one run or element: none when it has not been made."""
+
+    key: RunKey | ElementKey
+    request: str
+    outputs: tuple[StudioResultOutput, ...]
 
 
 @dataclass(frozen=True)
@@ -531,3 +542,76 @@ class ResultKeeping:
         }
         plan, kept = self._kept_results(project_id, revision, marked, lambda node: not node.keep)
         return plan, list(kept.results)
+
+    def outputs(
+        self, project_id: str, keys: Collection[RunKey | ElementKey],
+    ) -> tuple[ProjectPlan, list[ResultOutputs]]:
+        """The outputs of the current results of the runs and elements ``keys``, each with the steps that read it, and
+        the plan that names them. Compiles the steps of ``keys``, what they read and the steps that name them in their
+        inputs; reads each result's receipts, and no output's bytes."""
+        revision = self.folders.read_authored_snapshot(project_id, revision=None).revision
+        variants = self.folders.read_plan(project_id, revision=revision, steps=()).plan.variant_projects
+        asked = {
+            (run.variant, run.step) for run in (key.run if isinstance(key, ElementKey) else key for key in keys)
+        }
+        readers = {
+            (variant, name) for variant, authored in variants.items() for name in authored.steps
+            if asked.intersection(authored_sources(variants, variant, name))
+        }
+        settled = self.folders.read_plan(project_id, revision=revision, steps=asked | readers)
+        plan = settled.plan
+        nodes = {
+            key: node for key in keys if isinstance(
+                node := plan.light_request(key) if isinstance(key, ElementKey) else plan.row(key),
+                PlannedElement | PlannedRun,
+            )
+        }
+        view = SuccessView(ImmutableArtifactBlobProvider(settled.store_path))
+        current = {
+            node.request_id: ref for node in nodes.values() if (ref := view.authored_ref(node.request_id)) is not None
+        }
+        facts = self._host_facts(settled.project_id, settled.store_path, current)
+        found = []
+        for key, node in nodes.items():
+            outputs: list[StudioResultOutput] = []
+            if (ref := current.get(node.request_id)) is not None:
+                reads = _reads(plan, key)
+                for item in listed_outputs(view, ref, facts):
+                    readers = {
+                        step for role, names, step in reads if role == item.role and (not names or item.name in names)
+                    }
+                    outputs.append(StudioResultOutput(
+                        role=item.role, name=item.name, size_bytes=item.size, custody=item.custody,
+                        read_by=sorted(readers),
+                    ))
+            found.append(ResultOutputs(key, node.request_id, tuple(outputs)))
+        return plan, found
+
+    def _host_facts(self, project: str, store: Path, current: Mapping[str, object]) -> HostFacts | None:
+        """What the Host holds of the requests ``current``, or None with no Host running."""
+        if not current:
+            return None
+        try:
+            return HostFacts.from_json(self.jobs.host.output_facts(
+                project=project, manifest_root=str(store), requests=list(current), start_host=False,
+            ))
+        except Refused as error:
+            if host_absent(error):
+                return None
+            raise
+
+
+def _reads(plan: ProjectPlan, key: RunKey | ElementKey) -> list[tuple[str, tuple[str, ...], str]]:
+    """What the compiled steps read of the outputs of ``key``: for each, the output's role, the items it names (none
+    for every item), and the reader's step."""
+    found = []
+    for reader, binding in plan.readings_of(key):
+        match binding.member:
+            case InputMember(reference=BestRank()):
+                role = "checkpoint"
+            case InputMember(reference=ProductRef(role=role)):
+                pass
+            case _:
+                continue
+        found.append((role, binding.items, (reader.run if isinstance(reader, ElementKey) else reader).step))
+    return found
