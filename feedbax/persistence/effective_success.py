@@ -269,8 +269,10 @@ class SuccessView:
                 raise ValueError("The producer's final metrics do not meet the rule")
         else:
             read_effective_request(producer, self.store.get_object)
-        if items is None and joins_items(reference.request_id, reference.role):
-            raise ValueError(f"Input {member.key!r} names none of the items it reads")
+        if joins_items(reference.request_id, reference.role) and reference.select is None:
+            if items is None:
+                raise ValueError(f"Input {member.key!r} names none of the items it reads")
+            return self._named_members(member.key, reference, origin, producer, items)
         products, occurrence = select_bound_products(request, reference, producer, items)
         for product in products:
             verify_success_content(self.store, product)
@@ -284,6 +286,22 @@ class SuccessView:
             )
             for product in products
         )
+
+    def _named_members(
+        self, key: str, reference: ProductRef, origin: ContentObjectRef, producer: Success, items: tuple[str, ...],
+    ) -> tuple[BoundMember, ...]:
+        """The items ``items`` names of ``reference``'s output, each from the receipt that holds it: ``origin``'s, or an
+        earlier attempt's of the same request on the same inputs (`outputs.named_item`)."""
+        from feedbax.persistence.outputs import named_items
+
+        bound = []
+        for holder, product in named_items(self, origin, producer, reference.role, items):
+            verify_success_content(self.store, product)
+            bound.append(BoundMember(
+                key=key, content=product.recorded, descriptor=product.descriptor,
+                selection=Selection(receipt=holder, member=product.name), kept=isinstance(product, Product),
+            ))
+        return tuple(bound)
 
     def _verify_bound(self, decoded: DecodedRequest, member: InputMember, items: tuple[BoundMember, ...]) -> None:
         bound = items[0]
@@ -302,9 +320,19 @@ class SuccessView:
             for ref in evaluation_subject_objects(self.store, decoded, member, bound):
                 require_sound(self.store, ref)
                 self.store.verify_object(ref)
+        elif _named_items(member, items) is not None:
+            # Each item is bound from the receipt that holds it; together they are one result's.
+            effective = set()
+            for item in items:
+                assert item.selection is not None
+                if self.resolve(decoded, member, item.selection.receipt, (item.selection.member,)) != (item,):
+                    raise ValueError(f"Receipt input provenance differs for {member.key!r}")
+                effective.add(self.read_receipt(item.selection.receipt).effective)
+            if len(effective) != 1:
+                raise ValueError(f"Input {member.key!r} binds items of more than one result")
         else:
             origin = bound.selection.receipt if bound.selection else None
-            if self.resolve(decoded, member, origin, _named_items(member, items)) != items:
+            if self.resolve(decoded, member, origin, None) != items:
                 raise ValueError(f"Receipt input provenance differs for {member.key!r}")
 
     def bind(

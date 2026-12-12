@@ -27,7 +27,7 @@ from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE, FigureBindingEr
 from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
 from feedbax.contracts.operation import DatasetInputPort
-from feedbax.contracts.outputs import SUMMARY, joins_items
+from feedbax.contracts.outputs import SUMMARY, Custody, custody, joins_items
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import DecodedRequest
 from feedbax.contracts.model_input import read_document_input
@@ -469,7 +469,7 @@ def main(_argv: list[str]) -> int:
         products = _compute_products(
             store, request, bindings, attempt, role, operation, delivery.input_names,
             held=ImmutableArtifactBlobProvider(current.held) if current.held is not None else None,
-            output=None if delivery.produces[role] else ImmutableArtifactBlobProvider(current.scratch),
+            output=None if custody(delivery.produces, role) is Custody.KEPT else ImmutableArtifactBlobProvider(current.scratch),
         )
     except OperationStopped:
         append(log, "result", {"outcome": "stopped"}, sync=True)

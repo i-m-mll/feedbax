@@ -20,7 +20,7 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.effective_success import (
     CHECKPOINT_SERIES_MEDIA_TYPE, BoundMember, CheckpointModelSourceEvidence, CheckpointPublicationSource,
     CheckpointSeriesValue, EvaluationClosure, EvaluationGap, EvaluationSubjectValue,
-    HeldTrainSubject, NotKeptProduct, RequestObject, Selection, Success, TerminalTrainSubject, success_content_ref,
+    HeldTrainSubject, NotKeptProduct, ReceiptProduct, RequestObject, Selection, Success, TerminalTrainSubject, success_content_ref,
 )
 from feedbax.contracts.dataset import OutputNotKept
 from feedbax.contracts.outputs import declared_output
@@ -202,18 +202,51 @@ def resolve(
     return tuple(_named(read.role, name, store, current, receipt, host) for name in names)
 
 
-def _receipts(store: SuccessView, ref: ContentObjectRef, receipt: Success) -> Iterator[tuple[ContentObjectRef, Success]]:
-    """``receipt`` and the earlier receipts the Store holds that it supersedes while they bind the same effective
-    inputs, newest first."""
-    while True:
-        yield ref, receipt
-        older = receipt.supersedes
-        if older is None or not store.store.holds(older):
+def attempts_of(store: SuccessView, ref: ContentObjectRef, receipt: Success) -> Iterator[tuple[ContentObjectRef, Success]]:
+    """``receipt`` and then each receipt it supersedes in turn while they have its effective id: the attempts of one
+    result (the same request on the same inputs), newest first, each of which made some of its outputs."""
+    yield ref, receipt
+    current = receipt
+    while (older := current.supersedes) is not None and store.store.holds(older):
+        current = store.read_receipt(older)
+        if current.effective != receipt.effective:
             return
-        previous = store.read_receipt(older)
-        if previous.effective != receipt.effective:
-            return
-        ref, receipt = older, previous
+        yield older, current
+
+
+def named_item(
+    store: SuccessView, ref: ContentObjectRef, receipt: Success, role: Name, name: Name,
+) -> tuple[ContentObjectRef, ReceiptProduct] | None:
+    """The newest attempt of ``receipt``'s result that made item ``name`` of output ``role``, and the item; None when
+    none did."""
+    for holder, attempt in attempts_of(store, ref, receipt):
+        if (product := next((item for item in attempt.products.get(role, ()) if item.name == name), None)) is not None:
+            return holder, product
+    return None
+
+
+def result_items(
+    store: SuccessView, ref: ContentObjectRef, receipt: Success, role: Name,
+) -> dict[Name, tuple[ContentObjectRef, ReceiptProduct]]:
+    """Every item of output ``role`` that an attempt of ``receipt``'s result made, each from the newest that made it,
+    in the order the newest attempt lists them, then each earlier attempt's."""
+    found: dict[Name, tuple[ContentObjectRef, ReceiptProduct]] = {}
+    for holder, attempt in attempts_of(store, ref, receipt):
+        for product in attempt.products.get(role, ()):
+            found.setdefault(product.name, (holder, product))
+    return found
+
+
+def named_items(
+    store: SuccessView, ref: ContentObjectRef, receipt: Success, role: Name, names: Sequence[Name],
+) -> tuple[tuple[ContentObjectRef, ReceiptProduct], ...]:
+    """Each of ``names`` with the receipt that holds it (`named_item`); raises ValueError for a name none holds."""
+    found = []
+    for name in names:
+        if (item := named_item(store, ref, receipt, role, name)) is None:
+            raise ValueError(f"Product role {role!r} has no member {name!r}")
+        found.append(item)
+    return tuple(found)
 
 
 def _held(product: NotKeptProduct, host: HostFacts | None) -> bool:
@@ -224,16 +257,14 @@ def _held(product: NotKeptProduct, host: HostFacts | None) -> bool:
 def _named(
     role: Name, name: Name, store: SuccessView, ref: ContentObjectRef, receipt: Success, host: HostFacts | None,
 ) -> Resolved:
-    for held_ref, held in _receipts(store, ref, receipt):
-        if (product := next((item for item in held.products.get(role, ()) if item.name == name), None)) is not None:
-            break
-    else:
+    if (found := named_item(store, ref, receipt, role, name)) is None:
         return NoSuchOutput(producer=receipt.request.id, output=f"{role}/{name}")
-    evidence = Selection(receipt=held_ref, member=name)
+    holder, product = found
+    evidence = Selection(receipt=holder, member=name)
     if isinstance(product, NotKeptProduct):
         if _held(product, host):
             return Bound(name, product.recorded, product.descriptor, InScratch(), evidence)
-        return OutputNotKept(producer=held.request.id, outputs=(f"{role}/{name}",))
+        return OutputNotKept(producer=receipt.request.id, outputs=(f"{role}/{name}",))
     return Bound(name, product.content, product.descriptor, InStore(), evidence)
 
 
@@ -256,7 +287,7 @@ def listed_outputs(
     """Each output of the result whose receipt is ``ref``, by role and name, in the version ``resolve`` reads: the
     newest receipt's. Reads receipts only, never an output's bytes or descriptor."""
     found: dict[tuple[Name, Name], ListedOutput] = {}
-    for _, receipt in _receipts(store, ref, store.read_receipt(ref)):
+    for _, receipt in attempts_of(store, ref, store.read_receipt(ref)):
         for role, products in receipt.products.items():
             for product in products:
                 if (role, product.name) in found:

@@ -13,7 +13,7 @@ from feedbax.contracts.dataset import REPLICATE_DIM, FieldDType, FieldDescriptor
 from feedbax.contracts.expression_units import canonical_unit
 from feedbax.contracts.expression_values import Level, ValueType
 from feedbax.contracts.model_attachment import is_trial_binding
-from feedbax.contracts.outputs import Produces, custody
+from feedbax.contracts.outputs import Custody, Produces, custody
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.operation import DatasetPort, with_coordinate_value_labels
 from feedbax.contracts.outputs import SUMMARY
@@ -69,7 +69,7 @@ class KeptSize:
 
     def kept(self, produces: Produces) -> int:
         """The bytes of the outputs ``produces`` marks kept."""
-        return sum(size for name, size in self.fields.items() if custody(produces, name))
+        return sum(size for name, size in self.fields.items() if custody(produces, name) is Custody.KEPT)
 
 
 @dataclass(frozen=True)
@@ -123,10 +123,11 @@ class EvaluationFields:
         """The outputs a run makes, all kept, as its launch names them: each declared output ``kept`` accepts; and for
         each opaque state, its prefix where ``kept`` accepts it and the entries of ``marked`` below it, which decide
         its leaves as they decide ``kept``, a leaf not kept being one not made."""
-        opaque = {prefix: True for prefix in self.opaque if kept(prefix)} | {
-            entry: True if value else None for entry, value in marked.items() if entry.startswith(self.opaque)
+        made, unmade = Custody.KEPT.stored, Custody.NOT_MADE.stored
+        opaque = {prefix: made for prefix in self.opaque if kept(prefix)} | {
+            entry: made if value else unmade for entry, value in marked.items() if entry.startswith(self.opaque)
         }
-        return {name: True for name in self.size.fields if kept(name)} | opaque
+        return {name: made for name in self.size.fields if kept(name)} | opaque
 
     def outputs_of(self, key: str) -> tuple[str, ...]:
         """The outputs variable ``key`` is stored in: ``summary``, each field a mask is stored with, or its own."""

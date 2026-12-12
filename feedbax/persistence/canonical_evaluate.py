@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from functools import lru_cache
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from functools import cache, lru_cache
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from types import MappingProxyType
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -674,6 +675,7 @@ class EvaluationResult:
     def __init__(
         self, root: Path, job_id: str, request_id: str, receipt: JobReceipt,
         *, manifest_object: ContentObjectRef, subject_input: BoundMember | None = None,
+        earlier: Callable[[], Mapping[str, DatasetProductRef]] = lambda: MappingProxyType({}),
     ):
         self._root = root
         self._job_id = job_id
@@ -681,6 +683,8 @@ class EvaluationResult:
         self.receipt = receipt
         self._manifest_object = manifest_object
         self._subject_input = subject_input
+        self._earlier = cache(earlier)
+        """The kept outputs that earlier attempts of this result made and this attempt did not, read when asked."""
 
     def _verified_manifest(self, store: ImmutableArtifactBlobProvider) -> tuple[EvaluationRunManifest, RolloutParameters, EvaluationSubject]:
         return decode_evaluation_manifest(
@@ -695,10 +699,19 @@ class EvaluationResult:
     def size_bytes(self) -> int:
         return sum(ref.content.size for ref in states_refs(self._manifest()).values())
 
+    def _refs(self, manifest: EvaluationRunManifest, names: Collection[str] | None = None) -> dict[str, DatasetProductRef]:
+        """This attempt's outputs, and those of earlier attempts when ``names`` asks for one this attempt lacks or is
+        None."""
+        refs = states_refs(manifest)
+        if names is not None and set(names) <= refs.keys():
+            return refs
+        return refs | {name: ref for name, ref in self._earlier().items() if name not in refs}
+
     @property
     def outputs(self) -> tuple[str, ...]:
-        """The run's outputs by name, ``summary`` first, as its receipt lists them; reading them opens no dataset."""
-        return tuple(states_refs(self._manifest()))
+        """The result's outputs by name, ``summary`` first, as this attempt's receipt lists them and then those of
+        earlier attempts; reading them opens no dataset."""
+        return tuple(self._refs(self._manifest()))
 
     @contextmanager
     def open(self, names: Collection[str] = (), *, verify: bool = False) -> Iterator[Dataset]:
@@ -706,7 +719,7 @@ class EvaluationResult:
         authenticates selected tensors on request."""
         store = ImmutableArtifactBlobProvider(self._root)
         manifest, _, _ = self._verified_manifest(store)
-        refs = states_refs(manifest)
+        refs = self._refs(manifest, names)
         if missing := set(names) - refs.keys():
             raise ValueError(f"This Evaluate records no field {min(missing)!r}.")
         refs = {name: ref for name, ref in refs.items() if name == SUMMARY or name in names}

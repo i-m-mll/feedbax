@@ -52,13 +52,17 @@ def test_a_failed_reader_holds_the_output_until_it_is_dismissed(inline_host, tmp
 def evaluate_holds(monkeypatch):
     """Each Evaluate makes every output but ``summary`` not kept, as a step marked not kept whose readers will run
     has it made."""
-    from feedbax.contracts.outputs import SUMMARY
+    from feedbax.contracts.outputs import SUMMARY, Custody, custody
     from feedbax.execution.evaluation_fields import EvaluationFields
 
     original = EvaluationFields.produces
 
     def produces(self, kept, marked):
-        return {name: value if name == SUMMARY or value is None else False for name, value in original(self, kept, marked).items()}
+        made = original(self, kept, marked)
+        return {
+            name: value if name == SUMMARY or custody(made, name) is Custody.NOT_MADE else Custody.NOT_KEPT.stored
+            for name, value in made.items()
+        }
 
     monkeypatch.setattr(EvaluationFields, "produces", produces)
 
