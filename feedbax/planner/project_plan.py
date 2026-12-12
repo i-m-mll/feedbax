@@ -675,6 +675,8 @@ class PlannedRun(PlannedRow):
     """The outputs an Evaluate run makes: those its step marks kept (``EvaluationFields.produces``)."""
     kept_size: KeptSize | None = None
     """The bytes an Evaluate run stores of each output it can record, were it kept."""
+    output_labels: Mapping[str, str] = field(default_factory=dict)
+    """An Evaluate run's outputs' labels, ``summary`` excepted."""
     metric_names: frozenset[str] = frozenset()
     task_variable_labels: Mapping[str, str] = field(default_factory=dict)
     evaluation_trials: tuple[str, ...] = ()
@@ -2417,9 +2419,12 @@ def _evaluation_field_port(
     compiled in its trials."""
     from dataclasses import replace as replaced
 
+    from feedbax.compiler.model_ports import ModelRegistryPorts
     from feedbax.compiler.model_signals import model_measure_scope
     from feedbax.contracts.expression_units import canonical_unit
+    from feedbax.contracts.outputs import SUMMARY
     from feedbax.execution.evaluation_fields import declare_evaluation_fields, rollout_places
+    from feedbax.planner.model_state import state_name
 
     scope = model_measure_scope(model, pairing.model.signals)
     labels: dict[str, str] = {}
@@ -2444,7 +2449,16 @@ def _evaluation_field_port(
         opaque_owners=pairing.model.retained_state.opaque_owners,
     )
     port = fields.port.with_replicate_axis(replicate, after=update_axis) if replicate is not None else fields.port
-    return replaced(fields, port=port, size=fields.size.times(copies))
+    authority = ModelRegistryPorts(components)
+    labels = {
+        name: label for name in fields.size.fields if name != SUMMARY
+        if (label := state_name(model, name, authority) or _field_label(fields.port.variables.get(name))) is not None
+    }
+    return replaced(fields, port=port, size=fields.size.times(copies), labels=MappingProxyType(labels))
+
+
+def _field_label(field: FieldDescriptor | None) -> str | None:
+    return None if field is None else field.label or field.quantity
 
 
 def _shared_evaluation(evaluations: Sequence[EvaluationFields]) -> EvaluationFields:
@@ -2457,6 +2471,9 @@ def _shared_evaluation(evaluations: Sequence[EvaluationFields]) -> EvaluationFie
         first, port=shared_dataset_port([evaluation.port for evaluation in evaluations])[0],
         size=reduce(lambda size, other: size.most(other), (evaluation.size for evaluation in evaluations)),
         opaque=tuple(dict.fromkeys(prefix for evaluation in evaluations for prefix in evaluation.opaque)),
+        labels=MappingProxyType({
+            name: label for evaluation in reversed(evaluations) for name, label in evaluation.labels.items()
+        }),
     )
 
 
@@ -7488,7 +7505,7 @@ class _Compiler:
         return {
             "dataset_port": evaluation.port, "field_items": self.share(("field items", id(evaluation)), lambda _: None,
                                                                        lambda _: evaluation.items()),
-            "kept_size": evaluation.size,
+            "kept_size": evaluation.size, "output_labels": evaluation.labels,
             **self.share(("kept evaluation", id(evaluation), rule), lambda _: None, kept_outputs),
         }
 

@@ -640,6 +640,13 @@ def _subset_members(subset: PlannedSubset, members: Sequence[RunKey], *, listed:
     }
 
 
+def _read_outputs(consumer: PlannedRow, producer: RunKey) -> list[str]:
+    """The outputs of ``producer`` that ``consumer`` names, through its own members and its elements' members."""
+    elements = consumer.elements.values() if isinstance(consumer, PlannedAnalyzeRun) else ()
+    bindings = chain(row_inputs(consumer), *(chain.from_iterable(element.inputs.values()) for element in elements))
+    return list(dict.fromkeys(item for binding in bindings if producer in binding.sources for item in binding.items))
+
+
 def _planned_train(run: PlannedRun) -> StudioPlanTrainRow:
     return StudioPlanTrainRow(
         key=StudioSavedTrainKey.model_validate(run.key, from_attributes=True),
@@ -1209,6 +1216,7 @@ def plan_map(
             StudioPlanEdge(
                 from_key=StudioSavedTrainKey.model_validate(producer, from_attributes=True),
                 to_key=StudioSavedTrainKey.model_validate(consumer.key, from_attributes=True),
+                outputs=_read_outputs(consumer, producer),
             )
             for consumer in rows
             for producer in dict.fromkeys(source for binding in row_inputs(consumer) for source in binding.sources)

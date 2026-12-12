@@ -10,6 +10,7 @@ result's other outputs as they are. Recompute Result holds a released output for
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from hashlib import sha256
@@ -21,7 +22,7 @@ from pydantic import JsonValue
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import NotKeptProduct
 from feedbax.contracts.jobs import StudioJobSubmission, StudioSubmissionActor
-from feedbax.contracts.outputs import EVALUATE_STATES, SUMMARY, marked_entry
+from feedbax.contracts.outputs import EVALUATE_STATES, SUMMARY, Custody, custody, marked_entry
 from feedbax.contracts.project import (
     DocumentReference, Project, ProjectValueEdit, RemoveProjectValue, SetProjectValue, Step, StepBase, member_name, restated_keep,
     step_keep, step_kept_outputs,
@@ -29,7 +30,7 @@ from feedbax.contracts.project import (
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.refusal import NotAnOperation, Place, ReadByHeavyStep, Refusal, Refused, ReleaseRefused, UnknownResult
 from feedbax.contracts.request_refs import BestRank, InputMember, ProductRef
-from feedbax.contracts.result_keeping import StudioKeptResults, StudioResultOutput
+from feedbax.contracts.result_keeping import StudioKeptResults, StudioPlannedOutput, StudioResultOutput
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch, StudioProjectPatchBatch
 from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document
 from feedbax.contracts.stored_regions import StoredRegionResolver
@@ -655,6 +656,27 @@ class ResultKeeping:
             project_id, revision, marked, lambda variants: _by_marks(_steps_of(variants), None, False),
         )
         return plan, list(kept.results)
+
+    def planned_outputs(self, project_id: str, revision: str, variant: str, step: str) -> list[StudioPlannedOutput]:
+        """The outputs Evaluate step ``step``'s runs can make at ``revision``, each with the bytes they make of it
+        together and whether the Store keeps it. Compiles the step and what it reads, and reads no result."""
+        plan = self.folders.read_plan(project_id, revision=revision, steps={(variant, step)}).plan
+        runs = [row for row in plan.runs_of({(variant, step)}) if row.kept_size is not None]
+        if not runs:
+            return []
+        sizes: Counter[str] = Counter()
+        labels: dict[str, str] = {}
+        for run in runs:
+            assert run.kept_size is not None
+            sizes.update(run.kept_size.fields)
+            labels.update(run.output_labels)
+        assert labels.keys() == sizes.keys() - {SUMMARY}, "Plan labels every output of an Evaluate but its summary"
+        return [
+            StudioPlannedOutput(
+                name=name, label=labels.get(name), size_bytes=size, kept=custody(runs[0].produces, name) is Custody.KEPT,
+            )
+            for name, size in sizes.items()
+        ]
 
     def outputs(
         self, project_id: str, keys: Collection[RunKey | ElementKey],

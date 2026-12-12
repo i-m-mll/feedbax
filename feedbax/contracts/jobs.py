@@ -17,7 +17,7 @@ from feedbax.contracts.execution_target import (
 from feedbax.contracts.loaded_model import ImportedModelProvenance
 from feedbax.contracts.receipt_validity import ReceiptValidity, VersionNotice
 from feedbax.contracts.project import StepKind
-from feedbax.contracts.request_refs import RequestKind
+from feedbax.contracts.request_refs import Name, RequestKind
 from feedbax.contracts.studio_api import TrainingTrajectoryPayload
 from feedbax.contracts.train_guard import GuardViolation
 from feedbax.contracts.model_origin import ModelOrigin, ModelProductKey
@@ -577,6 +577,8 @@ class StudioProjectWindowMapStep(StudioPlanStep):
 class StudioPlanEdge(StrictModel):
     from_key: StudioSavedTrainKey
     to_key: StudioSavedTrainKey
+    outputs: list[Name] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """The outputs of an Evaluate producer that the reader reads, by name."""
 
 
 class StudioProjectWindowMapEdge(StudioPlanEdge):
