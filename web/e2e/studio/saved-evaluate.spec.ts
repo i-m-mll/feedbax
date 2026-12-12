@@ -325,7 +325,7 @@ async function runSavedEvaluation(page: Page, request: APIRequestContext, info: 
     const observed = analysis[result!.job_id];
     expect(observed).toMatchObject({
       key: [key.variant, key.step, key.row], request_id, receipt: result!.receipt,
-      checkpoint_source: result!.checkpoint_source, size_bytes: result!.size_bytes,
+      checkpoint_source: result!.checkpoint_source,
       trial_index: trialIndex, tensor_reads: [position],
     });
     expectPositionSamples(observed.samples);
@@ -335,7 +335,7 @@ async function runSavedEvaluation(page: Page, request: APIRequestContext, info: 
   expect(fromCheckpoint).toMatchObject({
     key: [finiteRow.key.variant, finiteRow.key.step, finiteRow.key.row],
     request_id: finiteRow.request_id, receipt: finiteResult.receipt,
-    checkpoint_sources: finiteResult.checkpoint_sources, size_bytes: finiteResult.size_bytes, trial_index: trialIndex,
+    checkpoint_sources: finiteResult.checkpoint_sources, trial_index: trialIndex,
     tensor_reads: [position, position],
     checkpoint_coordinate_reads: 2,
   });

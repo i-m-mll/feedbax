@@ -149,13 +149,13 @@ def test_saved_model_differences_evaluate_the_document_train_model(inline_host, 
     assert slot is not None
     source_hash = sha256(canonical_json_v2_bytes(slot.graph.model_dump(mode="json"))).hexdigest()
 
-    def open_states(run):
+    def opened_states(run):
         return jobs.read_evaluation_result(
             store=plan.store_path,
             job_id=jobs_by_run[run],
         ).open(["/v1/model/carry/wrapper/controller/carry/carry"])
 
-    with open_states(baseline) as control, open_states(condition) as treated:
+    with opened_states(baseline) as control, opened_states(condition) as treated:
         for states in (control, treated):
             assert states.data("checkpoint").item() == 2
             assert states.data("objective/coverage/effort").item() == 28

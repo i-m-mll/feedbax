@@ -36,10 +36,10 @@ export interface OutputCommands {
 const column = { least: '4rem', greatest: '16rem' };
 
 /**
- * The Retain list of an Evaluate step: each output with the bytes its runs will make of it, whether the project keeps
+ * The list of an Evaluate step's outputs: each output with the bytes its runs will make of it, whether the project keeps
  * it, and the steps that read it, as far as their rows are shown.
  */
-export function RetainList({ outputs, readers, commands }: {
+export function OutputList({ outputs, readers, commands }: {
   outputs: readonly StudioPlannedOutput[];
   readers(output: string): readonly string[];
   commands(output: StudioPlannedOutput): OutputCommands;

@@ -26,7 +26,7 @@ const gutter = "pl-1 pr-2 text-right";
 /** The controls inside a run's row; a press anywhere else on the row chooses the run. */
 const rowControls = "button, a, input, select, textarea, [role=button], [role=menuitem], [contenteditable=true]";
 
-/** What an Evaluate's run table shows of each run's retained result, after its status. */
+/** What an Evaluate's run table shows of each run's result, after its status. */
 const recordColumns = ["trials", "replicates", "duration", "finished", "expected", "size"] as const;
 const columnNames = { trials: "trials", replicates: "replicates", duration: "duration", finished: "finished", expected: "expectedSize", size: "recordSize", progress: "progress" } as const satisfies Record<typeof recordColumns[number] | "progress", StudioNameId>;
 const count = new Intl.NumberFormat();

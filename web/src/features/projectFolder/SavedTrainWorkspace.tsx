@@ -114,7 +114,7 @@ import { documentChoice } from './referenceChoices';
 import { documentsOfRole } from './useProjectDocuments';
 import { StudioEvaluationAttemptDetails } from './StudioEvaluationResults';
 import { holdsProducts } from './OperationProducts';
-import { outputName, RetainList, usePlannedOutputs, type OutputCommands } from './EvaluateOutputs';
+import { outputName, OutputList, usePlannedOutputs, type OutputCommands } from './EvaluateOutputs';
 import { focusedResult, SavedResults } from './SavedResults';
 import { exportLoadedModel } from '@/api/projectFolders';
 import { saveFile } from '@/components/ui/chooseFile';
@@ -2885,7 +2885,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                       onSave={(rule) => onCurrentPlan('editEvaluation')('trials', studioName('trials'),
                         { op: 'replace', path: '/base/inline/params/trial_set', value: rule })} />}
                     {authored?.kind === 'evaluate' && ownFields}
-                    {authored?.kind === 'evaluate' && plannedOutputs(step).length > 0 && <RetainList outputs={plannedOutputs(step)}
+                    {authored?.kind === 'evaluate' && plannedOutputs(step).length > 0 && <OutputList outputs={plannedOutputs(step)}
                       readers={(output) => outputReaders(step, output)} commands={(output) => outputCommands(step, output)} />}
                   </FocusedFields>}
                 attachments={(exceptions.length > 0 || listedInputs.length > 0 || followedInputs.length > 0) && <>

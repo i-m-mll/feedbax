@@ -163,7 +163,7 @@ Task-to-model bindings use typed model addresses and declared ports. Python sele
 
 An in-rollout task composes its `step` into the lowered graph and supplies the recorded epoch bounds from its final state. A live model-side policy is ordinary graph computation over declared signals and the current step's mechanism outputs. [issue:b584e17] [issue:6204d45]
 
-An objective term is a typed measure expression, window, reduction and weight. The measure names its targets. The compiler derives one observation plan for objective terms, requested retention and diagnostics. Train and Evaluate call the same term executor. Evaluate uses the trained objective and adds no authored terms. [issue:74f00a0] [issue:a1382d5]
+An objective term is a typed measure expression, window, reduction and weight. The measure names its targets. The compiler derives one observation plan for objective terms, the outputs the step records and diagnostics. Train and Evaluate call the same term executor. Evaluate uses the trained objective and adds no authored terms. [issue:74f00a0] [issue:a1382d5]
 
 ### Evaluation variants and binding
 
@@ -179,7 +179,7 @@ Between-condition parameter overrides follow the shared load and realization ord
 
 ### Probe observation
 
-A probe names the signal at its port or at its ordered point on a wire. It reads the value left by preceding attachments. Objective measures and analysis can select its observation by declaration. Retention is selected by the step, with M3 adding probe retention and folds. Public state without a port is available through the raw-state projection. [issue:b390808] [issue:e5adc22]
+A probe names the signal at its port or at its ordered point on a wire. It reads the value left by preceding attachments. Objective measures and analysis can select its observation by declaration. The step selects the outputs it records and which of them it keeps, with M3 adding probe outputs and folds. Public state without a port is available through the raw-state projection. [issue:b390808] [issue:e5adc22]
 
 ### Built-in evaluation and analysis boundary
 
@@ -189,7 +189,7 @@ State samples contain the reset state and each post-transition state, with physi
 
 The container follows the existing dataset contract ([issue:d0019f7]): labeled coordinates and units remain host metadata, while JAX receives only the selected arrays and any coordinates it computes with. Per-member physical timestamps that are not one shared coordinate vector are a named data variable over condition/trial/time, with an integer sample coordinate and the valid-sample mask. Changing an unused label or metadata attribute must not specialize the numerical function.
 
-M2 defaults to retaining all declared public runtime state variables, with size estimated from shape and dtype before running and actual bytes afterward. Backend scratch buffers are not public states. Observation subsets use the same projection machinery. M3 adds fold products and analysis operations. A computation that advances a model produces an evaluate request; analysis over already stored states produces analyze requests. Analysis can select observations but must not hide new trajectories inside a statistic without declaring the evaluation dependency.
+M2 defaults to recording all declared public runtime state variables as outputs, with size estimated from shape and dtype before running and actual bytes afterward. Backend scratch buffers are not public states. Observation subsets use the same projection machinery. M3 adds fold products and analysis operations. A computation that advances a model produces an evaluate request; analysis over already stored states produces analyze requests. Analysis can select observations but must not hide new trajectories inside a statistic without declaring the evaluation dependency.
 
 ## 7. The exact interface supplied to training and jobs
 
@@ -265,7 +265,7 @@ All performance numbers below are targets unless linked to an existing measureme
 |---|---|
 | Authority and compilation | The same portable model authored as Python/spec/Studio resolves to equivalent topology, parameter ownership and observable paths. Source-mapped diagnostics name an invalid nested binding and a deleted recurrent initializer. Presentation-only edit leaves scientific identity unchanged |
 | Runtime and continuation | Manual step and scan agree on a stochastic recurrent nested fixture; split rollout with complete carry agrees with uninterrupted execution, including the first step after restore. Initial state, recurrent read/write timing and schedule indexing are asserted numerically |
-| Shared objective | Training and evaluate compute equal objective terms on identical model values and replayed trials. Streaming versus retained execution agrees only for declared streamable terms |
+| Shared objective | Training and evaluate compute equal objective terms on identical model values and replayed trials. Streaming versus recorded execution agrees only for declared streamable terms |
 | Checkpoints | Fresh-process safetensors round trip through production preparation for the shared Studio model, MLP, and a registered method with changing scalar state; equal state yields equal bytes across two processes; model-only load reads no optimizer/method slot |
 | Conditions | Restore trained checkpoint mass 1, evaluate mass 2, verify the executed mass and a physical response while learned weights stay equal; derived mechanics fields agree with a fresh build. Structural width change fails with its path |
 | Binding and closure | Plan an evaluate request before best-checkpoint publication; start after publication and verify its exact binding. Model-only reconstruction works from a progress root without a terminal receipt. Resume retains binding after a newer upstream checkpoint appears |

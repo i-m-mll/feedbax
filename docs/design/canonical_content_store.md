@@ -70,9 +70,9 @@ only inside the explicit migration functions. After a successful migration,
 resolution uses only store refs, so source paths may be removed from runtime
 configuration or made unavailable.
 
-## Retention
+## What holds an object
 
-Retention is part of the same `ImmutableArtifactBlobProvider` authority and the
+Holding is part of the same `ImmutableArtifactBlobProvider` authority and the
 same object namespace. The Store keeps no table of roots, holds or leases: what
 holds an object is a ref of the Store (a result's receipt and its closure, an
 attempt's staged ref, a checkpoint publication), an object a project document
@@ -123,28 +123,25 @@ published object and then remove it.
 
 The candidate changes the five reviewed categories as follows:
 
-- Durable schema families: adds the six content schemas and four retention
-  schemas above, advances manifest packet v1 to v2 with offline-only migration,
+- Durable schema families: adds the content schemas above, advances manifest packet v1 to v2 with offline-only migration,
   and advances the existing
   `RunAssemblyRequest` v7 to v8 and `RunBundle` v12 to v13 families to carry
   typed content bindings. No input-projection schema family is added.
 - Authoring grammar: no addition.
-- Guaranteed public surface: proposes the content and retention models,
+- Guaranteed public surface: proposes the content models,
   provider operations, migration functions, and
   `python -m feedbax migrate-content-store` command.
 - Plugin or provider families: no new family; the fixed
   `ImmutableArtifactBlobProvider` is extended in place.
 - Cloud lifecycle state machine: `STAGE_INPUTS` now negotiates a verified,
-  non-authoritative digest cache and holds it through explicit leases. This adds
-  no provider state and chooses no acquisition, renewal or release timing.
+  non-authoritative digest cache. This adds no provider state.
 
 These additions cannot be represented truthfully by `ArtifactRef` or
 staged-root v1: `ArtifactRef` couples object identity to logical presentation,
 and staged-root v1 hashes binding name and root kind into content identity.
 Owner ratification must approve the new durable schemas and public names for
-the Feedbax 0.2.0 boundary, plus packet-v1 and staged-root-v1 runtime rejection.
-It must also approve the remote attempt-cache lease lifecycle addition; ordinary
-merge approval is not sufficient for either surface increase.
+the Feedbax 0.2.0 boundary, plus packet-v1 and staged-root-v1 runtime rejection;
+ordinary merge approval is not sufficient.
 
 The repo-owned clean-install fixture is the relevant Feedbax compatibility
 corpus. Its focused `check_content_store_candidate_contract` case exercises the

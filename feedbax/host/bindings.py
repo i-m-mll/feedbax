@@ -28,8 +28,8 @@ from feedbax.contracts.job_bindings import JobBinding
 DISMISSED_PREFIX = "activity/seen/"
 """The Host record that Dismiss writes for a settled job."""
 
-_LIVE = "('queued','assigned','running','stopping')"
-_UNSUCCESSFUL = "('failed','stopped','interrupted','blocked')"
+LIVE = "('queued','assigned','running','stopping')"
+"""SQL: the states of a job that is queued or running."""
 _EITHER = "('queued','assigned','running','stopping','failed','stopped','interrupted','blocked')"
 
 
@@ -40,7 +40,7 @@ def may_run(job: str) -> str:
     The first clause names every state it admits, so that a read of one Store's jobs that may run is answered from
     the index on Store and state."""
     return f"""({job}.state IN {_EITHER} AND (
-        {job}.state IN {_LIVE}
+        {job}.state IN {LIVE}
         OR (
             NOT EXISTS (
                 SELECT 1 FROM jobs later

@@ -620,18 +620,6 @@ def states_products(manifest: EvaluationRunManifest):
     )
 
 
-@contextmanager
-def open_states(
-    store: ImmutableArtifactBlobProvider, refs: Mapping[str, DatasetProductRef], *, verify: bool = False,
-) -> Iterator[Dataset]:
-    """The named outputs of one run, joined into one dataset whose fields are read lazily."""
-    from feedbax.dataset import Dataset
-    from feedbax.persistence.dataset import open_stored_dataset
-
-    with ExitStack() as stack:
-        yield Dataset.join([stack.enter_context(open_stored_dataset(store, ref, verify=verify)) for ref in refs.values()])
-
-
 def _evaluation_model_document(
     store: ImmutableArtifactBlobProvider, manifest: EvaluationRunManifest, subject: EvaluationSubject,
     bound: BoundMember | None, member_index: int,
@@ -710,10 +698,6 @@ class EvaluationResult:
 
     def _manifest(self) -> EvaluationRunManifest:
         return self._verified_manifest(ImmutableArtifactBlobProvider(self._root))[0]
-
-    @property
-    def size_bytes(self) -> int:
-        return sum(ref.content.size for ref in states_refs(self._manifest()).values())
 
     def _refs(
         self, manifest: EvaluationRunManifest, names: Collection[str] | None = None,
