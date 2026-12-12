@@ -362,7 +362,7 @@ def _held(
             continue
         name = f"job:{binding.job}"
         try:
-            reached = holds.binding(binding)
+            reached = holds.binding(binding).held
             removed = sorted({holds.publisher(source) for source in binding.publications} & owned_refs)
         except (ValueError, OSError) as error:
             refusals.append(Refusal(name, f"cannot be walked: {error}"))
