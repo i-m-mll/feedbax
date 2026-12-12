@@ -4668,6 +4668,7 @@ export type StudioActivityJob = {
   "target"?: LocalTarget | SessionTarget;
   "collection_progress"?: StoreTransferProgress | null;
   "result_removed_at_ms"?: number | null;
+  "trash"?: ObjectInTrash | null;
 };
 
 export type StudioAddClassMember = {
@@ -16738,6 +16739,7 @@ export const StudioActivityJobSchema: z.ZodType<StudioActivityJob> = z.lazy(() =
     "target": z.union([LocalTargetSchema, SessionTargetSchema]).optional(),
     "collection_progress": z.union([StoreTransferProgressSchema, z.null()]).optional(),
     "result_removed_at_ms": z.union([z.number().int().safe().min(0), z.null()]).optional(),
+    "trash": z.union([ObjectInTrashSchema, z.null()]).optional(),
   }).strict()
 );
 

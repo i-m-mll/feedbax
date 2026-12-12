@@ -480,6 +480,11 @@ type Unread = str | ObjectInTrash
 UNREAD = (str, ObjectInTrash)
 
 
+def unread(error: Exception, reason: str) -> Unread:
+    """Why a failed Store read leaves a result unread: the removal holding the object it missed, else ``reason``."""
+    return error.refusal() if isinstance(error, InTrash) else reason
+
+
 @dataclass(frozen=True)
 class ResultRemoved:
     """A succeeded job's result that a retirement removed from the Store: its attempt has no ref, and a retirement
@@ -704,20 +709,16 @@ class ResultView(SuccessView):
     def _standing(self, request: RequestId, ref: ContentObjectRef) -> ResultStanding | Unread:
         try:
             success = self.read_receipt(ref)
-        except InTrash as error:
-            return error.refusal()
         except (OSError, ArtifactBlobIntegrityError) as error:
-            return str(error)
+            return unread(error, str(error))
         if success.request.id != request:
             raise ValueError("The Store receipt names a different request.")
         try:
             if (damage := self.owned_damage(success.attempt, ref)) is not None:
                 return damage
             segment = self._receipt_segment(success)
-        except InTrash as error:
-            return error.refusal()
         except (OSError, TypeError, KeyError, ValueError) as error:
-            return f"Cannot assess the committed result: {error}"
+            return unread(error, f"Cannot assess the committed result: {error}")
         return ResultStanding(
             ref, success, segment.provenance if segment is not None else None,
             self._collected_checkpoint(success), segment,
@@ -736,14 +737,14 @@ class ResultView(SuccessView):
         try:
             success = self.read_receipt(ref)
             return read_evaluation_detail(self.store, success)
-        except InTrash as error:
-            return error.refusal()
         except (OSError, TypeError, KeyError, ValueError, ArtifactBlobIntegrityError) as error:
+            if isinstance(found := unread(error, f"Cannot assess the committed result: {error}"), ObjectInTrash):
+                return found
             if self.store.read_completely() and not isinstance(error, READ_FAILURES):
                 observe_unreadable(self.store, success.evaluation_manifest or ref, error)
                 self.store.damage_changed()
                 self._at = self._accounts.follow(self.store)
-            return f"Cannot assess the committed result: {error}"
+            return found
 
     def removal(self, attempt: str) -> ResultRemoved | None:
         """How a retirement removed ``attempt``'s result, when its attempt has no ref and a retirement record names it;

@@ -25,7 +25,7 @@ from feedbax.contracts.project_inputs import NonemptyText, ProjectName, StepRefe
 from feedbax.contracts.project_inputs import CheckpointRule
 from feedbax.contracts.project_sources import SourceKind, ValueSource
 from feedbax.contracts.project_sweep import SweepException
-from feedbax.contracts.refusal import AnyRefusal
+from feedbax.contracts.refusal import AnyRefusal, ObjectInTrash
 from feedbax.contracts.studio_place import StudioPlace
 from feedbax.contracts.studio_refinements import validate_cross_field_refinements
 from feedbax.contracts.trial_clock import TrialMeanSelection
@@ -1117,6 +1117,8 @@ class StudioActivityJob(StrictModel):
     collection_progress: StoreTransferProgress | None = Field(default=None, exclude_if=lambda value: value is None)
     result_removed_at_ms: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     """When a retirement removed a succeeded attempt's result, in Unix epoch milliseconds."""
+    trash: ObjectInTrash | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The removal whose trash holds an object the attempt made, which is then not read until a restore."""
 
 
 class StudioLocalSession(StrictModel):
