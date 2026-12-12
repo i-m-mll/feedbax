@@ -1,6 +1,7 @@
 """Condition metadata from an authored cohort stays usable by Analyze."""
 
 import re
+from contextlib import ExitStack
 from typing import Annotated
 
 import jax
@@ -222,8 +223,9 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
 
         store = ImmutableArtifactBlobProvider(tmp_path / "trials" / "results")
         for request, role in ((source, "states"), (speed, "speed")):
-            product, = SuccessView(store).read_attempt(jobs[request]).receipt.products[role]
-            with open_stored_dataset(store, dataset_member(product)) as data:
+            products = SuccessView(store).read_attempt(jobs[request]).receipt.products[role]
+            with ExitStack() as stack:
+                data = Dataset.join([stack.enter_context(open_stored_dataset(store, dataset_member(item))) for item in products])
                 assert "value_labels" not in data.descriptor.json_value()
                 assert _COHORT_VALUES.keys() <= data.descriptor.coords.keys()
                 assert not _COHORT_VALUES.keys() & data.descriptor.variables.keys()

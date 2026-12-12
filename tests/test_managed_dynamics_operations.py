@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from feedbax.builtins.dynamics_operations import HiddenStatePCAParameters, hidden_state_pca
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.rollout import RAW_STATES_SCHEMA
+from feedbax.contracts.rollout import STATES_SCHEMA
 from feedbax.dataset import Dataset, Variable
 from feedbax.contracts.project import Project
 from feedbax.contracts.semantic_values import semantic_key
@@ -203,7 +203,7 @@ def test_pca_accepts_a_delayed_state_and_offers_only_vector_states(inline_host, 
         store = ImmutableArtifactBlobProvider(folders.root / name / "results")
         rollout = job_row(inline_host, receipt["job_id"])["outcome"]["store_success"]
         published = SuccessView(store).read_success(ContentObjectRef.model_validate(rollout)).receipt
-        with open_stored_dataset(store, dataset_member(published.products["states"][0])) as states:
+        with open_stored_dataset(store, dataset_member(next(item for item in published.products["states"] if item.name == _DELAY_STATE))) as states:
             samples = np.asarray(states.data(_DELAY_STATE))
             sample_field = states.descriptor.variables[_DELAY_STATE]
             unit = sample_field.dims[-1]
@@ -212,7 +212,7 @@ def test_pca_accepts_a_delayed_state_and_offers_only_vector_states(inline_host, 
                 coords={name: Variable.from_field(states.data(name), field, field.dims)
                         for name, field in states.descriptor.coords.items()
                         if set(field.dims) <= set(sample_field.dims) and (name == unit or unit not in field.dims)},
-                schema_id=RAW_STATES_SCHEMA,
+                schema_id=STATES_SCHEMA,
             )
         component_fit = hidden_state_pca(component, HiddenStatePCAParameters(state=_COMPONENT_STATE, n_components=4))
 
@@ -232,7 +232,7 @@ def test_pca_preserves_the_selected_state_unit_coordinate(units, kind):
             ("condition", "trial", "state_time", "unit"), units="1",
         )},
         coords={"unit": Variable(np.asarray(units), ("unit",), label="Controller units")},
-        schema_id=RAW_STATES_SCHEMA,
+        schema_id=STATES_SCHEMA,
     )
     result = hidden_state_pca(state, HiddenStatePCAParameters(state=_COMPONENT_STATE, n_components=2))
     assert result.descriptor.coords["hidden_unit"].dtype == kind

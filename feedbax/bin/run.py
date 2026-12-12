@@ -60,21 +60,24 @@ def stated_change(text: str) -> tuple[str, object]:
 
 
 def _submitted(submission, output: CommandOutput) -> None:
+    from feedbax.contracts.refusal import Refusal
+
     output.write(f"Submission {submission.id}")
     for item in submission.items:
-        detail = item.job_id or item.reason or ""
+        detail = item.job_id or (item.reason.line() if isinstance(item.reason, Refusal) else item.reason) or ""
         output.write(f"{item.run_key} {item.disposition} {detail}".rstrip())
 
 
 def _rejections(submission, output: CommandOutput) -> None:
-    from feedbax.contracts.refusal import AdmissionRejected, Place
+    from feedbax.contracts.refusal import AdmissionRejected, Place, Refusal
 
     rejected = [
-        AdmissionRejected(run=item.run_key, detail=item.reason or "Admission rejected.", at=Place(path="/runs"))
+        item.reason if isinstance(item.reason, Refusal)
+        else AdmissionRejected(run=item.run_key, detail=item.reason or "Admission rejected.", at=Place(path="/runs"))
         for item in submission.items if item.disposition == "rejected"
     ]
     if rejected:
-        output.refused(*rejected)
+        output.refused(*dict.fromkeys(rejected))
 
 
 def _unconfirmed(refused, output: CommandOutput) -> int:

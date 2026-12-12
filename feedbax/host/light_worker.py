@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import ExitStack
 from dataclasses import asdict
-from functools import cache, lru_cache
-from pathlib import Path
+from functools import cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-import numpy as np
 
 from feedbax._secure_fs import directory_operation
 from feedbax.host import progress
@@ -19,21 +17,23 @@ from feedbax.host.operation_runtime import OperationRefused, OperationStopped, r
 from feedbax.mapped_call import Admission
 from feedbax.analysis.operation_inputs import OperationParametersInvalid
 from feedbax.analysis.table_document import evaluate_table
-from feedbax.contracts.artifact_custody import ContentRootRecord
+from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef
+from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef, OutputNotKept
+from feedbax.contracts.refusal import Refused
 from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads
 from feedbax.contracts.effective_success import (
-    Bindings, BoundMember, NotKeptProduct, Product, Products, ReceiptProduct, success_content_ref,
+    Bindings, BoundMember, NotKeptProduct, Product, Products, ReceiptProduct, Selection, success_content_ref,
 )
-from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE, FigureBindingError, FigureDocument
+from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE, FigureBindingError, FigureDocument, reads_trial_clock
 from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
 from feedbax.contracts.operation import DatasetInputPort
+from feedbax.contracts.outputs import SUMMARY, Custody, custody, joins_items
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import DecodedRequest
 from feedbax.contracts.model_input import read_document_input
-from feedbax.contracts.request_refs import ContentRef
+from feedbax.contracts.request_refs import ContentRef, by_member
 from feedbax.contracts.rollout import CannotRun
 from feedbax.contracts.request_specs import (
     AnalysisRequestSpec,
@@ -60,16 +60,16 @@ from feedbax.host.light_jobs import (
     bound_checkpoints,
     LightDelivery,
     dataset_member,
-    light_staging_target,
     report_artifacts,
     validate_light_request,
 )
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.content_retention import light_staging_id
-from feedbax.persistence.dataset import encode_dataset, open_stored_dataset, publish_dataset, publish_encoded
+from feedbax.persistence.evidence import release_staged, stage_outputs
+from feedbax.persistence.dataset import encode_dataset, hold_dataset, open_stored_dataset, publish_dataset, publish_encoded
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.persistence.evaluation_trial_records import read_trial_clock, read_trial_layout
+from feedbax.persistence.outputs import named_item
+from feedbax.persistence.evaluation_trial_records import clock_fields, read_trial_clock, read_trial_layout
 from feedbax.plot.dataset_figure import render as render_figure
 from feedbax.plot.figure_trial_clock import FigureRecordedDataset
 from feedbax.plot.figure_labels import project_figure_task_labels
@@ -81,27 +81,6 @@ if TYPE_CHECKING:
     from feedbax.plugins.declarations import ResolvedDeclaration
 
 
-_MAX_CACHED_DATASET_BYTES = 4 * 1024 * 1024
-
-
-@lru_cache(maxsize=2)
-def _decoded_dataset(root: Path, digest: str, size: int, descriptor_sha256: str) -> Dataset:
-    ref = DatasetProductRef(
-        content=ContentRef(sha256=digest, size=size, media_type=DATASET_MEDIA_TYPE),
-        descriptor_sha256=descriptor_sha256,
-    )
-    with open_stored_dataset(ImmutableArtifactBlobProvider(root), ref) as source:
-        descriptor = source.descriptor
-        arrays = {name: np.array(source.data(name), copy=True) for name in descriptor.tensor_names}
-    for array in arrays.values():
-        array.flags.writeable = False
-    return Dataset.bind(
-        descriptor,
-        tensor_shapes={name: array.shape for name, array in arrays.items()},
-        load_tensor=lambda name, index: arrays[name][index],
-    )
-
-
 def _open_input(
     store: ImmutableArtifactBlobProvider, member: BoundMember, stack: ExitStack,
     held: ImmutableArtifactBlobProvider | None = None,
@@ -111,12 +90,35 @@ def _open_input(
     if not member.kept:
         if held is None:
             raise ValueError(f"Input {member.key!r} is not kept, and this delivery has no held outputs to read it from.")
-        store = held
-    ref = dataset_member(member)
-    # The Store binds and verifies the exact object before every cache lookup.
-    if ref.content.size <= _MAX_CACHED_DATASET_BYTES:
-        return _decoded_dataset(store.root, ref.content.sha256, ref.content.size, ref.descriptor_sha256)
-    return stack.enter_context(open_stored_dataset(store, ref))
+        assert member.selection is not None
+        return _open_held(store, held, member.selection, dataset_member(member), stack)
+    return stack.enter_context(open_stored_dataset(store, dataset_member(member)))
+
+
+def _open_held(
+    store: ImmutableArtifactBlobProvider, held: ImmutableArtifactBlobProvider, selection: Selection,
+    ref: DatasetProductRef, stack: ExitStack,
+) -> Dataset:
+    """Output ``selection``, which the Store does not keep, from the Host's held objects; refused as
+    `output_not_kept` when they no longer hold it."""
+    try:
+        return stack.enter_context(open_stored_dataset(held, ref))
+    except FileNotFoundError as error:
+        producer = SuccessView(store).read_receipt(selection.receipt)
+        (role,) = {role for role, items in producer.products.items() if any(item.name == selection.member for item in items)}
+        raise Refused(OutputNotKept(
+            producer=producer.request.id, outputs=(f"{role}/{selection.member}",),
+        )) from error
+
+
+def _open_member(
+    store: ImmutableArtifactBlobProvider, items: tuple[BoundMember, ...], stack: ExitStack,
+    held: ImmutableArtifactBlobProvider | None = None,
+) -> Dataset:
+    """The dataset one input member reads: its one item, or the items it reads joined."""
+    if len(items) == 1:
+        return _open_input(store, items[0], stack, held)
+    return Dataset.join([_open_input(store, item, stack, held) for item in items])
 
 
 def _dataset_inputs(
@@ -134,9 +136,9 @@ def _dataset_inputs(
     datasets = {}
     for role, members in bindings.items():
         labelled = {member.key: member for member in labelled_members(request.inputs[role])}
-        inputs = []
-        for member in members:
-            inputs.append((labelled[member.key], _open_input(store, member, stack, held)))
+        inputs = [
+            (labelled[key], _open_member(store, items, stack, held)) for key, items in by_member(members).items()
+        ]
         if len(inputs) == 1 and not inputs[0][0].coordinates:
             ((_, datasets[role]),) = inputs
         else:
@@ -168,35 +170,63 @@ def _figure_recorded_dataset(dataset: Dataset, member_keys: frozenset[str]) -> F
 
 def _recorded_figure_trials(
     success: SuccessView, roles: set[str], bindings: Bindings, stack: ExitStack,
+    held: ImmutableArtifactBlobProvider | None,
 ) -> dict[str, list[FigureRecordedDataset]]:
-    """Find the exact source clocks, retaining the member keys of stacked Analyze inputs."""
-    opened: dict[str, Dataset] = {}
+    """Find the exact source clocks, retaining the member keys of stacked Analyze inputs: the Evaluate items each
+    member reads, with its run's ``summary`` and the fields its clock reads, each from the attempt of the run's result
+    that made it, from the Store or, not kept, from `held`."""
+    opened: dict[tuple[str, ...], Dataset] = {}
 
-    def recorded(member: BoundMember, keys: frozenset[str]) -> Iterator[tuple[str, frozenset[str]]]:
-        ref = dataset_member(member)
-        digest = ref.content.sha256
-        dataset = opened.get(digest)
-        if dataset is None:
-            dataset = stack.enter_context(open_stored_dataset(success.store, ref))
-            opened[digest] = dataset
+    def open_made(producer: str, holders: Iterable[ContentObjectRef], name: str) -> Dataset:
+        """Output ``name`` of ``producer``'s result whose attempts the figure bound items of, as the newest that made
+        it holds it; refused as `output_not_kept` when none made it."""
+        for holder in holders:
+            if (found := named_item(success, holder, success.read_receipt(holder), "states", name)) is not None:
+                found_in, product = found
+                if isinstance(product, Product):
+                    return stack.enter_context(open_stored_dataset(success.store, dataset_member(product)))
+                if held is None:
+                    raise ValueError(f"Output {name!r} is not kept, and this read has no held outputs to read it from.")
+                return _open_held(success.store, held, Selection(receipt=found_in, member=name), dataset_member(product), stack)
+        raise Refused(OutputNotKept(producer=producer, outputs=(f"states/{name}",)))
+
+    def recorded(
+        items: tuple[BoundMember, ...], keys: frozenset[str],
+    ) -> Iterator[tuple[tuple[str, ...], frozenset[str]]]:
+        member = items[0]
+        if member.selection is None:
+            return
         keys = keys | {member.key}
-        descriptor = dataset.descriptor
-        if "trial_record" in descriptor.attrs and "epoch_start" in descriptor.variables:
-            yield digest, keys
-        elif member.selection is not None:
-            producer = success.read_receipt(member.selection.receipt)
+        producer = success.read_receipt(member.selection.receipt)
+        if not joins_items(producer.request.id, "states"):
             for members in producer.inputs.values():
-                for parent in members:
-                    if parent.content.media_type == DATASET_MEDIA_TYPE:
+                for parent in by_member(members).values():
+                    if parent[0].content.media_type == DATASET_MEDIA_TYPE:
                         yield from recorded(parent, keys)
+            return
+        digests = tuple(item.content.sha256 for item in items)
+        if digests not in opened:
+            bound = {item.selection.member: item for item in items if item.selection is not None}
+            holders = {item.selection.receipt.sha256: item.selection.receipt for item in items if item.selection is not None}
+            summary = _open_input(success.store, bound[SUMMARY], stack, held) if SUMMARY in bound else open_made(
+                producer.request.id, holders.values(), SUMMARY,
+            )
+            opened[digests] = Dataset.join([
+                summary, *(
+                    open_made(producer.request.id, holders.values(), name)
+                    for name in clock_fields(summary.descriptor) if name not in bound
+                ),
+                *(_open_input(success.store, item, stack, held) for name, item in bound.items() if name != SUMMARY),
+            ])
+        yield digests, keys
 
     sources = {}
     for role in roles:
-        by_digest: dict[str, frozenset[str]] = {}
-        for member in bindings[role]:
-            for digest, keys in recorded(member, frozenset()):
-                by_digest[digest] = by_digest.get(digest, frozenset()) | keys
-        sources[role] = [_figure_recorded_dataset(opened[digest], keys) for digest, keys in by_digest.items()]
+        by_digest: dict[tuple[str, ...], frozenset[str]] = {}
+        for items in by_member(bindings[role]).values():
+            for digests, keys in recorded(items, frozenset()):
+                by_digest[digests] = by_digest.get(digests, frozenset()) | keys
+        sources[role] = [_figure_recorded_dataset(opened[digests], keys) for digests, keys in by_digest.items()]
     return sources
 
 
@@ -222,8 +252,8 @@ def render_saved_figure(
         success = SuccessView(store)
         recorded = None
         if mean is not None:
-            roles = {layer.role for layer in spec.document.layers if "trial" in layer.group}
-            recorded = _recorded_figure_trials(success, roles, bindings, stack)
+            roles = {layer.role for layer in spec.document.layers if reads_trial_clock(layer)}
+            recorded = _recorded_figure_trials(success, roles, bindings, stack, held)
         figure = render_figure(
             spec.document, datasets, names=spec.names, mean=mean, recorded_trials=recorded,
             runs=figure_source_runs(success, bindings), task_names=task_names,
@@ -234,16 +264,28 @@ def render_saved_figure(
         return project_figure_task_labels(document.encode(), spec.document, task_names, base_names=spec.names)
 
 
-def _retain_staged_object(
-    store: ImmutableArtifactBlobProvider, content: ContentRef, attempt: str
-) -> None:
-    store.register_root(
-        ContentRootRecord(
-            root_id=light_staging_id(attempt),
-            root_kind="run",
-            targets=(light_staging_target(success_content_ref(content)),),
-        )
-    )
+def dataset_producers(view: SuccessView, bindings: Bindings) -> frozenset[str]:
+    """The requests whose datasets ``bindings`` read, and those whose datasets they read in turn: every request whose
+    outputs a figure drawn under Mean may read."""
+    found: set[str] = set()
+    seen: set[str] = set()
+
+    def walk(members: Iterable[BoundMember]) -> None:
+        for member in members:
+            if member.selection is None or member.content.media_type != DATASET_MEDIA_TYPE:
+                continue
+            ref = member.selection.receipt
+            if ref.sha256 in seen:
+                continue
+            seen.add(ref.sha256)
+            receipt = view.read_receipt(ref)
+            found.add(receipt.request.id)
+            for inputs in receipt.inputs.values():
+                walk(inputs)
+
+    for members in bindings.values():
+        walk(members)
+    return frozenset(found)
 
 
 def figure_source_runs(
@@ -336,7 +378,7 @@ def _compute(
             with store._exclusive_lock():
                 ref = publish_dataset(store, dataset)
                 content = ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE})
-                _retain_staged_object(store, content, attempt)
+                stage_outputs(store, attempt, ref.object_ref)
         return Product(
             name=role, content=content, descriptor={"descriptor_sha256": ref.descriptor_sha256}
         )
@@ -357,15 +399,14 @@ def _compute(
             content = ContentRef(
                 sha256=ref.sha256, size=ref.size_bytes, media_type=media_type
             )
-            _retain_staged_object(store, content, attempt)
+            stage_outputs(store, attempt, ref)
         return Product(name=role, content=content)
     if isinstance(spec, ReportRequestSpec):
         documents, members = report_artifacts(store, spec, bindings)
         with store._exclusive_lock():
             members.update({path: store.store_object(raw) for path, raw in documents.items()})
-            tree, _ = store.publish_rooted_tree(
-                members, root_id=light_staging_id(attempt), root_kind="run"
-            )
+            tree = store.store_tree_members(members)
+            stage_outputs(store, attempt, tree)
         return Product(
             name=role,
             content=ContentRef(
@@ -379,14 +420,8 @@ def _publish_not_kept(
     store: ImmutableArtifactBlobProvider, output: ImmutableArtifactBlobProvider, dataset: Dataset, attempt: str,
     role: str,
 ) -> NotKeptProduct:
-    """Write the dataset to `output` without the Store's lock, and only its descriptor object to the Store."""
-    encoded = encode_dataset(dataset)
-    ref = publish_encoded(output, encoded)
-    with store._exclusive_lock():
-        descriptor = store.store_object(encoded.descriptor)
-        store.register_root(ContentRootRecord(
-            root_id=light_staging_id(attempt), root_kind="run", targets=(light_staging_target(descriptor),),
-        ))
+    """Write the dataset to `output` and only its descriptor object to the Store."""
+    ref, descriptor = hold_dataset(store, output, dataset, attempt)
     return NotKeptProduct(
         name=role, content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
         descriptor={"descriptor_sha256": ref.descriptor_sha256}, descriptor_object=descriptor, kept=False,
@@ -411,7 +446,7 @@ def check_light_environment(
             for name, items in candidate.items()
         )
     finally:
-        store.release_root(light_staging_id(attempt))
+        release_staged(store, attempt)
 
 
 def _compute_products(
@@ -436,23 +471,24 @@ def _compute_products(
             spec, registry=operation_application(), artifacts=store,
             datasets=_dataset_inputs(store, request, bindings, stack, input_names=input_names, held=held),
         )
-    if isinstance(prepared, tuple):
-        problem = prepared[0]
-        address = problem.model_address
-        raise CannotRun(pointer(("model", *address.stored_path()) if address is not None else problem.path), problem.reason)
+        if isinstance(prepared, tuple):
+            problem = prepared[0]
+            address = problem.model_address
+            raise CannotRun(pointer(("model", *address.stored_path()) if address is not None else problem.path), problem.reason)
+        encoded = {name: encode_dataset(dataset) for name, dataset in sorted(prepared.datasets.items())}
     products = {}
     with store._exclusive_lock():
-        for name, dataset in sorted(prepared.datasets.items()):
-            ref = publish_dataset(store, dataset)
+        for name, dataset in encoded.items():
+            ref = publish_encoded(store, dataset)
             products[name] = (Product(
                 name=name, content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
                 descriptor={"descriptor_sha256": ref.descriptor_sha256},
             ),)
         model = prepared.writer.publish_to(
             store, (prepared.model,), templates=(prepared.template,), replica_ids=("0",),
-            root_id=light_staging_id(attempt), root_kind="run", additional_targets=tuple(
-                light_staging_target(success_content_ref(items[0].content)) for items in products.values()
-            ),
+        )
+        stage_outputs(
+            store, attempt, model.tree, *(success_content_ref(items[0].content) for items in products.values()),
         )
         products[role] = (Product(
             name=role, content=ContentRef(
@@ -485,15 +521,16 @@ def main(_argv: list[str]) -> int:
         delivery.declaration.require_resolved(operation)
     try:
         checkpoints, closure = bound_checkpoints(delivery, exact.bindings)
-        with bind_managed_inputs(
+        _, bindings, _ = bind_managed_inputs(
             view, delivery.request, origins=exact.origins, checkpoints=checkpoints, closure=closure,
-        ) as (_, bindings, _):
-            progress.phase("running")
-            products = _compute_products(
-                store, request, bindings, attempt, role, operation, delivery.input_names,
-                held=ImmutableArtifactBlobProvider(current.held) if current.held is not None else None,
-                output=None if delivery.keep else ImmutableArtifactBlobProvider(current.scratch),
-            )
+            items=delivery.items,
+        )
+        progress.phase("running")
+        products = _compute_products(
+            store, request, bindings, attempt, role, operation, delivery.input_names,
+            held=ImmutableArtifactBlobProvider(current.held) if current.held is not None else None,
+            output=None if custody(delivery.produces, role) is Custody.KEPT else ImmutableArtifactBlobProvider(current.scratch),
+        )
     except OperationStopped:
         append(log, "result", {"outcome": "stopped"}, sync=True)
         return 0

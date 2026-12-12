@@ -36,7 +36,7 @@ SUBJECT_STEP = "train"
 SUBJECT_SEED = 20261206
 APPROVAL_SECONDS = 300
 """An approval waits for the owner's Touch ID, then freezes and stages the project."""
-TERMINAL = frozenset({"succeeded", "failed", "stopped", "interrupted", "corrupt"})
+TERMINAL = frozenset({"succeeded", "failed", "stopped", "interrupted", "corrupt", "removed"})
 STOCK_REFUSAL = re.compile(r"no host on CUDA \S+ or newer is free|RunPod has no stock")
 """The quote refusals of ``RunPodAcquisition`` that mean stock vanished, so another quote may succeed."""
 

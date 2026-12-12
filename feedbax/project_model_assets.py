@@ -18,7 +18,7 @@ from feedbax._secure_fs import (
     open_existing_path, recheck_directory_chain, validate_opened_path,
 )
 from feedbax.contracts.identity import read_payload
-from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionTarget, ContentRootRecord
+from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.base import sha256_bytes
 from feedbax.contracts.loaded_model import (
     ImportedModelSource, ModelFitReport, decode_imported_model_document, encode_imported_model_document,
@@ -172,7 +172,7 @@ def stage_project_archive(
 def publish_project_model(
     store_path: Path, staging: ImmutableArtifactBlobProvider, source: ImportedModelSource,
 ) -> None:
-    """Install previously validated objects and retain their exact closure."""
+    """Install previously validated objects; the Load document that names them holds them."""
     store = ImmutableArtifactBlobProvider(store_path)
     with store._exclusive_lock():
         descriptor = staging.get_tree(source.weights)
@@ -189,16 +189,10 @@ def publish_project_model(
                 else:
                     if read_damage(store, ref.sha256) is not None:
                         install.append(ref)
+                    else:
+                        store.freshen(ref)
         for ref in install:
             store.store_object(staging.get_object(ref), expected=ref)
-        store.register_root(ContentRootRecord(
-            root_id=f"loaded-model-import:{source.model.sha256}:{source.weights.descriptor.sha256}",
-            root_kind="import",
-            targets=(
-                ContentRetentionTarget(ref_kind="object", object=source.model),
-                ContentRetentionTarget(ref_kind="tree", tree=source.weights),
-            ),
-        ))
 
 
 def _read_available[T](store: ImmutableArtifactBlobProvider, read: Callable[[], T]) -> T | None:

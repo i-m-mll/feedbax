@@ -20,11 +20,10 @@ from feedbax.contracts.refusal import Refused
 from feedbax.jobs import JobService
 from feedbax.persistence.array_container import ArrayContainerError, ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.content_retention import _read_index
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.store_sync import sync_store
-from feedbax.persistence.canonical_evaluate import evaluation_manifest_id, states_ref
+from feedbax.persistence.canonical_evaluate import states_refs
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.trial_replay import trial_rows
@@ -160,7 +159,7 @@ def test_accepted_saved_evaluate_recovers_committed_store_attempt(private_host, 
     assert result["outcome"]["error"]["code"] == "publication_failed"
     assert "store_success" not in result["outcome"]
     prior_result = jobs.read_evaluation_result(store=plan.store_path, job_id=prior["id"])
-    with prior_result.open_states() as dataset:
+    with prior_result.open() as dataset:
         assert dataset.data("checkpoint").tolist() == [4]
 
 
@@ -179,15 +178,15 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
     wait_until(lambda: job_row(inline_host, attempt, "succeeded"))
     committed = SuccessView(store).read_attempt(attempt)
     assert committed.receipt.supersedes.model_dump(mode="json") == prior["outcome"]["store_success"]
-    attempt_roots = {evaluation_manifest_id(first.job_id), evaluation_manifest_id(attempt)}
-    assert {root.root_id for root in _read_index(store).roots if root.root_id in attempt_roots and root.released} == attempt_roots
+    assert [store.read_ref(f"execution/staged/{job}") for job in (first.job_id, attempt)] == [None, None]
     subject = committed.receipt.inputs["subject"][0].evaluation_subject
     assert subject.terminal_checkpoint.run_id == train["id"]
     original = jobs.read_evaluation_result(store=plan.store_path, job_id=attempt)
-    (states,) = committed.receipt.products["states"]
-    assert states.content.sha256 == original._manifest().artifacts[0].sha256
     manifest = original._manifest()
-    states_binding = states_ref(manifest)
+    outputs = {item.name: item for item in committed.receipt.products["states"]}
+    assert [(item.logical_name, item.sha256) for item in manifest.artifacts] == [
+        (name, item.content.sha256) for name, item in outputs.items()
+    ]
     train_success = SuccessView(store).read_attempt(train["id"])
     assert train_success is not None and train_success.receipt.continuation is not None
     assert subject.terminal_receipt == train_success.ref
@@ -270,11 +269,12 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
                        if row.job_id in {attempt, prior["id"]})
         finally:
             train_path.write_bytes(train_raw)
-    with original.open_states(verify=True) as dataset:
+    with original.open(original.outputs, verify=True) as dataset:
         position = dataset.descriptor.attrs["trial_record"]["positions"][0]
         trial = dataset.data("trial")[1]
         expected = dataset.data(position, (0, 0, 1))
         expected_axis = dataset.data("state_time").tolist()
+    states, states_binding = outputs[position], states_refs(manifest)[position]
 
     read_slice = ArrayContainerReader.read_unverified_slice
     reads = []
@@ -289,7 +289,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
     with monkeypatch.context() as probe:
         probe.setattr(ArrayContainerReader, "read_unverified_slice", observe_slice)
         probe.setattr(ArrayContainerReader, "read_tensor", unexpected_tensor)
-        with original.open_states() as dataset:
+        with original.open([position]) as dataset:
             assert not reads
             np.testing.assert_array_equal(dataset.data(position, (0, 0, 1)), expected)
             assert reads == [(position, (0, 0, 1))]
@@ -313,13 +313,13 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
     path.chmod(mode | 0o200)
     try:
         with pytest.raises(ArtifactBlobIntegrityError, match="changed during read"):
-            with original.open_states() as dataset:
+            with original.open([position]) as dataset:
                 np.testing.assert_array_equal(dataset.data(position, (0, 0, 1)), expected)
                 path.write_bytes(altered)
-        with original.open_states() as dataset:
+        with original.open([position]) as dataset:
             assert dataset.data(position, (0, 0, 1)).tobytes() != expected.tobytes()
         with pytest.raises(ArrayContainerError, match="digest mismatch"):
-            with original.open_states(verify=True) as dataset:
+            with original.open([position], verify=True) as dataset:
                 dataset.data(position, (0, 0, 1))
         with pytest.raises(ArtifactBlobIntegrityError):
             store.verify_object(states_binding.object_ref)
@@ -347,7 +347,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
         path.chmod(mode)
     # A read of restored bytes does not clear an outstanding observation.
     with pytest.raises(ArtifactBlobIntegrityError, match=states.content.sha256):
-        with original.open_states():
+        with original.open([position]):
             pytest.fail("known damaged result was opened")
     (recomputed,) = submit("recompute-damaged").items
     assert recomputed.disposition == "admitted" and recomputed.job_id != attempt

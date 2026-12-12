@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import asdict, replace
 from pathlib import Path
 from uuid import uuid4
@@ -274,6 +276,11 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
         rows = wait_until(lambda: terminal_without_rpc(venue / "host" / "host.sqlite"))
         assert [row[1] for row in rows] == ["succeeded", "succeeded"], rows
         train_id, evaluation_id = (row[0] for row in rows)
+        # Caught: a venue Host deleting a succeeded Train's progress rows, which the page reads until collection.
+        with closing(sqlite3.connect(f"{(venue / 'host' / 'host.sqlite').as_uri()}?mode=ro", uri=True)) as venue_db:
+            assert venue_db.execute(
+                "SELECT count(*) FROM events WHERE job=? AND kind='progress'", (train_id,),
+            ).fetchone()[0] > 0
 
         # The controller recovers the delivery whose reply was lost, without admitting the runs again.
         submission = openings.resume(request.id)
@@ -330,6 +337,13 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
             project=project_id, store=destination_store, pending=pending,
         )} == pending
         assert not resumed.host.session_status()["pending"]
+        with driver.connection() as db:
+            (stored,) = db.execute(
+                "SELECT request FROM session_delegations WHERE session=?", (str(request.id),),
+            ).fetchone()
+        assert "files" not in json.loads(stored)
+        (listed,) = openings.visibility({request.id: driver.record(request.id)})
+        assert {row.job_id for row in listed.rows} == {train_id, evaluation_id}
         local_jobs = _jobs(host)
         for attempt in attempts:
             mirrored = held_activity(attempt, destination_store)
@@ -389,7 +403,7 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
         assert observed.job_id == evaluation_id
         assert observed.detail is not None and observed.detail.read().checkpoint_source.job_id == train_id
         result = local_jobs.read_evaluation_result(store=destination_store, job_id=evaluation_id)
-        with result.open_states(verify=True) as recorded:
+        with result.open(verify=True) as recorded:
             assert recorded.descriptor.dimensions["checkpoint"] == 1
             assert recorded.descriptor.dimensions["trial"] > 0
     finally:

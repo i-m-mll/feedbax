@@ -179,7 +179,7 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
         recorded = service.step_trials(project, revision=plan.revision, variant=by_step[name].key.variant, step=name)
         trials = [trial.id for trial in recorded.recorded[recorded.results[row["id"]]]]
         assert settled.evaluations[by_step[name].key].trials == detail.trials == len(trials)
-        with result.open_states() as dataset:
+        with result.open([target, position]) as dataset:
             assert dataset.descriptor.dimensions["checkpoint"] == 2
             assert dataset.descriptor.dimensions["state_time"] == 81
             assert dataset.data("checkpoint").tolist() == coordinates
@@ -376,7 +376,7 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     bound_terminal = final["edges"][0]["binding"]["terminal"]
     assert bound_terminal["receipt"] == completed["outcome"]["store_success"]
     last_result = jobs.read_evaluation_result(store=plan.store_path, job_id=last.job_id)
-    with last_result.open_states() as states:
+    with last_result.open() as states:
         assert states.data("checkpoint").tolist() == [6]
     (resumed_member,) = released["checkpoints"]
     assert resumed_member["pointer"]["completed_updates"] == 4 and resumed_member["pointer"]["run_id"] == resumed.job_id
@@ -396,7 +396,7 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     detail = settled.evaluations.detail(by_step["exact"].key).result
     (source,) = detail.checkpoint_sources
     assert source.job_id == producer.job_id and source.completed_updates == 3
-    with result.open_states() as dataset:
+    with result.open() as dataset:
         assert dataset.data("checkpoint").tolist() == [3]
     recorded = service.step_trials(
         project, revision=plan.revision, variant=by_step["exact"].key.variant, step="exact",

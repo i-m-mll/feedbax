@@ -306,6 +306,7 @@ def bind_train_datasets(
 ) -> dict[str, Dataset]:
     """Open the Dataset each declared role reads, from the producer receipts the Host delivered."""
     from feedbax.analysis.operation_inputs import verify_dataset
+    from feedbax.dataset import Dataset
     from feedbax.host.light_jobs import dataset_member
     from feedbax.persistence.dataset import open_stored_dataset
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -320,8 +321,11 @@ def bind_train_datasets(
     datasets = {}
     for role, reference in references.items():
         (member,) = decoded.inputs[role]
-        bound = view.resolve(decoded, member, launch.dataset_inputs[reference.request_id])
-        dataset = views.enter_context(open_stored_dataset(store, dataset_member(bound)))
+        items = view.resolve(
+            decoded, member, launch.dataset_inputs[reference.request_id],
+            launch.canonical_request.dataset_items.get(role),
+        )
+        dataset = Dataset.join([views.enter_context(open_stored_dataset(store, dataset_member(item))) for item in items])
         try:
             verify_dataset(dataset, ports[role], check_dtypes=True)
         except ValueError as error:
@@ -634,7 +638,7 @@ def _run(
         if updates is None or updates >= target or pointer.run_id == job_id:
             raise CompletionFileError("Collected Resume requires a checkpoint before the authored target.")
         source = recovery_views.enter_context(materialize_checkpoint_content(
-            collected.recovery.content, store, owner=job_id,
+            collected.recovery.content, store,
         ))
         resume = PublishedTrainingCheckpoint(checkpoint_root=source, completed_updates=updates, pointer=pointer)
     else:
@@ -681,7 +685,7 @@ def _run(
             source_request = parent.request
             started = PublishedTrainingCheckpoint(
                 checkpoint_root=recovery_views.enter_context(
-                    materialize_checkpoint_content(start.content, store, owner=job_id),
+                    materialize_checkpoint_content(start.content, store),
                 ),
                 completed_updates=start.pointer.completed_updates, pointer=start.pointer,
             )

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Container, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import os
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from pydantic import JsonValue, TypeAdapter, ValidationError
@@ -29,7 +30,7 @@ from feedbax.contracts.effective_success import (
     read_committed_success,
     read_effective_request,
     read_success_object,
-    select_bound_product,
+    select_bound_products,
 )
 from feedbax.contracts.request_identity import (
     DecodedRequest,
@@ -45,23 +46,27 @@ from feedbax.contracts.request_refs import (
     InputMember,
     ProductRef,
     RequestId,
+    ReadItems,
     RequestInputs,
+    by_member,
 )
+from feedbax.contracts.outputs import joins_items
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef, read_store_closure_ref
 from feedbax.contracts.strict_json import StrictJsonError
-from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, RootedImports, content_object_ref
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, ObjectBatch, content_object_ref
 from feedbax.persistence.committed import (
     Attempts, CommittedResults, attempt_ref_name, attempt_value, run_receipt, run_ref_name,
 )
 from feedbax.persistence.checkpoint_publication import checkpoint_model_objects, checkpoint_series_objects
 from feedbax.persistence.receipt_content import continuation_objects, verify_success_content
+from feedbax.persistence.trash import InTrash
 from feedbax.persistence.evaluation_subject import (
     evaluation_subject_objects,
     terminal_train_subject_at,
     verify_evaluation_success_evidence,
 )
 from feedbax.persistence.store_damage import (
-    EVALUATION_DETAIL, KnownDamage, checking_explicitly, damaged_digests, require_sound,
+    EVALUATION_DETAIL, KnownDamage, checking_explicitly, outstanding_digests, require_sound,
 )
 
 if TYPE_CHECKING:
@@ -115,22 +120,28 @@ def terminal_train_subject(
 
 def request_object(
     request_id: RequestId, data: bytes, documents: Mapping[str, bytes],
-    add: Callable[[bytes, str], ContentObjectRef] = lambda data, _: content_object_ref(data),
+    add: Callable[[bytes], ContentObjectRef] = content_object_ref,
 ) -> RequestObject:
     """The Store objects of a request whose bytes are ``data`` and whose factored documents are ``documents``, each
-    given to ``add`` with its root's namespace."""
+    given to ``add``."""
     return RequestObject(
-        id=request_id,
-        object=add(data, "proof-effective-request"),
-        documents=tuple(add(raw, "proof-effective-document") for _, raw in sorted(documents.items())),
+        id=request_id, object=add(data), documents=tuple(add(raw) for _, raw in sorted(documents.items())),
     )
 
 
 def store_request(store: ImmutableArtifactBlobProvider, request: EncodedRequest) -> RequestObject:
-    imports = RootedImports(store)
+    imports = ObjectBatch(store)
     stored = request_object(request.id, request.data, request.documents, imports.add)
     imports.commit()
     return stored
+
+
+def _named_items(member: InputMember, items: tuple[BoundMember, ...]) -> tuple[str, ...] | None:
+    """The items a bound member names, when it reads an output whose items its reader names."""
+    reference = member.reference
+    if not isinstance(reference, ProductRef) or not joins_items(reference.request_id, reference.role):
+        return None
+    return tuple(item.selection.member for item in items if item.selection is not None)
 
 
 class SuccessView:
@@ -188,11 +199,11 @@ class SuccessView:
         require_sound(self.store, ref)
 
     def damaged(self) -> frozenset[str]:
-        """The digests of the objects the Store has a damage record for; a result owns none of them in the ordinary
-        case, so its owned objects are listed only when there are some."""
+        """The digests of the objects the Store has an outstanding damage record for; a result owns none of them in the
+        ordinary case, so its owned objects are listed only when there are some."""
         if checking_explicitly(self.store):
             return frozenset()
-        return frozenset(damaged_digests(self.store))
+        return outstanding_digests(self.store)
 
     def read_current_format(self, ref: ContentObjectRef) -> Success:
         """Read the receipt and its format-dependent evidence without opening product tensors."""
@@ -237,11 +248,14 @@ class SuccessView:
 
     def resolve(
         self, request: DecodedRequest, member: InputMember, origin: ContentObjectRef | None,
-    ) -> BoundMember:
+        items: tuple[str, ...] | None = None,
+    ) -> tuple[BoundMember, ...]:
+        """The items one authored member binds: its content, or what it selects of its producer's result, which for
+        an output whose items its reader names is ``items``."""
         reference = member.reference
         if isinstance(reference, ContentRef):
             verify_success_content(self.store, reference)
-            return BoundMember(key=member.key, content=reference)
+            return (BoundMember(key=member.key, content=reference),)
         if isinstance(reference, BestRank):
             raise ValueError("Best requires an authenticated Host selection")
         if origin is None:
@@ -255,17 +269,45 @@ class SuccessView:
                 raise ValueError("The producer's final metrics do not meet the rule")
         else:
             read_effective_request(producer, self.store.get_object)
-        product, occurrence = select_bound_product(request, reference, producer)
-        verify_success_content(self.store, product)
-        return BoundMember(
-            key=member.key,
-            content=product.recorded,
-            descriptor=product.descriptor,
-            selection=Selection(receipt=origin, member=product.name, occurrence=occurrence),
-            kept=isinstance(product, Product),
+        if joins_items(reference.request_id, reference.role) and reference.select is None:
+            if items is None:
+                raise ValueError(f"Input {member.key!r} names none of the items it reads")
+            return self._named_members(member.key, reference, origin, producer, items)
+        products, occurrence = select_bound_products(request, reference, producer, items)
+        for product in products:
+            verify_success_content(self.store, product)
+        return tuple(
+            BoundMember(
+                key=member.key,
+                content=product.recorded,
+                descriptor=product.descriptor,
+                selection=Selection(receipt=origin, member=product.name, occurrence=occurrence),
+                kept=isinstance(product, Product),
+            )
+            for product in products
         )
 
-    def _verify_bound(self, decoded: DecodedRequest, member: InputMember, bound: BoundMember) -> None:
+    def _named_members(
+        self, key: str, reference: ProductRef, origin: ContentObjectRef, producer: Success, items: tuple[str, ...],
+    ) -> tuple[BoundMember, ...]:
+        """The items ``items`` names of ``reference``'s output, each from the receipt that holds it: ``origin``'s, or an
+        earlier attempt's of the same request on the same inputs (`outputs.named_item`)."""
+        from feedbax.persistence.outputs import named_items
+
+        bound = []
+        for holder, product in named_items(self, origin, producer, reference.role, items):
+            verify_success_content(self.store, product)
+            bound.append(BoundMember(
+                key=key, content=product.recorded, descriptor=product.descriptor,
+                selection=Selection(receipt=holder, member=product.name), kept=isinstance(product, Product),
+            ))
+        return tuple(bound)
+
+    def _verify_bound(self, decoded: DecodedRequest, member: InputMember, items: tuple[BoundMember, ...]) -> None:
+        bound = items[0]
+        if bound.checkpoint_bound or bound.evaluation_subject is not None:
+            if len(items) != 1:
+                raise ValueError(f"Input {member.key!r} binds one Model")
         if bound.checkpoint_bound:
             exact = exact_model_checkpoint_input(decoded)
             if exact is None or exact[1] != member:
@@ -278,15 +320,28 @@ class SuccessView:
             for ref in evaluation_subject_objects(self.store, decoded, member, bound):
                 require_sound(self.store, ref)
                 self.store.verify_object(ref)
+        elif _named_items(member, items) is not None:
+            # Each item is bound from the receipt that holds it; together they are one result's.
+            effective = set()
+            for item in items:
+                assert item.selection is not None
+                if self.resolve(decoded, member, item.selection.receipt, (item.selection.member,)) != (item,):
+                    raise ValueError(f"Receipt input provenance differs for {member.key!r}")
+                effective.add(self.read_receipt(item.selection.receipt).effective)
+            if len(effective) != 1:
+                raise ValueError(f"Input {member.key!r} binds items of more than one result")
         else:
             origin = bound.selection.receipt if bound.selection else None
-            if self.resolve(decoded, member, origin) != bound:
+            if self.resolve(decoded, member, origin, None) != items:
                 raise ValueError(f"Receipt input provenance differs for {member.key!r}")
 
     def bind(
         self, request: RequestObject, *, origins: Mapping[RequestId, ContentObjectRef] | None = None,
         checkpoint_bound: BoundMember | None = None, excluded: ExcludedInputs | None = None,
+        items: ReadItems = MappingProxyType({}),
     ) -> tuple[EffectiveBindingId, Bindings]:
+        """Bind ``request``'s inputs from ``origins``; a member of an output whose items its reader names reads
+        ``items``."""
         decoded = self.read_request(request)
         retained = self.retained_inputs(decoded, excluded or {})
         checkpoint = exact_model_checkpoint_input(decoded)
@@ -294,7 +349,7 @@ class SuccessView:
             raise ValueError("Analyze requires the exact Host checkpoint binding")
         model_member = checkpoint[1] if checkpoint is not None else None
         if model_member is not None and checkpoint_bound is not None:
-            self._verify_bound(decoded, model_member, checkpoint_bound)
+            self._verify_bound(decoded, model_member, (checkpoint_bound,))
         if origins is None:
             origin = self.authored_ref
         else:
@@ -309,13 +364,17 @@ class SuccessView:
             origin = origins.get
         inputs = {
             role: tuple(
-                checkpoint_bound if member == model_member and checkpoint_bound is not None else self.resolve(
-                    decoded, member,
-                    origin(member.reference.request_id)
-                    if isinstance(member.reference, ProductRef)
-                    else None,
-                )
+                item
                 for member in members
+                for item in (
+                    (checkpoint_bound,) if member == model_member and checkpoint_bound is not None else self.resolve(
+                        decoded, member,
+                        origin(member.reference.request_id)
+                        if isinstance(member.reference, ProductRef)
+                        else None,
+                        items.get(role, {}).get(member.key),
+                    )
+                )
             )
             for role, members in retained.items()
         }
@@ -367,8 +426,8 @@ class SuccessView:
 
     def _verify_inputs(self, decoded: DecodedRequest, bindings: Bindings, excluded: ExcludedInputs) -> None:
         for role, members in self.retained_inputs(decoded, excluded).items():
-            for member, bound in zip(members, bindings[role], strict=True):
-                self._verify_bound(decoded, member, bound)
+            for member, items in zip(members, by_member(bindings[role]).values(), strict=True):
+                self._verify_bound(decoded, member, items)
 
     def read_owned_success(self, receipt_ref: ContentObjectRef) -> PublishedSuccess:
         """Verify committed replay evidence without rereading historical inputs."""
@@ -386,7 +445,8 @@ class SuccessView:
         return PublishedSuccess(receipt_ref, receipt)
 
     def owned_damage(self, attempt: str, ref: ContentObjectRef) -> str | None:
-        """Say why this result's current read dependencies cannot be read, without rereading its product bytes."""
+        """Say why this result's current read dependencies cannot be read, without rereading its product bytes. A read
+        of an object in the trash raises `InTrash`: the object is not damaged."""
         if self.attempt_ref(attempt) != ref:
             raise ValueError(f"Receipt differs from the indexed attempt {attempt!r}")
         try:
@@ -398,6 +458,8 @@ class SuccessView:
                 for member in self.owned_objects(ref, receipt):
                     if member.sha256 in damaged:
                         self.require_sound(member)
+        except InTrash:
+            raise
         except (OSError, KeyError, ValueError) as error:
             return str(error)
         return None
@@ -587,27 +649,31 @@ class SuccessView:
             execution_evidence=execution_evidence, excluded=excluded,
         )
 
-    def keep(self, ref: ContentObjectRef) -> PublishedSuccess:
-        """Supersede the authored receipt `ref`, whose not-kept products' bytes are now in the Store, with the same
-        result kept: the same attempt, inputs and execution evidence, each product in its kept form. The products'
-        objects are verified first. Keeping a result kept already returns its receipt."""
+    def keep(self, ref: ContentObjectRef, names: Container[str]) -> PublishedSuccess:
+        """Supersede ``ref``, the newest receipt of its attempt, whose not-kept products ``names`` have their bytes in
+        the Store now, with the same result keeping them: the same attempt, inputs and execution evidence. The
+        products' objects are verified first. The run ref moves with it when ``ref`` is the authored result. Keeping
+        products kept already returns ``ref``'s receipt."""
         with self.store._exclusive_lock():
             self._committed.forget()
             receipt = self.read_receipt(ref)
-            if self.authored_ref(receipt.request.id) != ref:
-                raise PublicationConflict(f"Receipt {ref.sha256} is no longer the authored result of its request")
-            products = kept_form(receipt.products)
+            if self.attempt_ref(receipt.attempt) != ref:
+                raise PublicationConflict(f"Receipt {ref.sha256} is no longer the newest of attempt {receipt.attempt}")
+            products = kept_form(receipt.products, names)
             if products == receipt.products:
                 return PublishedSuccess(ref, receipt)
             kept = receipt.model_copy(update={"products": products, "supersedes": ref})
             for members in products.values():
                 for product in members:
-                    verify_success_content(self.store, product)
+                    if product.name in names:
+                        verify_success_content(self.store, product)
+            authored = self.authored_ref(receipt.request.id) == ref
             kept_ref = self.store.store_object(canonical_json_v2_bytes(kept.model_dump(mode="json")))
             self._move_attempt(receipt.attempt, ref, kept_ref)
-            self._publish_run_ref(
-                receipt.request.id, StoreClosureRef(roots=(ReceiptRoot(receipt=kept_ref),)), previous=ref,
-            )
+            if authored:
+                self._publish_run_ref(
+                    receipt.request.id, StoreClosureRef(roots=(ReceiptRoot(receipt=kept_ref),)), previous=ref,
+                )
         return PublishedSuccess(kept_ref, kept)
 
     def _publish(
@@ -619,7 +685,7 @@ class SuccessView:
         target: AttemptTarget = LOCAL_TARGET,
         execution_evidence: ContentObjectRef | None = None, excluded: ExcludedInputs | None = None,
     ) -> PublishedSuccess:
-        from feedbax.persistence.evidence import read_staged_evidence, release_staged_evidence, verify_execution_replay
+        from feedbax.persistence.evidence import read_staged_evidence, release_staged, verify_execution_replay
 
         exclusions = excluded or {}
         with self.store._exclusive_lock():
@@ -637,7 +703,7 @@ class SuccessView:
                 verify_execution_replay(published.receipt, execution_evidence)
                 self.ensure_published_run_ref(existing, published.receipt)
                 if execution_evidence is not None:
-                    release_staged_evidence(self.store, attempt)
+                    release_staged(self.store, attempt)
                 return published
             if execution_evidence is not None:
                 read_staged_evidence(self.store, attempt, execution_evidence)
@@ -685,15 +751,12 @@ class SuccessView:
                 for slot_ref in continuation_objects(continuation):
                     self.store.verify_object(slot_ref)
             raw = canonical_json_v2_bytes(receipt.model_dump(mode="json"))
-            ref = (
-                self.store.store_rooted_object(raw, namespace="proof-effective-receipt")
-                if bindings is None else self.store.store_object(raw)
-            )
+            ref = self.store.store_object(raw)
             self._check_run_predecessor(request.id, ref, previous)
             self._commit_attempts({attempt: ref})
             self._publish_run_ref(request.id, StoreClosureRef(roots=(ReceiptRoot(receipt=ref),)), previous=previous)
             if execution_evidence is not None:
-                release_staged_evidence(self.store, attempt)
+                release_staged(self.store, attempt)
         return PublishedSuccess(ref, receipt)
 
     def _move_attempt(self, attempt: str, before: ContentObjectRef, after: ContentObjectRef) -> None:

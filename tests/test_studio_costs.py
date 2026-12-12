@@ -3,7 +3,6 @@
 A count does not depend on the machine's load. The wall time of a cold open is checked in `tests/test_studio_budgets.py`.
 """
 
-import builtins
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
@@ -25,6 +24,8 @@ from typing import Any
 from fastapi.testclient import TestClient
 import pytest
 
+from feedbax.persistence.liveness import Days
+from tests.support.store_opens import opened as _opened
 from feedbax.analysis.operations import RegisteredOperation
 from feedbax.compiler.model_document import COMPLETED
 from feedbax.compiler.model_signals import model_wire_paths
@@ -92,40 +93,6 @@ def _compiled(composed: Counter[str] | None = None) -> Iterator[Counter[str]]:
     work.update({name.rsplit(".", 1)[-1]: count.calls for name, count in counts.derivations.items() if count.calls})
     if composed is not None:
         composed.update(counts["compose_step"].inputs)
-
-
-@contextmanager
-def _opened(store: Path, monkeypatch) -> Iterator[Counter[str]]:
-    """Count the opens of each of the Store's objects while the block runs, by the object's digest.
-
-    An open counts by the file it opened, whatever name or reader it was opened through.
-    """
-    objects = {}
-    for path in (store / "artifacts" / "sha256").glob("*/*"):
-        state = path.stat()
-        objects[state.st_dev, state.st_ino] = path.name
-    assert objects
-    opened: Counter[str] = Counter()
-
-    def record(descriptor: int) -> None:
-        state = os.fstat(descriptor)
-        if (digest := objects.get((state.st_dev, state.st_ino))) is not None:
-            opened[digest] += 1
-
-    def counting(original: Callable, descriptor: Callable[..., int]):
-        @wraps(original)
-        def counted(*args, **kwargs):
-            result = original(*args, **kwargs)
-            record(descriptor(result))
-            return result
-        return counted
-
-    with monkeypatch.context() as patch:
-        stream = counting(io.open, lambda file: file.fileno())
-        patch.setattr(os, "open", counting(os.open, lambda file: file))
-        patch.setattr(io, "open", stream)
-        patch.setattr(builtins, "open", stream)
-        yield opened
 
 
 def _saved_results(window: dict, steps: int) -> list[dict]:
@@ -992,7 +959,7 @@ def test_a_store_command_on_a_warm_backend_reads_no_unchanged_authored_file(anal
 
 
 @pytest.mark.parametrize("analyzes", [2, 8])
-def test_a_retention_report_on_a_warm_backend_compiles_no_step(analyzes, tmp_path):
+def test_a_collection_plan_on_a_warm_backend_compiles_no_step(analyzes, tmp_path):
     """Caught: `feedbax store gc` compiles the whole project again beside the project's compile session, so each
     report costs a compile of every step."""
     from tests.support.commands import backend
@@ -1004,11 +971,11 @@ def test_a_retention_report_on_a_warm_backend_compiles_no_step(analyzes, tmp_pat
     save_project(tmp_path / "branching", grown)
     ImmutableArtifactBlobProvider(tmp_path / "branching/results").store_object(b"seed")
     with backend(tmp_path) as state:
-        assert command(state, "store", "gc", "--dry-run", "branching", cwd=tmp_path)[0] == 2
+        assert command(state, "store", "gc", "--json", "branching", cwd=tmp_path)[0] == 0
         with counting(_STEP_COMPILES) as counts:
-            code, out, err = command(state, "store", "gc", "--dry-run", "branching", cwd=tmp_path)
-        assert code == 2 and out, err
-        assert json.loads(out)["dry_run"]
+            code, out, err = command(state, "store", "gc", "--json", "branching", cwd=tmp_path)
+        assert code == 0 and out, err
+        assert json.loads(out)["plan"]
         assert counts["_Compiler.compile_step"].calls == 0
 
 
@@ -2118,7 +2085,7 @@ def _retire_in_process(store: Path, requests: list[str]) -> None:
     provider = ImmutableArtifactBlobProvider(store)
     held = [request for request in requests if SuccessView(provider).authored_ref(request) is not None]
     planned = plan_retirement(provider, select_attempts(provider, requests=held, selectors=("test",)))
-    apply_retirement(planned, planned.plan.id, reason="test", source="test")
+    apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14))
 
 
 def _retire_in_another_process(store: Path, requests: list[str]) -> None:
@@ -2338,14 +2305,18 @@ def test_a_plan_published_after_a_step_shares_every_part_of_the_plan_before_it(t
         assert all(after.parts[at] is part for at, part in before.parts.items())
 
 
-def _demand_calls(root: Path, steps: int, revisions: int) -> int:
-    """The Python calls of the compile of one Report step of the swept project of ``steps`` steps, and the steps it
-    reads, in a revision that relabels its Train, after ``revisions`` earlier revisions were each compiled whole. The
-    revision's files are read before."""
+def _demand_calls(root: Path, steps: int, revisions: int, step: str = "report-0", readers: int = 0) -> int:
+    """The Python calls of the compile of ``step`` of the swept project of ``steps`` steps, and the steps it reads, in
+    a revision that relabels its Train, after ``revisions`` earlier revisions were each compiled whole; ``readers``
+    more Analyzes read the first Evaluate. The revision's files are read before."""
     from feedbax.planner.compile_session import answering
     from tests.support.populated_project import swept_project
 
     project = swept_project(steps, 3)
+    for reader in range(readers):
+        project.steps[f"reader-{reader}"] = project.steps["velocity-analysis-0"].model_copy(
+            update={"label": f"Reader {reader}"},
+        )
     folders = ProjectFolder(root, application_registries())
     for revision in range(revisions + 1):
         project.steps["train-0"].label = f"Train {revision}"
@@ -2356,7 +2327,7 @@ def _demand_calls(root: Path, steps: int, revisions: int) -> int:
     location = folders._folder(NAME)
     text = folders._read_authored_snapshot(location, revision=saved, declaration=None)
     with answering(), _python_calls() as calls:
-        folders._compile(location, text, steps={("default", "report-0")})
+        folders._compile(location, text, steps={("default", step)})
     folders.close()
     return calls[0]
 
@@ -2369,6 +2340,22 @@ def test_a_one_step_read_does_not_grow_with_the_rest_of_the_project_or_its_earli
     larger = _demand_calls(tmp_path / "larger", 20, 1)
     older = _demand_calls(tmp_path / "older", 10, 5)
     assert larger < 1.1 * base and older < 1.1 * base, (base, larger, older)
+
+
+def test_a_read_of_an_evaluate_does_not_grow_with_its_readers_the_rest_of_the_project_or_its_earlier_revisions(
+    tmp_path, first_compile,
+):
+    """Caught: compiling an Evaluate's step compiles or derives for the readers that name its fields, or pays for the
+    project's other steps or each revision compiled before it."""
+    _demand_calls(tmp_path / "warm", 10, 1, "evaluate-0")
+    calls = {
+        (steps, revisions, readers): _demand_calls(
+            tmp_path / f"{steps}-{revisions}-{readers}", steps, revisions, "evaluate-0", readers,
+        )
+        for steps, revisions, readers in ((10, 1, 0), (10, 1, 3), (10, 1, 10), (20, 1, 0), (10, 5, 0))
+    }
+    base = calls[10, 1, 0]
+    assert all(count < 1.1 * base for count in calls.values()), calls
 
 
 @contextmanager
@@ -2936,13 +2923,15 @@ def test_a_trains_progress_events_are_at_most_one_each_report_interval(tmp_path,
     folders = ProjectFolder(tmp_path / "projects", registries)
     raw = managed_train_project(batches=updates).model_dump(mode="json", by_alias=True, exclude_unset=True)
     raw["steps"]["train"]["base"]["inline"]["training_config"].update(batch_size=2)
+    # A succeeded Train's progress events are deleted; a guard that fails at its last update keeps them.
+    raw["steps"]["train"]["guards"] = [{"holds": "train_loss < 0", "from": updates}]
     save_project(folders.root / "paced", Project.model_validate(raw), store=str(tmp_path / "results"))
     plan = folders.read_plan("paced", revision=None)
     (run,) = plan.plan.runs
     (item,) = JobService(inline_host, registries).admit_plan(folders, plan, run_keys=(run.key,), token="paced").items
     assert item.disposition == "admitted", item.reason
     (row,) = wait_until(lambda: (rows := inline_host.jobs(job_id=item.job_id)) and rows[0]["outcome"] and rows)
-    assert row["state"] == "succeeded", row["outcome"]
+    assert row["state"] == "failed" and row["outcome"]["completed_updates"] == updates, row["outcome"]
 
     events = [
         event for event in inline_host.events(stream_start(inline_host), projects=(plan.project_id,), limit=1000)["events"]
@@ -3230,7 +3219,6 @@ def _admitted(tmp_path: Path, steps: int, monkeypatch, host, *, again: bool) -> 
     from feedbax.bin.project_commands import run_project_command
     from feedbax.host import HostClient
     from feedbax.jobs import _Candidate
-    from feedbax.persistence import content_retention
 
     root = tmp_path / str(steps)
     calls: Counter[str] = Counter()
@@ -3262,7 +3250,6 @@ def _admitted(tmp_path: Path, steps: int, monkeypatch, host, *, again: bool) -> 
             patch.setattr(ImmutableArtifactBlobProvider, "store_object", writing(
                 "object", ImmutableArtifactBlobProvider.store_object,
             ))
-            patch.setattr(content_retention, "register_roots", writing("roots", content_retention.register_roots))
             out = io.StringIO()
             code = run_project_command(
                 client.app.state, ["run", ".", *(("evaluate-0", "--again") if again else selectors), "--json"],
@@ -3327,13 +3314,12 @@ def _first_build(tmp_path: Path, host, *, arms: int, others: int, earlier: int) 
     """The first `feedbax run --start-long` of a budget project's Train step of ``arms`` rows and of ``arms`` Evaluate
     steps, all sharing their documents, with ``others`` Analyze steps it does not select, on a Store that holds
     ``earlier`` imports of earlier admissions: how often building the rows that start decoded each document input
-    and request and stored each Store object, and the Store retention transactions it made."""
+    and request and stored each Store object."""
     from hashlib import sha256
 
     import feedbax.jobs as jobs
     from feedbax.contracts import model_input, request_identity
     from feedbax.jobs import JobService
-    from feedbax.persistence import artifact_custody, content_retention
     from feedbax.web.services.project_folder import ProjectFolderService
     from tests.support.commands import command_on
     from tests.support.populated_project import evaluate_step
@@ -3355,9 +3341,9 @@ def _first_build(tmp_path: Path, host, *, arms: int, others: int, earlier: int) 
     save_project(ProjectFolderService(root, application_registries()).root / "budgets", Project.model_validate(raw))
     store = ImmutableArtifactBlobProvider(root / "budgets" / "results")
     for index in range(earlier):
-        store.store_rooted_object(f"earlier {index}".encode(), namespace="studio-train-request")
+        store.store_object(f"earlier {index}".encode())
 
-    counts: dict[str, Counter] = {name: Counter() for name in ("inputs", "requests", "objects", "retention")}
+    counts: dict[str, Counter] = {name: Counter() for name in ("inputs", "requests", "objects")}
     building = False
 
     def counting(name, original, key):
@@ -3399,14 +3385,6 @@ def _first_build(tmp_path: Path, host, *, arms: int, others: int, earlier: int) 
         patch.setattr(ImmutableArtifactBlobProvider, "store_object", counting(
             "objects", ImmutableArtifactBlobProvider.store_object, lambda self, data, **_: sha256(data).hexdigest(),
         ))
-        for name in ("_read_index", "_write_index"):
-            patch.setattr(content_retention, name, counting(
-                "retention", getattr(content_retention, name), lambda *_, name=name: name,
-            ))
-        patch.setattr(ImmutableArtifactBlobProvider, "_exclusive_lock", counting(
-            "retention", ImmutableArtifactBlobProvider._exclusive_lock,
-            lambda self, **_: "nested" if str(self.root) in getattr(artifact_custody._store_lock_state, "held", {}) else "lock",
-        ))
         with pytest.raises(Admitted):
             command_on(
                 host, root, "run", root / "budgets", "campaign", *(f"evaluate-{index}" for index in range(arms)),
@@ -3415,10 +3393,10 @@ def _first_build(tmp_path: Path, host, *, arms: int, others: int, earlier: int) 
     return counts
 
 
-def test_rows_that_start_share_their_documents_and_one_store_transaction(tmp_path, monkeypatch, budget_bundle, inline_host):
+def test_rows_that_start_share_their_documents_and_store_each_object_once(tmp_path, monkeypatch, budget_bundle, inline_host):
     """Caught: building the rows that start decodes or validates a document, decodes a request or stores an object
-    once per row that shares it, encodes a compile's request again to check it, or registers the Store's roots in a
-    transaction per object; or one of these grows with the rest of the project or with earlier admissions."""
+    once per row that shares it, or encodes a compile's request again to check it; or one of these grows with the
+    rest of the project or with earlier admissions."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     first = _first_build(tmp_path, inline_host, arms=2, others=0, earlier=0)
     for counts in (
@@ -3430,8 +3408,6 @@ def test_rows_that_start_share_their_documents_and_one_store_transaction(tmp_pat
         once = {name: max(counts[name].values()) for name in ("inputs", "requests", "objects")}
         assert once == {"inputs": 1, "requests": 1, "objects": 1}, counts
         assert "encoded" not in counts["requests"]
-        retention = counts["retention"]
-        assert (retention["lock"], retention["_read_index"], retention["_write_index"]) == (1, 1, 1), retention
     assert len(asked["objects"]) > len(first["objects"])
     assert project == history == first
 
@@ -3565,20 +3541,31 @@ def test_stop_keeping_result_compiles_and_reads_only_the_steps_it_reaches(tmp_pa
 
 @pytest.mark.parametrize("steps", (SMALL, LARGE))
 @pytest.mark.parametrize("keep", (None, False))
-def test_the_list_of_results_marked_not_kept_compiles_only_the_marked_steps_and_what_they_read(
+def test_the_list_of_results_marked_not_kept_compiles_no_step_a_backend_has_compiled(
     tmp_path, monkeypatch, steps, keep,
 ):
-    """Caught: listing the results marked not kept compiling the whole project; with nothing marked it compiles
-    nothing."""
+    """Caught: listing the results marked not kept compiling a step the backend's compile session already holds, so
+    the listing costs time per Evaluate step of the project. It considers every Evaluate step, marked or not, and
+    reads each from the session.
+
+    Varies the rest of the project and whether an Analyze step marks anything. The first listing compiles every
+    Evaluate step, which shows the second one has nothing left to compile."""
     from feedbax.web.services.result_keeping import ResultKeeping
 
     folders = _lone_analysis(tmp_path / "projects", steps, monkeypatch, keep=keep)
     keeping = ResultKeeping(folders, None, None)
+    evaluates = {
+        name for authored in folders.read_plan("edited", revision=None, steps=()).plan.variant_projects.values()
+        for name, step in authored.steps.items() if step.kind == "evaluate"
+    }
 
-    with _compiled(composed := Counter()):
+    with _compiled(cold := Counter()):
+        keeping.marked_not_kept("edited")
+    with _compiled(composed := Counter()) as work:
         _, found = keeping.marked_not_kept("edited")
 
-    assert found == [] and set(composed) == ({"lone-analysis", "evaluate-0"} if keep is False else set()), composed
+    assert evaluates <= set(cold), (evaluates, cold)
+    assert found == [] and not composed and not work, (composed, work)
 
 
 def _cold_run_decodes(
@@ -4381,3 +4368,35 @@ def test_a_save_applies_again_only_the_variant_rows_that_read_what_it_changed(tm
 
     named, _, _ = _saved_change(tmp_path / "step", project, 0, seed, {("r0", "report-0")}, monkeypatch)
     assert not named["expanded"] and dict(named["rows"]) == {"r0": 1}, (named["expanded"], named["rows"])
+
+
+def test_a_reader_opens_only_the_outputs_of_the_fields_it_names(inline_host, tmp_path, monkeypatch):
+    """Caught: a reader of one field of an Evaluate opening the outputs of fields it does not name, so that its reads
+    grow with what the Evaluate keeps."""
+    from feedbax.jobs import JobService
+    from feedbax.planner.project_plan import RunKey
+    from tests.support.application_registry import new_application_registry_bundle
+    from tests.support.host import run_rows
+    from tests.support.evaluate_observations import _STATE, _output, evaluate_reader
+
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    registry = new_application_registry_bundle()
+    jobs = JobService(inline_host, registry)
+    field = "/v1/task/variable/speed-target"
+    read = {}
+    others = [_output("state"), _output("velocity"), _STATE]
+    for name, kept in (("few", [field]), ("many", [field, *others])):
+        folders = ProjectFolderService(tmp_path / name, registry)
+        try:
+            save_project(folders.root / name, evaluate_reader(field, kept))
+            plan = folders.read_plan(name, revision=None)
+            (rollout,) = run_rows(jobs, folders, plan, [RunKey("default", "rollout", "default")], name=name)
+            receipt = SuccessView(ImmutableArtifactBlobProvider(plan.store_path)).read_attempt(rollout["id"]).receipt
+            outputs = {item.content.sha256: item.name for item in receipt.products["states"]}
+            assert set(kept) <= set(outputs.values())
+            with _opened(plan.store_path, monkeypatch) as opened:
+                run_rows(jobs, folders, plan, [RunKey("default", "read", "default")], name=f"{name}-read")
+            read[name] = {outputs[digest] for digest in opened if digest in outputs}
+        finally:
+            folders.close()
+    assert field in read["few"] and read["few"] == read["many"] and not read["many"] & {*others}, read

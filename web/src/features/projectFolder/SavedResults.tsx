@@ -5,7 +5,8 @@ import { StudioTrainResults, type TrainMetricResult } from '@/components/activit
 import { studioName, studioReason } from '@/components/activity/studioVocabulary';
 import { Button } from '@/components/ui/Button';
 import { Section } from '@/components/ui/Section';
-import type { ModelOrigin, StudioSavedTrainRow as SavedRow } from '@/generated/studioContracts';
+import type { ModelOrigin, StudioPlannedOutput, StudioSavedTrainRow as SavedRow } from '@/generated/studioContracts';
+import { ResultOutputs } from './EvaluateOutputs';
 import { savedRunId } from './projectWindowPlan';
 import { StudioEvaluationResults } from './StudioEvaluationResults';
 import { ChangeRow } from '@/features/projectWindow/StudioProblems';
@@ -91,7 +92,7 @@ function ModelOriginHeader({ origin, stepLabel, onShowStep }: {
  * The Results of the focused run in the plan on screen. Until a plan has been read they are loading; after that they
  * keep the plan on screen, marked pending while the shown revision's plan is read.
  */
-export function SavedResults({ shown, current, failure, result, project, stopped, onReplay, stepLabel, onShowStep }: {
+export function SavedResults({ shown, current, failure, result, project, stopped, onReplay, outputs, stepLabel, onShowStep }: {
   /** The plan on screen, which is of an earlier revision while the shown revision's plan is read. */
   shown: ShownPlan | undefined;
   /** Whether `shown` is the plan of the shown revision. */
@@ -102,6 +103,8 @@ export function SavedResults({ shown, current, failure, result, project, stopped
   project: string;
   stopped?: ReactNode;
   onReplay(update: number): void;
+  /** The outputs of the shown step as Plan names them. */
+  outputs: readonly StudioPlannedOutput[];
   stepLabel(step: string): string;
   onShowStep(step: string): void;
 }) {
@@ -111,11 +114,14 @@ export function SavedResults({ shown, current, failure, result, project, stopped
   const { row, attempt, evaluation } = result;
   const origin = evaluation?.result?.origin;
   const header = origin && <ModelOriginHeader origin={origin} stepLabel={stepLabel} onShowStep={onShowStep} />;
+  const listed = evaluation?.result && outputs.length > 0 && <ResultOutputs project={project} run={evaluation.key}
+    request={`${evaluation.result.job_id} ${evaluation.result.receipt.manifest_sha256} ${shown.revision}`} labels={outputs} stepLabel={stepLabel} />;
   if (evaluation?.checkpoint_series) return <div {...region}>
     {header}
     <StudioEvaluationResults evaluation={evaluation} stepName={stepLabel} onReplay={onReplay} />
+    {listed}
   </div>;
-  if (header) return <div {...region}>{header}</div>;
+  if (header || listed) return <div {...region}>{header}{listed}</div>;
   if (!row) return null;
   return <div {...region}>
     {stopped}

@@ -4,38 +4,33 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRootRecord
 from feedbax.contracts.effective_success import read_success_object
 from feedbax.contracts.live_evaluate import (
     LiveEvaluationPoint, ScoredEvaluationPoint, require_evaluation_coverage,
 )
-from feedbax.persistence.content_retention import require_active_root
-from feedbax.persistence.evidence import StagedEvidenceMissing, read_execution_evidence, read_result_evidence, read_staged_evidence
+from feedbax.persistence.evidence import (
+    StagedEvidenceMissing, read_execution_evidence, read_result_evidence, read_staged_evidence, staged_outputs,
+)
 
 if TYPE_CHECKING:
     from feedbax.contracts.code_validity import ReceiptEvidence
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 
 
-def read_live_evaluation_evidence(
-    store: ImmutableArtifactBlobProvider, point: LiveEvaluationPoint, *, active_root: ContentRootRecord | None = None,
-) -> ReceiptEvidence:
+def read_live_evaluation_evidence(store: ImmutableArtifactBlobProvider, point: LiveEvaluationPoint) -> ReceiptEvidence:
+    """The evidence of a scored point, while its staged ref names its states and evidence, or once the Evaluate's
+    receipt has adopted it."""
     result = point.result
     if not isinstance(result, ScoredEvaluationPoint):
         raise ValueError("Failed Evaluate point has no result evidence")
-    root = require_active_root(store, point.root_id) if active_root is None else active_root
-    if root.root_id != point.root_id or root.targets != (
-        ContentRetentionTarget(ref_kind="object", object=result.states.object_ref),
-    ):
-        raise ValueError("Live Evaluate point lacks its exact active states")
     try:
-        evidence = read_staged_evidence(store, point.evaluation_job_id, result.evidence, scope=point.root_id)
+        with store._exclusive_lock():
+            if result.states.object_ref not in staged_outputs(store, point.scope):
+                raise ValueError("Live Evaluate point lacks its exact staged states")
+            evidence = read_staged_evidence(store, point.evaluation_job_id, result.evidence, scope=point.scope)
     except StagedEvidenceMissing:
-        if active_root is None:
-            raise
         from feedbax.persistence.effective_success import SuccessView
 
-        # A view selected while active can finish reading after the Store adopts its proof.
         ref = SuccessView(store).attempt_ref(point.evaluation_job_id)
         if ref is None:
             raise

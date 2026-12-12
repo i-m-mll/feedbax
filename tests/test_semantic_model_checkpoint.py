@@ -103,7 +103,7 @@ def test_ten_checkpoints_share_one_graph_and_the_last_transfers_independently(tm
     portable = ImmutableArtifactBlobProvider(tmp_path / "portable")
     content = bind_method_checkpoint_content(root, last, portable, model_store=store)
     verify_method_checkpoint_content(portable, last, content)
-    with materialize_checkpoint_content(content, portable, owner="test") as materialized:
+    with materialize_checkpoint_content(content, portable) as materialized:
         restored = _open(materialized, last).model.restore(template)
         np.testing.assert_array_equal(restored.nodes["linear"].layer.weight, [[10.]])
 
@@ -206,7 +206,7 @@ def test_recover_replicated_method_state_and_read_model_without_extra(tmp_path):
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
     full = bind_method_checkpoint_content(written.root, written.latest_pointer, store)
     verify_method_checkpoint_content(store, written.latest_pointer, full)
-    with materialize_checkpoint_content(full, store, owner="test") as materialized:
+    with materialize_checkpoint_content(full, store) as materialized:
         moved = _open(materialized, written.latest_pointer)
         np.testing.assert_array_equal(moved.restore_extra(fresh).price, recovered.price)
 
@@ -215,7 +215,7 @@ def test_recover_replicated_method_state_and_read_model_without_extra(tmp_path):
         written.root, written.latest_pointer, store, include_extra=False,
     )
     verify_method_checkpoint_content(store, written.latest_pointer, model_only, include_extra=False)
-    with materialize_checkpoint_content(model_only, store, owner="test", include_extra=False) as materialized:
+    with materialize_checkpoint_content(model_only, store, include_extra=False) as materialized:
         selected = _open(materialized, written.latest_pointer)
         assert selected.model.replica_ids == ("left", "right")
         left, right = selected.model.restore_all((template, template))

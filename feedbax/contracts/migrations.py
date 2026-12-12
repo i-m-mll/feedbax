@@ -11,18 +11,8 @@ from typing import Any
 from feedbax.contracts.artifact_custody import (
     CONTENT_BINDING_SCHEMA_ID,
     CONTENT_BINDING_SCHEMA_VERSION,
-    CONTENT_HOLD_RECORD_SCHEMA_ID,
-    CONTENT_HOLD_RECORD_SCHEMA_VERSION,
-    CONTENT_LEASE_RECORD_SCHEMA_ID,
-    CONTENT_LEASE_RECORD_SCHEMA_VERSION,
-    CONTENT_LEASE_RECORD_SCHEMA_VERSION_V1,
     CONTENT_MANIFEST_REF_SCHEMA_ID,
     CONTENT_MANIFEST_REF_SCHEMA_VERSION,
-    CONTENT_RETENTION_INDEX_SCHEMA_ID,
-    CONTENT_RETENTION_INDEX_SCHEMA_VERSION,
-    CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V1,
-    CONTENT_ROOT_RECORD_SCHEMA_ID,
-    CONTENT_ROOT_RECORD_SCHEMA_VERSION,
     CONTENT_TREE_SCHEMA_ID,
     CONTENT_TREE_SCHEMA_VERSION,
 )
@@ -941,40 +931,6 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
             GRAPH_DOCUMENT_SCHEMA_VERSION,
             description="Complete authored semantic graph document.",
         ),
-        *(
-            _family(
-                kind,
-                schema_id,
-                schema_version,
-                description=description,
-            )
-            for kind, schema_id, schema_version, description in (
-                (
-                    "ContentRootRecord",
-                    CONTENT_ROOT_RECORD_SCHEMA_ID,
-                    CONTENT_ROOT_RECORD_SCHEMA_VERSION,
-                    "Explicit logical, run, export, import, or migration retention root.",
-                ),
-                (
-                    "ContentLeaseRecord",
-                    CONTENT_LEASE_RECORD_SCHEMA_ID,
-                    CONTENT_LEASE_RECORD_SCHEMA_VERSION,
-                    "Explicit lease with authored blocking or release expiry.",
-                ),
-                (
-                    "ContentHoldRecord",
-                    CONTENT_HOLD_RECORD_SCHEMA_ID,
-                    CONTENT_HOLD_RECORD_SCHEMA_VERSION,
-                    "Explicit scientific or owner retention hold.",
-                ),
-                (
-                    "ContentRetentionIndex",
-                    CONTENT_RETENTION_INDEX_SCHEMA_ID,
-                    CONTENT_RETENTION_INDEX_SCHEMA_VERSION,
-                    "Generation-guarded canonical retention state.",
-                ),
-            )
-        ),
         _family(
             "ResolvedGraph",
             RESOLVED_GRAPH_SCHEMA_ID,
@@ -1231,8 +1187,6 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
         registry.register_family(family)
 
     rejected_old_versions = {
-        "ContentLeaseRecord": (CONTENT_LEASE_RECORD_SCHEMA_VERSION_V1,),
-        "ContentRetentionIndex": (CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V1,),
         "ResolvedGraph": ("1", "2", "3", "4", "5"),
         "CompilationRecord": ("1", "2", "3", "4", "5", "6"),
         "PopulationStructureSpec": ("feedbax.population_structure.v1",),

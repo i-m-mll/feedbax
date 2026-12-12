@@ -58,7 +58,7 @@ _WAITING_OPERATIONS = {"events", "job_log", "shutdown"}
 READERS = 4
 _READS = {
     "jobs_snapshot", "touched_requests", "jobs", "submissions", "address_requests", "record_get", "record_get_many",
-    "output_facts",
+    "output_facts", "bindings",
     "stopped_checkpoint", "checkpoint_for_export", "continuation", "job_events", "job_frame", "job_log",
 }
 # Session operations answered before the caller authenticates.
@@ -192,6 +192,9 @@ class Host:
         self.address = socket_path(root)
         self.deliveries = private_directory(root / logs.DELIVERIES)
         self.frames = private_directory(root / frames.DIRECTORY)
+        # A worker takes deliveries only from the Host that started it, so an earlier Host's workers need no files.
+        if (root / "workers").exists():
+            shutil.rmtree(root / "workers")
         self.worker_root = private_directory(root / "workers")
         self.cache = jax_cache.directory_for_host(root)
         self.executor = executor if executor is not None else ProcessExecutor(self.cache)
@@ -332,12 +335,24 @@ class Host:
         }
 
     def _delete_worker_files(self, job_id: str) -> None:
-        """Delete what a terminal job's workers wrote for the Host to read or for themselves: each delivery's scratch
-        and event file. Its log stays."""
-        for scratch in (self.deliveries / job_id).glob("*/scratch"):
-            shutil.rmtree(scratch)
-        for events in (self.deliveries / job_id).glob("*/events.jsonl"):
-            events.unlink()
+        """Delete everything in a terminal job's deliveries but their logs: what the Host wrote for its workers and
+        what they wrote for the Host or for themselves."""
+        job = self.deliveries / job_id
+        # A live Evaluate's points run in its producer's deliveries, so it may have none of its own.
+        if not job.exists():
+            return
+        for delivery in job.iterdir():
+            for entry in delivery.iterdir():
+                if entry.name == logs.FILE:
+                    continue
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+            if not any(delivery.iterdir()):
+                delivery.rmdir()
+        if not any(job.iterdir()):
+            job.rmdir()
 
     def _settle_custody(self, store: Store) -> None:
         """At start, on the writer thread: delete the worker files of every terminal job and make the held outputs
@@ -641,12 +656,19 @@ class Host:
                 model_subject = self.store.synthesized_subject(row, launch["payload"])
             elif row["request"].startswith("train:"):
                 origins = self.store.train_dataset_origins(row, launch["payload"])
+            ended = self.store.ended_without(row, origins) if origins is not None else None
             self.store.verify_completion_bindings(row, launch, bindings)
         except CompletionFileError as error:
             with self.store.db:
                 self.store.finished(
                     row, failure("dependency_corrupt", str(error), outcome="blocked")
                 )
+            return
+        if ended is not None:
+            with self.store.db:
+                self.store.finished(row, {"outcome": "blocked", "error": {
+                    "code": ended.code, "message": ended.text(), "path": "/inputs",
+                }})
             return
         if self.session is not None and not self.session.accepts_work:
             return
@@ -927,6 +949,7 @@ class Host:
                 if worker.served == 0:
                     self.profiles.pop(worker.profile_key, None)
                 shutil.rmtree(worker.profile_dir)
+                threading.Thread(target=jax_cache.at(self.cache).collect, name="jax-cache", daemon=True).start()
         active = self.store.active()
         for row in active:
             self._observe(row, self._paths(row), recovering=recovering)
@@ -1281,7 +1304,6 @@ class Host:
                 self._notify()
 
     async def run(self) -> None:
-        jax_cache.evict_in_background(self.cache)
         self.address.unlink(missing_ok=True)
         self._watch_owner()
         server = await asyncio.start_unix_server(self._accept, str(self.address), limit=MAX_RPC_BYTES)

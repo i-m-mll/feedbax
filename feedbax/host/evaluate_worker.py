@@ -11,8 +11,7 @@ from typing import TYPE_CHECKING
 
 from feedbax._secure_fs import directory_operation
 from feedbax.host.delivery import current_delivery
-from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRootRecord, ContentTreeRef
-from feedbax.contracts.base import ArtifactRef
+from feedbax.contracts.artifact_custody import ContentTreeRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import ComputationUnavailable
 from feedbax.contracts.effective_success import (
@@ -27,28 +26,29 @@ from feedbax.contracts.loaded_model import ImportedModelSource, decode_imported_
 from feedbax.contracts.model_input import CheckpointModelSource, InitialModelSource, SynthesizedModelSource, read_document_input
 from feedbax.contracts.model_origin import InitialModelOrigin, LoadedModelOrigin, SynthesizedModelOrigin
 from feedbax.contracts.objective_document import ObjectiveDocument
+from feedbax.contracts.outputs import Custody, custody, produced
 from feedbax.contracts.project_sources import pointer as json_pointer
 from feedbax.contracts.request_refs import (
     BestRank, ContentRef, LastMember, ProductRef, UpdateSeriesMember, is_synthesized_model_product,
 )
 from feedbax.contracts.rollout import (
-    ResolvedInitialRollout, ResolvedRolloutBinding, ResolvedRolloutMember, ResolvedSynthesizedRollout,
+    STATES_SCHEMA, ResolvedInitialRollout, ResolvedRolloutBinding, ResolvedRolloutMember, ResolvedSynthesizedRollout,
     resolve_trial_ids, rollout_objective_sha256, rollout_semantics,
 )
-from feedbax.contracts.rollout_dataset import RolloutModelOutput, UpdateAxis, rollout_leading, rollout_update_axis
-from feedbax.contracts.semantic_values import model_state_key_parts, semantic_key
+from feedbax.contracts.rollout_dataset import UpdateAxis, rollout_leading, rollout_update_axis
+from feedbax.contracts.semantic_values import model_state_address, semantic_key
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.persistence.completion import read_completion_bindings
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.dataset import open_stored_dataset, publish_dataset
+from feedbax.persistence.dataset import hold_dataset, open_stored_dataset, publish_dataset
+from feedbax.persistence.evidence import stage_outputs
 from feedbax.persistence.evaluation_subject import read_terminal_train_subject, terminal_train_provenance
 from feedbax.application.composition import load_application
 from feedbax.host.model_input import ImportedModelWeights, prepare_model_task, reconstruct_model
 from feedbax.persistence.canonical_evaluate import (
     ROLLOUT_JAX_BACKEND,
     ROLLOUT_JAX_ENABLE_X64,
-    STATES_MEDIA_TYPE,
     BoundEvaluationJobInput,
     RolloutParameters,
     SynthesizedSubjectBinding,
@@ -61,6 +61,7 @@ from feedbax.persistence.canonical_evaluate import (
     live_points_metadata,
     initial_evaluation_provenance,
     read_evaluation_objective,
+    states_artifact,
     verified_imported_subject,
 )
 from feedbax.contracts.rollout_request import evaluation_checkpoint_coordinates, initial_evaluation_references
@@ -84,6 +85,7 @@ if TYPE_CHECKING:
     from feedbax.contracts.training import DocumentTrainingRequestSpec, TrialDocuments
     from feedbax.contracts.trial_bindings import InputDriver
     from feedbax.dataset import Dataset
+    from feedbax.execution.evaluation_fields import EvaluationFields
     from feedbax.runtime.graph import Graph
     from feedbax.runtime.raw_state import RawStateLayout
     from feedbax.execution.trial_execution import TrialEvaluation
@@ -101,6 +103,8 @@ class ResolvedRollout:
     source_pair: PreparedTrialExecution
     scorer: RolloutScorer
     objective: ObjectiveDocument | None
+    kept: Callable[[str], bool]
+    """Whether the run records an output, by name."""
 
 
 @dataclass(frozen=True)
@@ -114,13 +118,14 @@ class PreparedRollout:
     member: ResolvedRolloutMember | ResolvedInitialRollout | ResolvedSynthesizedRollout
     objective: str | None
     varied: bool
+    kept: Callable[[str], bool]
     replicas: tuple[tuple[str, Graph], ...] = ()
 
 
 def resolve_rollout(
     initial: InitialModelSource, task: TaskSource,
     objective: ObjectiveDocument | None, source_graph: GraphSpec | None, params: RolloutParameters,
-    *, registry: ApplicationRegistryBundle, model_assets: ImmutableArtifactBlobProvider,
+    *, kept: Callable[[str], bool], registry: ApplicationRegistryBundle, model_assets: ImmutableArtifactBlobProvider,
     input_bindings: dict[str, str | None],
     objective_override: ObjectiveDocument | None = None,
     source_driver: InputDriver | None = None,
@@ -177,21 +182,18 @@ def resolve_rollout(
         cohort = task if isinstance(task, DocumentTask) else paired.task_source
         trials = resolve_trial_ids(params.trial_set, cohort, python_conditions=task.condition_ids)
         assert isinstance(trials, tuple)
-        execution = paired.execution
-        if params.retention != "raw_states":
-            kept = params.kept_fields
-            execution = replace(execution, model_outputs=tuple(
-                output for output in paired.rollout_outputs if kept is None or output.key in kept
-            ))
+        execution = replace(paired.execution, model_outputs=tuple(
+            output for output in paired.rollout_outputs if kept(output.key)
+        ))
         scorer = RolloutScorer(execution, paired.objective, params.seed, trials, places=places)
     except ValueError as error:
         raise CannotRun("/params/trial_set", str(error)) from error
-    return ResolvedRollout(paired, variant, source_pair, scorer, chosen)
+    return ResolvedRollout(paired, variant, source_pair, scorer, chosen, kept)
 
 
 def prepare_rollout(
     source: ResolvedTrainBinding, checkpoint: PublishedTrainingCheckpoint, params: RolloutParameters,
-    *, objective_override: ObjectiveDocument | None = None,
+    *, kept: Callable[[str], bool], objective_override: ObjectiveDocument | None = None,
 ) -> PreparedRollout:
     from feedbax.host.method_checkpoint import read_method_checkpoint
     from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
@@ -212,21 +214,21 @@ def prepare_rollout(
         raise CannotRun("/inputs/subject", "Managed Evaluate needs an authored Train checkpoint.")
     return _prepare_model_rollout(
         documents, params, slot, checkpoint.completed_updates,
-        seed=authored.seed or 0, registry=registry, objective_override=objective_override,
+        seed=authored.seed or 0, kept=kept, registry=registry, objective_override=objective_override,
         source_driver=train_input_driver(authored, registry),
     )
 
 
 def _prepare_model_rollout(
     documents: TrialDocuments, params: RolloutParameters, slot: SemanticModelSlot, coordinate: int,
-    *, seed: int, registry: ApplicationRegistryBundle, objective_override: ObjectiveDocument | None = None,
-    source_driver: InputDriver | None = None,
+    *, seed: int, kept: Callable[[str], bool], registry: ApplicationRegistryBundle,
+    objective_override: ObjectiveDocument | None = None, source_driver: InputDriver | None = None,
 ) -> PreparedRollout:
     documents = documents.product_documents()
     initial = InitialModelSource(document=documents.model, seed=seed)
     return _prepare_weighted_rollout(
         initial, documents.task_source, documents.objective, documents.input_bindings,
-        params, slot, registry=registry, coordinate=coordinate, objective_override=objective_override,
+        params, slot, kept=kept, registry=registry, coordinate=coordinate, objective_override=objective_override,
         source_driver=source_driver,
     )
 
@@ -234,15 +236,15 @@ def _prepare_model_rollout(
 def _prepare_weighted_rollout(
     initial: InitialModelSource, task_source: TaskSource,
     objective: ObjectiveDocument | None, input_bindings: dict[str, str | None],
-    params: RolloutParameters, slot: SemanticModelSlot, *, registry: ApplicationRegistryBundle,
-    coordinate: int | None = None, imported_subject_sha256: str | None = None,
+    params: RolloutParameters, slot: SemanticModelSlot, *, kept: Callable[[str], bool],
+    registry: ApplicationRegistryBundle, coordinate: int | None = None, imported_subject_sha256: str | None = None,
     synthesized_source: SynthesizedModelSource | None = None,
     objective_override: ObjectiveDocument | None = None,
     source_driver: InputDriver | None = None,
 ) -> PreparedRollout:
     imported = imported_subject_sha256 is not None
     resolved = resolve_rollout(
-        initial, task_source, objective, None if imported else slot.graph, params, registry=registry,
+        initial, task_source, objective, None if imported else slot.graph, params, kept=kept, registry=registry,
         model_assets=slot.provider, input_bindings=input_bindings, objective_override=objective_override,
         source_driver=source_driver,
     )
@@ -289,7 +291,7 @@ def _prepare_weighted_rollout(
 
 def _prepare_initial_rollout(
     refs: dict[str, ContentRef], params: RolloutParameters,
-    *, registry: ApplicationRegistryBundle, store: ImmutableArtifactBlobProvider,
+    *, kept: Callable[[str], bool], registry: ApplicationRegistryBundle, store: ImmutableArtifactBlobProvider,
 ) -> PreparedRollout:
     from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
 
@@ -305,11 +307,11 @@ def _prepare_initial_rollout(
         slot = SemanticModelSlot.open_store(store, source.weights, source.encoding, components=registry.components)
         return _prepare_weighted_rollout(
             InitialModelSource(document=model), task, None, params.input_bindings,
-            params, slot, registry=registry, imported_subject_sha256=refs["subject"].sha256, objective_override=objective,
+            params, slot, kept=kept, registry=registry, imported_subject_sha256=refs["subject"].sha256, objective_override=objective,
         )
     assert isinstance(source, InitialModelSource)
     resolved = resolve_rollout(
-        source, task, None, None, params, registry=registry, model_assets=store,
+        source, task, None, None, params, kept=kept, registry=registry, model_assets=store,
         input_bindings=params.input_bindings, objective_override=objective,
     )
     paired, variant = resolved.paired, resolved.variant
@@ -334,24 +336,20 @@ def _prepared_rollout(
 
     paired, variant = resolved.paired, resolved.variant
     try:
-        layout = bind_raw_state(
-            graph, paired.executable.resolved.graph,
-            selected=None if params.retention == "raw_states" else frozenset(
-                key for key in params.kept_fields or () if model_state_key_parts(key)
-            ),
-        )
+        layout = bind_raw_state(graph, paired.executable.resolved.graph, kept=resolved.kept)
     except StateLayoutError as error:
         raise CannotRun(error.path, str(error)) from error
     return PreparedRollout(
         paired, variant, graph, layout, resolved.scorer, slot, member,
         None if resolved.objective is None else rollout_objective_sha256(resolved.objective),
-        paired is not resolved.source_pair, replicas,
+        paired is not resolved.source_pair, resolved.kept, replicas,
     )
 
 
 def _prepare_stored_rollout(
     store: ImmutableArtifactBlobProvider, model: Product, spec: DocumentTrainingRequestSpec, params: RolloutParameters,
-    coordinate: int, *, registry: ApplicationRegistryBundle, objective_override: ObjectiveDocument | None = None,
+    coordinate: int, *, kept: Callable[[str], bool], registry: ApplicationRegistryBundle,
+    objective_override: ObjectiveDocument | None = None,
 ) -> PreparedRollout:
     from feedbax.host.model_checkpoint import SemanticModelSlot
 
@@ -362,14 +360,15 @@ def _prepare_stored_rollout(
         store, tree, SemanticModelEncoding.model_validate(model.descriptor), components=registry.components,
     )
     return _prepare_model_rollout(
-        spec.trial_documents, params, slot, coordinate, seed=spec.seed or 0, registry=registry,
+        spec.trial_documents, params, slot, coordinate, seed=spec.seed or 0, kept=kept, registry=registry,
         source_driver=train_input_driver(spec, registry), objective_override=objective_override,
     )
 
 
 def _prepare_synthesized_rollout(
     store: ImmutableArtifactBlobProvider, source: SynthesizedModelSource, documents: TrialDocuments,
-    params: RolloutParameters, *, registry: ApplicationRegistryBundle, objective_override: ObjectiveDocument | None = None,
+    params: RolloutParameters, *, kept: Callable[[str], bool], registry: ApplicationRegistryBundle,
+    objective_override: ObjectiveDocument | None = None,
 ) -> PreparedRollout:
     from feedbax.host.model_checkpoint import SemanticModelSlot
 
@@ -377,8 +376,25 @@ def _prepare_synthesized_rollout(
     slot = SemanticModelSlot.open_store(store, source.tree, source.encoding, components=registry.components)
     return _prepare_weighted_rollout(
         source.initial, documents.task_source, documents.objective, documents.input_bindings, params, slot,
-        registry=registry, synthesized_source=source, objective_override=objective_override,
+        kept=kept, registry=registry, synthesized_source=source, objective_override=objective_override,
     )
+
+
+def rollout_fields(
+    prepared: PreparedRollout, params: RolloutParameters, update_axis: UpdateAxis | None,
+) -> EvaluationFields:
+    """The fields a run of ``prepared`` records."""
+    from feedbax.execution.evaluation_fields import declare_evaluation_fields
+    from feedbax.contracts.task_document import TaskDocument
+
+    paired, variant = prepared.paired, prepared.variant
+    return declare_evaluation_fields(
+        paired.execution.task, STATES_SCHEMA, update_axis,
+        documented_task=variant.task if isinstance(variant.task, TaskDocument) else None,
+        trials=prepared.member.trials, objective=paired.objective,
+        places=prepared.scorer.places, scope=paired.signal_scope,
+        model_states=tuple(value.field for value in prepared.layout.values), model_outputs=paired.rollout_outputs,
+    ).narrowed(prepared.kept)
 
 
 def rollout_dataset(
@@ -391,7 +407,6 @@ def rollout_dataset(
     from feedbax.contracts.authored_canonical import canonical_sha256
     from feedbax.contracts.rollout_dataset import term_field
     from feedbax.dataset import Dataset, Variable
-    from feedbax.execution.evaluation_fields import declare_evaluation_fields
     from feedbax.persistence.evaluation_trial_records import trial_dataset_fields
     from feedbax.contracts.task_document import TaskDocument
 
@@ -401,13 +416,7 @@ def rollout_dataset(
     assert evaluated.history is not None
     leading = rollout_leading(update_axis)
     document = variant.task if isinstance(variant.task, TaskDocument) else None
-    declaration = declare_evaluation_fields(
-        paired.execution.task, params.states_schema, update_axis,
-        documented_task=document, trials=prepared.member.trials, objective=paired.objective,
-        places=prepared.scorer.places, scope=paired.signal_scope, raw_states=params.retention == "raw_states",
-        model_states=tuple(value.field for value in layout.values), model_outputs=paired.rollout_outputs,
-        kept=None if isinstance(params.retention, str) else params.retention,
-    )
+    declaration = rollout_fields(prepared, params, update_axis)
 
     variables, state_coordinates = {}, {}
     if layout.values:
@@ -423,11 +432,14 @@ def rollout_dataset(
             variables[value] = declaration.variable(value, term.value, leading)
             variables[coverage] = declaration.variable(coverage, term.covered, leading)
         variables["objective/total"] = declaration.variable("objective/total", evaluated.objective.loss, leading)
-        variables["objective/trial_loss"] = declaration.variable("objective/trial_loss", evaluated.objective.trial_losses, leading)
+        if declaration.kept("objective/trial_loss"):
+            variables["objective/trial_loss"] = declaration.variable(
+                "objective/trial_loss", evaluated.objective.trial_losses, leading,
+            )
     recorded_outputs = prepared.scorer.execution.model_outputs
     trial_fields, trial_coordinates, record_layout = trial_dataset_fields(
         paired.execution.task, evaluated, layout, declaration=declaration, leading=leading, document=document,
-        observation_origins=_kept_observations(params, paired.execution.observation_origins, recorded_outputs),
+        observation_origins=_kept_observations(declaration, paired.execution.observation_origins, layout),
         model_outputs=recorded_outputs,
         places=prepared.scorer.places,
     )
@@ -440,22 +452,21 @@ def rollout_dataset(
         "state_lifetime": "trial",
         "trial_record": record_layout.model_dump(mode="json"),
     }
-    if params.retention == "raw_states":
-        attrs["source_graph_sha256"] = sha256(
-            canonical_json_v2_bytes((slot.graph if slot is not None else effective_graph).model_dump(mode="json"))
-        ).hexdigest()
-        if prepared.varied:
-            attrs.update({
-                "effective_graph_sha256": canonical_sha256({
-                    "resolved_graph": paired.executable.resolved.resolved_sha256,
-                    "model_values": slot.tree.descriptor.sha256 if slot is not None else prepared.member.initial_model,
-                    "source_overrides": variant.source_overrides,
-                }),
-                "effective_task_sha256": sha256(
-                    canonical_json_v2_bytes(variant.task.model_dump(mode="json"))
-                ).hexdigest(),
-                "variation_sha256": variation,
-            })
+    attrs["source_graph_sha256"] = sha256(
+        canonical_json_v2_bytes((slot.graph if slot is not None else effective_graph).model_dump(mode="json"))
+    ).hexdigest()
+    if prepared.varied:
+        attrs.update({
+            "effective_graph_sha256": canonical_sha256({
+                "resolved_graph": paired.executable.resolved.resolved_sha256,
+                "model_values": slot.tree.descriptor.sha256 if slot is not None else prepared.member.initial_model,
+                "source_overrides": variant.source_overrides,
+            }),
+            "effective_task_sha256": sha256(
+                canonical_json_v2_bytes(variant.task.model_dump(mode="json"))
+            ).hexdigest(),
+            "variation_sha256": variation,
+        })
     coordinate_values = {
         "condition": np.asarray([variation]),
         "trial": np.asarray(prepared.member.trials),
@@ -476,22 +487,23 @@ def rollout_dataset(
         variables,
         coords=coordinates | state_coordinates,
         attrs=attrs,
-        schema_id=params.states_schema,
+        schema_id=STATES_SCHEMA,
     )
     declaration.verify(dataset)
     return dataset
 
 
 def _kept_observations(
-    params: RolloutParameters, origins: tuple[tuple[str, str], ...], outputs: tuple[RolloutModelOutput, ...],
+    declaration: EvaluationFields, origins: tuple[tuple[str, str], ...], layout: RawStateLayout,
 ) -> tuple[tuple[str, str], ...]:
-    """The Objective's observations an Evaluate keeps: all with raw states, the listed ones not recorded as outputs."""
-    if params.retention == "raw_states":
-        return origins
-    kept, recorded = params.kept_fields or frozenset(), {output.key for output in outputs}
+    """The Objective's observations a run records: of a kept state, or as a kept output."""
+    states = {
+        model_state_address(value.field.key).to_text() for value in layout.values
+        if value.field.key.startswith("/v1/model/state/")
+    }
     return tuple(
         (operand, origin) for operand, origin in origins
-        if (key := semantic_key("model", "output", (), origin)) in kept and key not in recorded
+        if origin in states or semantic_key("model", "output", (), origin) in declaration.stored_variables
     )
 
 
@@ -623,7 +635,7 @@ def _empty_update_dataset(params: RolloutParameters) -> Dataset:
 
     return Dataset.from_arrays({}, coords={
         "update": Variable(np.empty(0, dtype=np.int64), ("update",)),
-    }, schema_id=params.states_schema)
+    }, schema_id=STATES_SCHEMA)
 
 
 def _series_dataset(
@@ -646,6 +658,7 @@ def _series_dataset(
     from feedbax.mapped_call import Admission
 
     datasets, summaries, resolved_members, objectives = [], [], [], set()
+    prepared = None
     executables, admission = RolloutExecutables(), Admission()
     with progress.counting(len(members)) if len(members) > 1 else nullcontext() as checkpoints:
         for coordinate, prepare in members:
@@ -683,7 +696,11 @@ def _series_dataset(
                 checkpoints.advance()
     if stop.exists():
         return None
-    return _series_product(datasets, summaries, resolved_members, objectives, params, update_axis)
+    dataset, summary, effective = _series_product(datasets, summaries, resolved_members, objectives, params, update_axis)
+    outputs = (
+        rollout_fields(prepared, params, update_axis).outputs(dataset) if prepared is not None else {"summary": dataset}
+    )
+    return outputs, summary, effective
 
 
 def _scored_product(opened, store, point, coordinate, params):
@@ -693,7 +710,7 @@ def _scored_product(opened, store, point, coordinate, params):
     dataset = opened.enter_context(open_stored_dataset(store, point.states))
     if (
         point.member.coordinate != coordinate
-        or dataset.descriptor.schema_id != params.states_schema
+        or dataset.descriptor.schema_id != STATES_SCHEMA
         or dataset.data("update").tolist() != [coordinate]
         or dataset.data("trial").tolist() != list(point.member.trials)
         or (replicate_ids(dataset) or ()) != point.member.replica_ids
@@ -729,9 +746,10 @@ def _replay_preparations(
     decoded = read_effective_request(receipt, store.get_object)
     _, params, subject = decode_rollout_request(decoded.id, store.get_object(receipt.request.object))
     registry = load_application().bundle
+    kept = frozenset(product.name for product in receipt.products["states"]).__contains__
     if isinstance(subject, ContentRef):
         refs = initial_evaluation_references(decoded.inputs)
-        yield _prepare_initial_rollout(refs, params, registry=registry, store=store)
+        yield _prepare_initial_rollout(refs, params, kept=kept, registry=registry, store=store)
         return
     objective_override = read_evaluation_objective(decoded, store)
     (bound,) = receipt.inputs["subject"]
@@ -740,7 +758,8 @@ def _replay_preparations(
             raise ValueError("Evaluate receipt lacks its exact Synthesize model selection.")
         synthesized, producer, _ = read_synthesized_model(store, bound.selection.receipt, subject)
         yield _prepare_synthesized_rollout(
-            store, synthesized, producer.trial_documents, params, registry=registry, objective_override=objective_override,
+            store, synthesized, producer.trial_documents, params, kept=kept, registry=registry,
+            objective_override=objective_override,
         )
         return
     source = bound.evaluation_subject
@@ -754,15 +773,15 @@ def _replay_preparations(
         if train.continuation is None or train.continuation.provenance != source.terminal_checkpoint:
             raise ValueError("Retained Train success names a different checkpoint")
         yield _prepare_stored_rollout(
-            store, pin.model, spec, params, train.continuation.clock.completed_updates, registry=registry,
+            store, pin.model, spec, params, train.continuation.clock.completed_updates, kept=kept, registry=registry,
             objective_override=objective_override,
         )
         return
     for publication in source.checkpoints:
         checkpoint, spec = read_retained_checkpoint(store, publication, source.producer)
         yield _prepare_stored_rollout(
-            store, model_product(checkpoint), spec, params, checkpoint.clock.completed_updates, registry=registry,
-            objective_override=objective_override,
+            store, model_product(checkpoint), spec, params, checkpoint.clock.completed_updates, kept=kept,
+            registry=registry, objective_override=objective_override,
         )
 
 
@@ -833,6 +852,7 @@ def main(argv: Sequence[str]) -> int:
         decoded = decode_evaluation_request(raw_request)
         events.phase("restoring")
         launch = request.canonical_request
+        kept = partial(produced, request.produces)
         registry = load_application().bundle
         loaded_model = None
         model_origin = None
@@ -842,7 +862,7 @@ def main(argv: Sequence[str]) -> int:
             refs = initial_evaluation_references(decoded.inputs)
             loaded_model, _ = verified_imported_subject(store, subject)
             model_origin = LoadedModelOrigin(kind="loaded") if loaded_model is not None else InitialModelOrigin(kind="initial")
-            members = ((None, partial(_prepare_initial_rollout, refs, params, registry=registry, store=store)),)
+            members = ((None, partial(_prepare_initial_rollout, refs, params, kept=kept, registry=registry, store=store)),)
             train, provenance = [], initial_evaluation_provenance(refs)
         elif is_synthesized_model_product(subject):
             binding = read_completion_bindings()
@@ -852,7 +872,7 @@ def main(argv: Sequence[str]) -> int:
                 kind="synthesized", key=anchored.key, job_id=success.attempt, request_id=subject.request_id,
             )
             members = ((None, partial(
-                _prepare_synthesized_rollout, store, source, producer.trial_documents, params, registry=registry,
+                _prepare_synthesized_rollout, store, source, producer.trial_documents, params, kept=kept, registry=registry,
                 objective_override=objective_override,
             )),)
             train, provenance = [], anchored.provenance(model_origin)
@@ -872,7 +892,7 @@ def main(argv: Sequence[str]) -> int:
                     coordinate = checkpoint.clock.completed_updates
                     pinned.append((coordinate, partial(
                         _prepare_stored_rollout, store, model_product(checkpoint), authored, params, coordinate,
-                        registry=registry, objective_override=objective_override,
+                        kept=kept, registry=registry, objective_override=objective_override,
                     )))
                 members = tuple(pinned)
                 train, provenance = held_train_provenance(held, evaluation_checkpoint_coordinates(subject), store)
@@ -893,7 +913,7 @@ def main(argv: Sequence[str]) -> int:
                 coordinate = occurrence.clock.completed_updates
                 members = ((coordinate, partial(
                     _prepare_stored_rollout, store, pin.model, authored, selected_params, coordinate,
-                    registry=registry, objective_override=objective_override,
+                    kept=kept, registry=registry, objective_override=objective_override,
                 )),)
                 train, provenance = terminal_train_provenance(pin, source)
                 if best is not None:
@@ -910,13 +930,18 @@ def main(argv: Sequence[str]) -> int:
             )
             if result is None or stop.exists():
                 return events.result(_Result("stopped"))
-            dataset, summary, effective = result
+            outputs, summary, effective = result
             effective_metadata = {}
             if is_series:
                 effective_metadata["placement"] = "live" if "live_evaluation_points" in binding else "ordinary"
             events.phase("finalizing")
+            scratch = ImmutableArtifactBlobProvider(delivery.scratch)
+            held = {
+                name: hold_dataset(store, scratch, output, job_id) for name, output in outputs.items()
+                if custody(request.produces, name) is Custody.NOT_KEPT
+            }
             with store._exclusive_lock():
-                ref = publish_dataset(store, dataset)
+                refs = {name: publish_dataset(store, output) for name, output in outputs.items() if name not in held}
                 resolved = (
                     store.store_object(canonical_json_v2_bytes(effective.model_dump(mode="json")))
                     if effective is not None else None
@@ -931,12 +956,8 @@ def main(argv: Sequence[str]) -> int:
                     model_origin=model_origin,
                     provenance=provenance,
                     artifacts=[
-                        ArtifactRef(
-                            role="states", logical_name="states", sha256=ref.content.sha256,
-                            size_bytes=ref.content.size, media_type=STATES_MEDIA_TYPE,
-                            storage_backend="feedbax-cas",
-                            metadata={"descriptor_sha256": ref.descriptor_sha256},
-                        ),
+                        states_artifact(name, refs[name]) if name in refs else states_artifact(name, *held[name])
+                        for name in outputs
                     ],
                     summary_metrics=summary,
                     metadata=effective_metadata,
@@ -944,15 +965,10 @@ def main(argv: Sequence[str]) -> int:
                 manifest_ref = store.bind_manifest(
                     manifest.kind, manifest.id, manifest.model_dump_json(exclude_none=True).encode(),
                 )
-                store.register_root(ContentRootRecord(
-                    root_id=manifest.id,
-                    root_kind="run",
-                    targets=(
-                        ContentRetentionTarget(ref_kind="manifest", manifest=manifest_ref),
-                        ContentRetentionTarget(ref_kind="object", object=ref.object_ref),
-                        *((ContentRetentionTarget(ref_kind="object", object=resolved),) if resolved is not None else ()),
-                    ),
-                ))
+                stage_outputs(
+                    store, job_id, manifest_ref.object, *(ref.object_ref for ref in refs.values()),
+                    *((resolved,) if resolved is not None else ()),
+                )
         receipt = JobReceipt(manifest_id=manifest.id, manifest_sha256=manifest_ref.object.sha256)
         return events.result(_Result("succeeded", receipt=receipt.model_dump(mode="json")))
     except CannotRun as error:

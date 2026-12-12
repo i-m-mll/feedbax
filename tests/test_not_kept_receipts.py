@@ -2,14 +2,15 @@
 
 from collections import Counter
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import json
 
 import numpy as np
 import pytest
 
-from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionTarget, ContentRootRecord
+from feedbax.persistence.liveness import Days
+from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
 from feedbax.contracts.effective_success import NotKeptProduct, Product, custody_pair
 from feedbax.contracts.request_identity import encode_request
@@ -18,17 +19,19 @@ from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.dataset import Dataset, Variable
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.committed import CommittedResults, attempt_ref_name, attempt_value, run_ref_name, run_value
-from feedbax.persistence.canonical_evaluate import evaluation_manifest_id
 from feedbax.persistence.dataset import encode_dataset, publish_dataset
-from feedbax.persistence.reachability import measure_store
+from feedbax.persistence.liveness import plan_collection
 from feedbax.persistence.effective_success import PublishedSuccess, SuccessView, store_request
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.retirement import (
-    Selection, apply_retirement, plan_release, plan_retirement, retirement_records, select_attempts,
+    Released, Selection, apply_retirement, plan_release, plan_retirement, retirement_records, select_attempts,
 )
 from feedbax.persistence.store_check import check_store
 from scripts.proofs.effective_binding_witness import document_product, report_request
-from tests.support.store_walk import walked
+from tests.support.store_walk import held, store_gaps
+
+_OUTPUT = frozenset({"output"})
+"""The one output of every result here."""
 
 
 def _dataset(gain: float) -> Dataset:
@@ -98,8 +101,8 @@ def test_the_walkers_take_the_descriptor_and_not_the_bytes(fixture):
     assert check_store(fixture.store).findings == ()
     assert check_store(fixture.store, attempt="reader-01").findings == ()
 
-    measured = measure_store(fixture.store, now=datetime.now(UTC), keep_superseded_days=0)
-    assert measured.gaps == () and measured.eligible_digests == ()
+    collection = plan_collection(fixture.store, stated=None, now=datetime.now(UTC) + timedelta(days=30))
+    assert store_gaps(collection) == () and collection.unreferenced == ()
 
 
 def test_retiring_a_not_kept_result_removes_its_receipt(fixture):
@@ -107,7 +110,7 @@ def test_retiring_a_not_kept_result_removes_its_receipt(fixture):
     selection = select_attempts(store, attempts=["reader-01", "producer-01"], selectors=("test",))
     planned = plan_retirement(store, selection)
     assert planned.refusals == ()
-    apply_retirement(planned, planned.plan.id, reason="test", source="test")
+    apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14))
     assert not CommittedResults(store).attempt_refs()
     assert not store.object_path(fixture.producer.ref).exists()
     assert not store.object_path(fixture.descriptor).exists()
@@ -134,7 +137,7 @@ def _keep(fixture: Fixture) -> PublishedSuccess:
     """Put the producer's dataset bytes in the Store and publish its kept receipt."""
     encoded = encode_dataset(_dataset(1.0))
     assert fixture.store.store_object(encoded.data).sha256 == fixture.dataset.sha256
-    return SuccessView(fixture.store).keep(fixture.producer.ref)
+    return SuccessView(fixture.store).keep(fixture.producer.ref, _OUTPUT)
 
 
 def test_a_kept_receipt_is_the_same_attempt_and_its_not_kept_receipt_stays_committed(fixture):
@@ -153,7 +156,7 @@ def test_a_kept_receipt_is_the_same_attempt_and_its_not_kept_receipt_stays_commi
     view = SuccessView(store)
     assert view.attempt_ref("producer-01") == kept.ref and view.authored_ref(not_kept.request.id) == kept.ref
     assert view.read_receipt(fixture.producer.ref) == not_kept
-    assert SuccessView(store).keep(kept.ref) == kept
+    assert SuccessView(store).keep(kept.ref, _OUTPUT) == kept
 
     summary = document_product(store, "summary", json.dumps({"kind": title}).encode())
     late = SuccessView(store).publish_bound(request, attempt="reader-02", products={"report": (summary,)}, bindings=bound)
@@ -161,10 +164,10 @@ def test_a_kept_receipt_is_the_same_attempt_and_its_not_kept_receipt_stays_commi
 
     assert check_store(store).findings == ()
     assert check_store(store, attempt="producer-01").findings == ()
-    measured = measure_store(store, now=datetime.now(UTC), keep_superseded_days=1)
-    assert measured.gaps == ()
-    names = {root.name for root in measured.roots}
-    assert {f"ref:{run_ref_name(not_kept.request.id)}", "superseded-success:producer-01"} <= names
+    collection = plan_collection(store, stated=None, now=datetime.now(UTC) + timedelta(days=30))
+    # Its attempt's products are held in their newest form, so the not-kept form's descriptor object goes.
+    (descriptor,) = (product.descriptor_object for product in not_kept.products["output"])
+    assert store_gaps(collection) == () and collection.unreferenced == (descriptor,)
 
 
 def test_retiring_a_kept_result_removes_both_its_receipts(fixture):
@@ -173,7 +176,7 @@ def test_retiring_a_kept_result_removes_both_its_receipts(fixture):
     selection = select_attempts(store, attempts=["reader-01", "producer-01"], selectors=("test",))
     planned = plan_retirement(store, selection)
     assert planned.refusals == ()
-    apply_retirement(planned, planned.plan.id, reason="test", source="test")
+    apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14))
     assert not CommittedResults(store).attempt_refs()
     assert not store.object_path(fixture.producer.ref).exists() and not store.object_path(kept.ref).exists()
     assert check_store(store).findings == ()
@@ -214,10 +217,10 @@ def _kept_producer(store: ImmutableArtifactBlobProvider, title: str, attempt: st
 
 
 def _release(store: ImmutableArtifactBlobProvider, *requests: str):
-    selection = Selection(selectors=("test",), attempts=(), releases=dict.fromkeys(requests, "Lagged gain · linearisation"))
+    selection = Selection(selectors=("test",), attempts=(), releases=dict.fromkeys(requests, Released("Lagged gain · linearisation", _OUTPUT)))
     planned = plan_release(store, selection)
     assert planned.refusals == (), planned.refusals
-    return planned, apply_retirement(planned, planned.plan.id, reason="released", source="test")
+    return planned, apply_retirement(planned, planned.plan.id, reason="released", source="test", keep_removed=Days(14))
 
 
 def _object(product: Product) -> ContentObjectRef:
@@ -244,34 +247,11 @@ def test_releasing_a_kept_output_leaves_its_result_not_kept_and_its_earlier_read
     assert view.read_receipt(producer.ref) == producer.receipt  # Its reader names it: it stays committed.
     assert view.bind(reader.receipt.request)[0] == reader.receipt.effective  # The reader is current.
     assert check_store(store).findings == ()
-    assert measure_store(store, now=datetime.now(UTC), keep_superseded_days=14).gaps == ()
+    assert store_gaps(plan_collection(store, stated=None)) == ()
     assert retirement_records(store)[-1][1] == record
 
-    again = plan_release(store, Selection(selectors=("test",), attempts=(), releases={request: None}))
+    again = plan_release(store, Selection(selectors=("test",), attempts=(), releases={request: Released(None, _OUTPUT)}))
     assert [refusal.subject for refusal in again.refusals] == [request]  # Nothing is kept now.
-
-
-@pytest.mark.parametrize("attempt", ("producer-01", "unfinished-01"))
-def test_an_evaluate_staging_root_holds_an_output_only_until_its_attempt_commits(tmp_path, attempt):
-    """A Store whose Evaluate staging roots were never released: the root of a committed attempt holds nothing, so
-    the output is released and freed; the root of an attempt with no receipt still holds it."""
-    store = ImmutableArtifactBlobProvider(tmp_path / "store")
-    producer = _kept_producer(store, "linearisation", "producer-01")
-    (output,) = producer.receipt.products["output"]
-    store.register_root(ContentRootRecord(
-        root_id=evaluation_manifest_id(attempt), root_kind="run",
-        targets=(ContentRetentionTarget(ref_kind="object", object=_object(output)),),
-    ))
-    committed = attempt == "producer-01"
-    measured = measure_store(store, now=datetime.now(UTC), keep_superseded_days=14)
-    assert (f"legacy-root:{evaluation_manifest_id(attempt)}" in {root.name for root in measured.roots}) is not committed
-
-    planned, record = _release(store, producer.receipt.request.id)
-
-    freed = [ref.sha256 for ref in record.plan.objects]
-    assert freed == ([output.content.sha256] if committed else [])
-    assert store.object_path(_object(output)).exists() is not committed
-    assert check_store(store).findings == ()
 
 
 def test_an_output_another_kept_result_holds_survives_its_release(tmp_path):
@@ -304,7 +284,7 @@ def test_an_attempts_custody_receipts_form_a_chain_that_retiring_it_removes_whol
     selection = select_attempts(store, attempts=["reader-01", "producer-01"], selectors=("test",))
     planned = plan_retirement(store, selection)
     assert planned.refusals == ()
-    apply_retirement(planned, planned.plan.id, reason="test", source="test")
+    apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14))
     assert not CommittedResults(store).attempt_refs()
     assert not any(store.object_path(ref).exists() for ref in chain)
     assert check_store(store).findings == ()
@@ -329,7 +309,7 @@ def test_measuring_the_store_reads_a_released_producer_once_however_many_results
         _, record = _release(store, producer.receipt.request.id)
         (release,) = record.plan.releases
         reads.clear()
-        assert measure_store(store, now=datetime.now(UTC), keep_superseded_days=14).gaps == ()
+        assert store_gaps(plan_collection(store, stated=None)) == ()
         owned = (producer.ref, release.released, *release.descriptors, *release.output)
         return {ref.sha256: reads[ref.sha256] for ref in owned}
 
@@ -386,34 +366,44 @@ def test_a_release_on_a_store_that_imported_a_kept_result_advances_its_entry(tmp
     assert check_store(destination).findings == ()
 
 
-@pytest.mark.parametrize("state", ("queued", "assigned", "running", "stopping"))
-def test_release_is_refused_while_a_live_job_reads_the_output(tmp_path, state):
-    """Caught: a reader that has not started yet, or is ending, not counted as live, so that the release removes the
-    output it will read."""
-    from feedbax.persistence.reachability import Size
-    from feedbax.project_retention import ProjectObservations
+@pytest.mark.parametrize("state", ("queued", "stopping", "failed"))
+def test_release_is_refused_while_a_job_that_may_still_run_reads_the_output(tmp_path, state):
+    """Caught: a reader that has not started yet, is ending, or ended without success and may run again not counted
+    as reading, so that the release removes the output it will read; or a finished reader still counted."""
+    from feedbax.host.bindings import bindings
+    from feedbax.host.store import Store
 
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
     producer = _kept_producer(store, "linearisation", "producer-01")
     pinned = _kept_producer(store, "pinned", "pinned-01", gain=3.0)
     idle = _kept_producer(store, "idle", "idle-01", gain=4.0)
     requests = [result.receipt.request.id for result in (producer, pinned, idle)]
+    own = idle.receipt.request.model_dump(mode="json")
+    host = Store(tmp_path / "host.sqlite")
 
-    def job(job_id, request, state, *, edges=(), retained=None):
-        return {
-            "id": job_id, "request": request, "state": state, "data": {"label": f"Gain · {job_id}"},
-            "edges": [{"job_id": edge} for edge in edges], "launch": {"payload": {"retained": retained or {}}},
-        }
+    def job(job_id, request, state, *, retained=None, outcome=None):
+        launch = {"payload": {"request": own, "retained": retained or {}}}
+        return (job_id, "p", request, json.dumps(launch), "light", json.dumps({"label": f"Gain · {job_id}"}), state,
+                store.read_store_id(), None if outcome is None else json.dumps(outcome))
 
-    snapshot = {"jobs": [
-        job("producer-01", requests[0], "succeeded"), job("idle-01", requests[2], "succeeded"),
-        job("reading", "analyze:gain", state, edges=("producer-01",)),
-        job("pinning", "analyze:pinned-gain", "queued", retained={requests[1]: {}}),
-        job("done", "analyze:old-gain", "succeeded", edges=("idle-01",)),
-    ]}
-    observed = ProjectObservations((), (), (), snapshot, Size(0, 0), ())  # type: ignore[arg-type]
+    with host.db:
+        host.db.executemany(
+            "INSERT INTO jobs(id, project, request, launch, slot, data, state, store_id, outcome) VALUES (?,?,?,?,?,?,?,?,?)",
+            [
+                job("producer-01", requests[0], "succeeded", outcome={"store_success": producer.ref.model_dump(mode="json")}),
+                job("idle-01", requests[2], "succeeded"),
+                job("reading", "analyze:" + "1" * 64, state),
+                job("pinning", "analyze:" + "2" * 64, "queued", retained={requests[1]: pinned.ref.model_dump(mode="json")}),
+                job("done", "analyze:" + "3" * 64, "succeeded"),
+            ],
+        )
+        host.db.executemany(
+            "INSERT INTO edges(job, parent, publication, satisfied) VALUES (?, ?, '', 1)",
+            [("reading", "producer-01"), ("done", "idle-01")],
+        )
     planned = plan_release(
-        store, Selection(selectors=("test",), attempts=(), releases=dict.fromkeys(requests)), live_reads=observed.live_reads(),
+        store, Selection(selectors=("test",), attempts=(), releases=dict.fromkeys(requests, Released(None, _OUTPUT))),
+        bindings=bindings(host.db, store.read_store_id()),
     )
     assert {refusal.subject: refusal.detail for refusal in planned.refusals} == {
         requests[0]: f"Gain · reading is {state} and reads this output from the Store",
@@ -437,7 +427,7 @@ def _counted_store(tmp_path, *, selected: int, rest: int, history: int):
         _kept_producer(store, "superseded", f"superseded-{index:02}", gain=1000.0 + index)
         retired = _kept_producer(store, f"retired-{index}", f"retired-{index:02}", gain=2000.0 + index)
         planned = plan_retirement(store, select_attempts(store, attempts=[retired.receipt.attempt], selectors=("test",)))
-        apply_retirement(planned, planned.plan.id, reason="history", source="test")
+        apply_retirement(planned, planned.plan.id, reason="history", source="test", keep_removed=Days(14))
     return store, chosen
 
 
@@ -449,14 +439,14 @@ def _counted(
     import os
     from pathlib import Path
 
-    from feedbax.persistence import retirement
+    from feedbax.persistence import liveness, retirement
 
     receipts = {ref.sha256 for ref in CommittedResults(store).attempt_refs().values()}
     refs = store.root / "refs"
     reads: Counter[str] = Counter()
     original_object = ImmutableArtifactBlobProvider.get_object
     original_ref = retirement.read_ref_file
-    original_document = retirement._read_store_document
+    original_document = liveness._read_store_document
     original = {name: getattr(os, name) for name in ("scandir", "listdir")}
 
     def get_object(self, ref):
@@ -481,7 +471,7 @@ def _counted(
 
     monkeypatch.setattr(ImmutableArtifactBlobProvider, "get_object", get_object)
     monkeypatch.setattr(retirement, "read_ref_file", read_ref_file)
-    monkeypatch.setattr(retirement, "_read_store_document", read_document)
+    monkeypatch.setattr(liveness, "_read_store_document", read_document)
     for name in original:
         monkeypatch.setattr(os, name, under_refs(name))
     try:
@@ -489,7 +479,7 @@ def _counted(
         assert planned.refusals == (), planned.refusals
         counted = Counter(reads)
         reads.clear()
-        apply_retirement(planned, planned.plan.id, reason="counted", source="test")
+        apply_retirement(planned, planned.plan.id, reason="counted", source="test", keep_removed=Days(14))
         applied = Counter(reads)
         assert counted["refs listed"] == applied["refs listed"] == 0, (counted, applied)
         return counted, applied
@@ -505,7 +495,7 @@ def _plan_reads(tmp_path, monkeypatch, kind: str, **sizes: int) -> tuple[Counter
     store, chosen = _counted_store(tmp_path, **sizes)
     summaries = ReceiptSummaries(tmp_path / f"cache-{kind}-{'-'.join(map(str, sizes.values()))}")
     if kind == "release":
-        selection = Selection(selectors=("test",), attempts=(), releases={item.receipt.request.id: None for item in chosen})
+        selection = Selection(selectors=("test",), attempts=(), releases={item.receipt.request.id: Released(None, _OUTPUT) for item in chosen})
 
         def plan():
             return plan_release(store, selection, summaries=summaries)
@@ -655,7 +645,7 @@ def test_a_cold_plan_reads_each_committed_receipt_once_and_the_next_reads_none(t
     store, chosen = _counted_store(tmp_path, selected=2, rest=3, history=2)
     receipts = {ref.sha256 for ref in CommittedResults(store).attempt_refs().values()}
     selected = {item.ref.sha256 for item in chosen}
-    selection = Selection(selectors=("test",), attempts=(), releases={item.receipt.request.id: None for item in chosen})
+    selection = Selection(selectors=("test",), attempts=(), releases={item.receipt.request.id: Released(None, _OUTPUT) for item in chosen})
     reads: Counter[str] = Counter()
     original = ImmutableArtifactBlobProvider.get_object
 
@@ -721,15 +711,15 @@ def _matches_walk(
 
     def plan(at: ImmutableArtifactBlobProvider):
         if releases:
-            selection = Selection(selectors=("test",), attempts=(), releases=dict.fromkeys(releases))
+            selection = Selection(selectors=("test",), attempts=(), releases=dict.fromkeys(releases, Released(None, _OUTPUT)))
             return plan_release(at, selection, summaries=summaries)
         return plan_retirement(at, select_attempts(at, attempts=list(attempts), selectors=("test",)), summaries=summaries)
 
     planned = plan(store)
     assert planned.refusals == (), planned.refusals
     copy = ImmutableArtifactBlobProvider(shutil.copytree(store.root, tmp_path / "copy", symlinks=True))
-    record = apply_retirement(plan(copy), planned.plan.id, reason="test", source="test")
-    reached = walked(copy)
+    record = apply_retirement(plan(copy), planned.plan.id, reason="test", source="test", keep_removed=Days(14))
+    reached = held(copy)
     removed = {ref.sha256 for ref in record.plan.objects}
     kept = {ref.sha256 for ref in record.shared}
     assert removed | kept and not removed & reached, removed & reached

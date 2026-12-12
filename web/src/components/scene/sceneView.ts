@@ -1,5 +1,6 @@
 import type { StudioRegionIssue } from '@/components/activity/StudioRegion';
 import type { ElementAddress } from '@/features/projectWindow/elementSelection';
+import type { StudioCommand } from '@/features/projectWindow/studioCommands';
 import type { Marker, TrialAnchorPlace, TrialSignalPlace, TrialVariablePlace } from '@/generated/studioContracts';
 import type { SceneBounds, ScenePoint } from './planarProjection';
 
@@ -138,7 +139,9 @@ export type SceneView =
   | { kind: 'drawn'; scene: Scene }
   | { kind: 'loading' }
   | { kind: 'empty' }
-  | { kind: 'failed'; issue: StudioRegionIssue; retry: () => void };
+  | { kind: 'failed'; issue: StudioRegionIssue; retry: () => void }
+  /** The recorded trial reads an output that is not kept; `recompute` makes it again. */
+  | { kind: 'notKept'; recompute?: StudioCommand };
 
 export function sceneElements(scene: Scene) {
   return scene.groups.flatMap((group) => group.elements);

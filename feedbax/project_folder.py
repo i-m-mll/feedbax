@@ -106,7 +106,7 @@ from feedbax.persistence.project_subject import terminal_train_reader
 from feedbax.project_model_assets import (
     ModelAssetError, portable_model_reader, publish_project_model, write_model_assets,
 )
-from feedbax.persistence.reachability import DEFAULT_SUPERSEDED_DAYS
+from feedbax.persistence.liveness import DEFAULT_KEEP, StatedRequests, note_stated
 from feedbax.project_members import (
     duplicate_document_name, duplicate_step, fresh_element_keys, generated_name,
     allocate_member_name, label_member, merge_cards, new_document_name, new_step_name,
@@ -700,6 +700,7 @@ class SavedPlanMemo:
         self.advanced = advanced
         self.states: OrderedDict[tuple[object, ...], _SavedState] = OrderedDict()
         self._settles: dict[int, _Settle] = {}
+        self._stated = StatedRequests()
         self._session: CompileSession | None = None
         self._shared = CompileShared()
 
@@ -716,11 +717,16 @@ class SavedPlanMemo:
         if settle is not None and self.listener is not None:
             self.listener(settle(compiled.plan, compiled.computed), compiled)
 
+    def _completed(self, session: int, plan: ProjectPlan) -> None:
+        settle = self._settles.get(session)
+        if settle is not None:
+            note_stated(settle.store, self._stated(plan))
+
     def session(self) -> CompileSession:
         """The project's compile session, started once."""
         if self._session is None:
             self._session = CompileSession(
-                listener=self._told, keep=self.kept.keep if self.kept is not None else None,
+                listener=self._told, keep=self.kept.keep if self.kept is not None else None, completed=self._completed,
             )
             self.started.add(self._session)
         return self._session
@@ -2030,7 +2036,8 @@ class ProjectFolder:
                 authored_revision=authored_declaration_revision(text.manifest),
             ),
             settings=text.configuration.settings,
-            default_keep_superseded_days=DEFAULT_SUPERSEDED_DAYS,
+            default_keep_superseded_days=DEFAULT_KEEP.days,
+            default_keep_removed_days=DEFAULT_KEEP.days,
         )
 
     def _members(

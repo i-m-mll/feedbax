@@ -1,4 +1,4 @@
-"""The Store's journal names every ref, object, damage record and retention index that a writer changes."""
+"""The Store's journal names every ref, object and damage record that a writer changes."""
 
 from hashlib import sha256
 import os
@@ -8,7 +8,7 @@ import threading
 
 import numpy as np
 
-from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRootRecord
+from feedbax.persistence.liveness import Days
 from feedbax.contracts.effective_success import NotKeptProduct, Product
 from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import ContentRef
@@ -19,7 +19,7 @@ from feedbax.persistence import artifact_custody, store_journal
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import encode_dataset, publish_dataset
 from feedbax.persistence.effective_success import PublishedSuccess, SuccessView, store_request
-from feedbax.persistence.retirement import Selection, apply_retirement, plan_release, plan_retirement, select_attempts
+from feedbax.persistence.retirement import Released, Selection, apply_retirement, plan_release, plan_retirement, select_attempts
 from feedbax.persistence.store_damage import clear_damage, record_damage
 from scripts.proofs.effective_binding_witness import report_request
 from tests.support.hang import HANG_SECONDS
@@ -59,14 +59,11 @@ def _files(store: ImmutableArtifactBlobProvider) -> dict[str, bytes]:
                     path = Path(directory, name)
                     relative = path.relative_to(store.root / folder).parts
                     found[f"{family}/{'/'.join(relative) if family == 'refs' else relative[-1]}"] = path.read_bytes()
-    retention = store.root / "retention" / "index.json"
-    if retention.exists():
-        found["retention"] = retention.read_bytes()
     return found
 
 
 def _journaled(store: ImmutableArtifactBlobProvider, operation) -> None:
-    """Run ``operation`` and require that every ref, integrity record and the retention index it created, changed or
+    """Run ``operation`` and require that every ref and integrity record it created, changed or
     removed, and every object it changed or removed, is named in the journal after the cursor taken before it."""
     before = _files(store)
     cursor = store.changes(None).cursor
@@ -87,11 +84,7 @@ def test_every_writer_names_what_it_changes_before_it_writes(tmp_path):
     _journaled(store, lambda: _published(store, "linearisation", "rerun", gain=2.0))
     not_kept = _not_kept(store, "gain", "gain")
     publish_dataset(store, _dataset(3.0))
-    _journaled(store, lambda: SuccessView(store).keep(not_kept.ref))
-    _journaled(store, lambda: store.register_root(ContentRootRecord(
-        root_id="run:test", root_kind="run",
-        targets=(ContentRetentionTarget(ref_kind="object", object=store.store_object(b"held")),),
-    )))
+    _journaled(store, lambda: SuccessView(store).keep(not_kept.ref, {"output"}))
     damaged = store.store_object(b"damaged")
     _journaled(store, lambda: record_damage(store, damaged, ValueError("changed"), verifier="test"))
     _journaled(store, lambda: clear_damage(store, damaged.sha256))
@@ -100,11 +93,11 @@ def test_every_writer_names_what_it_changes_before_it_writes(tmp_path):
     path.write_bytes(b"corrupt!")
     _journaled(store, lambda: store.store_object(b"damaged"))
 
-    selection = Selection(selectors=("test",), attempts=(), releases={request: "output"})
+    selection = Selection(selectors=("test",), attempts=(), releases={request: Released("output", frozenset({"output"}))})
     released = plan_release(store, selection)
-    _journaled(store, lambda: apply_retirement(released, released.plan.id, reason="test", source="test"))
+    _journaled(store, lambda: apply_retirement(released, released.plan.id, reason="test", source="test", keep_removed=Days(14)))
     planned = plan_retirement(store, select_attempts(store, attempts=["first", "other", "rerun", "gain"], selectors=("test",)))
-    _journaled(store, lambda: apply_retirement(planned, planned.plan.id, reason="test", source="test"))
+    _journaled(store, lambda: apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14)))
 
 
 def test_a_reader_that_sees_a_new_name_waits_for_the_ref_it_names(tmp_path, monkeypatch):

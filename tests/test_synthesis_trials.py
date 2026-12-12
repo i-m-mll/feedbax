@@ -280,6 +280,7 @@ def test_a_synthesize_step_reads_an_upstream_analyze_dataset_its_method_declares
             light_jobs.LightDelivery(
                 project_id="test", manifest_root=store.root, request=request,
                 declaration=light_jobs.AdmittedDeclaration.of(provider),
+                produces=dict.fromkeys(products, True),
             ).model_dump(mode="json"),
             request_id, request_id, origins, products, provider=asdict(provider.source),
         )

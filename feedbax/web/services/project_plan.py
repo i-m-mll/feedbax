@@ -145,7 +145,7 @@ from feedbax.planner.figure_names import dataset_view_names
 from feedbax.planner.plan_requests import run_key
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_labels
 from feedbax.contracts.project_resolution import ProjectDiagnostic, diagnostic_refusal
-from feedbax.contracts.refusal import defect_ref, CannotRunRequest, DatasetFieldMissing, JobMissing, NotReproducible, PlanHasNoRun, PlanHasNoStep, Place, Refusal, Refused, UndeclaredMetric
+from feedbax.contracts.refusal import defect_ref, CannotRunRequest, DatasetFieldMissing, JobMissing, NotReproducible, ObjectInTrash, PlanHasNoRun, PlanHasNoStep, Place, Refusal, Refused, UndeclaredMetric
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import parse_labels
 from feedbax.contracts.project_sweep import (
@@ -203,7 +203,7 @@ from feedbax.project_folder import KEPT_COMPILE_SESSIONS, PlanProgress, SavedPro
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.store_damage import inspect_without_recording
-from feedbax.result_accounts import EvaluationDetail, ResultView, store_followed
+from feedbax.result_accounts import UNREAD, EvaluationDetail, ResultView, store_followed
 from feedbax.persistence.canonical_evaluate import (
     EvaluationResult, decode_evaluation_request, decode_rollout_request, read_evaluation_objective,
 )
@@ -363,6 +363,17 @@ class ProjectPlanRead:
             else:
                 reason = None if row_problems or row.problems else "No request could be planned."
                 yield PlanStatusRow(row.key, label, JobStatus.CANNOT_RUN, reason)
+
+    def trash_problems(self, steps: Collection[StepAt] | None) -> Iterator[ObjectInTrash]:
+        """For each run of ``steps`` whose result has an object in the trash, the removal that holds it, once."""
+        for row in self.settled.plan.rows_of(steps):
+            if not isinstance(row, (PlannedRun, PlannedAnalyzeRun)):
+                continue
+            at = Place(variant=row.key.variant, step=row.key.step, row=row.key.row)
+            yield from dict.fromkeys(
+                trash.within(at) for request in _row_requests(row)
+                if (attempts := self.jobs.by_request.get(request)) and (trash := attempts[-1].trash) is not None
+            )
 
     def latest_attempt(self, key: RunKey | ElementKey) -> PlanJobAttempt | None:
         """The latest attempt of a run's Train or Evaluate request, or of a Report, Synthesize or Analyze element's."""
@@ -587,6 +598,7 @@ class ProjectPlanRead:
                     problem for history in self.light.values()
                     if (problem := history.problem) is not None and includes(problem.at.variant, problem.at.step)
                 ),
+                *(problem for problem in self.trash_problems(steps) if includes(problem.at.variant, problem.at.step)),
                 *(UndeclaredMetric(detail=attempts[-1].metric_problem, at=Place(
                     variant=row.key.variant, step=row.key.step, row=row.key.row, path="method",
                     part=definition_place(("method",), row.document_ids.get),
@@ -628,6 +640,13 @@ def _subset_members(subset: PlannedSubset, members: Sequence[RunKey], *, listed:
     }
 
 
+def _read_outputs(consumer: PlannedRow, producer: RunKey) -> list[str]:
+    """The outputs of ``producer`` that ``consumer`` names, through its own members and its elements' members."""
+    elements = consumer.elements.values() if isinstance(consumer, PlannedAnalyzeRun) else ()
+    bindings = chain(row_inputs(consumer), *(chain.from_iterable(element.inputs.values()) for element in elements))
+    return list(dict.fromkeys(item for binding in bindings if producer in binding.sources for item in binding.items))
+
+
 def _planned_train(run: PlannedRun) -> StudioPlanTrainRow:
     return StudioPlanTrainRow(
         key=StudioSavedTrainKey.model_validate(run.key, from_attributes=True),
@@ -655,7 +674,7 @@ def _planned_evaluation(run: PlannedRun) -> StudioPlanEvaluationRow:
     return StudioPlanEvaluationRow(
         key=StudioSavedTrainKey.model_validate(run.key, from_attributes=True),
         request_id=run.request_id, trials=len(run.evaluation_trials),
-        kept_bytes=run.kept_size.total if run.kept_size is not None else None,
+        kept_bytes=run.kept_bytes,
         checkpoint_series=series, checkpoint_rule=rule,
         subject_rank_key=planned.member.key if planned is not None and isinstance(reference, BestRank) and reference.group
         else None,
@@ -1197,6 +1216,7 @@ def plan_map(
             StudioPlanEdge(
                 from_key=StudioSavedTrainKey.model_validate(producer, from_attributes=True),
                 to_key=StudioSavedTrainKey.model_validate(consumer.key, from_attributes=True),
+                outputs=_read_outputs(consumer, producer),
             )
             for consumer in rows
             for producer in dict.fromkeys(source for binding in row_inputs(consumer) for source in binding.sources)
@@ -1514,12 +1534,14 @@ def saved_resumed_run(folders: SavedProjectPlans, project: str, key: RunKey) -> 
 def admit_run_selection(
     read: ProjectPlanRead, targets: Sequence[RunKey], folders: SavedProjectPlans, jobs: JobService, *,
     token: str, named: Collection[RunKey], confirmed: Collection[RunKey] = (), again: Collection[RunKey | ElementKey] = (),
+    viewed: Mapping[RunKey, Collection[str]] = MappingProxyType({}),
     actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"), until: int | None = None,
     side_run: tuple[SettledProjectPlan, SideRunAdmission] | None = None,
     status: Callable[[str], None] = lambda text: None,
 ) -> StudioJobSubmission:
     """Admit ``targets`` and the rows they wait for, making each current: a current result is reused, except for the
-    rows ``again``, and a long run starts only if the user ``named`` or ``confirmed`` it. With ``side_run``, the one
+    rows ``again``, and a long run starts only if the user ``named`` or ``confirmed`` it; an Evaluate that starts makes
+    the outputs ``viewed`` names of it for a window (`JobService.admit_plan`). With ``side_run``, the one
     target is the row a side run was launched from, and the side run's row in its edited plan is admitted in its
     place. ``status`` hears what the admission waits for."""
     named = set(named)
@@ -1551,7 +1573,7 @@ def admit_run_selection(
     phases.mark("selection", rows=len(keys))
     return jobs.admit_plan(
         folders, reviewed, run_keys=keys, token=token, actor=actor,
-        again=again, expanded=PlanRunAdmission(targets, named, confirmed, refused, to_confirm), until=until,
+        again=again, viewed=viewed, expanded=PlanRunAdmission(targets, named, confirmed, refused, to_confirm), until=until,
         side_run=side_run[1] if side_run is not None else None, steps=read.steps, status=status,
     )
 
@@ -2348,7 +2370,7 @@ class ProjectPlanService:
                 account = view.standing(request, ref)
             except (ValueError, KeyError) as error:
                 raise job_missing(job_id) from error
-            if isinstance(account, str):
+            if isinstance(account, UNREAD):
                 raise job_missing(job_id)
         else:
             nodes = self._nodes_showing(settled, receipt, view)
@@ -2517,16 +2539,25 @@ class ProjectPlanService:
             return StudioOperationDatasetPage(field=field, offset=offset, total=total, values=values)
 
     def figure_mean(self, project: str, body: StudioSavedFigureMeanRequest) -> SavedLightProduct:
-        from feedbax.host.light_worker import render_saved_figure
+        """The figure of job ``body.job_id`` drawn as each condition's mean, as `StudioFigureMean`. It renews the hold on
+        the outputs of every request it reads, which the window renews while it shows it; an output the Store does not
+        keep and the Host no longer holds is refused as `output_not_kept`."""
+        from feedbax.host.light_worker import dataset_producers, render_saved_figure
 
         saved = self._saved_light_receipt(project, body.revision, body.job_id, PLOTLY_FIGURE_ROLE)
         store, receipt = saved.store, saved.receipt
         try:
+            holds = sorted(dataset_producers(SuccessView(store), receipt.inputs))
+            self.jobs.hold(store, holds)
             request = read_effective_request(receipt, store.get_object)
             content = render_saved_figure(
                 store, request, receipt.inputs, mean=body.mean, task_names=saved.view_names(),
+                held=ImmutableArtifactBlobProvider(self.jobs.host.root / HELD_DIRECTORY),
             )
-            return SavedLightProduct(content, "application/json")
+            # The figure is embedded as rendered, not parsed again.
+            return SavedLightProduct(
+                b'{"figure":' + content + b',"holds":' + json.dumps(holds).encode() + b"}", "application/json",
+            )
         except CannotRun as error:
             raise ProjectFolderInvalid(str(error)) from error
         except (OSError, TypeError, ValueError, KeyError) as error:
@@ -2683,6 +2714,7 @@ class ProjectPlanService:
             return result.replay(
                 body.show, checkpoint=body.checkpoint, replicate=body.replicate,
                 components=self.folders.registries.components, set_choices=choices or None,
+                viewed=settled.plan.row(key).viewed,
             )
         except CannotRun as error:
             raise ProjectFolderInvalid(str(error)) from error
@@ -2898,6 +2930,7 @@ def read_settled_project_plan(
                 running_since_ms=observed.running_since_ms, continues=observed.continues, collection_progress=observed.collection_progress,
                 target=observed.target,
                 guard=observed.outcome.error.guard if observed.outcome is not None and observed.outcome.error is not None else None,
+                trash=observed.trash,
             ), *local[at:])
         jobs = replace(jobs, by_request=MappingProxyType(by_request))
     if checked is not None:
@@ -3083,12 +3116,14 @@ def _superseded(view: ResultView, current: PlanJobAttempt | None) -> PlanJobAtte
     """The earlier result of the same request that ``current`` supersedes, read from the receipt ``current`` names."""
     if current is None or current.light_success is None or (ref := current.light_success.supersedes) is None:
         return None
+    if not view.store.holds(ref):
+        return None  # A past result the Store no longer holds.
     request = current.light_success.request.id
     try:
         standing = view.standing(request, ref)
     except (KeyError, OSError, ValueError):
         return None
-    if isinstance(standing, str):
+    if isinstance(standing, UNREAD):
         return None
     success = standing.success
     return PlanJobAttempt(

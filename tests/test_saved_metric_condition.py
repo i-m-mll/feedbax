@@ -1,7 +1,7 @@
 """Choose exact Train products by final metrics through saved Plan and Host."""
 
-
 from feedbax.contracts.jobs import JobStatus
+from feedbax.contracts.request_refs import by_member
 from feedbax.contracts.project import Project
 from feedbax.contracts.run_rule import metric_condition_holds
 from feedbax.contracts.studio_subset import StudioRunRuleChosen, StudioRunRuleRequest
@@ -129,7 +129,7 @@ def test_final_metric_condition_excludes_one_replicated_candidate(inline_host, t
     assert result["state"] == "succeeded", result["outcome"]
     success = view.read_attempt(result["id"])
     assert success is not None
-    (chosen,) = success.receipt.inputs["states"]
+    (chosen, *_), = by_member(success.receipt.inputs["states"]).values()
     (passed,) = [run for run in evaluations if run.key != zero]
     chosen_result = view.read_attempt(results[passed.request_id]["id"])
     assert chosen_result is not None and chosen.selection.receipt == chosen_result.ref

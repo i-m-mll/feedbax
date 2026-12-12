@@ -145,7 +145,7 @@ def test_shipped_synthesize_then_evaluate_attains_the_riccati_cost(inline_host, 
     assert origin.key.step == _SYNTHESIS.step
 
     value = _initial_value_matrix()
-    with result.open_states() as data:
+    with result.open(result.outputs) as data:
         assert "checkpoint" not in data.descriptor.dimensions
         trials = data.data("trial").tolist()
         assert set(trials) == _GOALS.keys()
@@ -267,7 +267,7 @@ def test_trained_matrix_gains_publish_checkpoints_and_replay_exact_best(inline_h
     attempts = _run(folders, jobs, inline_host, plan, *evaluate_keys)
     for key, evaluate in zip(evaluate_keys, attempts, strict=True):
         result = jobs.read_evaluation_result(store=plan.store_path, job_id=evaluate)
-        with result.open_states() as data:
+        with result.open(["/v1/model/state/plant/vector"]) as data:
             expected = np.asarray(data.data("/v1/model/state/plant/vector", (0, 0)))[..., 1:3]
         bound = result._subject_input
         assert bound is not None and bound.evaluation_subject is not None

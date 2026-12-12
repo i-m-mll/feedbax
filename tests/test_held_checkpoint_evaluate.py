@@ -110,7 +110,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(private_host, tmp
         return bound.evaluation_subject
 
     def states(store, job):
-        with local_jobs.read_evaluation_result(store=store, job_id=job).open_states() as dataset:
+        with local_jobs.read_evaluation_result(store=store, job_id=job).open() as dataset:
             return dataset.data("checkpoint").tolist(), np.asarray(dataset.data("objective/total"))
 
     with ExitStack() as cleanup:
@@ -451,7 +451,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(privat
         return service.read(name, revision=plans[name].revision).evaluations[by_step["held"].key].result.validity.state
 
     def states(name, job):
-        with local_jobs.read_evaluation_result(store=plans[name].store_path, job_id=job).open_states() as dataset:
+        with local_jobs.read_evaluation_result(store=plans[name].store_path, job_id=job).open() as dataset:
             return dataset.data("checkpoint").tolist(), np.asarray(dataset.data("objective/total"))
 
     private_host.policy(compute=1)

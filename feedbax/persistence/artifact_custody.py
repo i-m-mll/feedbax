@@ -18,7 +18,7 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterator, Literal
+from typing import Any, Iterator
 
 from pydantic import JsonValue
 
@@ -43,10 +43,7 @@ from feedbax.contracts.artifact_custody import (
     CONTENT_OBJECT_REF_PREFIX,
     ContentManifestConflictError,
     ContentManifestRef,
-    ContentLeaseRecord,
     ContentObjectRef,
-    ContentRetentionTarget,
-    ContentRootRecord,
     ContentTree,
     ContentTreeFile,
     ContentTreeRef,
@@ -542,6 +539,11 @@ def _stage_blob(
             _recheck_directory_chain(records)
             if installed:
                 os.fsync(parent_descriptor)
+            else:
+                # A write of an object already present makes it as young as a new one, as git freshens an object
+                # written again, so the grace period protects it until the root that wrote it names it.
+                os.utime(final_descriptor)
+                after = os.fstat(final_descriptor)
             if after.st_mode & 0o222:
                 _remove_write_permissions(final_descriptor, after)
                 os.fsync(final_descriptor)
@@ -892,7 +894,7 @@ class ImmutableArtifactBlobProvider:
             _opened.add(self.root)
 
     def _exclusive_lock(self, *, create: bool = True) -> AbstractContextManager[None]:
-        """Return the one store lock shared by references and retention state."""
+        """Return the one store lock shared by refs and removals."""
         return _exclusive_store_lock(self.root, create=create)
 
     def journal(self, *names: str) -> None:
@@ -1037,30 +1039,6 @@ class ImmutableArtifactBlobProvider:
             if size != ref.size_bytes:
                 raise ArtifactBlobIntegrityError(f"a Store ref names an absent object: {ref.object_id}")
 
-    def register_root(self, root: ContentRootRecord) -> None:
-        """Register one explicit canonical retention root."""
-        from feedbax.persistence.content_retention import register_roots
-
-        register_roots(self, (root,))
-
-    def release_root(self, root_id: str) -> ContentRootRecord:
-        """Release one terminal non-restartable root."""
-        from feedbax.persistence.content_retention import release_root
-
-        return release_root(self, root_id)
-
-    def acquire_lease(self, lease: ContentLeaseRecord) -> ContentLeaseRecord:
-        """Acquire one exact lease under the store transaction lock."""
-        from feedbax.persistence.content_retention import acquire_lease
-
-        return acquire_lease(self, lease)
-
-    def release_lease(self, lease_id: str) -> ContentLeaseRecord:
-        """Durably release one lease; expiry is never implicit release."""
-        from feedbax.persistence.content_retention import release_lease
-
-        return release_lease(self, lease_id)
-
     def store_object(
         self,
         data: Buffer | Sequence[Buffer],
@@ -1124,13 +1102,6 @@ class ImmutableArtifactBlobProvider:
                 reader.verify_tensors()
 
         return verify
-
-    def store_rooted_object(self, data: bytes, *, namespace: str) -> ContentObjectRef:
-        """Store an imported object and retain its exact identity in one transaction."""
-        imports = RootedImports(self)
-        ref = imports.add(data, namespace=namespace)
-        imports.commit()
-        return ref
 
     def store_file(self, source_path: Path, *, sha256: str, size_bytes: int) -> ContentObjectRef:
         """Store a copy of the file at ``source_path``, verified against its stated identity while it is copied. A
@@ -1222,6 +1193,8 @@ class ImmutableArtifactBlobProvider:
             _verified.add(path, before, started, data)
             return data
         except (ObjectVerificationError, FileNotFoundError) as error:
+            if isinstance(error, FileNotFoundError):
+                self._refuse_trashed(digest)
             # A missing Store has no local observation authority.
             if (self.root / ".content-store.lock").exists():
                 observe_failure(self, ref, before, error, verifier="object read")
@@ -1252,6 +1225,11 @@ class ImmutableArtifactBlobProvider:
         digest, _ = _object_identity(object_ref)
         return self._canonical_path(digest)
 
+    def holds(self, object_ref: ContentObjectRef) -> bool:
+        """Whether the object is in the Store, found without reading it, so that a miss is recorded as no damage: the
+        test for an object the Store need not hold, such as the past result a receipt supersedes."""
+        return self.object_path(object_ref).exists()
+
     @contextmanager
     def open_owned_object(
         self, object_ref: ContentObjectRef, *, allow_damaged: bool = False,
@@ -1269,8 +1247,21 @@ class ImmutableArtifactBlobProvider:
     @contextmanager
     def _borrow_object(self, object_ref: ContentObjectRef) -> Iterator[Path]:
         digest, size_bytes = _object_identity(object_ref)
-        with _open_blob_for_read(self._canonical_path(digest), size_bytes) as descriptor:
+        with ExitStack() as stack:
+            try:
+                descriptor = stack.enter_context(_open_blob_for_read(self._canonical_path(digest), size_bytes))
+            except FileNotFoundError:
+                self._refuse_trashed(digest)
+                raise
             yield _descriptor_path(descriptor)
+
+    def _refuse_trashed(self, digest: str) -> None:
+        """Raise `InTrash` for a read that missed an object a removal moved to the trash; return otherwise."""
+        from feedbax.persistence.trash import InTrash, trashed
+
+        relative = content_object_relative_path(digest)
+        if (record := trashed(self.root, relative)) is not None:
+            raise InTrash(record, self.root / relative)
 
     def verify_object(
         self, object_ref: ContentObjectRef, *, verifier: str = "object verification",
@@ -1289,6 +1280,8 @@ class ImmutableArtifactBlobProvider:
             _verify_blob(path, sha256=digest, size_bytes=size_bytes)
             _verified.add(path, before, started)
         except (ObjectVerificationError, FileNotFoundError) as error:
+            if isinstance(error, FileNotFoundError):
+                self._refuse_trashed(digest)
             if (self.root / ".content-store.lock").exists():
                 observe_failure(self, object_ref, before, error, verifier=verifier)
             raise
@@ -1328,7 +1321,8 @@ class ImmutableArtifactBlobProvider:
     def _reuse_object(
         self, ref: ContentObjectRef, validate: Callable[[Path], None] | None,
     ) -> bool:
-        """Whether sound canonical bytes are already installed; a caller settles their damage record under the lock."""
+        """Whether sound canonical bytes are already installed, freshened as a write of them (`freshen`); a caller
+        settles their damage record under the lock."""
         target = self.object_path(ref)
         try:
             _verify_blob(target, sha256=ref.sha256, size_bytes=ref.size_bytes, freeze=True)
@@ -1338,35 +1332,18 @@ class ImmutableArtifactBlobProvider:
         if validate is not None:
             with self._borrow_object(ref) as path:
                 validate(path)
+        self.freshen(ref)
         return True
+
+    def freshen(self, ref: ContentObjectRef) -> None:
+        """Set the modification time of the object at ``ref``, which is present, to now: what a write that finds its
+        object present does, so that the grace period protects it until a root names it."""
+        os.utime(self.object_path(ref), follow_symlinks=False)
 
     def store_tree(self, tree: ContentTree) -> ContentTreeRef:
         """Store a canonical descriptor whose members already have exact content references."""
         descriptor = self.store_object(canonical_json_v1_bytes(tree.model_dump(mode="json")))
         return ContentTreeRef(descriptor=descriptor)
-
-    def publish_rooted_tree(
-        self,
-        members: Mapping[str, Path | ContentObjectRef],
-        *,
-        root_id: str,
-        root_kind: Literal["logical-ref", "run", "export", "import", "migration"],
-        nonterminal: bool = False,
-        restartable: bool = False,
-        additional_targets: tuple[ContentRetentionTarget, ...] = (),
-    ) -> tuple[ContentTreeRef, ContentRootRecord]:
-        """Store or reuse exact members, then publish and root their complete tree."""
-        with self._exclusive_lock():
-            tree_ref = self.store_tree_members(members)
-            root = ContentRootRecord(
-                root_id=root_id,
-                root_kind=root_kind,
-                targets=(ContentRetentionTarget(ref_kind="tree", tree=tree_ref), *additional_targets),
-                nonterminal=nonterminal,
-                restartable=restartable,
-            )
-            self.register_root(root)
-            return tree_ref, root
 
     def store_tree_members(self, members: Mapping[str, Path | ContentObjectRef]) -> ContentTreeRef:
         """Store an exact tree for the caller to retain in its publication transaction."""
@@ -1633,8 +1610,8 @@ __all__ = [
 ]
 
 
-class RootedImports:
-    """Imported objects to store and retain, each once, all in one Store transaction at `commit`.
+class ObjectBatch:
+    """Objects to store, each once, all in one Store transaction at `commit`.
 
     `add` names an object's identity without writing it, so nothing reads an added object from the Store before
     `commit`.
@@ -1642,35 +1619,19 @@ class RootedImports:
 
     def __init__(self, store: ImmutableArtifactBlobProvider):
         self.store = store
-        self._pending: dict[str, tuple[ContentObjectRef, bytes]] = {}
-        self._committed: set[str] = set()
+        self._pending: dict[str, bytes] = {}
 
-    def add(self, data: bytes, namespace: str) -> ContentObjectRef:
-        """The identity of ``data``, retained under ``namespace`` once `commit` returns."""
+    def add(self, data: bytes) -> ContentObjectRef:
+        """The identity of ``data``, which is in the Store once `commit` returns."""
         ref = content_object_ref(data)
-        root_id = f"{namespace}:{ref.sha256}"
-        if root_id not in self._committed:
-            self._pending.setdefault(root_id, (ref, data))
+        self._pending.setdefault(ref.sha256, data)
         return ref
 
     def commit(self) -> None:
-        """Store each added object once and register every root, in one transaction."""
+        """Store each added object, in one transaction."""
         if not self._pending:
             return
-        from feedbax.persistence.content_retention import register_roots
-
         with self.store._exclusive_lock():
-            stored = set()
-            for ref, data in self._pending.values():
-                if ref.sha256 not in stored:
-                    stored.add(ref.sha256)
-                    self.store.store_object(data)
-            register_roots(self.store, (
-                ContentRootRecord(
-                    root_id=root_id, root_kind="import",
-                    targets=(ContentRetentionTarget(ref_kind="object", object=ref),),
-                )
-                for root_id, (ref, _) in self._pending.items()
-            ))
-        self._committed.update(self._pending)
+            for data in self._pending.values():
+                self.store.store_object(data)
         self._pending.clear()

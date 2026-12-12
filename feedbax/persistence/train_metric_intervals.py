@@ -23,6 +23,7 @@ class TrainMetricIntervalSeries(TypedDict):
 
 class TrainMetricIntervalHistory(TypedDict):
     job_id: str
+    attempt_start: int
     start_exclusive: int
     ends: list[int]
     metrics: list[TrainMetricIntervalSeries]
@@ -58,9 +59,11 @@ def _reduce(array: np.ndarray, starts: np.ndarray, lengths: np.ndarray) -> tuple
 
 
 def metric_interval_history(
-    store: ImmutableArtifactBlobProvider, history: MetricHistory, *, job_id: str, intervals: int, labels: MetricLabels,
+    store: ImmutableArtifactBlobProvider, history: MetricHistory, *,
+    job_id: str, attempt_start: int, intervals: int, labels: MetricLabels,
 ) -> TrainMetricIntervalHistory:
-    """The declared metrics of ``history`` in ``intervals`` intervals, labelled and in the order Studio shows them."""
+    """The declared metrics of ``history`` in ``intervals`` intervals, labelled and in the order Studio shows them, for
+    the attempt ``job_id``, which started from update ``attempt_start``."""
     if not 1 <= intervals <= MAX_TRAIN_METRIC_INTERVALS:
         raise ValueError("Train metric interval resolution is out of range")
     if not history.chunks:
@@ -92,4 +95,4 @@ def metric_interval_history(
     for path, label, reductions in labelled_metrics(labels, series):
         mean, low, high = (np.concatenate(values) for values in zip(*reductions, strict=True))
         metrics.append({"path": path, "label": label, "mean": mean, "min": low, "max": high, "final": final[path]})
-    return {"job_id": job_id, "start_exclusive": origin, "ends": ends, "metrics": metrics}
+    return {"job_id": job_id, "attempt_start": attempt_start, "start_exclusive": origin, "ends": ends, "metrics": metrics}

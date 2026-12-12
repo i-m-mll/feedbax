@@ -20,7 +20,7 @@ from feedbax.contracts.refusal import (
     AdmittedByEarlierRelease, Refused, RunRecordNewer, RunRecordUnconvertible, RunRecordUnconverted,
 )
 from feedbax.host import frames, logs
-from feedbax.host.protocol import MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT
+from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 
 
@@ -728,8 +728,47 @@ def _step_10(db: sqlite3.Connection) -> None:
     _log.info("Host database: recorded the predecessor of %d Train attempts.", updated)
 
 
+def _step_11(db: sqlite3.Connection) -> None:
+    """Index jobs by Store and state, from which the jobs of a Store that may still run are read
+    (`feedbax.host.bindings`)."""
+    db.execute("CREATE INDEX jobs_by_store_state ON jobs(store_id, state)")
+
+
+_STEP_12 = """
+DROP TABLE held_outputs;
+CREATE TABLE held_outputs (
+    store_id TEXT NOT NULL,
+    request TEXT NOT NULL,
+    role TEXT NOT NULL,
+    name TEXT NOT NULL,
+    job TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    PRIMARY KEY (store_id, request, role, name)
+);
+CREATE INDEX held_outputs_by_digest ON held_outputs(sha256);
+"""
+
+
+def _step_12(db: sqlite3.Connection) -> None:
+    """Key a held output by its role and name as well as its request, with no rows: the Host's start then removes
+    the held objects, and a reader makes an output again when it next reads it. Each Evaluate and light job queued or
+    assigned under the launch an earlier release wrote, which said whether its output was kept in place of what it
+    produces, ends with an outcome that says to run it again, and the queued jobs that waited on it are blocked."""
+    run_script(db, _STEP_12)
+    ended = db.execute(
+        "SELECT id, project FROM jobs WHERE state IN ('queued', 'assigned') AND json_extract(launch, '$.warm_entrypoint') IN (?, ?)",
+        (EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT),
+    ).fetchall()
+    blocked = _end_for_earlier_release(db, ended)
+    _log.info(
+        "Host database: emptied the held outputs, and ended %d Evaluate and light jobs queued by an earlier release "
+        "and %d jobs that waited on them.", len(ended), blocked,
+    )
+
+
 STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (
-    _step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7, _step_8, _step_9, _step_10,
+    _step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7, _step_8, _step_9, _step_10, _step_11, _step_12,
 )
 """Step `n` carries a database from version `n - 1` to version `n`."""
 

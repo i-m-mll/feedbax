@@ -3,7 +3,6 @@
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from hashlib import sha256
 import os
 
@@ -15,15 +14,15 @@ from feedbax.persistence.array_container import ArrayContainerError, TensorDiges
 from feedbax.persistence.artifact_custody import (
     _READ_CHUNK_SIZE, ImmutableArtifactBlobProvider, _open_blob_for_read, _require_identity,
 )
-from feedbax.persistence.committed import CommittedResults
-from feedbax.persistence.content_retention import _inventory_stats, _target_objects
-from feedbax.persistence.reachability import store_roots
+from feedbax.persistence.committed import ATTEMPT_REFS, CommittedResults, run_receipt
+from feedbax.persistence.liveness import list_objects
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.receipt_content import ClosureVisitors
 from feedbax.persistence.store_damage import (
     EVALUATION_DETAIL, READ_FAILURES, DamageObservation, ObjectVerificationError, clear_damage, damage_records,
-    explicit_check, observe_failure, occurrence, read_damage, record_damage,
+    explicit_check, observe_failure, occurrence, outstanding_digests, read_damage, record_damage,
 )
+from feedbax.persistence.store_refs import read_ref_file, ref_files, ref_names
 from feedbax.persistence.store_snapshot import read_unlocked
 
 
@@ -226,27 +225,56 @@ class _Check:
         return ref
 
     def inventory(self) -> None:
-        inventory, errors = _inventory_stats(self.store)
-        for digest, info in inventory.items():
-            self.record(ContentObjectRef((digest, info.st_size)))
-        # Retention blockers do not imply damage to known objects or references.
-        for root in store_roots(
-            self.store, datetime.now(UTC), errors, retention_gaps=[], include_history=True,
-            visitors=self.visitors,
-        ):
-            for target in root.targets:
-                try:
-                    if target.tree is not None:
-                        self.record(target.tree.descriptor)
-                    if target.manifest is not None:
-                        self.record(target.manifest.object)
-                    for ref in _target_objects(self.store, target):
-                        self.record(ref)
-                except (ValueError, OSError, KeyError) as error:
-                    self.incomplete(root.name, str(error))
-        for error in errors:
-            self.incomplete(str(self.store.root), error)
+        """Record every object the Store lists, and every object a committed result or a ref names, so that a missing
+        one is found."""
+        listing = list_objects(self.store)
+        for digest in listing.objects:
+            try:
+                size = os.lstat(self.store.root / "artifacts" / "sha256" / digest[:2] / digest).st_size
+            except FileNotFoundError:
+                continue
+            self.record(ContentObjectRef((digest, size)))
+        for gap in listing.gaps:
+            self.incomplete(gap.subject, gap.detail)
+        committed = CommittedResults(self.store)
+        closure = ReceiptClosure(self.store, committed, visitors=self.visitors)
+        for attempt, ref in committed.attempt_refs().items():
+            try:
+                self.record(ref)
+                closure.receipt_for_attempt(attempt)
+                for receipt in (ref, *closure.earlier_receipts(ref)):
+                    closure.walk(StoreClosureRef(roots=(ReceiptRoot(receipt=receipt),), include_ancestry=True))
+            except (ValueError, OSError, KeyError) as error:
+                self.incomplete(f"successful attempt {attempt}", str(error))
+        for name, path in ref_files(self.store):
+            if name.startswith(f"{ATTEMPT_REFS}/") or any(part.startswith(".") for part in name.split("/")):
+                continue
+            try:
+                self.ref(closure, name, read_ref_file(self.store, name, path)[1])
+            except (ValueError, OSError, KeyError) as error:
+                self.incomplete(f"ref {name}", str(error))
         self.retirements()
+
+    def ref(self, closure: ReceiptClosure, name: str, value: dict) -> None:
+        """Record what the ref ``name`` names; report a run ref that names a result of another request."""
+        names = ref_names(name, value)
+        if names.array is not None:
+            self.visitors.array(names.array.object_ref, names.array.descriptor_sha256)
+        if (selection := names.selection) is not None:
+            if name.startswith("runs/") and not selection.imported:
+                request = name.rsplit("/", 1)[1]
+                if closure.receipt_at(run_receipt(selection).receipt).request.id != request:
+                    raise ValueError(f"successful authored ref {request}: authored ref points to a different request")
+            closure.walk(selection)
+        for target in names.targets:
+            if target.tree is not None:
+                self.record(target.tree.descriptor)
+                for member in self.store.get_tree(target.tree).files:
+                    self.record(member.object)
+            if target.manifest is not None:
+                self.record(target.manifest.object)
+            if target.object is not None:
+                self.record(target.object)
 
     def retirements(self) -> None:
         """Read every retirement record, and report one whose commit was interrupted."""
@@ -313,11 +341,12 @@ def check_store(store: ImmutableArtifactBlobProvider, *, attempt: str | None = N
 
 
 def recorded_damage(store: ImmutableArtifactBlobProvider) -> tuple[StoreCheckFinding, ...]:
-    """The damage records already in the Store, without reading any object or taking the Store lock."""
+    """The outstanding damage records already in the Store, without reading any object or taking the Store lock."""
+    outstanding = outstanding_digests(store)
     return tuple(
         StoreCheckFinding(
             code="damaged_object", address=observation.expected.object_id,
             path=str(store.object_path(observation.expected)), detail=observation.found,
         )
-        for observation in damage_records(store)
+        for observation in damage_records(store) if observation.expected.sha256 in outstanding
     )

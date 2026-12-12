@@ -305,3 +305,20 @@ class EffectiveInputMember(ReferenceValue):
 
 
 EffectiveInputs = Mapping[Name, tuple[EffectiveInputMember, ...]]
+"""Each role's bound items in authored member order: one per member, or for a member that reads an output joined, one
+per item of it, consecutive under the member's key."""
+
+
+ReadItems = Mapping[Name, Mapping[Name, tuple[Name, ...]]]
+"""The items each input member reads of an output whose items its reader names (an Evaluate's ``states``), by role and
+member key. The plan derives them from what the reader reads; a launch carries them, and the request does not."""
+
+
+def by_member[M: EffectiveInputMember](items: Sequence[M]) -> dict[Name, tuple[M, ...]]:
+    """A role's bound items grouped under their member's key, in authored order."""
+    grouped: dict[Name, list[M]] = {}
+    for item in items:
+        if item.key in grouped and next(reversed(grouped)) != item.key:
+            raise ValueError(f"The items of input member {item.key!r} are not consecutive")
+        grouped.setdefault(item.key, []).append(item)
+    return {key: tuple(members) for key, members in grouped.items()}

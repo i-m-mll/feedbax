@@ -57,6 +57,8 @@ class CanonicalTrainRequestBinding(StrictModel):
     model_receipt: ContentObjectRef | None = Field(default=None, exclude_if=lambda value: value is None)
     datasets: dict[str, ProductRef] = Field(default_factory=dict, exclude_if=lambda value: not value)
     """The product each Dataset role the method declares reads, by role."""
+    dataset_items: dict[str, tuple[str, ...]] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """The items each Dataset role reads of an output whose items its reader names, by role."""
     start: StoreTrainStart | None = Field(default=None, exclude_if=lambda value: value is None)
     """The checkpoint's committed producer when no producer job on this Host delivers it."""
     dataset_receipts: dict[str, ContentObjectRef] = Field(default_factory=dict, exclude_if=lambda value: not value)
@@ -68,6 +70,8 @@ class CanonicalTrainRequestBinding(StrictModel):
             raise ValueError("Train accepts one initial model source.")
         if self.start is not None and not isinstance(self.checkpoint, ProductRef):
             raise ValueError("A Store start requires a Train checkpoint input.")
+        if not self.dataset_items.keys() <= self.datasets.keys():
+            raise ValueError("Dataset items name a role the Train does not read.")
         if not self.dataset_receipts.keys() <= {reference.request_id for reference in self.datasets.values()}:
             raise ValueError("A pinned dataset receipt names a request the Train does not read.")
         if (self.model is None) != (self.model_receipt is None):
@@ -343,9 +347,9 @@ def bind_canonical_train(
             source = read_document_input(imported_model, store)
         assert isinstance(source, ImportedModelSource)
         build.once(("imported", imported_model.sha256), lambda: read_imported_model(store, source, verify_bytes=True))
-    refs = tuple(build.imports.add(raw, "studio-train-document") for _, raw in sorted(closure.items()))
+    refs = tuple(build.imports.add(raw) for _, raw in sorted(closure.items()))
     return spec, CanonicalTrainRequestBinding(
-        request=build.imports.add(data, "studio-train-request"),
+        request=build.imports.add(data),
         documents=refs,
         checkpoint=checkpoint,
         imported_model=imported_model,

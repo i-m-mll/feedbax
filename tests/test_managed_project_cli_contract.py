@@ -36,11 +36,15 @@ from tests.support.refusals import written_refusals
 from tests.support.application_registry import application_regions, application_registries
 from tests.support.checked_runs import whole_train_runs
 from tests.support.commands import command
+from tests.support.host import ended
+from tests.support.store_opens import opened
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.store_damage import writable_store_object
 from tests.support.inline_host import deliveries_held
 from tests.support.text_project_plan_cli import _edit, write_walkthrough
 from tests.support.saved_project import save_project
+
+pytest_plugins = ["tests.support.held_outputs"]
 
 
 @pytest.fixture
@@ -555,6 +559,88 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
     assert attempt().status.value == "succeeded"
     code, _, problems = call("resume", declaration, "train", "--json")
     assert code == 1 and problems[0].code == "cannot_resume"
+
+
+def _listed_outputs(state, project, *addresses):
+    from feedbax.contracts.result_keeping import StudioResultOutputList
+
+    code, out, err = command(state, "result", "outputs", *addresses, "--project-dir", project, "--json")
+    assert code == 0, err
+    return {result.address: result for result in StudioResultOutputList.model_validate_json(out).results}
+
+
+def test_an_evaluates_outputs_are_listed_with_the_receipts_sizes_and_the_steps_that_read_each(
+    inline_host, tmp_path, backend_at, monkeypatch,
+):
+    """Caught: a listing that opens the outputs' bytes, states a size other than the receipt's, or names a step that
+    reads only another output as a reader of one it does not read."""
+    from feedbax.persistence.effective_success import SuccessView
+    from feedbax.web.services.project_folder import ProjectFolderService
+    from tests.support.evaluate_observations import _STATE, _output, evaluate_reader
+
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    field = "/v1/task/variable/speed-target"
+    projects = tmp_path / "projects"
+    save_project(
+        ProjectFolderService(projects, application_registries()).root / "rollout",
+        evaluate_reader(field, [field, _output("state"), _STATE]),
+    )
+    project = projects / "rollout"
+    state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+    code, out, _ = command(state, "run", project, "--json")
+    for item in StudioJobSubmission.model_validate_json(out).items:
+        ended(inline_host, item.job_id)
+
+    store = ImmutableArtifactBlobProvider(project / "results")
+    with opened(project / "results", monkeypatch) as reads:
+        listed = _listed_outputs(state, project, "rollout")["rollout"]
+    view = SuccessView(store)
+    receipt = view.read_receipt(view.authored_ref(listed.request_id))
+    products = receipt.products["states"]
+    assert {(item.role, item.name): item.size_bytes for item in listed.outputs} == {
+        ("states", product.name): product.recorded.size for product in products
+    }
+    assert {item.custody for item in listed.outputs} == {"kept"}
+    assert {item.name: item.read_by for item in listed.outputs if item.read_by} == {field: ["read"], "summary": ["read"]}
+    assert len(listed.outputs) > 2 and "summary" in {item.name for item in listed.outputs}
+    assert not reads.keys() & {product.recorded.sha256 for product in products}
+
+
+def test_an_analyze_output_is_listed_held_while_a_reader_may_run_again_and_not_kept_once_it_has_run(
+    inline_host, tmp_path, backend_at, monkeypatch, reader_fails,
+):
+    """Caught: a listing that calls an output held after the Host released it, or not kept while the Host holds it."""
+    from feedbax.persistence.effective_success import SuccessView
+    from feedbax.web.services.project_folder import ProjectFolderService
+    from tests.support.host import ended, wait_until
+    from tests.support.held_outputs import PRODUCER, _definition
+
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    projects = tmp_path / "projects"
+    save_project(
+        ProjectFolderService(projects, application_registries()).root / "held",
+        Project.model_validate(_definition(False)),
+    )
+    project = projects / "held"
+    state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+    code, out, _ = command(state, "run", project, "--json")
+    for item in StudioJobSubmission.model_validate_json(out).items:
+        ended(inline_host, item.job_id)
+
+    (held,) = _listed_outputs(state, project, f"analyze/{PRODUCER}")[f"analyze/{PRODUCER}"].outputs
+    view = SuccessView(ImmutableArtifactBlobProvider(project / "results"))
+    (recorded,) = view.read_receipt(view.authored_ref(
+        _listed_outputs(state, project, f"analyze/{PRODUCER}")[f"analyze/{PRODUCER}"].request_id,
+    )).products[held.role]
+    assert (held.custody, held.size_bytes, held.read_by) == ("held", recorded.recorded.size, ["analyze"])
+
+    reader_fails.clear()
+    code, out, err = command(state, "run", project, "analyze", "--json")
+    assert code == 0, err
+    for item in StudioJobSubmission.model_validate_json(out).items:
+        ended(inline_host, item.job_id)
+    wait_until(lambda: _listed_outputs(state, project, f"analyze/{PRODUCER}")[f"analyze/{PRODUCER}"].outputs[0].custody == "not_kept")
 
 
 def test_a_side_run_is_launched_listed_promoted_and_dismissed_from_the_command_line(inline_host, tmp_path, backend_at):

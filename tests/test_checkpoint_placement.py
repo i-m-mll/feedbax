@@ -98,7 +98,7 @@ def test_curl_placement_publishes_the_ordinary_product_and_can_resume_exactly(tm
         graph = template.graph
         result = eqx.tree_at(kernel, graph, jnp.full_like(kernel(graph), 0.125))
         checkpoint = writer.publish_to(
-            store, (result,), templates=(graph,), replica_ids=("0",), root_id=root, root_kind="logical-ref",
+            store, (result,), templates=(graph,), replica_ids=("0",),
         )
         return checkpoint, result
 
@@ -116,7 +116,7 @@ def test_curl_placement_publishes_the_ordinary_product_and_can_resume_exactly(tm
     product_cohort = documents.product_documents().task.condition_ids
     evaluated = _prepare_model_rollout(
         documents, RolloutParameters(trial_set={"kind": "conditions", "ids": product_cohort[:1]}, seed=8), slot, 1,
-        seed=3, registry=new_application_registry_bundle(),
+        seed=3, kept=lambda _: True, registry=new_application_registry_bundle(),
     )
     assert evaluated.paired.execution.task.condition_ids == product_cohort
     assert "curl" not in evaluated.graph.nodes
@@ -176,7 +176,7 @@ def test_synthesis_with_curl_publishes_the_same_product_as_unplaced_synthesis(tm
         )
         assert isinstance(result, PreparedSynthesis), result
         return result.writer.publish_to(
-            store, (result.model,), templates=(result.template,), replica_ids=("0",), root_id=root, root_kind="logical-ref",
+            store, (result.model,), templates=(result.template,), replica_ids=("0",),
         )
 
     with jax.enable_x64(True):
@@ -258,7 +258,7 @@ def test_saved_evaluates_use_their_own_trials_and_the_placing_trains_weights(inl
         )
         assert direct.objective is not None and direct.history is not None
         result = jobs.read_evaluation_result(store=snapshot.store_path, job_id=job.job_id)
-        with result.open_states() as states:
+        with result.open(["/v1/model/state/plant/effector~1velocity"]) as states:
             assert tuple(states.data("trial")) == trial_ids
             velocity = states.data("/v1/model/state/plant/effector~1velocity")[0, 0]
             np.testing.assert_allclose(velocity, direct.history["velocity"], rtol=2e-5, atol=1e-7)

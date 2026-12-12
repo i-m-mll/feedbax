@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import errno
 from multiprocessing import get_context
 import os
@@ -22,7 +22,8 @@ from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.committed import CommittedResults, attempt_ref_name, attempt_value
 from feedbax.persistence.effective_success import PublicationConflict, SuccessView, run_ref_name, store_request
-from feedbax.persistence.reachability import measure_store
+from feedbax.persistence.liveness import plan_collection
+from tests.support.store_walk import held, store_gaps
 from feedbax.persistence.store_sync import collect_success, collect_success_evidence, sync_store
 from scripts.proofs.effective_binding_witness import document_product, report_request
 from tests.support.hang import HANG_SECONDS
@@ -193,12 +194,9 @@ def test_selected_receipt_sync_survives_interruption(tmp_path):
     assert imported.closure == ancestry
     assert imported.cloned == 0 and imported.reused == len(closure_refs)
     assert not original_report.stat().st_mode & 0o222
-    reachability = measure_store(destination, now=datetime.now(UTC), keep_superseded_days=0)
-    assert not reachability.gaps
-    assert {root.name: root.closure.objects for root in reachability.roots} == {
-        "ref:packets/ancestry": len(closure_refs),
-        "ref:packets/selected": len(selected_refs),
-    }
+    assert {ref.sha256 for ref in closure_refs} <= held(destination)
+    collection = plan_collection(destination, stated=None, now=datetime.now(UTC) + timedelta(days=30))
+    assert not store_gaps(collection) and not collection.unreferenced and not collection.due
 
     report_path = destination.object_path(report_ref)
     report_bytes = source.get_object(report_ref)
@@ -293,7 +291,7 @@ def test_collected_success_preserves_exact_receipts_and_destination_tips(tmp_pat
     assert installed.read_attempt("producer-1") == exact
     assert installed.read_attempt("producer-2") is None
     assert installed.authored(producer.id) is None
-    assert installed.read_attempt("consumer-1") == first
+    assert installed.read_attempt("consumer-1") is None
     assert installed.authored(consumer.id) == second
     assert destination.get_object(second.ref) == source.get_object(second.ref)
 
@@ -305,7 +303,7 @@ def test_collected_success_preserves_exact_receipts_and_destination_tips(tmp_pat
     with pytest.raises(PublicationConflict, match="different authored success"):
         collect_success(source, destination, first.ref, attempt="consumer-1", request_id=consumer.id)
     assert SuccessView(destination).authored(consumer.id) == second
-    assert not measure_store(destination, now=datetime.now(UTC), keep_superseded_days=14).gaps
+    assert not store_gaps(plan_collection(destination, stated=None))
 
     corrupted = ImmutableArtifactBlobProvider(tmp_path / "corrupted")
     sibling_ref = success_content_ref(sibling.content)

@@ -8,16 +8,13 @@ import stat
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 
 from feedbax._secure_fs import rename_no_replace
 from feedbax.contracts.artifact_custody import (
     ArtifactBlobCustodyError,
     ContentBinding,
-    ContentLeaseRecord,
     ContentObjectRef,
-    ContentRetentionTarget,
     ContentTree,
     ContentTreeRef,
 )
@@ -57,29 +54,6 @@ class ContentInputProjection:
     trees: tuple[tuple[ContentTreeRef, ContentTree], ...]
     objects: tuple[ContentObjectRef, ...]
 
-
-
-def acquire_content_projection_lease(
-    projection: ContentInputProjection,
-    provider: ImmutableArtifactBlobProvider,
-    *,
-    lease_id: str,
-    owner: str,
-    expires_at: datetime,
-) -> None:
-    """Bind a nonterminal attempt to its exact tree roots."""
-    if not projection.bindings:
-        return
-    provider.acquire_lease(
-        ContentLeaseRecord(
-            lease_id=lease_id,
-            owner=owner,
-            expires_at=expires_at,
-            targets=tuple(
-                ContentRetentionTarget(ref_kind="tree", tree=ref) for ref, _tree in projection.trees
-            ),
-        )
-    )
 
 
 def compile_content_input_projection(

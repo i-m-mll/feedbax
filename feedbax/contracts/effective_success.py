@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Container, Mapping
 from typing import Annotated, Literal, Protocol, TypeGuard
 
 from pydantic import AwareDatetime, ConfigDict, Field, JsonValue, model_validator
@@ -19,7 +19,7 @@ from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE, SemanticModelEncoding
 from feedbax.contracts.model_input import INITIAL_MODEL_MEDIA_TYPE, OBJECTIVE_INPUT_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE
 from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE
-from feedbax.contracts.outputs import OUTPUTS, declared_output, kind_of
+from feedbax.contracts.outputs import OUTPUTS, declared_output, joins_items, kind_of
 from feedbax.contracts.rollout import ResolvedRolloutBinding, ResolvedRolloutMember
 from feedbax.contracts.request_identity import DecodedRequest, decode_request, effective_binding_id
 from feedbax.contracts.request_refs import (
@@ -447,19 +447,22 @@ class UncommittedReceipt(ValueError):
     """The Store commits no attempt to this receipt."""
 
 
-def kept_form(products: Products) -> Products:
-    """``products`` with each not-kept product in its kept form, its bytes then in the Store."""
+def kept_form(products: Products, names: Container[str] | None = None) -> Products:
+    """``products`` with each not-kept product in its kept form, its bytes then in the Store; with ``names``, only the
+    products so named."""
     return {
-        name: tuple(
-            Product(name=product.name, content=product.recorded, descriptor=product.descriptor) for product in members
+        role: tuple(
+            Product(name=product.name, content=product.recorded, descriptor=product.descriptor)
+            if names is None or product.name in names else product
+            for product in members
         )
-        for name, members in products.items()
+        for role, members in products.items()
     }
 
 
 def not_kept_form(products: Products, descriptors: Mapping[Sha256, ContentObjectRef]) -> Products:
-    """``products`` with each kept dataset in its not-kept form, naming its descriptor object from ``descriptors``
-    (by descriptor digest). Other products stay as they are."""
+    """``products`` with each kept dataset whose descriptor digest ``descriptors`` names in its not-kept form, naming
+    that descriptor object. Other products stay as they are."""
     return {
         name: tuple(
             NotKeptProduct(
@@ -467,7 +470,7 @@ def not_kept_form(products: Products, descriptors: Mapping[Sha256, ContentObject
                 descriptor_object=descriptors[product.descriptor["descriptor_sha256"]],  # type: ignore[index]
                 kept=False,
             )
-            if releasable(product) else product
+            if releasable(product) and product.descriptor["descriptor_sha256"] in descriptors else product  # type: ignore[index]
             for product in members
         )
         for name, members in products.items()
@@ -577,24 +580,47 @@ def select_success_product(reference: ProductRef, receipt: Success) -> ReceiptPr
             )
 
 
-def select_bound_product(
+def select_success_products(
+    reference: ProductRef, receipt: Success, items: Collection[str] | None = None,
+) -> tuple[ReceiptProduct, ...]:
+    """The items a reference reads: of an output whose items its reader names, those of ``items`` in the receipt's
+    order (every item when None, for the output's own closure); otherwise its one member."""
+    if reference.select is None and joins_items(reference.request_id, reference.role):
+        members = receipt.products.get(reference.role)
+        if receipt.request.id != reference.request_id or not members:
+            raise ValueError(f"Receipt does not supply {reference.request_id}/{reference.role}")
+        if items is None:
+            return members
+        chosen = tuple(member for member in members if member.name in items)
+        if missing := set(items) - {member.name for member in chosen}:
+            raise ValueError(f"Product role {reference.role!r} has no member {min(missing)!r}")
+        return chosen
+    if items is not None:
+        raise ValueError(f"Product role {reference.role!r} has no items a reader names")
+    return (select_success_product(reference, receipt),)
+
+
+def select_bound_products(
     request: DecodedRequest,
     reference: ProductRef,
     receipt: Success,
-) -> tuple[ReceiptProduct, CheckpointOccurrenceRef | None]:
-    """Project the selected occurrence according to the consuming request."""
-    product = select_success_product(reference, receipt)
+    items: Collection[str] | None = None,
+) -> tuple[tuple[ReceiptProduct, ...], CheckpointOccurrenceRef | None]:
+    """The items a consuming request reads (``items`` of an output whose items its reader names), with the selected
+    occurrence projected according to it."""
+    products = select_success_products(reference, receipt, items)
     spec = request.spec
     if reference.role != "checkpoint" or not isinstance(spec, DocumentTrainingRequestSpec):
-        return product, None
+        return products, None
+    (product,) = products
     occurrence = receipt.continuation
     if occurrence is None or not isinstance(product, Product) or product.name != "model":
         raise ValueError("Selected Train checkpoint has no authenticated model occurrence")
     if (policy := spec.continuation) is None:
-        return product, occurrence.provenance
+        return products, occurrence.provenance
     if occurrence.clock.completed_updates != policy.source_completed_updates:
         raise ValueError("Selected checkpoint differs from the authored continuation boundary")
     if policy.state == "preserve" and occurrence.state.method_key != spec.method:
         raise ValueError("Carrying training state requires the same method")
     encoding = occurrence.project(SemanticModelEncoding.model_validate(product.descriptor), policy)
-    return product.model_copy(update={"descriptor": encoding.model_dump(mode="json")}), occurrence.provenance
+    return (product.model_copy(update={"descriptor": encoding.model_dump(mode="json")}),), occurrence.provenance

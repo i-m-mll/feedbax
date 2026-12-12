@@ -81,8 +81,13 @@ class CurrentCheckpoints:
                     recorded := (json.loads(row["outcome"]) or {}).get("receipt")
                 ) is not None:
                     receipts[row["id"]] = recorded["manifest_sha256"]
+            held = frozenset(
+                digest for (digest,) in self.host.db.execute(
+                    "SELECT sha256 FROM held_outputs WHERE store_id=? AND request=?", (self.store_id, request),
+                )
+            )
             self.facts[request] = HostFacts(
-                jobs=jobs, attempts=attempts, resumable=frozenset(resumable), receipts=receipts,
+                jobs=jobs, attempts=attempts, scratch=held, resumable=frozenset(resumable), receipts=receipts,
             )
         return self.facts[request]
 

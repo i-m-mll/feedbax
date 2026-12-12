@@ -26,6 +26,9 @@ _SIGNAL_DTYPES: dict[ValueBase, FieldDType] = {
     ValueBase.REAL: "float", ValueBase.INTEGER: "int", ValueBase.BOOLEAN: "bool",
 }
 
+EPOCH_FIELDS = ("epoch_start", "epoch_end", "epoch_outcome")
+"""The fields of an Evaluate that hold each trial's epoch boundaries and outcomes."""
+
 
 def value_dtype(type_: ValueType) -> FieldDType:
     return _SIGNAL_DTYPES[type_.base]
@@ -140,6 +143,15 @@ def trial_variable_fields(
 
 def trial_variable_key(variable_id: str) -> str:
     return task_field("variable", variable_id)
+
+
+def trial_clock_reads(variables: Mapping[str, FieldDescriptor]) -> tuple[str, ...]:
+    """The fields of `variables` a trial clock may read: the epoch fields, and each Task variable with one value per
+    trial, of which the clock reads the discrete ones."""
+    prefix = trial_variable_key("")
+    return (*EPOCH_FIELDS, *(
+        name for name, field in variables.items() if name.startswith(prefix) and "transition" not in field.dims
+    ))
 
 
 def listed_set_entry_key(axis: str) -> str:

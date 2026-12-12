@@ -149,13 +149,13 @@ def test_saved_model_differences_evaluate_the_document_train_model(inline_host, 
     assert slot is not None
     source_hash = sha256(canonical_json_v2_bytes(slot.graph.model_dump(mode="json"))).hexdigest()
 
-    def open_states(run):
+    def opened_states(run):
         return jobs.read_evaluation_result(
             store=plan.store_path,
             job_id=jobs_by_run[run],
-        ).open_states()
+        ).open(["/v1/model/carry/wrapper/controller/carry/carry"])
 
-    with open_states(baseline) as control, open_states(condition) as treated:
+    with opened_states(baseline) as control, opened_states(condition) as treated:
         for states in (control, treated):
             assert states.data("checkpoint").item() == 2
             assert states.data("objective/coverage/effort").item() == 28
@@ -191,7 +191,10 @@ def test_saved_model_differences_evaluate_the_document_train_model(inline_host, 
         assert binding.seed == 731 and binding.trial_policy == "paired"
         (member,) = binding.members
         assert member.model_tree == slot.tree.descriptor.sha256 and member.coordinate == 2
-        with result.open_states() as states:
+        with result.open([
+            f"/v1/model/state/{name}" for name in ("plant/effector~1position", "plant/effector~1velocity",
+                                                   "wrapper/controller/cell/hidden")
+        ]) as states:
             assert member.trials == tuple(states.data("trial"))
             results[run] = (
                 member, states.data("/v1/model/state/plant/effector~1position")[0, 0],
@@ -355,7 +358,7 @@ def test_saved_source_field_rebuilds_derived_owner(inline_host, tmp_path, author
         result = jobs.read_evaluation_result(
             store=snapshot.store_path, job_id=admissions[step].job_id,
         )
-        with result.open_states() as states:
+        with result.open(["/v1/model/state/muscle/activation"]) as states:
             assert states.data("objective/coverage/muscle-force").item() == 1
             assert states.data("objective/terms/muscle-force").item() == pytest.approx(expected_force, rel=1e-6)
             np.testing.assert_allclose(states.data("/v1/model/state/muscle/activation")[0, 0, 0],

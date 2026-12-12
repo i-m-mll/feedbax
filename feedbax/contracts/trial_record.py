@@ -175,3 +175,5 @@ class StudioTrialReplayResponse(BaseModel):
     receipt: JobReceipt
     drawn: Annotated[TrialRecords | TrialAggregate | TrialReplayMean, Field(discriminator="kind")]
     mean_options: TrialMeanOptions
+    held: bool = False
+    """Whether the replay read an output the Store does not keep, which the Host holds while a window shows it."""

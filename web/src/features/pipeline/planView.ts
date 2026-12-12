@@ -33,7 +33,7 @@ export interface PlanSweepView {
   readonly reads?: { readonly kind: 'set'; readonly set: string } | { readonly kind: 'copies' };
 }
 
-/** A retained result of a run whose validity the backend reports. */
+/** The result of a run whose validity the backend reports. */
 export interface PlanResultView {
   readonly requestId: string;
   readonly jobId: string;
@@ -55,7 +55,7 @@ export interface PlanRunView {
   readonly results: readonly PlanResultView[];
   /** The problems that keep the run from running; each names its place. */
   readonly problems?: readonly Refusal[];
-  /** The definition change that left the run's retained result out of date. */
+  /** The definition change that left the run's result out of date. */
   readonly change?: StudioDefinitionChange | StudioSavedTrainChange;
   /** The run of another step this run reads, which cannot run, and so keeps this one from running. */
   readonly blockedBy?: { readonly stepId: string; readonly label: string };
@@ -69,7 +69,7 @@ export interface PlanRunView {
   /** When the run's live attempt entered its running phase, in milliseconds since the epoch. */
   readonly runningSinceMs?: number;
   readonly collectionProgress?: NonNullable<StudioActivityJob["collection_progress"]>;
-  /** What an Evaluate run's retained result records. */
+  /** What an Evaluate run's result records. */
   readonly record?: PlanEvaluationRecord;
   /** The bytes an Evaluate run's result will store, as Plan expects them. */
   readonly keptBytes?: number;

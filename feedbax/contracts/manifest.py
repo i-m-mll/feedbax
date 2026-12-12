@@ -13,9 +13,6 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
-from feedbax.contracts.artifact_store import (
-    _validate_retention_artifact_ref_metadata,
-)
 from feedbax.contracts.loaded_model import ImportedModelProvenance
 from feedbax.contracts.model_address import authored_model_field_target
 from feedbax.contracts.model_origin import ModelOrigin
@@ -822,7 +819,6 @@ def load_manifest_bytes(raw: bytes, *, component_registry: Any | None = None) ->
     """Parse one known Feedbax manifest from already-authenticated raw bytes."""
     data = strict_json_loads(raw, ref="manifest document")
     data = _normalize_manifest_data_spec_payloads(data, component_registry=component_registry)
-    data = _validate_retention_artifact_ref_metadata(data)
     raw_kind = data.get("kind")
     if not isinstance(raw_kind, str):
         raise ValueError(f"Unknown Feedbax manifest kind: {raw_kind!r}")

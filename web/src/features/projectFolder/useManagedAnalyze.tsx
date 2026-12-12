@@ -29,7 +29,7 @@ import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
 import {
   AnalysisDocumentSchema, type AnalysisDocument, type InputBinding, type JsonValue, type OperationElement,
   type PresentationPosition, type StudioAnalyzeChange, type StudioAnalyzeDeclare, type StudioProjectSnapshot, type Refusal,
-  type StudioDirectSettingChoices, type StudioJobSubmission, type StudioSavedTrainKey, type SubsetTerms, type TrialMeanSelection,
+  type StudioDirectSettingChoices, type StudioJobSubmission, type StudioSavedLightResult, type StudioSavedTrainKey, type SubsetTerms, type TrialMeanSelection,
 } from '@/generated/studioContracts';
 import {
   keepCommand, keepsMarkedResults, KeepRow, recompute, removeKept, removeKeptCommand, resultSize, stepKeeps, storeKeep,
@@ -503,16 +503,22 @@ export function useManagedAnalyze({
     subject: shown(name), instance: name,
     perform: () => { if (key) void perform(() => removeKept(editor, { step: key.step, element: name, released: onReleased }), nameApplies, [name, keptPlace]); },
   });
-  /** Recompute Result on operation `name`, when its `result`, by default the one shown for it, was not kept. */
-  const recomputeElement = (name: string, result = planOf(name, name === selected ? chosenMember : undefined)?.result) => {
+  /**
+   * Recompute Result on element `name`'s `result`: an operation's output that was not kept, or what a figure's Mean
+   * reads.
+   */
+  const recomputeResult = (name: string, result: StudioSavedLightResult) => {
     const element = planned.get(name);
-    if (!element || !result?.not_kept) return undefined;
+    if (!element) return undefined;
     return bindStudioCommand('recomputeResult', () => {
       void perform(async () => {
         for (const submission of await recompute(editor, element.key, [result.request_id])) onSubmitted?.(submission);
       }, bindApplies);
     }, { subject: shown(name), instance: JSON.stringify([name, result.request_id]), enabled: bindApplies });
   };
+  /** Recompute Result on operation `name`, when its `result`, by default the one shown for it, was not kept. */
+  const recomputeElement = (name: string, result = planOf(name, name === selected ? chosenMember : undefined)?.result) =>
+    result?.not_kept ? recomputeResult(name, result) : undefined;
   /** The commands on an operation or figure: its context menu, and the palette's for the selected one. */
   const elementCommands = (name: string) => [
     bindStudioCommand('renameElement', () => setNaming({ scope, element: name }),
@@ -937,7 +943,8 @@ export function useManagedAnalyze({
         name={shown(shownFigure!)}
         headers={tableHeaders(shownTable.table, catalog?.table_values[shownFigure!], fieldsOf(shownTable))} />
         : shownFigure && shownPlan && <SavedFigureResult key={JSON.stringify([scope, shownFigure])}
-          history={shownPlan} name={shown(shownFigure)} project={saved.project_id} revision={saved.revision} mean={mean} />}
+          history={shownPlan} name={shown(shownFigure)} project={saved.project_id} revision={saved.revision} mean={mean}
+          recompute={shownPlan.result ? recomputeResult(shownFigure, shownPlan.result) : undefined} />}
     </>, drawer, inspector: libraryInspector || (viewElement ? inspector : undefined) },
     results: operationResults.length > 0 ? { body: <OperationProducts project={saved.project_id} operations={operationResults} />, drawer,
       inspector: libraryInspector || (operation ? inspector : undefined) } : undefined,

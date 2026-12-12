@@ -13,7 +13,6 @@ from pydantic import BaseModel
 
 from feedbax._frozen_json import thaw_json
 from feedbax.analysis.operations import DatasetOutput, OperationDeclaration
-from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRootRecord
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.effective_success import BoundMember
@@ -25,7 +24,7 @@ from feedbax.contracts.model_checkpoint import ModelReplicaManifest
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.model_input import InitialModelSource, document_input_object, encode_document_input
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort
-from feedbax.contracts.rollout import RAW_STATES_SCHEMA, STATES_SCHEMA
+from feedbax.contracts.rollout import STATES_SCHEMA
 from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.contracts.task_document import StoredTaskDocument
 from feedbax.dataset import Dataset, Variable
@@ -179,13 +178,6 @@ def test_native_archive_preserves_replicas_in_a_new_store(native_archive, tmp_pa
         assert result.weights == checkpoint.tree and result.encoding == checkpoint.encoding
         pinned = decode_imported_model_document(store.get_object(result.model))
         assert pinned.scientific_projection() == model.scientific_projection()
-        store.register_root(ContentRootRecord(
-            root_id="archive-test", root_kind="import",
-            targets=(
-                ContentRetentionTarget(ref_kind="object", object=result.model),
-                ContentRetentionTarget(ref_kind="tree", tree=result.weights),
-            ),
-        ))
     slot = SemanticModelSlot.open_store(store, result.weights, result.encoding, components=components)
     assert slot.replica_ids == ("a", "b")
     first, second = slot.restore_all((template, template))
@@ -248,7 +240,7 @@ def test_archive_fits_changed_noise_without_changing_learned_weights(tmp_path):
 
 
 def _read_replicates(
-    states: Annotated[Dataset, DatasetInputPort(label="States", schema_ids=(RAW_STATES_SCHEMA, STATES_SCHEMA), replicates="all", variables={
+    states: Annotated[Dataset, DatasetInputPort(label="States", schema_ids=(STATES_SCHEMA,), replicates="all", variables={
         "/v1/model/state/plant/effector~1velocity": FieldDescriptor(dims=("condition", "trial", "state_time", "xy")),
     })],
     params: _ReadoutSettings,
@@ -359,7 +351,7 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
         _, retained = client.app.state.project_plan._evaluation_result(
             "replicated", StudioSavedEvaluationRead.model_validate(replay),
         )
-        with retained.open_states() as states:
+        with retained.open(retained.outputs) as states:
             position, *_ = states.descriptor.attrs["trial_record"]["positions"]
             trial = states.data("trial")[0].item()
             expected = states.data(position)[:, 0, 0]

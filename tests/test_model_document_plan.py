@@ -2226,7 +2226,10 @@ def test_three_level_model_train_evaluate_and_rename_current(inline_host, tmp_pa
 
     original_receipts = authenticated_receipts()
     n_samples = raw["documents"]["task"]["payload"]["fixed_steps"] + 1
-    with result.open_states() as dataset:
+    with result.open([
+        "/v1/model/state/wrapper/controller/cell/hidden", "/v1/model/carry/wrapper/controller/carry/carry",
+        *([f"/v1/model/state/{group}/plant/effector~1position"] if group is not None else []),
+    ]) as dataset:
         assert dataset.data("/v1/model/state/wrapper/controller/cell/hidden").shape[-2] == n_samples
         carry = dataset.data("/v1/model/carry/wrapper/controller/carry/carry")
         assert carry.shape[-(3 if grouped else 2)] == n_samples

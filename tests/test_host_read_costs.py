@@ -470,8 +470,8 @@ def test_a_standing_read_returns_live_jobs_and_current_receipts_whatever_the_res
 
 
 def test_a_read_of_what_reads_requests_returns_their_jobs_and_readers_and_no_other_job(tmp_path):
-    """Caught: retire's Host question returning the project's other jobs, or missing a job that reads a selected
-    request by an edge or, while live, by its launch's ``retained``."""
+    """Caught: retire's Host question returning the project's other jobs or a reader that can no longer run, or
+    missing a job that may still run and reads a selected request."""
     from feedbax.host.protocol import Launch
 
     release = tmp_path / "release"
@@ -492,9 +492,9 @@ def test_a_read_of_what_reads_requests_returns_their_jobs_and_readers_and_no_oth
         wait_until(lambda: host.jobs(job_id=held.id)[0]["state"] == "running")
         try:
             reply = host.jobs_snapshot(project=project, include_launch=True, reading=["analyze:producer"])
-            assert {job["id"] for job in reply["jobs"]} == {producer.id, reader.id, held.id}
+            assert {job["id"] for job in reply["jobs"]} == {producer.id, held.id}
         finally:
             release.touch()
         wait_until(lambda: host.jobs(job_id=held.id)[0]["outcome"])
         reply = host.jobs_snapshot(project=project, include_launch=True, reading=["analyze:producer"])
-        assert {job["id"] for job in reply["jobs"]} == {producer.id, reader.id}
+        assert {job["id"] for job in reply["jobs"]} == {producer.id}

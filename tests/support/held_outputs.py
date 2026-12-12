@@ -113,6 +113,22 @@ def reader_fails(monkeypatch):
     return failing
 
 
+@pytest.fixture
+def evaluate_reader_fails(monkeypatch):
+    """While the returned set holds ``True``, the Evaluate's reader fails after reading its input."""
+    failing = {True}
+    original = light_worker.run_operation
+
+    def run_operation(operation, *args, **kwargs):
+        result = original(operation, *args, **kwargs)
+        if failing and operation.key != "feedbax.summarize":
+            raise CannotRun("/inputs/states", "Failing on purpose.")
+        return result
+
+    monkeypatch.setattr(light_worker, "run_operation", run_operation)
+    return failing
+
+
 @dataclass
 class Session:
     host: HostClient
@@ -143,6 +159,17 @@ class Session:
             again=keys[:1] if again_baseline else (),
         )
         return submission.model_dump(mode="json")
+
+    def admit_automatic(self, name: str, step: str) -> dict:
+        """Admit the row of ``step`` as maintenance's automatic run would, and return the submission."""
+        state = self.client.app.state
+        revision = self.client.get(f"/api/projects/{self.project}").json()["revision"]
+        admission = state.job_service.admit_plan(
+            state.project_folders,
+            state.project_plan.read(self.project, revision=revision, steps={("default", step)}).settled,
+            run_keys=[RunKey("default", step, "default")], token=token(f"{self.project}-{name}"), automatic=True,
+        )
+        return admission.model_dump(mode="json")
 
     def edit(self, path: str, value: object) -> None:
         """Change the analysis document at ``path``."""
@@ -214,12 +241,14 @@ class Session:
 @contextmanager
 def _session(
     tmp_path: Path, host: HostClient, monkeypatch, project: str = "held", *, producer_kept: bool = False,
-    chain: bool = False, later: bool = False, twin: bool = False,
+    chain: bool = False, later: bool = False, twin: bool = False, definition: dict | None = None,
 ):
-    """A Studio over a new project whose producer is not kept, unless ``producer_kept``."""
+    """A Studio over a new project whose producer is not kept, unless ``producer_kept``; or over ``definition``."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    save_project(tmp_path / project, Project.model_validate(_definition(producer_kept, chain=chain, later=later, twin=twin)))
+    if definition is None:
+        definition = _definition(producer_kept, chain=chain, later=later, twin=twin)
+    save_project(tmp_path / project, Project.model_validate(definition))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         yield Session(host, client, project, ImmutableArtifactBlobProvider(tmp_path / project / "results"))

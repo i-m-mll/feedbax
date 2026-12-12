@@ -9,10 +9,14 @@ def _end(component: str, port: str) -> dict:
 
 
 def project() -> dict:
-    """The canonical Train and its Baseline Evaluate, with the Model's point mass inside the composite `body`, whose
-    effector, a position among others, is the Model's root output `effector`."""
+    """The canonical Train and its Baseline Evaluate, which keeps the Model's outputs and not its states, with the
+    Model's point mass inside the composite `body`, whose effector, a position among others, is the Model's root
+    output `effector`."""
     raw = _evaluation_project()
     raw["steps"] = {name: raw["steps"][name] for name in ("train", "baseline")}
+    raw["steps"]["baseline"]["keep_outputs"] = {
+        "/v1/model/state/": False, "/v1/model/carry/": False, "/v1/model/output/": True,
+    }
     model = raw["documents"]["reach-model"]["payload"]
     components, wires = model["interior"]["components"], model["interior"]["wires"]
     components["body"] = {

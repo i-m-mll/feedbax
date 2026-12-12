@@ -156,6 +156,11 @@ export async function recompute(editor: ProjectEditController, key: StudioSavedT
   return answer.submissions ?? [] as StudioJobSubmission[];
 }
 
+/** Whether a read was refused because an output it reads is not kept and not held. */
+export function notKept(error: unknown) {
+  return error instanceof ApiRequestError && error.refusals.some(({ code }) => code === 'output_not_kept');
+}
+
 /** Renews, each minute while mounted, the hold on the outputs `requests` whose values the window shows. */
 export function useResultHold(project: string, requests: readonly string[]) {
   const held = [...requests].sort();

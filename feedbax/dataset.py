@@ -233,6 +233,49 @@ class Dataset:
             load_tensor=lambda name, index: (source if name in inherited else self).data(name, index),
         )
 
+    def part(self, variables: Sequence[str], *, coords: Sequence[str] = (), attrs: bool = False) -> Dataset:
+        """The named variables with ``coords`` and the coordinates whose dimensions they use, read lazily from this
+        dataset; with ``attrs``, this dataset's attributes too."""
+        descriptor = self._descriptor
+        chosen = {name: descriptor.variables[name] for name in variables}
+        used = {dim for name in (*variables, *coords) for dim in descriptor.field(name).dims}
+        coords = {
+            name: field for name, field in descriptor.coords.items() if name in coords or set(field.dims) <= used
+        }
+        part = DatasetDescriptor(
+            dimensions={dim: size for dim, size in descriptor.dimensions.items() if dim in used},
+            variables=chosen, coords=coords, attrs=descriptor.attrs if attrs else {}, schema_id=descriptor.schema_id,
+        )
+        return Dataset(part, self._load_tensor)
+
+    @classmethod
+    def join(cls, parts: Sequence[Dataset]) -> Dataset:
+        """One dataset of parts that agree on every dimension, field and attribute they share; each field is read
+        lazily from the first part that has it."""
+        dimensions: dict[str, int] = {}
+        variables: dict[str, FieldDescriptor] = {}
+        coords: dict[str, FieldDescriptor] = {}
+        attrs: dict[str, JsonValue] = {}
+        owners: dict[str, Dataset] = {}
+        schemas = {part._descriptor.schema_id for part in parts}
+        if len(schemas) != 1:
+            raise ValueError("joined datasets have different schemas")
+        for part in parts:
+            descriptor = part._descriptor
+            for target, source in (
+                (dimensions, descriptor.dimensions), (variables, descriptor.variables), (coords, descriptor.coords),
+                (attrs, descriptor.attrs),
+            ):
+                for name, value in source.items():
+                    if target.setdefault(name, value) != value:
+                        raise ValueError(f"joined datasets differ in {name!r}")
+            for name in (*descriptor.variables, *descriptor.coords):
+                owners.setdefault(name, part)
+        joined = DatasetDescriptor(
+            dimensions=dimensions, variables=variables, coords=coords, attrs=attrs, schema_id=schemas.pop(),
+        )
+        return cls(joined, lambda name, index: owners[name].data(name, index))
+
     def data(self, name: str, index: Index = ()) -> Array:
         """Read a field or a leading slice, forwarding the selection to its loader."""
         description = self._descriptor.field(name)

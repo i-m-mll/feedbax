@@ -1,7 +1,7 @@
 import { asApiRequestError, requestJson, requestResponse, sentBody } from '@/api/request';
 import {
   parseContract, type ContractName, type ContractTypeMap, type StudioResultKeepHeldRequest,
-  type StudioRemoveKeptRequest, type StudioResultKeepRequest, type StudioResultRecomputeRequest,
+  type StudioRemoveKeptRequest, type StudioResultKeepRequest, type StudioResultRecomputeRequest, type StudioRunOutputsRequest, type StudioPlannedOutputsRequest,
 } from '@/generated/studioContracts';
 
 const keepingPath = (project: string, route: string) => `/api/projects/${encodeURIComponent(project)}/result-keeping/${route}`;
@@ -34,6 +34,16 @@ export function keepHeldResults(project: string, body: StudioResultKeepHeldReque
 /** Recompute Result: hold the released outputs for this window and make them again. */
 export function recomputeResults(project: string, body: StudioResultRecomputeRequest) {
   return post(keepingPath(project, 'recompute'), 'StudioResultRecomputed', { contract: 'StudioResultRecomputeRequest', body });
+}
+
+/** The outputs an Evaluate step's runs can make, with their expected sizes and whether each is kept. */
+export function plannedOutputs(project: string, body: StudioPlannedOutputsRequest) {
+  return post(keepingPath(project, 'planned-outputs'), 'StudioPlannedOutputs', { contract: 'StudioPlannedOutputsRequest', body });
+}
+
+/** The outputs of a run's current result, with their recorded sizes, whether each is kept, and the steps that read it. */
+export function resultOutputs(project: string, body: StudioRunOutputsRequest) {
+  return post(keepingPath(project, 'outputs'), 'StudioRunOutputs', { contract: 'StudioRunOutputsRequest', body });
 }
 
 /** Renews this window's hold on the outputs of `requests`, whose values it shows. */

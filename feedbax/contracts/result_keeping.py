@@ -1,5 +1,5 @@
-"""Keep Result, Stop Keeping Result and Recompute Result: whether the Store keeps an Analyze node's output, and making
-an output it did not keep again for a viewer."""
+"""Keep Result, Stop Keeping Result and Recompute Result: whether the Store keeps an Analyze node's output or an
+Evaluate's output, and making an output it did not keep again for a viewer."""
 
 from __future__ import annotations
 
@@ -10,18 +10,18 @@ from pydantic import Field
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.jobs import StudioJobSubmission, StudioSavedTrainKey, Token
 from feedbax.contracts.project import Sha256
-from feedbax.contracts.project_inputs import ProjectName
-from feedbax.contracts.request_refs import RequestId
+from feedbax.contracts.project_inputs import NonemptyText, ProjectName
+from feedbax.contracts.request_refs import Name, RequestId
 from feedbax.contracts.studio_project import CreateNamedDocument, StudioProjectFilePatch
 
 
 class StudioResultKeepRequest(StrictModel):
-    """Set whether the Store keeps the output of the operation ``element`` of the Analyze step ``step``, or, with no
-    element, of the step's operations that do not set their own."""
+    """Set whether the Store keeps ``element`` of ``step``: an Analyze step's operation, or an Evaluate step's output
+    by name or by a name prefix ending in ``/``; with no element, the step's outputs that set nothing of their own."""
 
     revision: Sha256
     step: ProjectName
-    element: ProjectName | None = None
+    element: Name | None = None
     keep: bool
     chosen_steps: list[ProjectName] = Field(default_factory=list)
     """The steps an edit of the element's Analysis document is for; none means every step that reads it."""
@@ -50,13 +50,13 @@ class StudioResultKeepEdit(StrictModel):
 
 class StudioRemoveKeptRequest(StrictModel):
     """Remove Kept Result, or the first choice Stop Keeping Result offers once its mark is saved: release the kept
-    outputs of the current results of the nodes the saved project marks not kept, of ``element`` of ``steps`` or of
-    the steps' operations when there is no element."""
+    outputs of the current results of ``steps`` that the saved project marks not kept, of ``element`` when given."""
 
     command: Literal["stopKeepingResult", "removeKeptResult"]
     steps: list[ProjectName] = Field(min_length=1)
     """The step it was invoked on, then the steps the edit reached."""
-    element: ProjectName | None = None
+    element: Name | None = None
+    """An Analyze step's operation, or an Evaluate step's output by name or by a name prefix ending in ``/``."""
     plan: Sha256 | None = None
     """The results the edit named; refused when they changed since."""
 
@@ -71,11 +71,11 @@ class StudioKeptRemoved(StrictModel):
 
 
 class StudioResultKeepHeldRequest(StrictModel):
-    """Give the Store each output the Host holds of the kept requests of ``element`` of ``steps``, or of the steps'
-    operations when there is no element: the addressed step and the steps its edit reached."""
+    """Give the Store each output the Host holds that the saved project marks kept, of ``element`` of ``steps`` or of
+    every output of the steps when there is no element: the addressed step and the steps its edit reached."""
 
     steps: list[ProjectName]
-    element: ProjectName | None = None
+    element: Name | None = None
 
 
 class StudioResultsKept(StrictModel):
@@ -97,8 +97,9 @@ class StudioResultKeepSaved(StrictModel):
 
 
 class StudioResultRecomputeRequest(StrictModel):
-    """Make the outputs of ``request_ids``, nodes of the run ``key``, again and hold them for a viewer. A request
-    whose output is held or kept is not run."""
+    """Make the outputs of ``request_ids``, nodes of the run ``key`` or the Evaluate run ``key`` itself, again and hold
+    them for a viewer; for an Evaluate, the outputs its Scene and replay read; for a figure, the outputs its Mean reads,
+    which it runs again to make. A request other than a figure's whose outputs are held or kept is not run."""
 
     revision: Sha256
     token: Token
@@ -120,13 +121,80 @@ class StudioResultHoldRequest(StrictModel):
     request_ids: list[RequestId] = Field(min_length=1)
 
 
+class StudioMarkedNotKeptOutput(StrictModel):
+    """A kept output now marked not kept, with the bytes a release of it drops."""
+
+    name: Name
+    size_bytes: int = Field(ge=0)
+
+
 class StudioMarkedNotKeptResult(StrictModel):
-    """A result the Store keeps whose node is now marked not kept."""
+    """A result the Store keeps with outputs now marked not kept."""
 
     address: str
     request_id: RequestId
+    outputs: list[StudioMarkedNotKeptOutput] = Field(min_length=1)
     size_bytes: int = Field(ge=0)
 
 
 class StudioMarkedNotKept(StrictModel):
     results: list[StudioMarkedNotKeptResult]
+
+
+class StudioResultOutput(StrictModel):
+    """One output of a result: what the receipt records of it, whether the Store keeps it, and the steps that read it."""
+
+    role: Name
+    name: Name
+    size_bytes: int = Field(ge=0)
+    """The bytes the receipt records."""
+    custody: Literal["kept", "not_kept", "held"]
+    """``held`` is an output the Store does not keep that the Host holds now."""
+    read_by: list[ProjectName]
+    """The steps that read it."""
+
+
+class StudioPlannedOutputsRequest(StrictModel):
+    """The outputs an Evaluate step's runs can make, at ``revision``."""
+
+    revision: Sha256
+    variant: ProjectName
+    step: ProjectName
+
+
+class StudioPlannedOutput(StrictModel):
+    """One output an Evaluate step's runs can make, as Plan expects it before they run."""
+
+    name: Name
+    label: NonemptyText | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Plan's label for the output; none for ``summary``, the runs' totals, which is always kept."""
+    size_bytes: int = Field(ge=0)
+    """The bytes the step's runs make of it together."""
+    kept: bool
+    """Whether the Store keeps it, under the step's ``keep`` and ``keep_outputs``."""
+
+
+class StudioPlannedOutputs(StrictModel):
+    outputs: list[StudioPlannedOutput]
+    """``summary`` first, then each output in the order a run records them."""
+
+
+class StudioRunOutputsRequest(StrictModel):
+    """The outputs of the current result of run ``key``."""
+
+    key: StudioSavedTrainKey
+
+
+class StudioRunOutputs(StrictModel):
+    """The outputs of one result; none when the result has not been made."""
+
+    request_id: RequestId
+    outputs: list[StudioResultOutput]
+
+
+class StudioResultOutputs(StudioRunOutputs):
+    address: str
+
+
+class StudioResultOutputList(StrictModel):
+    results: list[StudioResultOutputs]

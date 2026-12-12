@@ -5,13 +5,11 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 import re
 from stat import S_IFDIR, S_IFMT, S_IFREG
 from tempfile import TemporaryDirectory
-from uuid import uuid4
 from zipfile import BadZipFile, ZIP_STORED, ZipFile, ZipInfo
 
 import jax
@@ -20,7 +18,7 @@ from feedbax.compiler.graph import GraphCompilationError, GraphDocument, describ
 from feedbax.compiler.model_document import ModelCompilationProblem, lower_model_document
 from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.artifact_custody import (
-    ArtifactBlobCustodyError, ContentLeaseRecord, ContentRetentionTarget, ContentTree, ContentTreeFile, ContentTreeRef,
+    ArtifactBlobCustodyError, ContentTree, ContentTreeFile, ContentTreeRef,
 )
 from feedbax.contracts.canonical_json import CanonicalJsonError, canonical_json_v2_bytes
 from feedbax.contracts.graph import GraphSpec, WireSpec
@@ -67,7 +65,7 @@ class _ArchiveReadError(ValueError):
 def stage_model_archive(
     raw: bytes, model: ModelDocument, store: ImmutableArtifactBlobProvider, *, components: ComponentRegistry,
 ) -> Iterator[ImportedModelSource | ModelFitReport | UnreadableModelArchive]:
-    """Hold both accepted content references while the caller publishes and roots its document."""
+    """Fit ``raw`` to ``model`` in private custody, then store the accepted objects in ``store``."""
     with TemporaryDirectory(prefix="feedbax-model-") as directory:
         staging = ImmutableArtifactBlobProvider(Path(directory).resolve())
         try:
@@ -89,22 +87,13 @@ def stage_model_archive(
             if stored_tree != tree:
                 raise RuntimeError("Model archive descriptor changed during immutable staging")
             model_ref = store.store_object(encode_imported_model_document(model))
-            source = ImportedModelSource(kind="imported", model=model_ref, weights=tree, encoding=encoding)
-            lease = _lease_model(store, tree, model=ContentRetentionTarget(ref_kind="object", object=model_ref))
-    try:
-        yield source
-    finally:
-        store.release_lease(lease.lease_id)
+        yield ImportedModelSource(kind="imported", model=model_ref, weights=tree, encoding=encoding)
 
 
 def export_model_archive(
     store: ImmutableArtifactBlobProvider, tree: ContentTreeRef, encoding: SemanticModelEncoding,
 ) -> bytes | UnreadableModelArchive:
     """Wrap one exact native model checkpoint tree in a single ZIP file."""
-    try:
-        lease = _lease_model(store, tree)
-    except (ArtifactBlobCustodyError, ValueError) as error:
-        return UnreadableModelArchive("/model", str(error))
     try:
         model = _read_tree(store, tree, encoding)
         buffer = BytesIO()
@@ -118,20 +107,6 @@ def export_model_archive(
         return buffer.getvalue()
     except _ArchiveReadError as error:
         return error.problem
-    finally:
-        store.release_lease(lease.lease_id)
-
-
-def _lease_model(
-    store: ImmutableArtifactBlobProvider, tree: ContentTreeRef, *, model: ContentRetentionTarget | None = None,
-) -> ContentLeaseRecord:
-    targets = (ContentRetentionTarget(ref_kind="tree", tree=tree),)
-    return store.acquire_lease(ContentLeaseRecord(
-        lease_id=f"model-archive:{uuid4().hex}",
-        owner="model archive",
-        targets=targets if model is None else (*targets, model),
-        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
-    ))
 
 
 def _read_archive_members(

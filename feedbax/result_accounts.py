@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Hashable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from functools import lru_cache
 from hashlib import sha256
 from itertools import count
@@ -28,7 +29,7 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import AttemptProvenance, ReceiptEvidence, SourceSnapshot
 from feedbax.contracts.dataset import REPLICATE_DIM, DatasetDescriptor, DatasetProductRef
 from feedbax.contracts.effective_success import (
-    BoundMember, EvaluationSubjectValue, RequestObject, Success, TerminalTrainSubject, UncommittedReceipt,
+    EvaluationSubjectValue, Product, RequestObject, Success, TerminalTrainSubject, UncommittedReceipt,
     read_success_object, read_success_request,
 )
 from feedbax.contracts.execution_target import attempt_target
@@ -37,6 +38,7 @@ from feedbax.contracts.jobs import (
 )
 from feedbax.contracts.loaded_model import ImportedModelProvenance
 from feedbax.contracts.model_origin import ModelOrigin
+from feedbax.contracts.refusal import ObjectInTrash
 from feedbax.contracts.request_identity import DecodedRequest, effective_binding_id, restore_request
 from feedbax.contracts.request_refs import (
     BestCandidate, BestRank, ContentRef, ProductRef, RequestId, is_synthesized_model_product,
@@ -47,11 +49,13 @@ from feedbax.persistence import store_journal
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.committed import attempt_ref_name
 from feedbax.persistence.effective_success import SuccessView, run_ref_name, terminal_train_subject
+from feedbax.persistence.receipt_summaries import ReceiptSummaries
+from feedbax.persistence.trash import InTrash
 from feedbax.persistence.evidence import (
     EvidenceSegment, read_evidence_segment, read_sources, segment_objects, walk_evidence,
 )
 from feedbax.persistence.store_damage import (
-    READ_FAILURES, checking_explicitly, damaged_digests, observe_unreadable, require_sound,
+    READ_FAILURES, checking_explicitly, observe_unreadable, outstanding_digests, require_sound,
 )
 
 if TYPE_CHECKING:
@@ -432,7 +436,6 @@ def store_followed(root: Path, callback: StatusesChanged) -> Iterator[None]:
 class EvaluationDetail:
     """What an Evaluate result shows beyond its standing: its trials, replicates, checkpoints and Model."""
 
-    states: DatasetProductRef
     checkpoint_gaps: tuple[StudioEvaluationCheckpointGap, ...] | None
     placement: Literal["ordinary", "live"]
     checkpoint_source: StudioTrainCheckpointSource | None = None
@@ -466,11 +469,29 @@ class ResultStanding:
 
     @property
     def evaluated_size(self) -> int | None:
-        """The size of an Evaluate's retained states, which its receipt records."""
+        """The bytes the Store keeps of an Evaluate's states, as its receipt records them: its kept outputs only."""
         if self.success.evaluation_manifest is None:
             return None
-        (states,) = self.success.products["states"]
-        return states.recorded.size
+        return sum(item.content.size for item in self.success.products["states"] if isinstance(item, Product))
+
+
+type Unread = str | ObjectInTrash
+"""Why a result cannot be read: an object it owns is in the trash, or a reason that names nothing typed."""
+UNREAD = (str, ObjectInTrash)
+
+
+def unread(error: Exception, reason: str) -> Unread:
+    """Why a failed Store read leaves a result unread: the removal holding the object it missed, else ``reason``."""
+    return error.refusal() if isinstance(error, InTrash) else reason
+
+
+@dataclass(frozen=True)
+class ResultRemoved:
+    """A succeeded job's result that a retirement removed from the Store: its attempt has no ref, and a retirement
+    record names it."""
+
+    at: datetime
+    """When the retirement removed it."""
 
 
 class ResultView(SuccessView):
@@ -673,11 +694,11 @@ class ResultView(SuccessView):
 
         def listed() -> frozenset[str]:
             self.store.record(DAMAGE)
-            return frozenset(damaged_digests(self.store))
+            return outstanding_digests(self.store)
 
         return self.keep("damaged", listed)
 
-    def standing(self, request: RequestId, ref: ContentObjectRef) -> ResultStanding | str:
+    def standing(self, request: RequestId, ref: ContentObjectRef) -> ResultStanding | Unread:
         """Read a result's standing, or say why something it owns cannot be read: a function of the Store alone.
 
         Raises ValueError or KeyError when the receipt is not a valid current receipt of the request.
@@ -685,25 +706,25 @@ class ResultView(SuccessView):
         with phases.attributed(f"standing {request.partition(':')[0]}"), self.status_of(request):
             return self.keep(("standing", request, ref.root), lambda: self._standing(request, ref))
 
-    def _standing(self, request: RequestId, ref: ContentObjectRef) -> ResultStanding | str:
+    def _standing(self, request: RequestId, ref: ContentObjectRef) -> ResultStanding | Unread:
         try:
             success = self.read_receipt(ref)
         except (OSError, ArtifactBlobIntegrityError) as error:
-            return str(error)
+            return unread(error, str(error))
         if success.request.id != request:
             raise ValueError("The Store receipt names a different request.")
-        if (damage := self.owned_damage(success.attempt, ref)) is not None:
-            return damage
         try:
+            if (damage := self.owned_damage(success.attempt, ref)) is not None:
+                return damage
             segment = self._receipt_segment(success)
         except (OSError, TypeError, KeyError, ValueError) as error:
-            return f"Cannot assess the committed result: {error}"
+            return unread(error, f"Cannot assess the committed result: {error}")
         return ResultStanding(
             ref, success, segment.provenance if segment is not None else None,
             self._collected_checkpoint(success), segment,
         )
 
-    def detail(self, ref: ContentObjectRef) -> EvaluationDetail | str | None:
+    def detail(self, ref: ContentObjectRef) -> EvaluationDetail | Unread | None:
         """Read what an Evaluate result shows beyond its standing, checking the format of the objects it reads, or say
         why it cannot be read; None for a result of another kind.
 
@@ -712,25 +733,42 @@ class ResultView(SuccessView):
         """
         return self.keep(("detail", ref.root), lambda: self._detail(ref))
 
-    def _detail(self, ref: ContentObjectRef) -> EvaluationDetail | str | None:
-        success = self.read_receipt(ref)
+    def _detail(self, ref: ContentObjectRef) -> EvaluationDetail | Unread | None:
         try:
+            success = self.read_receipt(ref)
             return read_evaluation_detail(self.store, success)
         except (OSError, TypeError, KeyError, ValueError, ArtifactBlobIntegrityError) as error:
+            if isinstance(found := unread(error, f"Cannot assess the committed result: {error}"), ObjectInTrash):
+                return found
             if self.store.read_completely() and not isinstance(error, READ_FAILURES):
                 observe_unreadable(self.store, success.evaluation_manifest or ref, error)
                 self.store.damage_changed()
                 self._at = self._accounts.follow(self.store)
-            return f"Cannot assess the committed result: {error}"
+            return found
 
-    def job_standing(self, job: dict[str, Any]) -> ResultStanding | str:
-        """Read the standing of the result a succeeded Host job published, or say why it is not that job's result."""
+    def removal(self, attempt: str) -> ResultRemoved | None:
+        """How a retirement removed ``attempt``'s result, when its attempt has no ref and a retirement record names it;
+        a restore puts the ref back, and the result is the attempt's again."""
+        def read() -> ResultRemoved | None:
+            if self.attempt_ref(attempt) is not None:
+                return None
+            summaries = ReceiptSummaries.studio()
+            found = summaries.removal(summaries.sync(ImmutableArtifactBlobProvider(self.store.root)), attempt)
+            return None if found is None else ResultRemoved(found[1])
+
+        return self.keep(("removal", attempt), read)
+
+    def job_standing(self, job: dict[str, Any]) -> ResultStanding | ResultRemoved | Unread:
+        """Read the standing of the result a succeeded Host job published, or say how a retirement removed it or why it
+        is not that job's result. A removed result's receipt is not read."""
+        if self.attempt_ref(job["id"]) is None and (removed := self.removal(job["id"])) is not None:
+            return removed
         kind = job["request"].partition(":")[0]
         try:
             outcome = job["outcome"]
             ref = ContentObjectRef.model_validate(outcome["store_success"])
             standing = self.standing(job["request"], ref)
-            if isinstance(standing, str):
+            if isinstance(standing, UNREAD):
                 return standing
             if standing.success.attempt != job["id"]:
                 raise ValueError("its receipt names another attempt.")
@@ -774,7 +812,7 @@ class ResultView(SuccessView):
 def read_evaluation_detail(store: ImmutableArtifactBlobProvider, success: Success) -> EvaluationDetail | None:
     """The detail of an Evaluate success, decoding its manifest, request, binding and states descriptor once each."""
     from feedbax.contracts.rollout_request import evaluation_checkpoint_coordinates
-    from feedbax.persistence.canonical_evaluate import recorded_rollout_trials, states_ref
+    from feedbax.persistence.canonical_evaluate import recorded_rollout_trials, summary_ref
     from feedbax.persistence.evaluation_subject import read_success_evaluation, verify_evaluation_success_evidence
     from feedbax.persistence.evaluation_trial_records import read_trial_layout
 
@@ -784,8 +822,7 @@ def read_evaluation_detail(store: ImmutableArtifactBlobProvider, success: Succes
         return None
     read = read_success_evaluation(store, success)
     manifest, subject = read.manifest, read.subject
-    states = states_ref(manifest)
-    descriptor = _states_descriptor(store, states)
+    descriptor = _states_descriptor(store, summary_ref(manifest))
     verify_evaluation_success_evidence(store, success, verify_bound_closure=False, read=read, descriptor=descriptor)
     if "trial" in descriptor.dimensions:
         read_trial_layout(descriptor)
@@ -795,7 +832,7 @@ def read_evaluation_detail(store: ImmutableArtifactBlobProvider, success: Succes
     trials = recorded_rollout_trials(read.binding)
     if isinstance(subject, ContentRef) or is_synthesized_model_product(subject):
         return EvaluationDetail(
-            states, None, "ordinary", trials=trials, loaded_model=manifest.loaded_model,
+            None, "ordinary", trials=trials, loaded_model=manifest.loaded_model,
             model_origin=manifest.model_origin, replicates=replicates,
         )
     source = bound.evaluation_subject
@@ -828,7 +865,7 @@ def read_evaluation_detail(store: ImmutableArtifactBlobProvider, success: Succes
             raise ValueError("Collected Best result differs from its selected Train subject.")
         best = project_best_subject(subject, chosen, success.attempt, checkpoint, evidence)
     return EvaluationDetail(
-        states=states, checkpoint_gaps=gaps,
+        checkpoint_gaps=gaps,
         placement="live" if manifest.metadata.get("placement") == "live" else "ordinary",
         checkpoint_source=checkpoint_source,
         checkpoint_sources=() if single else checkpoints,

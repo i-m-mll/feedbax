@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import os
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -23,10 +24,8 @@ from feedbax.persistence.artifact_custody import (
     ArtifactBlobReferenceError,
     ImmutableArtifactBlobProvider,
 )
-from feedbax.persistence.content_retention import _inventory_stats, _read_index
 from tests.support.object_memo import forget_read_objects
 from tests.support.store_damage import writable_store_object
-from tests.support.store_walk import walked
 
 
 def _artifact_path(root: Path, digest: str) -> Path:
@@ -71,48 +70,6 @@ def test_role_free_objects_trees_and_bindings_share_one_canonical_identity(
         path for path in (provider.root / "artifacts" / "sha256").rglob("*") if path.is_file()
     ]
     assert len(object_files) == 2  # one payload object plus one tree descriptor object
-
-
-def test_rooted_tree_publication_reuses_objects_and_commits_one_complete_root(
-    tmp_path: Path,
-) -> None:
-    provider = ImmutableArtifactBlobProvider(tmp_path / "custody")
-    reused = provider.store_object(b"same bytes")
-    source = tmp_path / "source.json"
-    source.write_bytes(b'{"complete":true}\n')
-
-    tree_ref, root = provider.publish_rooted_tree(
-        {
-            "blobs/reused.pkl": reused,
-            "latest.json": source,
-        },
-        root_id="checkpoint:one",
-        root_kind="logical-ref",
-    )
-
-    tree = provider.get_tree(tree_ref)
-    by_path = {member.relative_path: member.object for member in tree.files}
-    assert tree.directories == ("blobs",)
-    assert by_path["blobs/reused.pkl"] == reused
-    assert provider.get_object(by_path["latest.json"]) == source.read_bytes()
-    assert [record.root_id for record in _read_index(provider).roots] == [root.root_id]
-    assert walked(provider) == set(_inventory_stats(provider)[0])
-
-
-def test_invalid_rooted_tree_publication_leaves_no_partial_root(tmp_path: Path) -> None:
-    provider = ImmutableArtifactBlobProvider(tmp_path / "custody")
-    valid = tmp_path / "valid"
-    valid.write_bytes(b"stored but never rooted")
-    missing = tmp_path / "missing"
-
-    with pytest.raises(ArtifactBlobContainmentError):
-        provider.publish_rooted_tree(
-            {"a": valid, "b": missing},
-            root_id="checkpoint:invalid",
-            root_kind="logical-ref",
-        )
-
-    assert _read_index(provider).roots == ()
 
 
 def test_concurrent_content_and_manifest_writers_converge_or_conflict(tmp_path: Path) -> None:
@@ -176,11 +133,15 @@ def test_store_round_trips_exact_bytes_at_the_suffixless_path(tmp_path: Path) ->
 
 
 def test_repeated_store_has_stable_identity_and_does_not_rewrite(tmp_path: Path) -> None:
+    """Caught: storing an object already present rewrites it, or leaves it as old as its first write, so that a
+    collection's grace period does not protect an object an admission has just stored again."""
     data = b"stored exactly once"
     root = tmp_path / "custody"
     provider = ImmutableArtifactBlobProvider(root)
     first = provider.store_object(data)
     path = _artifact_path(root, first.sha256)
+    two_days_ago = time.time_ns() - 2 * 86_400 * 10**9
+    os.utime(path, ns=(two_days_ago, two_days_ago))
     first_stat = path.stat()
 
     second = provider.store_object(data)
@@ -188,7 +149,7 @@ def test_repeated_store_has_stable_identity_and_does_not_rewrite(tmp_path: Path)
 
     assert second == first
     assert second_stat.st_ino == first_stat.st_ino
-    assert second_stat.st_mtime_ns == first_stat.st_mtime_ns
+    assert second_stat.st_mtime_ns > first_stat.st_mtime_ns + 86_400 * 10**9
     assert path.read_bytes() == data
 
 

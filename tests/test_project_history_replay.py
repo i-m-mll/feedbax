@@ -13,7 +13,7 @@ from feedbax.contracts.base import sha256_bytes
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.project_io import STUDIO_PATCH_JOURNAL_FILENAME, load_text_project
 from feedbax.contracts.studio_project import StudioProjectReplay
-from feedbax.persistence.reachability import DEFAULT_SUPERSEDED_DAYS
+from feedbax.persistence.liveness import DEFAULT_KEEP
 from feedbax.web.app import create_app
 from tests.support.application_registry import application_registries
 from tests.support.event_stream import frames_until, opened_at
@@ -156,7 +156,7 @@ def test_snapshot_reports_retention_default_separately_from_authored_null(study)
     root, client = study
     before = _snapshot(client)
     assert "keep_superseded" not in before["settings"]
-    assert before["default_keep_superseded_days"] == DEFAULT_SUPERSEDED_DAYS
+    assert before["default_keep_superseded_days"] == DEFAULT_KEEP.days
 
     _write(root, DECLARATION_FILE, MANIFEST | {"settings": {"keep_superseded": None}})
     after = _snapshot(client)

@@ -12,8 +12,9 @@ import {
 } from '@/generated/studioContracts';
 import { LightResultChoice } from './SavedLightProducts';
 import { StudioName } from '@/help/StudioName';
-import { commandAttributes, type StudioCommand } from '@/features/projectWindow/studioCommands';
+import type { StudioCommand } from '@/features/projectWindow/studioCommands';
 import { useResultHold } from './resultKeeping';
+import { NotKept } from '@/components/activity/NotKept';
 
 /** An Analyze operation whose current or previous result the Results read. */
 export interface OperationResult {
@@ -159,16 +160,6 @@ function ProductData({ role, url, released }: { role: string; url: string; relea
   </Section>;
 }
 
-/** Where the values of an output that was not kept would be: Not kept, and Recompute Result. */
-function Released({ recompute }: { recompute?: StudioCommand }) {
-  return <div className="flex items-center gap-2">
-    <span data-result-size className="text-shell-muted"><StudioName id="notKept" /></span>
-    {recompute && <Button {...commandAttributes(recompute)} disabled={!recompute.enabled} onClick={recompute.run}>
-      {recompute.title}
-    </Button>}
-  </div>;
-}
-
 /**
  * The Results of an Analyze step: each operation's products, read as data. The window holds each shown output its Store
  * does not keep while it shows it.
@@ -180,7 +171,7 @@ export function OperationProducts({ project, operations }: { project: string; op
     <Section key={name} level="group" name={label} bodyClassName="grid gap-2">
       <LightResultChoice history={history} holds={hasProducts} className="grid gap-2">
         {(result) => Object.entries(result.products).map(([role, url]) => <ProductData key={url} role={role} url={url}
-          released={result.not_kept ? <Released recompute={result === history.result ? recompute : undefined} /> : undefined} />)}
+          released={result.not_kept ? <NotKept recompute={result === history.result ? recompute : undefined} /> : undefined} />)}
       </LightResultChoice>
     </Section>)}
   </div>;

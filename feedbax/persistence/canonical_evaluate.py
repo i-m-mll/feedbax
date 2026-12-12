@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from functools import lru_cache
-from collections.abc import Collection, Iterator, Sequence
-from contextlib import contextmanager
+from functools import cache, lru_cache
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from types import MappingProxyType
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -12,9 +13,9 @@ from typing import TYPE_CHECKING
 from pydantic import Field, TypeAdapter, model_validator
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.base import ParentRef, Provenance, StrictModel
+from feedbax.contracts.base import ArtifactRef, ParentRef, Provenance, StrictModel
 from feedbax.contracts.dataset import (
-    DATASET_MEDIA_TYPE as STATES_MEDIA_TYPE, REPLICATE_DIM, DatasetDescriptor, DatasetProductRef,
+    DATASET_MEDIA_TYPE as STATES_MEDIA_TYPE, REPLICATE_DIM, DatasetDescriptor, DatasetProductRef, OutputNotKept,
 )
 from feedbax.contracts.effective_success import CheckpointPublicationSource, HeldTrainSubject, TerminalTrainSubject
 from feedbax.contracts.jobs import (
@@ -36,7 +37,9 @@ from feedbax.contracts.model_input import (
 )
 from feedbax.contracts.model_origin import ModelProductKey, SynthesizedModelOrigin
 from feedbax.contracts.objective_document import ObjectiveDocument, objective_term_labels
+from feedbax.contracts.outputs import SUMMARY
 from feedbax.contracts.project_sources import pointer
+from feedbax.contracts.refusal import Refused
 from feedbax.contracts.request_identity import DecodedRequest, decode_request
 from feedbax.contracts.request_refs import (
     BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, UpdateSeriesMember, is_synthesized_model_product,
@@ -47,7 +50,6 @@ from feedbax.contracts.rollout_request import (
     initial_evaluation_references,
 )
 from feedbax.contracts.rollout import (
-    RAW_STATES_SCHEMA as RAW_STATES_SCHEMA,
     CannotRun,
     ResolvedInitialRollout,
     ResolvedSynthesizedRollout,
@@ -59,14 +61,16 @@ from feedbax.contracts.rollout import (
     resolve_trial_ids,
     rollout_objective_sha256,
 )
+from feedbax.contracts.rollout_dataset import EPOCH_FIELDS
 from feedbax.contracts.semantic_values import retained_model_address, semantic_key
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.contracts.trial_clock import TrialMeanSelection
 from feedbax.contracts.trial_record import StudioTrialReplayResponse, TrialReplayMean
 from feedbax.contracts.task_document import TaskSource, PythonTaskSelection, TaskDocument
-from feedbax.persistence.evaluation_trial_records import read_linear_state_track, read_trial_layout, read_trial_record
+from feedbax.persistence.evaluation_trial_records import (
+    RecordedTrialLayout, clock_fields, read_linear_state_track, read_trial_layout, read_trial_record,
+)
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.content_retention import EVALUATE_ATTEMPT_PREFIX
 from feedbax.persistence.project_subject import imported_model_provenance, read_imported_model
 
 if TYPE_CHECKING:
@@ -124,6 +128,9 @@ class BoundEvaluationJobInput(StrictModel):
     request_id: str
     manifest_root: Path
     canonical_request: EvaluationRequestBinding
+    produces: dict[str, bool | None]
+    """The outputs the run makes and whether the Store keeps each (`feedbax.contracts.outputs.Produces`), by name, or
+    by a name prefix ending in ``/`` where the Model's state is known only once realized."""
 
 
 class SynthesizedSubjectBinding(StrictModel):
@@ -213,7 +220,7 @@ def verify_rollout_trial_axis(
     from feedbax.persistence.dataset import open_stored_dataset
 
     if descriptor is None:
-        with open_stored_dataset(store, states_ref(manifest)) as dataset:
+        with open_stored_dataset(store, summary_ref(manifest)) as dataset:
             descriptor = dataset.descriptor
     trials = recorded_rollout_trials(binding)
     if trials:
@@ -348,9 +355,8 @@ def state_key(owner: str, symbol: str) -> str:
 
 
 def evaluation_manifest_id(job_id: str) -> str:
-    """The id of an Evaluate attempt's manifest, and of the retention root that holds its output until its receipt
-    is committed."""
-    return f"{EVALUATE_ATTEMPT_PREFIX}{job_id}"
+    """The id of an Evaluate attempt's manifest."""
+    return f"feedbax-evaluate-attempt:{job_id}"
 
 
 def live_points_metadata(binding: dict) -> list:
@@ -551,24 +557,66 @@ def verify_evaluation_receipt(
     raise ValueError("Evaluate binding names no Train subject")
 
 
-def states_ref(manifest: EvaluationRunManifest) -> DatasetProductRef:
-    (artifact,) = (item for item in manifest.artifacts if item.role == "states")
-    if artifact.media_type != STATES_MEDIA_TYPE or artifact.storage_backend != "feedbax-cas":
-        raise ValueError("Evaluation states do not name a safetensors object in custody.")
-    return DatasetProductRef(
-        content=ContentRef(sha256=artifact.sha256, size=artifact.size_bytes),
-        descriptor_sha256=artifact.metadata["descriptor_sha256"],
+HELD_BACKEND = "feedbax-host-held"
+"""The storage of an output the Store does not keep: the Host holds its bytes, and the Store its descriptor object."""
+
+
+def states_artifact(name: str, ref: DatasetProductRef, descriptor: ContentObjectRef | None = None) -> ArtifactRef:
+    """The manifest's record of output ``name``: kept in the Store, or held by the Host with ``descriptor``, its
+    descriptor object in the Store."""
+    return ArtifactRef(
+        role="states", logical_name=name, sha256=ref.content.sha256, size_bytes=ref.content.size,
+        media_type=STATES_MEDIA_TYPE, storage_backend="feedbax-cas" if descriptor is None else HELD_BACKEND,
+        metadata={"descriptor_sha256": ref.descriptor_sha256} | (
+            {} if descriptor is None else {"descriptor_size": descriptor.size_bytes}
+        ),
     )
 
 
-def states_product(manifest: EvaluationRunManifest):
-    """Project the manifest's exact dataset to the shared typed Store product."""
-    from feedbax.contracts.effective_success import Product
+def _states(manifest: EvaluationRunManifest) -> dict[str, tuple[DatasetProductRef, ContentObjectRef | None]]:
+    """The run's outputs by name, ``summary`` first, each with its descriptor object when the Host holds it."""
+    found: dict[str, tuple[DatasetProductRef, ContentObjectRef | None]] = {}
+    for artifact in manifest.artifacts:
+        if artifact.role != "states":
+            continue
+        if artifact.media_type != STATES_MEDIA_TYPE or artifact.storage_backend not in ("feedbax-cas", HELD_BACKEND):
+            raise ValueError("Evaluation states do not name a safetensors object in custody.")
+        digest = artifact.metadata["descriptor_sha256"]
+        ref = DatasetProductRef(content=ContentRef(sha256=artifact.sha256, size=artifact.size_bytes), descriptor_sha256=digest)
+        held = (
+            ContentObjectRef((digest, artifact.metadata["descriptor_size"]))
+            if artifact.storage_backend == HELD_BACKEND else None
+        )
+        if found.setdefault(artifact.logical_name, (ref, held))[0].content.sha256 != artifact.sha256:
+            raise ValueError("Evaluation states name an output twice.")
+    if next(iter(found), None) != SUMMARY or found[SUMMARY][1] is not None:
+        raise ValueError("Evaluation states do not begin with their summary, kept.")
+    return found
 
-    states = states_ref(manifest)
-    return Product(
-        name="states", content=states.content.model_copy(update={"media_type": STATES_MEDIA_TYPE}),
-        descriptor={"descriptor_sha256": states.descriptor_sha256},
+
+def states_refs(manifest: EvaluationRunManifest) -> dict[str, DatasetProductRef]:
+    """The run's outputs by name: ``summary`` first, then one per recorded field."""
+    return {name: ref for name, (ref, _) in _states(manifest).items()}
+
+
+def summary_ref(manifest: EvaluationRunManifest) -> DatasetProductRef:
+    """The run's totals, index coordinates and attributes."""
+    return states_refs(manifest)[SUMMARY]
+
+
+def states_products(manifest: EvaluationRunManifest):
+    """Project the manifest's outputs to the shared typed Store products, held ones as not kept."""
+    from feedbax.contracts.effective_success import NotKeptProduct, Product
+
+    return tuple(
+        Product(
+            name=name, content=ref.content.model_copy(update={"media_type": STATES_MEDIA_TYPE}),
+            descriptor={"descriptor_sha256": ref.descriptor_sha256},
+        ) if held is None else NotKeptProduct(
+            name=name, content=ref.content.model_copy(update={"media_type": STATES_MEDIA_TYPE}),
+            descriptor={"descriptor_sha256": ref.descriptor_sha256}, descriptor_object=held, kept=False,
+        )
+        for name, (ref, held) in _states(manifest).items()
     )
 
 
@@ -607,6 +655,15 @@ def _scene_points(
     )
 
 
+@dataclass(frozen=True)
+class HeldObjects:
+    """What the Host holds of one result's outputs for its Store: the Host's held objects, and the digests of the
+    outputs it holds."""
+
+    provider: ImmutableArtifactBlobProvider
+    digests: frozenset[str]
+
+
 class EvaluationResult:
     """Open the dataset through the exact receipt of one successful Jobs attempt.
 
@@ -617,6 +674,8 @@ class EvaluationResult:
     def __init__(
         self, root: Path, job_id: str, request_id: str, receipt: JobReceipt,
         *, manifest_object: ContentObjectRef, subject_input: BoundMember | None = None,
+        earlier: Callable[[], Mapping[str, tuple[DatasetProductRef, bool]]] = lambda: MappingProxyType({}),
+        held: Callable[[], HeldObjects | None] = lambda: None,
     ):
         self._root = root
         self._job_id = job_id
@@ -624,6 +683,12 @@ class EvaluationResult:
         self.receipt = receipt
         self._manifest_object = manifest_object
         self._subject_input = subject_input
+        self._earlier = cache(earlier)
+        """The outputs that earlier attempts of this result made and this attempt did not, each with whether the Store
+        keeps it, read when asked."""
+        self._held = cache(held)
+        """What the Host holds for this result's Store, asked only when an output the Store does not keep is opened;
+        None with no Host running."""
 
     def _verified_manifest(self, store: ImmutableArtifactBlobProvider) -> tuple[EvaluationRunManifest, RolloutParameters, EvaluationSubject]:
         return decode_evaluation_manifest(
@@ -631,41 +696,107 @@ class EvaluationResult:
             self._job_id, self._request_id, self.receipt,
         )
 
-    def _manifest_params(self) -> RolloutParameters:
-        return self._verified_manifest(ImmutableArtifactBlobProvider(self._root))[1]
-
     def _manifest(self) -> EvaluationRunManifest:
         return self._verified_manifest(ImmutableArtifactBlobProvider(self._root))[0]
 
+    def _refs(
+        self, manifest: EvaluationRunManifest, names: Collection[str] | None = None,
+    ) -> dict[str, tuple[DatasetProductRef, bool]]:
+        """This attempt's outputs, each with whether the Store keeps it, and those of earlier attempts when ``names``
+        asks for one this attempt lacks or is None."""
+        refs = {name: (ref, held is None) for name, (ref, held) in _states(manifest).items()}
+        if names is not None and set(names) <= refs.keys():
+            return refs
+        return refs | {name: item for name, item in self._earlier().items() if name not in refs}
+
+    def _not_kept(self, refs: Mapping[str, tuple[DatasetProductRef, bool]]) -> list[str]:
+        """The outputs of ``refs`` the Store does not keep and the Host does not hold for it."""
+        held = self._held() if any(not kept for _, kept in refs.values()) else None
+        return [
+            name for name, (ref, kept) in refs.items()
+            if not kept and (held is None or ref.content.sha256 not in held.digests)
+        ]
+
+    def _refused(self, names: Iterable[str]) -> Refused:
+        return Refused(OutputNotKept(producer=self._request_id, outputs=tuple(f"states/{name}" for name in names)))
+
     @property
-    def size_bytes(self) -> int:
-        return states_ref(self._manifest()).content.size
+    def outputs(self) -> tuple[str, ...]:
+        """The result's outputs by name, ``summary`` first, as this attempt's receipt lists them and then those of
+        earlier attempts; reading them opens no dataset."""
+        return tuple(self._refs(self._manifest()))
+
+    def readable(self, names: Collection[str]) -> list[str]:
+        """Those of ``names`` that the result has and can open now: the Store keeps it, or the Host holds it."""
+        refs = self._refs(self._manifest(), names)
+        found = {name: refs[name] for name in names if name in refs}
+        return [name for name in found if name not in self._not_kept(found)]
 
     @contextmanager
-    def open_states(self, *, verify: bool = False) -> Iterator[Dataset]:
-        """Read Store-owned slices, or authenticate selected tensors on request."""
+    def open(self, names: Collection[str] = (), *, verify: bool = False) -> Iterator[Dataset]:
+        """``summary`` and the outputs ``names`` names, joined into one dataset: from the Store, or from the Host for an
+        output the Store does not keep. Reads Store-owned slices, or authenticates selected tensors on request. Refused
+        as `output_not_kept` when the Host does not hold an output the Store does not keep."""
+        with self._open(names, verify=verify) as (dataset, _):
+            yield dataset
+
+    @contextmanager
+    def _open(self, names: Collection[str], *, verify: bool = False) -> Iterator[tuple[Dataset, bool]]:
+        """`open`, and whether it read an output the Host holds."""
+        from feedbax.dataset import Dataset
         from feedbax.persistence.dataset import open_stored_dataset
 
         store = ImmutableArtifactBlobProvider(self._root)
-        manifest, params, _ = self._verified_manifest(store)
-        ref = states_ref(manifest)
-        with open_stored_dataset(store, ref, verify=verify) as dataset:
-            if dataset.descriptor.schema_id != params.states_schema:
+        manifest, _, _ = self._verified_manifest(store)
+        refs = self._refs(manifest, names)
+        if missing := set(names) - refs.keys():
+            raise ValueError(f"This Evaluate records no field {min(missing)!r}.")
+        refs = {name: item for name, item in refs.items() if name == SUMMARY or name in names}
+        if not_kept := self._not_kept(refs):
+            raise self._refused(not_kept)
+        held = self._held()
+        with ExitStack() as stack:
+            parts = []
+            for name, (ref, kept) in refs.items():
+                try:
+                    parts.append(stack.enter_context(
+                        open_stored_dataset(store if kept or held is None else held.provider, ref, verify=verify),
+                    ))
+                except FileNotFoundError as error:
+                    if kept:
+                        raise
+                    raise self._refused((name,)) from error
+            dataset = Dataset.join(parts)
+            if dataset.descriptor.schema_id != STATES_SCHEMA:
                 raise ValueError("Evaluation receipt names an incompatible states schema.")
-            yield dataset
+            yield dataset, not all(kept for _, kept in refs.values())
+
+    def _summary(self) -> DatasetDescriptor:
+        with self.open() as summary:
+            return summary.descriptor
+
+    def _layout(self) -> RecordedTrialLayout:
+        return read_trial_layout(self._summary())
+
+    def viewed(self) -> frozenset[str]:
+        """The outputs Scene and trial replay cannot draw without that this result's trial layout, which ``summary``
+        holds, names: the epoch boundaries, and the positions and configurations it recorded."""
+        return _viewed(self._layout())
 
     def _recorded_scene_points(
         self, variables: Collection[str], member_index: int, components: ComponentRegistry,
     ) -> tuple[tuple[str, LinearStatePoint], ...]:
-        if not any(name.startswith("/v1/model/state/") and name.endswith("/vector") for name in variables):
+        if not any(map(_state_vector, variables)):
             return ()
         store = ImmutableArtifactBlobProvider(self._root)
         manifest, params, subject = self._verified_manifest(store)
         return _scene_points(store, manifest, subject, self._subject_input, member_index, params, components, variables)
 
     def recorded_pose_addresses(self, components: ComponentRegistry) -> frozenset[str]:
-        """Identify the retained state samples and their derived planar point addresses."""
-        with self.open_states() as dataset:
+        """Identify the retained state samples and their derived planar point addresses, opening only the outputs of
+        the Model's states and outputs."""
+        model = [name for name in self.outputs if name.startswith(("/v1/model/state/", "/v1/model/output/"))]
+        with self.open(self.readable(model)) as dataset:
             variables = dataset.descriptor.variables
             return frozenset(
                 retained_model_address(name).to_text()
@@ -676,14 +807,30 @@ class EvaluationResult:
     def replay(
         self, show: ReplaySelection, *, checkpoint: int | None = None, replicate: int | None = None,
         components: ComponentRegistry | None = None, set_choices: Sequence[SetChoices] | None = None,
+        viewed: Collection[str] = (),
     ) -> StudioTrialReplayResponse:
-        """Read trial records for one retained replicate and checkpoint, each naming the Set entries it got."""
+        """Read trial records for one retained replicate and checkpoint, each naming the Set entries it got. Refused as
+        `output_not_kept` when an output the replay cannot draw without is neither kept nor held: one ``viewed`` names
+        (those its run's Plan declares) or one this result's trial layout names."""
         from feedbax.dataset_replicates import select_replicate
         from feedbax.execution.trial_clock import mean_trial_paths
         from feedbax.execution.trial_record import aggregate_trials, shared_trial_records
 
         trial = show.id if isinstance(show, ReplayTrial) else None
-        with self.open_states() as dataset:
+        outputs = self.outputs
+        summary = self._summary()
+        layout = read_trial_layout(summary)
+        if unmade := (viewed := _viewed(layout) | set(viewed)) - set(outputs):
+            raise self._refused(sorted(unmade))
+        clock = set(clock_fields(summary))
+        with self._open([
+            *(name for name in outputs if name in viewed), *self.readable([
+                name for name in outputs if name not in viewed and (
+                    name in clock or name.startswith(("/v1/task/", "objective/"))
+                    or components is not None and _state_vector(name)
+                )
+            ]),
+        ]) as (dataset, held):
             replicates = dataset.descriptor.dimensions.get(REPLICATE_DIM)
             if replicates is not None:
                 if replicate is None:
@@ -714,7 +861,6 @@ class EvaluationResult:
             state_time = dataset.data("state_time")
             n_steps = len(state_time) - 1
             selection = (*selected, 0)
-            layout = read_trial_layout(descriptor)
             position = retained_model_address(layout.positions[0]).to_text() if layout.positions else None
             points = (
                 self._recorded_scene_points(descriptor.variables, selected[0] if selected else 0, components)
@@ -729,8 +875,6 @@ class EvaluationResult:
                 records.append(record)
             if position is None and points:
                 position = points[0][0]
-            if position is None and self._manifest_params().kept_fields is not None:
-                raise CannotRun("/params/retention", "This Evaluate keeps no position to replay.")
             mean_options = layout.mean_options()
             if isinstance(show, ReplayMean):
                 mean_selection = TrialMeanSelection(by=show.by, align=show.align)
@@ -748,6 +892,7 @@ class EvaluationResult:
                 receipt=self.receipt,
                 drawn=drawn,
                 mean_options=mean_options,
+                held=held,
             )
 
     def objective_series(self, requested: list[int], *, objective: ObjectiveDocument) -> StudioEvaluationObjectiveSeries:
@@ -783,7 +928,7 @@ class EvaluationResult:
             raise ValueError("Evaluate checkpoint publications and gaps do not cover the saved rule.")
         condition = None
         trials = ()
-        with self.open_states() as dataset:
+        with self.open() as dataset:
             if dataset.data("update").tolist() != updates:
                 raise ValueError("Evaluate dataset updates differ from its checkpoint publications.")
             points = []
@@ -816,6 +961,19 @@ def _held_objective_checkpoint(producer: str, source: CheckpointPublicationSourc
     )
 
 
+_TERM_PREFIXES = ("objective/terms", "objective/coverage")
+"""Where a run's ``summary`` holds each authored term's value and coverage, by the term's pointer."""
+
+
+def _viewed(layout: RecordedTrialLayout) -> frozenset[str]:
+    return frozenset((*EPOCH_FIELDS, *layout.positions, *layout.configurations))
+
+
+def _state_vector(name: str) -> bool:
+    """Whether ``name`` is a Model state's vector, from which a scene derives its points."""
+    return name.startswith("/v1/model/state/") and name.endswith("/vector")
+
+
 def _objective_points(
     dataset: Dataset, checkpoints: list[StudioEvaluationCheckpoint], objective: ObjectiveDocument, trials: int,
 ) -> list[StudioEvaluationObjectivePoint]:
@@ -824,19 +982,16 @@ def _objective_points(
             raise ValueError(f"Unexpected axes for {name}.")
         return dataset.data(name, (slice(None), 0)).tolist()
 
-    totals = values("objective/total")
-    term_prefix = "objective/terms"
-    coverage_prefix = "objective/coverage"
-    paths = {key.removeprefix(term_prefix) for key in dataset.descriptor.variables if key.startswith(term_prefix + "/")}
-    coverage_paths = {
-        key.removeprefix(coverage_prefix) for key in dataset.descriptor.variables if key.startswith(coverage_prefix + "/")
-    }
     labels = {pointer((key,)): label for key, label in objective_term_labels(objective).items()}
-    if paths != coverage_paths or paths != labels.keys():
+    variables = dataset.descriptor.variables
+    if any(f"{prefix}{path}" not in variables for path in labels for prefix in _TERM_PREFIXES):
         raise ValueError("Evaluate objective terms and coverage differ from the authored Objective.")
+    totals = values("objective/total")
     terms: list[list[StudioEvaluationObjectiveTerm]] = [[] for _ in checkpoints]
-    for path in sorted(paths):
-        for row, value, coverage in zip(terms, values(term_prefix + path), values(coverage_prefix + path), strict=True):
+    for path in sorted(labels):
+        for row, value, coverage in zip(
+            terms, *(values(f"{prefix}{path}") for prefix in _TERM_PREFIXES), strict=True,
+        ):
             if coverage > trials:
                 raise ValueError("Evaluate term coverage exceeds the authored trial count.")
             row.append(StudioEvaluationObjectiveTerm(

@@ -1,5 +1,5 @@
-"""Keep, stop keeping and recompute Analyze results, and list the kept results marked not kept, in the project's
-backend."""
+"""Keep and stop keeping the outputs of Analyze operations and Evaluates, recompute their results, list the kept
+outputs marked not kept, and list the outputs of results, in the project's backend."""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
     try:
         if args.result_command == "list":
             return _list(args, output, backend)
+        if args.result_command == "outputs":
+            return _outputs(args, output, backend)
         if args.result_command == "recompute":
             return _recompute(args, output, backend)
         return _keep(args, output, backend, keep=args.result_command == "keep")
@@ -21,7 +23,7 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
 
 
 def _keep(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend, *, keep: bool) -> int:
-    from feedbax.contracts.result_address import AddressProblem, ResultAddress, project_holders
+    from feedbax.contracts.result_address import AddressProblem, ResultAddress, ResultTarget, project_holders
     from feedbax.contracts.jobs import StudioSubmissionActor
     from feedbax.contracts.refusal import KeepOfRow, Place, Refused, UnknownAddress
     from feedbax.contracts.result_keeping import StudioKeptRemoved, StudioResultKeepSaved
@@ -42,6 +44,13 @@ def _keep(args: argparse.Namespace, output: CommandOutput, backend: CommandBacke
             raise Refused(UnknownAddress(detail=target.detail, at=Place(path=text)))
         if target.row is not None or target.labels:
             raise Refused(KeepOfRow(at=Place(path=text)))
+        if args.output is not None:
+            if target.element is not None:
+                raise Refused(UnknownAddress(
+                    detail="--output names an output of an Evaluate step; this address names an operation.",
+                    at=Place(path=text),
+                ))
+            target = ResultTarget(target.card, args.output)
         targets.append(target)
     reached: dict[str, None] = {}
     kept: list[str] = []
@@ -79,7 +88,7 @@ def _keep(args: argparse.Namespace, output: CommandOutput, backend: CommandBacke
 
 def _recompute(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
     from feedbax.contracts.jobs import StudioSubmissionActor
-    from feedbax.contracts.refusal import NoAnalyzeOperation, Place, Refused
+    from feedbax.contracts.refusal import NothingToRecompute, Place, Refused
     from feedbax.contracts.result_keeping import StudioResultRecomputed
 
     from .project_plan import _addressed, _targets
@@ -93,8 +102,11 @@ def _recompute(args: argparse.Namespace, output: CommandOutput, backend: Command
     for node in plan.elements_of(named):
         if node.kind == "analyze" and _addressed(node.key, targets, plan):
             runs.setdefault(node.key.run, []).append(node.request_id)
+    for row in plan.runs_of(named):
+        if row.kind == "evaluate" and _addressed(row.key, targets, plan):
+            runs[row.key] = [row.request_id]
     if not runs:
-        raise Refused(NoAnalyzeOperation(at=Place(path="/results")))
+        raise Refused(NothingToRecompute(at=Place(path="/results")))
     actor = StudioSubmissionActor(client="cli", label=backend.environment.get("FEEDBAX_ACTOR_LABEL"))
     submissions = []
     for run, requests in runs.items():
@@ -118,19 +130,57 @@ def _recompute(args: argparse.Namespace, output: CommandOutput, backend: Command
 
 
 def _list(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
-    from feedbax.contracts.result_keeping import StudioMarkedNotKept, StudioMarkedNotKeptResult
+    from feedbax.contracts.result_keeping import (
+        StudioMarkedNotKept, StudioMarkedNotKeptOutput, StudioMarkedNotKeptResult,
+    )
 
     from .project_plan import _address
 
     plan, marked = backend.state.result_keeping.marked_not_kept(backend.open_project(args.project_dir))
     found = [
-        StudioMarkedNotKeptResult(address=_address(item.key, plan), request_id=item.request, size_bytes=item.size)
+        StudioMarkedNotKeptResult(
+            address=_address(item.key, plan), request_id=item.request, size_bytes=item.size,
+            outputs=[StudioMarkedNotKeptOutput(name=name, size_bytes=size) for name, size in sorted(item.outputs.items())],
+        )
         for item in marked
     ]
     if output.json:
         output.response(StudioMarkedNotKept(results=found))
         return 0
-    output.write("ADDRESS\tREQUEST\tBYTES")
+    output.write("ADDRESS\tOUTPUT\tREQUEST\tBYTES")
     for result in found:
-        output.write(f"{result.address}\t{result.request_id}\t{result.size_bytes}")
+        for item in result.outputs:
+            output.write(f"{result.address}\t{item.name}\t{result.request_id}\t{item.size_bytes}")
+    return 0
+
+
+def _outputs(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
+    from feedbax.contracts.result_keeping import StudioResultOutputList, StudioResultOutputs
+
+    from .project_plan import _address, _addressed, _targets
+
+    settled = backend.compile_steps(args.project_dir, args.addresses)
+    targets = _targets(settled.plan, args.addresses, None, backend.state.project_folders.regions)
+    at = {(variant, target.card) for variant, listed in (targets or {}).items() for target in listed}
+    keys = [
+        node.key for node in (*settled.plan.runs_of(at), *settled.plan.elements_of(at))
+        if _addressed(node.key, targets, settled.plan)
+    ]
+    plan, results = backend.state.result_keeping.outputs(settled.project_id, keys)
+    found = [
+        StudioResultOutputs(address=_address(result.key, plan), request_id=result.request, outputs=list(result.outputs))
+        for result in results
+    ]
+    if output.json:
+        output.response(StudioResultOutputList(results=found))
+        return 0
+    output.write("ADDRESS\tOUTPUT\tBYTES\tSTATE\tREAD BY")
+    for result in found:
+        if not result.outputs:
+            output.write(f"{result.address}\t-\t\tno result\t")
+        for item in result.outputs:
+            output.write(
+                f"{result.address}\t{item.role}/{item.name}\t{item.size_bytes}\t{item.custody.replace('_', ' ')}"
+                f"\t{','.join(item.read_by)}"
+            )
     return 0

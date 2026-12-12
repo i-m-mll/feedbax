@@ -270,11 +270,9 @@ def _bind_carries(
 
 
 def bind_raw_state(
-    graph: Graph, authored: GraphSpec, *, selected: frozenset[str] | None = None,
+    graph: Graph, authored: GraphSpec, *, kept: Callable[[str], bool] | None = None,
 ) -> RawStateLayout:
-    """Bind the selected state leaves, or the complete raw layout if selection is absent."""
-    if selected == frozenset():
-        return RawStateLayout(())
+    """Bind the state leaves ``kept`` accepts by key, or the complete raw layout without it."""
     initial = init_state_from_component(graph)
 
     def bind(current: Graph, spec: GraphSpec, scope: tuple[str, ...]):
@@ -294,11 +292,7 @@ def bind_raw_state(
                 yield from values
         yield from _bind_carries(current, spec, scope, owners)
 
-    values = tuple(
-        value for value in bind(graph, authored, ()) if selected is None or value.field.key in selected
-    )
-    if selected is not None and selected != {value.field.key for value in values}:
-        raise StateLayoutError("/params/retention", "selected observations are unavailable")
+    values = tuple(value for value in bind(graph, authored, ()) if kept is None or kept(value.field.key))
     return RawStateLayout(values)
 
 

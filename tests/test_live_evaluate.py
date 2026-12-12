@@ -238,7 +238,7 @@ _Events.append = append
     assert retained_curve.lineage == [producer, resumed.job_id]
     assert retained_curve.points[:2] == active_curve.points
     assert [point.checkpoint.completed_updates for point in retained_curve.points] == [2, 4, 6, 8]
-    with live.open_states() as dataset:
+    with live.open() as dataset:
         assert dataset.data("update").tolist() == [2, 4, 6, 8]
     (late,) = jobs.admit_plan(
         folders, plan, run_keys=(rows["baseline"].key,), token=token("late"), again=(rows["baseline"].key,),
@@ -247,7 +247,7 @@ _Events.append = append
     ordinary_result = jobs.read_evaluation_result(store=plan.store_path, job_id=late.job_id)
     assert job_row(host, late.job_id)["data"]["placement_detail"]["reason"] == "late"
     assert ordinary_result._manifest().metadata["placement"] == "ordinary"
-    assert ordinary_result._manifest().artifacts[0].sha256 == live._manifest().artifacts[0].sha256
+    assert ordinary_result._manifest().artifacts == live._manifest().artifacts
     assert job_row(host, late.job_id)["request"] == result["request"] == rows["baseline"].request_id
     view = SuccessView(ImmutableArtifactBlobProvider(plan.store_path))
     first, second = view.read_attempt(evaluation), view.read_attempt(late.job_id)
@@ -269,19 +269,14 @@ _Events.append = append
     assert second_evidence.trace.prefixes == ()
     from feedbax.contracts.live_evaluate import BoundLiveEvaluationPoint
     from feedbax.contracts.receipt_validity import ResultReplay
-    from feedbax.persistence.content_retention import require_active_root
     from feedbax.persistence.live_evaluate import read_live_evaluation_evidence
     from feedbax.host.evaluate_worker import check_evaluate
-    from feedbax.persistence.evidence import StagedEvidenceMissing, read_staged_evidence
 
+    assert not [path.name for path in (store.root / "refs" / "execution" / "staged").glob(f"*{evaluation}*")]
     for raw in accepted_points:
         accepted = BoundLiveEvaluationPoint.model_validate(raw)
         assert isinstance(accepted.result, ScoredEvaluationPoint)
-        with pytest.raises(StagedEvidenceMissing):
-            read_staged_evidence(store, evaluation, accepted.result.evidence, scope=accepted.root_id)
-        previous_view = require_active_root(store, accepted.root_id)
-        adopted = read_live_evaluation_evidence(store, accepted, active_root=previous_view)
-        assert adopted.attempt == evaluation
+        assert read_live_evaluation_evidence(store, accepted).attempt == evaluation
 
     checked = check_evaluate(ResultReplay(
         store_root=plan.store_path,
@@ -308,7 +303,10 @@ def test_lost_pinned_continuation_does_not_wait_for_a_sibling(tmp_path, monkeypa
     selector = {"kind": "update_series", "rule": [{"every": 4}], "updates": [4]}
     reference = {"request_id": f"train:{'a' * 64}", "role": "checkpoint", "select": selector}
     evaluate_launch = {
-        "payload": {"canonical_request": {"request": ["0" * 64, 1], "checkpoint": reference}},
+        "payload": {
+            "canonical_request": {"request": ["0" * 64, 1], "checkpoint": reference},
+            "manifest_root": str(tmp_path / "store"),
+        },
         "warm_entrypoint": EVALUATE_ENTRYPOINT,
     }
     with store.db:

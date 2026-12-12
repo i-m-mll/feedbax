@@ -184,6 +184,7 @@ function refusalValue(slot: RefusalSlot, value: unknown, label: RefusalLabel): s
     case 'key': return label(String(value));
     case 'literal': return humanizeLabel(String(value));
     case 'number': case 'name': case 'server': return String(value);
+    case 'bytes': return studioBytes(value as number);
     case 'record': throw new Error('A refusal text names no record');
   }
 }

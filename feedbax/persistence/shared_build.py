@@ -14,14 +14,14 @@ from feedbax.contracts.model_input import (
 )
 from feedbax.contracts.request_identity import DecodedRequest, decode_request, restore_request
 from feedbax.contracts.request_refs import ContentRef, RequestId, RequestInputs
-from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, RootedImports
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, ObjectBatch
 from feedbax.persistence.effective_success import request_object
 
 
 class SharedBuild:
     """The reads and writes that the launches built together share: each request decoded once, each document input
-    decoded and validated once, each check of a value they share made once, and every object they import stored once
-    and retained in one Store transaction at `commit`.
+    decoded and validated once, each check of a value they share made once, and every object they import stored once,
+    in one Store transaction at `commit`.
 
     ``planned`` requests are a compile's own and are restored without encoding them again; others are decoded and
     checked.
@@ -31,7 +31,7 @@ class SharedBuild:
         self.store = store
         self.documents = documents
         self.planned = planned
-        self.imports = RootedImports(store)
+        self.imports = ObjectBatch(store)
         self._requests: dict[RequestId, tuple[DecodedRequest, dict[str, bytes]]] = {}
         self._inputs: dict[tuple[str, str | None], DocumentInput] = {}
         self._once: dict[Hashable, Any] = {}
@@ -59,7 +59,7 @@ class SharedBuild:
         return value
 
     def store_document_inputs(self, inputs: RequestInputs) -> None:
-        """Retain the authored bytes of the direct document inputs of ``inputs``."""
+        """Store the authored bytes of the direct document inputs of ``inputs``."""
         for members in inputs.values():
             for member in members:
                 content = member.reference
@@ -67,15 +67,15 @@ class SharedBuild:
                     continue
                 self.document_input(content)
                 exact = document_input_object(content)
-                if self.imports.add(self.documents[exact.sha256], "project-document-input") != exact:
+                if self.imports.add(self.documents[exact.sha256]) != exact:
                     raise ValueError("Planned document input differs from its immutable reference")
 
     def request_object(self, request_id: RequestId, data: bytes) -> RequestObject:
-        """The Store objects of request ``request_id``, which only `store_request` retains."""
+        """The Store objects of request ``request_id``, which only `store_request` stores."""
         return request_object(request_id, data, self.request(request_id, data)[1])
 
     def store_request(self, request_id: RequestId, data: bytes) -> RequestObject:
-        """Retain request ``request_id`` and the documents it reads."""
+        """Store request ``request_id`` and the documents it reads."""
         return request_object(request_id, data, self.request(request_id, data)[1], self.imports.add)
 
     def once[T](self, key: Hashable, make: Callable[[], T]) -> T:
@@ -85,5 +85,5 @@ class SharedBuild:
         return self._once[key]
 
     def commit(self) -> None:
-        """Store and retain every object added since the last commit, in one transaction."""
+        """Store every object added since the last commit, in one transaction."""
         self.imports.commit()

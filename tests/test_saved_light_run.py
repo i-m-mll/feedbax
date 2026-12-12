@@ -22,6 +22,7 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import SourcePath
 from feedbax.contracts.figure_document import StoredFigureDocument
 from feedbax.contracts.project import Project
+from feedbax.contracts.request_refs import by_member
 from feedbax.contracts.receipt_validity import (
     FileDifference, ReceiptValidity, ResultReplay,
 )
@@ -118,7 +119,10 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host
         store = ImmutableArtifactBlobProvider(tmp_path / project / "results")
         source, = before["layout"]["meta"]["runs"]["states"]
         rollout_success = SuccessView(store).read_attempt(source["job_id"]).receipt
-        with open_stored_dataset(store, dataset_member(rollout_success.products["states"][0])) as data:
+        result = JobService(inline_host, application_registries()).read_evaluation_result(
+            store=store.root, job_id=rollout_success.attempt,
+        )
+        with result.open(result.outputs) as data:
             descriptor = data.descriptor.json_value()
             layout = descriptor["attrs"]["trial_record"]
             assert "move" in layout["epochs"]
@@ -174,7 +178,7 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host
         assert after["layout"]["meta"] == before["layout"]["meta"]
         mean = json_object(client.post(f"{url}/figures/mean", json={
             "revision": revision, "job_id": current["result"]["job_id"], "mean": {"by": ["target"], "align": "move"},
-        }))
+        }))["figure"]
         assert mean["layout"]["meta"]["panels"]["position"]["time"]["zero_epoch"] == "move"
         assert mean["layout"]["yaxis"]["title"]["text"] == "Renamed target (m)"
         assert [trace["name"] for trace in mean["data"] if trace.get("showlegend", True)] == [
@@ -912,8 +916,12 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
             assert job["outcome"]["receipt"]["manifest_sha256"] == ref.sha256
             (edge,) = job["edges"]
             (role,) = retained.inputs
-            (bound,) = retained.inputs[role]
-            assert bound.selection.receipt == ContentObjectRef.model_validate(by_id[edge["job_id"]]["outcome"]["store_success"])
+            (items,) = by_member(retained.inputs[role]).values()
+            assert all(
+                item.selection.receipt
+                == ContentObjectRef.model_validate(by_id[edge["job_id"]]["outcome"]["store_success"])
+                for item in items
+            )
             assert edge["satisfied"]
 
         settled = window(rev)
@@ -1459,8 +1467,10 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(inline_host, tmp_
 
     evaluations = [proof(request) for request in evaluation_ids]
     align_ref, aligned = proof(align.request_id)
-    assert [item.key for item in aligned.inputs["states"]] == members
-    assert [item.selection.receipt for item in aligned.inputs["states"]] == [ref for ref, _ in evaluations]
+    assert list(by_member(aligned.inputs["states"])) == members
+    assert [items[0].selection.receipt for items in by_member(aligned.inputs["states"]).values()] == [
+        ref for ref, _ in evaluations
+    ]
     assert {edge["job_id"] for edge in by_request[align.request_id]["edges"]} == {
         by_request[request]["id"] for request in evaluation_ids
     }
@@ -1472,8 +1482,10 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(inline_host, tmp_
         assert subject.terminal_checkpoint == trained.continuation.provenance
 
     conditions, source_attrs, times = [], [], []
+    reader = JobService(inline_host, application_registries())
     for _, receipt in evaluations:
-        with open_stored_dataset(store, dataset_member(receipt.products["states"][0])) as data:
+        result = reader.read_evaluation_result(store=store.root, job_id=receipt.attempt)
+        with result.open(result.outputs) as data:
             hand = "/v1/model/state/plant/effector~1position"
             producer = next(run for run in plan.runs if run.request_id == receipt.request.id)
             declared = producer.dataset_port.variables[hand]
@@ -1568,11 +1580,12 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(inline_host, tmp_
             "revision": revision, "job_id": by_trial["result"]["job_id"], "mean": {"by": [], "align": "move"},
         })
         assert averaged.status_code == 200, averaged.text
-        assert averaged.json()["layout"]["meta"]["panels"]["speed"]["time"] == {"zero_epoch": "move"}
+        averaged_figure = averaged.json()["figure"]
+        assert averaged_figure["layout"]["meta"]["panels"]["speed"]["time"] == {"zero_epoch": "move"}
         for member, condition in zip(members, conditions, strict=True):
             originals = [trace.y for trace in product.data if trace.meta.group["condition"] == condition]
             band = [
-                trace for trace in averaged.json()["data"]
+                trace for trace in averaged_figure["data"]
                 if trace["meta"]["group"] == {"member": member, "condition": condition}
             ]
             assert len(band) == 3

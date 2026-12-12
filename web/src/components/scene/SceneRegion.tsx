@@ -14,6 +14,7 @@ import type { Marker, StudioRelatePort } from '@/generated/studioContracts';
 import { Menu, MenuCheckboxItem, MenuContent, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from '@/components/ui/Menu';
 import { Select } from '@/components/ui/Select';
 import { RegionSkeleton, StudioRegion, StudioRegionBoundary } from '@/components/activity/StudioRegion';
+import { NotKept } from '@/components/activity/NotKept';
 import { studioAccessibleName, studioName, studioUnit } from '@/components/activity/studioVocabulary';
 import { useElementSize } from '@/hooks/useElementSize';
 import { WORKSPACE_SVG_HEIGHT, WORKSPACE_SVG_WIDTH, fitScale, niceScaleLength, sceneBounds, shapePoints, type SceneBounds, type ScenePoint } from './planarProjection';
@@ -459,6 +460,8 @@ export function SceneCanvas({ view, ...drawing }: SceneDrawingProps & { view: Sc
           <SceneDrawingCanvas scene={view.scene} {...drawing} />
         </StudioRegionBoundary>
       );
+    case 'notKept':
+      return <div className="grid h-full min-h-16 place-items-center"><NotKept recompute={view.recompute} /></div>;
     case 'loading':
     case 'empty':
     case 'failed':

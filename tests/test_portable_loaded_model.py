@@ -20,7 +20,6 @@ from feedbax.contracts.request_identity import decode_request
 from feedbax.host.model_archive import export_model_archive
 from feedbax.host.model_checkpoint import SemanticModelWriter
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.content_retention import read_active_roots
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.model_tree import MODEL_CHECKPOINT_STORE
 from feedbax.web.app import create_app
@@ -33,11 +32,6 @@ pytest_plugins = ["tests.support.model_archive"]
 
 def _clone(projects, name):
     return copytree(projects / "original", projects / name, ignore=ignore_patterns("results", ".studio-write.lock"))
-
-
-def _root_id(loaded):
-    source = loaded.lower()
-    return f"loaded-model-import:{source.model.sha256}:{source.weights.descriptor.sha256}"
 
 
 def _different_archive(transaction, archive, graph, components):
@@ -154,7 +148,6 @@ def test_copied_project_runs_loaded_evaluate_and_train_from_exact_portable_asset
         store = ImmutableArtifactBlobProvider(rebuilt.store_path)
         assert store.get_object(loaded.lower().model) == (cold / projection).read_bytes()
         assert export_model_archive(store, source.weights, source.encoding) == archive
-        assert len(read_active_roots(store, (_root_id(loaded),))) == 1
 
         decoded = {row.key.step: decode_request(rebuilt.plan.requests[row.request_id], rebuilt.plan.documents.__getitem__)
                    for row in rebuilt.plan.runs}
@@ -224,7 +217,6 @@ def test_same_name_load_reuses_pins_and_repairs_missing_assets_at_the_checked_re
         assert repaired["members"]["revision"] == latest
         assert stored() == loaded and asset.read_bytes() == archive
         assert store.get_object(loaded.lower().model) == encode_imported_model_document(complete_model_fields(model.with_keyed_root_ports(), components))
-        assert len(read_active_roots(store, (_root_id(loaded),))) == 1
 
 
 def test_cold_plan_checks_assets_before_publishing_any_store_bytes(tmp_path, native_archive):
@@ -323,17 +315,13 @@ def test_a_retention_report_reads_a_loaded_train_from_project_assets_and_publish
             }
 
         before = files()
-        code, out, err = command(client.app.state, "store", "gc", "--dry-run", "original", cwd=tmp_path)
+        code, out, err = command(client.app.state, "store", "gc", "--json", "original", cwd=tmp_path)
         after = files()
-    # The compile's read of the absent model records it as damage, as any Plan of the revision does.
-    damage = f"integrity/{source.model.sha256[:2]}/{source.model.sha256}"
-    assert {name for name in after.keys() | before.keys() if after.get(name) != before.get(name)} == {damage, "journal"}
-    assert code == 2 and out, err
-    gaps = json.loads(out)["objects"]["gaps"]
+    # Reading an absent object records it as damage, as any Plan of the revision does.
     digests = {ref.sha256 for ref in absent}
-    unexplained = [
-        gap for gap in gaps
-        if not gap.startswith("Host job roots unavailable") and "no complete Store-root traversal for evaluate" not in gap
-        and not any(digest in gap for digest in digests)
-    ]
-    assert not unexplained, gaps
+    damage = {f"integrity/{digest[:2]}/{digest}" for digest in digests}
+    changed = {name for name in after.keys() | before.keys() if after.get(name) != before.get(name)}
+    assert changed - damage - {"journal"} == set(), changed
+    assert code == 0 and out, err
+    gaps = [gap["detail"] for gap in json.loads(out)["gaps"]]
+    assert gaps and all(any(digest in gap for digest in digests) for gap in gaps), gaps

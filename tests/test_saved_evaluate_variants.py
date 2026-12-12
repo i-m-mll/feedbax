@@ -24,7 +24,7 @@ from feedbax.contracts.task_document import PythonTaskSelection, StoredTaskDocum
 from feedbax.host import HostClient
 from feedbax.jobs import JobService, PlanJobReader
 from feedbax.persistence.array_container import ArrayContainerReader
-from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA
+from feedbax.persistence.canonical_evaluate import STATES_SCHEMA
 from feedbax.contracts.rollout import CannotRun
 from feedbax.examples import load_shipped_projects
 from tests.support.plugins.reaching_task import REACHING_TASK
@@ -307,7 +307,7 @@ def test_saved_task_field_and_timed_intervention_use_each_selected_train(inline_
         ).spec.trial_documents.task
         x, y = (arg.value for arg in next(item for item in inherited.variables if item.id == "target").value.args)
         assert x == 0.1
-        with settled["baseline", producer.key.row].open_states() as states:
+        with settled["baseline", producer.key.row].open(["/v1/task/output/target_pos"]) as states:
             actual = states.data("/v1/task/output/target_pos")
             np.testing.assert_allclose(actual[..., 0], 0.4)
             np.testing.assert_allclose(actual[..., 1], y)
@@ -316,7 +316,8 @@ def test_saved_task_field_and_timed_intervention_use_each_selected_train(inline_
 
     velocities = {}
     for run in pulsed:
-        with settled[run.key.step, run.inputs["subject"].producer.row].open_states() as states:
+        result = settled[run.key.step, run.inputs["subject"].producer.row]
+        with result.open(result.outputs) as states:
             velocities[run.key.step] = states.data("/v1/model/state/plant/effector~1velocity")[0, 0, 0]
             if run.key.step in addresses:
                 np.testing.assert_array_equal(
@@ -416,9 +417,9 @@ def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(inlin
         if name == "check":
             continue
         assert result._manifest().provenance.parents[0].id == checkpoint.pointer.transaction_id
-        with result.open_states() as states:
+        with result.open(result.outputs) as states:
             descriptors[name] = states.descriptor
-            assert states.descriptor.schema_id == RAW_STATES_SCHEMA
+            assert states.descriptor.schema_id == STATES_SCHEMA
             assert len(states.data("trial")) == 28
             assert states.data("objective/coverage/effort").item() == 28
             data[name] = {
@@ -471,7 +472,7 @@ def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(inlin
         paired.execution, paired.objective, slot.restore(paired.executable.graph), seed=731,
         trial_ids=documents.task_source.condition_ids,
     )
-    with results["check"].open_states() as dataset:
+    with results["check"].open(["objective/trial_loss"]) as dataset:
         np.testing.assert_allclose(dataset.data("objective/trial_loss")[0, 0], reference.objective.trial_losses, atol=1e-7)
         assert {"objective/terms/check-effort", "objective/coverage/check-effort"} <= dataset.descriptor.variables.keys()
 
@@ -489,7 +490,7 @@ def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(inlin
     with monkeypatch.context() as context:
         context.setattr(ArrayContainerReader, "read_unverified_slice", observe)
         context.setattr(ArrayContainerReader, "read_tensor", refuse_full_read)
-        with results["perturbed"].open_states() as states:
+        with results["perturbed"].open([position]) as states:
             trial = states.data("trial")[trial_index]
             position_samples = states.select(position, labels={"trial": trial})[0, 0]
     assert reads == [(position, (slice(None), slice(None), trial_index))]

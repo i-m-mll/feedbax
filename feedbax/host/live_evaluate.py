@@ -12,7 +12,7 @@ from feedbax.persistence.completion import CompletionFileError
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.jobs import JobReceipt, StudioEvaluationCheckpoint, StudioEvaluationObjectiveSeries
 from feedbax.contracts.objective_document import ObjectiveDocument
-from feedbax.contracts.rollout import RolloutParameters, resolve_trial_ids, rollout_objective_sha256, rollout_semantics
+from feedbax.contracts.rollout import STATES_SCHEMA, RolloutParameters, resolve_trial_ids, rollout_objective_sha256, rollout_semantics
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.canonical_evaluate import _objective_points
 from feedbax.persistence.canonical_train import ResolvedTrainBinding, train_attempt_path
@@ -133,7 +133,6 @@ def live_objective_series(
 ) -> StudioEvaluationObjectiveSeries:
     """Authenticate a live objective from the exact datasets accepted by the Host."""
     from feedbax.host.job_completion import read_training_binding
-    from feedbax.persistence.content_retention import read_active_roots
     from feedbax.persistence.dataset import open_stored_dataset
     from feedbax.persistence.live_evaluate import read_live_evaluation_evidence
     from feedbax.host.method_checkpoint import read_method_checkpoint_manifest
@@ -165,12 +164,11 @@ def live_objective_series(
     launches: dict[str, ResolvedTrainBinding] = {}
     semantics: dict[bytes, tuple[str, str, tuple[str, ...]]] = {}
     trials = ()
-    roots = read_active_roots(store, tuple(selected.point.root_id for selected, _ in scored)) if scored else ()
-    for (selected, result), root in zip(scored, roots, strict=True):
+    for selected, result in scored:
         point = selected.point
         pointer = point.checkpoint
         update = pointer.completed_updates
-        read_live_evaluation_evidence(store, point, active_root=root)
+        read_live_evaluation_evidence(store, point)
         if selected.binding_sha256 not in launches:
             launches[selected.binding_sha256] = read_training_binding(
                 store.root, selected.producer_job_id, selected.binding_sha256,
@@ -205,7 +203,7 @@ def live_objective_series(
         )
         with open_stored_dataset(store, result.states, verify=True) as dataset:
             if (
-                dataset.descriptor.schema_id != params.states_schema
+                dataset.descriptor.schema_id != STATES_SCHEMA
                 or dataset.data("update").tolist() != [update]
                 or dataset.data("condition").tolist() != [condition]
                 or dataset.data("trial").tolist() != list(trials)

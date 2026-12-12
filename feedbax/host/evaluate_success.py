@@ -5,15 +5,14 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.effective_success import (
     HeldTrainSubject,
     EVALUATION_SUBJECT_MEDIA_TYPE, BestCandidateEvidence, BoundMember,
-    EvaluationSubjectSource, EvaluationSubjectValue, RequestObject, Success, TerminalTrainSubject, success_content_ref,
+    EvaluationSubjectSource, EvaluationSubjectValue, RequestObject, TerminalTrainSubject, success_content_ref,
 )
 from feedbax.contracts.dataset import DatasetDescriptor
 from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET
 from feedbax.contracts.jobs import JobReceipt
-from feedbax.contracts.live_evaluate import (
-    BoundLiveEvaluationPoint, ScoredEvaluationPoint, require_evaluation_coverage,
-)
+from feedbax.contracts.live_evaluate import require_evaluation_coverage
 from feedbax.contracts.request_refs import ContentRef, ProductRef, UpdateSeriesMember, is_synthesized_model_product
+from feedbax.contracts.rollout import STATES_SCHEMA
 from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.array_container import open_array_container
@@ -22,11 +21,11 @@ from feedbax.persistence.evaluation_subject import (
     read_terminal_train_subject, subject_tree, verify_initial_evaluation_states,
 )
 from feedbax.persistence.canonical_evaluate import (
-    BoundEvaluationJobInput, evaluation_manifest_id, exact_evaluation_subject, read_resolved_evaluation, recorded_rollout_trials,
-    states_product, states_ref, verify_evaluation_receipt, verify_held_closure,
+    BoundEvaluationJobInput, exact_evaluation_subject, read_resolved_evaluation, recorded_rollout_trials,
+    states_products, summary_ref, verify_evaluation_receipt, verify_held_closure,
 )
 from feedbax.contracts.rollout_request import evaluation_checkpoint_coordinates
-from feedbax.persistence.evidence import read_execution_evidence, release_staged_evidence, verify_execution_replay
+from feedbax.persistence.evidence import read_execution_evidence, verify_execution_replay
 
 
 def publish_evaluate_success(
@@ -39,12 +38,10 @@ def publish_evaluate_success(
         raise ValueError("Evaluate launch differs from the accepted attempt")
     store = ImmutableArtifactBlobProvider(launch.manifest_root)
     with store._exclusive_lock():
-        ref = _publish(
+        return _publish(
             store, launch, JobReceipt.model_validate(receipt), attempt=attempt, request_id=request_id, binding=binding,
             target=target, execution_evidence=execution_evidence,
         )
-        store.release_root(evaluation_manifest_id(attempt))
-    return ref
 
 
 def _publish(
@@ -70,20 +67,19 @@ def _publish(
     if manifest.request != launch.canonical_request.request:
         raise ValueError("Evaluate receipt differs from its admitted canonical request")
     request = RequestObject(id=request_id, object=launch.canonical_request.request, documents=())
-    states = states_ref(manifest)
-    product = states_product(manifest)
+    summary = summary_ref(manifest)
+    products = states_products(manifest)
     decoded = view.read_request(request)
     (member,) = decoded.inputs["subject"]
     if existing is not None:
         saved = existing.receipt
         if (
             saved.request != request or saved.evaluation_manifest != manifest_object or saved.target != target
-            or saved.products != {"states": (product,)}
+            or saved.products != {"states": products}
         ):
             raise ValueError("Published Evaluate attempt differs from its accepted result")
         verify_execution_replay(saved, execution_evidence)
         view.ensure_published_run_ref(existing.ref, existing.receipt)
-        _release_adopted_points(store, saved, binding)
         return existing.ref
     if execution_evidence is None:
         raise ValueError("Managed Evaluate success lacks its execution evidence")
@@ -97,7 +93,7 @@ def _publish(
         require_evaluation_coverage(computation, ((None, len(replicas), _trial_count(store, manifest)),))
         _, bindings = view.bind(request, origins={})
         return view.publish_bound(
-            request, attempt=attempt, products={"states": (product,)}, bindings=bindings,
+            request, attempt=attempt, products={"states": products}, bindings=bindings,
             evaluation_manifest=manifest_object, target=target,
             execution_evidence=execution_evidence,
         ).ref
@@ -109,7 +105,7 @@ def _publish(
         require_evaluation_coverage(computation, ((None, 1, _trial_count(store, manifest)),))
         _, bindings = view.bind(request, origins={subject.request_id: source.receipt})
         return view.publish_bound(
-            request, attempt=attempt, products={"states": (product,)}, bindings=bindings,
+            request, attempt=attempt, products={"states": products}, bindings=bindings,
             evaluation_manifest=manifest_object, target=target,
             execution_evidence=execution_evidence,
         ).ref
@@ -166,15 +162,15 @@ def _publish(
     ))
     observed = [item.coordinate for item in value.resolved.members] if value.resolved else []
     with (
-        store.open_owned_object(states.object_ref) as path,
-        open_array_container(path, expected_descriptor_sha256=states.descriptor_sha256) as reader,
+        store.open_owned_object(summary.object_ref) as path,
+        open_array_container(path, expected_descriptor_sha256=summary.descriptor_sha256) as reader,
     ):
         descriptor = DatasetDescriptor.from_json_value(reader.descriptor.metadata)
         descriptor.validate_tensor_shapes({name: value.shape for name, value in reader.descriptor.tensors.items()})
         if (
-            descriptor.schema_id != params.states_schema or reader.read_tensor(value.axis).tolist() != observed
+            descriptor.schema_id != STATES_SCHEMA or reader.read_tensor(value.axis).tolist() != observed
             or (observed and descriptor.coords["trial"].inline_values != trials)
-            or (not observed and descriptor.variables)
+            or (not observed and (descriptor.variables or len(products) != 1))
         ):
             raise ValueError("Evaluate states differ from accepted checkpoint coverage or trials")
 
@@ -197,28 +193,12 @@ def _publish(
     bounds = {"subject": (bound,)}
     if explicit := decoded.inputs.get("objective"):
         (objective,) = explicit
-        bounds["objective"] = (view.resolve(decoded, objective, None),)
-    result = view.publish_bound(
-        request, attempt=attempt, products={"states": (product,)}, bindings=bounds,
+        bounds["objective"] = view.resolve(decoded, objective, None)
+    return view.publish_bound(
+        request, attempt=attempt, products={"states": products}, bindings=bounds,
         evaluation_manifest=manifest_object, target=target,
         execution_evidence=execution_evidence,
-    )
-    _release_adopted_points(store, result.receipt, binding)
-    return result.ref
-
-
-def _release_adopted_points(store: ImmutableArtifactBlobProvider, receipt: Success, binding: dict) -> None:
-    from feedbax.persistence.evidence import read_result_evidence
-
-    evidence = read_result_evidence(store, receipt)
-    if evidence is None or not evidence.trace.prefixes:
-        return
-    for raw in binding.get("live_evaluation_points", ()):
-        point = BoundLiveEvaluationPoint.model_validate(raw)
-        if point.evaluation_job_id == receipt.attempt and isinstance(point.result, ScoredEvaluationPoint) and (
-            point.result.evidence in evidence.trace.prefixes
-        ):
-            release_staged_evidence(store, receipt.attempt, scope=point.root_id)
+    ).ref
 
 
 def _trial_count(store: ImmutableArtifactBlobProvider, manifest) -> int:

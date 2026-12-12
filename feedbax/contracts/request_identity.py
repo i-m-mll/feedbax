@@ -35,6 +35,7 @@ from feedbax.contracts.request_refs import (
     ContentRef,
     EffectiveBindingId,
     EffectiveInputs,
+    by_member,
     InputMember,
     ProductRef,
     RequestId,
@@ -588,13 +589,16 @@ def effective_binding_id(
     retained = retained_request_inputs(request, excluded) if excluded else request.inputs
     if inputs.keys() != retained.keys():
         raise ValueError("Effective inputs must cover the authored input roles")
+    sources = {}
     for role, members in inputs.items():
         authored = retained[role]
-        if tuple(member.key for member in members) != tuple(member.key for member in authored):
+        grouped = by_member(members)
+        if tuple(grouped) != tuple(member.key for member in authored):
             raise ValueError(f"Effective inputs must preserve authored member order for {role!r}")
-        for bound, source in zip(members, authored, strict=True):
-            if isinstance(source.reference, ContentRef) and source.reference != bound.content:
-                raise ValueError(f"Effective input differs from frozen content for {role}.{bound.key}")
+        for items, source in zip(grouped.values(), authored, strict=True):
+            if isinstance(source.reference, ContentRef) and (items[0].content != source.reference or len(items) != 1):
+                raise ValueError(f"Effective input differs from frozen content for {role}.{source.key}")
+        sources[role] = {source.key: source for source in authored}
     encoded = encode_request(request.spec, request.inputs)
     if encoded.id != request.id:
         raise ValueError("Effective binding requires an authenticated authored request")
@@ -609,9 +613,9 @@ def effective_binding_id(
                     "key": member.key,
                     "content": member.content.model_dump(mode="json"),
                     "descriptor": member.descriptor,
-                    **_member_labels(source),
+                    **_member_labels(sources[role][member.key]),
                 }
-                for member, source in zip(members, retained[role], strict=True)
+                for member in members
             ]
             for role, members in inputs.items()
         },

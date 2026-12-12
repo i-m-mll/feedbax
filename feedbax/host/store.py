@@ -16,13 +16,14 @@ from pydantic import TypeAdapter
 from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import (
-    EmptyInputExclusion, ExcludedProduct, HeldTrainSubject, LightOrigins, MetricExclusion, RequestObject,
-    TerminalTrainSubject, excluded_inputs,
+    EmptyInputExclusion, ExcludedProduct, HeldTrainSubject, LightOrigins, MetricExclusion, NotKeptProduct, Products,
+    RequestObject, TerminalTrainSubject, excluded_inputs,
 )
 from feedbax.contracts.refusal import (
     AdmissionChanged, AttemptAlreadyRunning, CheckpointUnavailable, CheckpointUnreadable, CollectedAttemptUnreadable,
-    ProducerEndedWithout, ProducerHasNoResult, Refusal, Refused, RunAlreadyResumed, StoreUnreadable, UpdateNotSaved,
+    ProducerEndedWithout, ProducerHasNoResult, Refusal, Refused, RunAlreadyResumed, UpdateNotSaved,
 )
+from feedbax.persistence.trash import unreadable
 from feedbax.contracts.execution_target import SessionTarget, attempt_target
 from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT
 from feedbax.contracts.outputs import light_kinds
@@ -39,9 +40,11 @@ from feedbax.persistence.completion import (
     verify_completion_files,
 )
 from feedbax.host.deferred_reuse import DeferredAdmissions
-from feedbax.host.held_outputs import DISMISSED_PREFIX, HELD_DIRECTORY, HeldOutputs, held_state
+from feedbax.host.bindings import DISMISSED_PREFIX, bindings, may_run, reads
+from feedbax.host.held_outputs import HELD_DIRECTORY, HeldOutputs, held_state
 from feedbax.persistence.artifact_custody import content_object_relative_path
 from feedbax.host import memory
+from feedbax.contracts.outputs import makes_not_kept
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostCursor, MalformedCall, can_resume_attempt
 from feedbax.host.records import TerminalReuse
 from feedbax.persistence.store_damage import inspect_without_recording
@@ -108,6 +111,7 @@ WHERE json_extract(launch, '$.payload.collected_resume') IS NOT NULL;
 CREATE INDEX jobs_by_request ON jobs(request, seq);
 CREATE INDEX jobs_by_run_key ON jobs(json_extract(data, '$.run_key'));
 CREATE INDEX jobs_by_store ON jobs(store_id, request, state, seq);
+CREATE INDEX jobs_by_store_state ON jobs(store_id, state);
 CREATE INDEX jobs_ready ON jobs(slot, seq) WHERE state='queued' AND unsatisfied_edges=0;
 CREATE UNIQUE INDEX one_live_job_by_store ON jobs(store_id, request)
 WHERE state IN {LIVE} AND store_id IS NOT NULL AND NOT preexisting_collision;
@@ -216,10 +220,12 @@ CREATE TABLE deferred_reuses (
 CREATE TABLE held_outputs (
     store_id TEXT NOT NULL,
     request TEXT NOT NULL,
+    role TEXT NOT NULL,
+    name TEXT NOT NULL,
     job TEXT NOT NULL,
     sha256 TEXT NOT NULL,
     size INTEGER NOT NULL,
-    PRIMARY KEY (store_id, request)
+    PRIMARY KEY (store_id, request, role, name)
 );
 CREATE INDEX held_outputs_by_digest ON held_outputs(sha256);
 CREATE TABLE viewer_holds (
@@ -429,6 +435,10 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("PRAGMA foreign_keys=ON")
+        self.db.create_function(
+            "makes_not_kept", 1, lambda produces: produces is not None and makes_not_kept(json.loads(produces)),
+            deterministic=True,
+        )
         ladder.prepare(self.db, SCHEMA)
         self.deferred = DeferredAdmissions(self)
         self.held = HeldOutputs(self.db, path.parent / HELD_DIRECTORY)
@@ -631,6 +641,12 @@ class Store:
             return False
         self.held.changed = True
         reused = outcome["outcome"] == "reused"
+        launch = json.loads(row["launch"])
+        if not reused and _uses_managed_store(launch):
+            from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+            from feedbax.persistence.evidence import release_job_staging
+
+            release_job_staging(ImmutableArtifactBlobProvider(launch["payload"]["manifest_root"]), row["id"])
         if not reused:
             self.deferred.discard(row["id"])
         self.append(row, "reused" if reused else "terminal", {"outcome": outcome["outcome"]}, now)
@@ -752,6 +768,15 @@ class Store:
             if self.get(job_id)["train_entry_error"] is not None:
                 self._advance_train_entry(row)
             self.finished(row, outcome)
+            if "store_success" in outcome and self._is_managed_launch(row, TRAINING_ENTRYPOINT):
+                # The receipt's metric history holds what these rows copied, up to its last update. A venue's Host
+                # publishes to the venue's Store, which the page reads only after collection, and its database ends
+                # with its machine: its rows are the only live record until then.
+                self.db.execute(
+                    "DELETE FROM events WHERE job=? AND kind='progress' AND json_extract(data, '$.completed') <= ?"
+                    " AND (SELECT session_id FROM session_stream) IS NULL",
+                    (job_id, outcome["completion"]["checkpoint"]["completed_updates"]),
+                )
             return
         self.append(row, kind, data)
 
@@ -897,10 +922,23 @@ class Store:
             target=attempt_target(json.loads(row["data"]).get("target")),
             execution_evidence=self._execution_evidence(outcome),
         )
+        self._hold_not_kept(row, self._success_view(payload["manifest_root"]).read_receipt(ref).products)
         return outcome | {"store_success": ref.model_dump(mode="json")}
 
+    def _hold_not_kept(self, row: sqlite3.Row, products: Products) -> None:
+        """Hold each output of `row`'s success that the Store does not keep, from the job's scratch."""
+        for role, items in products.items():
+            for product in items:
+                if isinstance(product, NotKeptProduct):
+                    assert self.scratch is not None
+                    content = product.recorded
+                    self.held.install(
+                        row["store_id"], row["request"], role, product.name, row["id"],
+                        self.scratch(row) / content_object_relative_path(content.sha256), content.sha256, content.size,
+                    )
+
     def _publish_light_result(self, row: sqlite3.Row, outcome: dict) -> dict:
-        from feedbax.host.light_jobs import not_kept_contents, publish_light_success
+        from feedbax.host.light_jobs import draft_products, publish_light_success
 
         if not {"outcome", "products"} <= outcome.keys() <= {"outcome", "products", "provider", "execution_evidence"}:
             raise ValueError("Managed success must supply draft products and optional provider provenance.")
@@ -914,12 +952,7 @@ class Store:
             execution_evidence=self._execution_evidence(outcome),
             scratch=scratch, held=self.held.provider(),
         )
-        for content in not_kept_contents(outcome["products"]):
-            assert scratch is not None
-            self.held.install(
-                row["store_id"], row["request"], row["id"],
-                scratch / content_object_relative_path(content.sha256), content.sha256, content.size,
-            )
+        self._hold_not_kept(row, draft_products(outcome["products"]))
         return {
             "outcome": "succeeded",
             "receipt": {
@@ -1073,6 +1106,39 @@ class Store:
         except (ValueError, TypeError, KeyError, OSError) as error:
             raise CompletionFileError(str(error)) from error
 
+    def ended_without(self, row: sqlite3.Row, origins: Mapping[str, dict]) -> ProducerEndedWithout | None:
+        """Whether a reader's producer ended without an item the reader names: each item a light job's or a Train's
+        dataset input names is looked up through the resolver in the attempts of the result its origin names."""
+        from feedbax.persistence.outputs import named_item
+
+        launch = json.loads(row["launch"])
+        payload = launch["payload"]
+        reads: dict[str, tuple[str, set[str]]] = {}
+        if launch["warm_entrypoint"] == LIGHT_ENTRYPOINT:
+            items = payload.get("items", {})
+            for role, members in self._light_request(launch, row["project"], row["request"]).inputs.items():
+                for member in members:
+                    if (named := items.get(role, {}).get(member.key)) and isinstance(member.reference, ProductRef):
+                        reads.setdefault(member.reference.request_id, (member.reference.role, set()))[1].update(named)
+        else:
+            request = payload.get("canonical_request") or {}
+            for role, named in request.get("dataset_items", {}).items():
+                reference = ProductRef.model_validate(request["datasets"][role])
+                reads.setdefault(reference.request_id, (reference.role, set()))[1].update(named)
+        try:
+            view = self._success_view(payload["manifest_root"])
+            for producer, (role, names) in reads.items():
+                if (origin := origins.get(producer)) is not None and "cause" not in origin:
+                    ref = ContentObjectRef.model_validate(origin)
+                    receipt = view.read_receipt(ref)
+                    if missing := sorted(name for name in names if named_item(view, ref, receipt, role, name) is None):
+                        return ProducerEndedWithout(
+                            producer=producer, job=receipt.attempt, outputs=tuple(f"{role}/{name}" for name in missing),
+                        )
+        except (ValueError, TypeError, KeyError, OSError) as error:
+            raise CompletionFileError(str(error)) from error
+        return None
+
     def synthesized_subject(self, row: sqlite3.Row, payload: dict):
         from feedbax.contracts.model_origin import ModelProductKey
         from feedbax.persistence.canonical_evaluate import SynthesizedSubjectBinding
@@ -1212,7 +1278,7 @@ class Store:
                         if store_id is None and _uses_managed_store(job["launch"]):
                             raise ValueError("The bound Store has no identity.")
                     except (OSError, ValueError) as error:
-                        raise Refused(StoreUnreadable(detail=str(error))) from error
+                        raise Refused(unreadable(error)) from error
                     job["store_id"] = store_id
                     deferred_reuse = item.get("deferred_reuse")
                     force_execution = item.get("force_execution", False)
@@ -1254,7 +1320,7 @@ class Store:
                         reader = launch_checkpoint(job["request"], payload)
                         selected = CheckpointSelection.of(reader[1], reader[0]) if reader is not None else None
                     except (OSError, ValueError, KeyError, TypeError) as exc:
-                        raise Refused(StoreUnreadable(detail=str(exc))) from exc
+                        raise Refused(unreadable(exc)) from exc
                     checkpoint = canonical_request.get("checkpoint") if canonical_request is not None else None
                     if light:
                         if selected is not None and selected.producer_request is not None:
@@ -1861,7 +1927,7 @@ class Store:
                     ),
                 )
             except (ValueError, KeyError, TypeError, OSError) as error:
-                raise Refused(StoreUnreadable(detail=str(error))) from error
+                raise Refused(unreadable(error)) from error
         for edge in job["edges"]:
             parent = aliases.get(edge["job_id"], edge["job_id"])
             publication = edge["publication"] or ""
@@ -2136,8 +2202,8 @@ class Store:
         its live jobs, its last job and the job of its current receipt in that Store, with the attempts each of
         those continues; its other attempts are detail, read by job id. With ``launch_states``, a returned job carries its launch
         only in one of those states; what is derived from the launches is the same. With ``reading`` instead of
-        ``requests``, reads the jobs of those requests and the jobs that read them: by an edge to one of their jobs,
-        or, while live, by naming one of them in their launch's ``retained``.
+        ``requests``, reads the jobs of those requests and the jobs that may still run and read them
+        (`feedbax.host.bindings`).
         """
         addressed = None
         if attempt_addresses is not None:
@@ -2215,16 +2281,17 @@ class Store:
         return rows, wanted
 
     def _jobs_reading(self, requests: list[str]) -> list[str]:
-        asked = dump(sorted(requests))
+        """The jobs of ``requests``, and the jobs that may still run and read one of them."""
         return sorted(job for (job,) in self.db.execute(
             f"""SELECT id FROM jobs WHERE request IN (SELECT value FROM json_each(?1))
-               UNION SELECT edges.job FROM edges JOIN jobs ON jobs.id = edges.parent
-                   WHERE jobs.request IN (SELECT value FROM json_each(?1))
-               UNION SELECT id FROM jobs WHERE state IN {LIVE} AND EXISTS (
-                   SELECT 1 FROM json_each(jobs.launch, '$.payload.retained') AS kept
-                   WHERE kept.key IN (SELECT value FROM json_each(?1)))""",
-            (asked,),
+               UNION SELECT reader.id FROM jobs reader, json_each(?1) asked
+                   WHERE {may_run('reader')} AND {reads('reader', 'asked.value')}""",
+            (dump(sorted(requests)),),
         ))
+
+    def bindings(self, store_id: str) -> list[dict]:
+        """What each job of the Store ``store_id`` that may still run names in it (`feedbax.host.bindings`)."""
+        return [binding.model_dump(mode="json") for binding in bindings(self.db, store_id)]
 
     def _latest_attempts(self, requests: set[str]) -> set[str]:
         """The last job admitted for each of ``requests``, whose outcome is the request's status when it did not
@@ -2461,8 +2528,8 @@ class Store:
     def record_get(self, key: str) -> dict | None:
         return self.record_get_many([key]).get(key)
 
-    def hold_output(self, store_id: str, request: str) -> str | None:
-        """Place or renew a viewer's hold on the output of `request`; the held object's path (`HeldOutputs.hold`)."""
+    def hold_output(self, store_id: str, request: str) -> dict[str, dict[str, str]]:
+        """Place or renew a viewer's hold on the outputs of `request`; the held objects' paths (`HeldOutputs.hold`)."""
         return self.held.hold(store_id, request)
 
     def keep_success(self, job: str, receipt: dict) -> None:
@@ -3318,15 +3385,10 @@ class Store:
                ), waiting AS (
                    SELECT jobs.seq, jobs.slot, CASE
                        WHEN EXISTS (
-                           SELECT 1 FROM held_outputs held WHERE held.store_id=jobs.store_id AND (
-                               EXISTS (
-                                   SELECT 1 FROM edges JOIN jobs producer ON producer.id=edges.parent
-                                   WHERE edges.job=jobs.id AND producer.request=held.request
-                               )
-                               OR json_type(jobs.launch, '$.payload.retained."' || held.request || '"') IS NOT NULL
-                           )
+                           SELECT 1 FROM held_outputs held
+                           WHERE held.store_id=jobs.store_id AND {reads('jobs', 'held.request')}
                        ) THEN 0
-                       WHEN json_extract(jobs.launch, '$.payload.keep') = 0 THEN 2
+                       WHEN makes_not_kept(json_extract(jobs.launch, '$.payload.produces')) THEN 2
                        ELSE 1
                    END AS preference
                    FROM free JOIN jobs INDEXED BY jobs_ready ON jobs.slot=free.slot

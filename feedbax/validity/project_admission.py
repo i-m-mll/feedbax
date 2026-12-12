@@ -13,9 +13,10 @@ from packaging.utils import canonicalize_name
 from feedbax import phases
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import CodeTrace, ReceiptEvidence
-from feedbax.contracts.effective_success import ExcludedProduct, EvaluationSubjectValue, Success, select_bound_product
+from feedbax.contracts.effective_success import ExcludedProduct, EvaluationSubjectValue, Success, select_bound_products
+from feedbax.contracts.outputs import SUMMARY, joins_items
 from feedbax.contracts.receipt_validity import FileDifference, InputDifference, ReceiptValidity, VersionNotice
-from feedbax.contracts.request_refs import ContentRef, LastMember, ProductRef
+from feedbax.contracts.request_refs import ContentRef, LastMember, ProductRef, by_member
 from feedbax.validity.admission import decide_validity, observe_files, observe_notice
 from feedbax.validity.environment import read_environment
 from feedbax.persistence.evidence import RecordedFile, trace_files, walk_evidence
@@ -253,14 +254,16 @@ def current_input_differences(
     authenticate_origins: bool = False,
 ) -> tuple[InputDifference, ...]:
     from feedbax.persistence.metric_exclusion import exclusion_objects
+    from feedbax.persistence.outputs import named_items
 
     decoded = view.read_request(receipt.request)
     differences = []
     for role, members in decoded.inputs.items():
-        previous = {item.key: item for item in receipt.inputs[role]}
+        previous = by_member(receipt.inputs[role])
         for member in members:
             reference = member.reference
-            bound = previous.get(member.key)
+            items = previous.get(member.key, ())
+            bound = items[0] if items else None
             matched = origins.get(reference.request_id) if origins is not None and isinstance(reference, ProductRef) else None
             if isinstance(matched, ExcludedProduct):
                 assert isinstance(reference, ProductRef)
@@ -268,9 +271,11 @@ def current_input_differences(
                 if bound is not None:
                     differences.append(InputDifference(role=role, member=member.key, before=bound.content, after=None))
                 continue
+            joined = isinstance(reference, ProductRef) and joins_items(reference.request_id, reference.role)
+            named = tuple(item.selection.member for item in items if item.selection is not None) if joined else None
             if bound is None:
                 if isinstance(matched, ContentObjectRef):
-                    content = view.resolve(decoded, member, matched).content
+                    content = view.resolve(decoded, member, matched, (SUMMARY,) if joined else None)[0].content
                     differences.append(InputDifference(role=role, member=member.key, before=None, after=content))
                 elif authenticate_origins:
                     raise ValueError(f"Missing admitted producer for {role}/{member.key}.")
@@ -286,31 +291,39 @@ def current_input_differences(
                 raise ValueError(f"Missing admitted producer for {role}/{bound.key}.")
             if origin is None:
                 origin = view.authored_ref(reference.request_id)
-            if not authenticate_origins and bound.selection is not None and bound.selection.receipt == origin:
+            if not authenticate_origins and all(
+                item.selection is not None and item.selection.receipt == origin for item in items
+            ):
                 continue
 
             content: ContentRef | None = None
-            descriptor = None
+            selected: tuple[tuple[ContentRef, object], ...] = ()
             if origin is None and bound.evaluation_subject is not None:
                 terminal = view.terminal_train_subject(reference.request_id)
                 if terminal is not None:
                     content = terminal.model.content
             elif origin is not None:
                 if authenticate_origins:
-                    selected = view.resolve(decoded, member, origin)
-                    content, descriptor = selected.content, selected.descriptor
+                    selected = tuple(
+                        (item.content, item.descriptor) for item in view.resolve(decoded, member, origin, named)
+                    )
                 else:
                     try:
                         producer = view.read_receipt(origin)
-                        product, _ = select_bound_product(decoded, reference, producer)
-                        content, descriptor = product.recorded, product.descriptor
+                        products = (
+                            tuple(product for _, product in named_items(view, origin, producer, reference.role, named))
+                            if named is not None else select_bound_products(decoded, reference, producer)[0]
+                        )
+                        selected = tuple((product.recorded, product.descriptor) for product in products)
                     except (KeyError, OSError, ValueError):
                         pass
+                if selected:
+                    content = selected[0][0]
             if bound.evaluation_subject is not None:
                 value = EvaluationSubjectValue.model_validate(bound.descriptor)
                 if content is not None and value.matches_terminal_model(content):
                     continue
-            elif (content, descriptor) == (bound.content, bound.descriptor):
+            elif selected == tuple((item.content, item.descriptor) for item in items):
                 continue
             differences.append(InputDifference(role=role, member=member.key, before=bound.content, after=content))
     return tuple(differences)

@@ -222,7 +222,7 @@ def test_saved_synthesize_model_runs_evaluation_train_start_and_export(inline_ho
         kind="synthesized", key=ModelProductKey(variant="default", step="synthesize", row=synthesis.row),
         job_id=admitted.job_id, request_id=receipt.request.id,
     )
-    with result.open_states() as dataset:
+    with result.open() as dataset:
         assert "checkpoint" not in dataset.descriptor.dimensions
         assert dataset.data("trial").tolist() == selected
     run = plan.plan.row(evaluate)
@@ -392,7 +392,7 @@ def test_analyze_reads_a_declared_synthesis_dataset(tmp_path, monkeypatch):
     published = light_jobs.publish_light_success(
         light_jobs.LightDelivery(
             project_id="test", manifest_root=store.root, request=source_object,
-            declaration=light_jobs.AdmittedDeclaration.of(provider),
+            declaration=light_jobs.AdmittedDeclaration.of(provider), produces={"model": True, "diagnostic": True},
         ).model_dump(mode="json"),
         "synthesized", source_id, {}, products, provider=asdict(provider.source),
     )

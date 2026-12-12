@@ -14,7 +14,7 @@ from feedbax.contracts.artifact_custody import (
 from feedbax.contracts.base import StrictModel, sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
-from feedbax.contracts.effective_success import Bindings, RequestObject
+from feedbax.contracts.effective_success import Bindings, RequestObject, Success
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef, read_store_closure_ref
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -239,6 +239,21 @@ def read_named_train_job(store: ImmutableArtifactBlobProvider, attempt: str) -> 
     verifies the checkpoints it returns. None when the Store collected no checkpoint of ``attempt``, as for an
     attempt lost or interrupted before its first."""
     return _read_train_job(store, attempt, None, lambda store, entry: None, history=False)
+
+
+def attempt_start(store: ImmutableArtifactBlobProvider, receipt: Success) -> int:
+    """The update the Train attempt of ``receipt`` started from: its segment's start, or the update of the checkpoint
+    it resumed from, as the entry of the attempt that published that checkpoint holds it."""
+    if receipt.continuation is None:
+        raise ValueError("The Train receipt has no final update coordinate")
+    recovery = receipt.recovery
+    if recovery is None:
+        return receipt.continuation.clock.segment_start
+    for checkpoint in read_named_train_job(store, recovery.run_id).checkpoints:
+        pointer = checkpoint.pointer
+        if (pointer.transaction_id, pointer.manifest_sha256) == (recovery.transaction_id, recovery.manifest_sha256):
+            return pointer.completed_updates
+    raise ValueError("The checkpoint a Train attempt resumed from is not in its predecessor's entry")
 
 
 def held_train_attempt(store: ImmutableArtifactBlobProvider, request: str) -> str | None:

@@ -8,7 +8,8 @@ from feedbax.contracts.dataset import DatasetDescriptor
 from feedbax.contracts.effective_success import (
     EVALUATION_SUBJECT_MEDIA_TYPE, BoundMember, CheckpointPublicationSource,
     EvaluationSubjectValue, Success, TerminalTrainSubject,
-    read_effective_request, read_success_object, read_success_request, select_success_product, success_content_ref,
+    kept_form, read_effective_request, read_success_object, read_success_request, select_success_product,
+    success_content_ref,
 )
 from feedbax.contracts.base import ParentRef, Provenance
 from feedbax.contracts.manifest import EvaluationRunManifest, TrainingRunManifest, load_manifest_bytes, training_run_manifest_id
@@ -20,12 +21,12 @@ from feedbax.contracts.request_refs import (
     is_synthesized_model_product,
 )
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec, EvaluationRequestSpec
-from feedbax.contracts.rollout import ROLLOUT_TYPE, ResolvedRolloutMember, RolloutParameters
+from feedbax.contracts.rollout import ROLLOUT_TYPE, STATES_SCHEMA, ResolvedRolloutMember, RolloutParameters
 from feedbax.contracts.jobs import JobReceipt
 from feedbax.persistence.canonical_evaluate import (
     EvaluationManifestRead, SynthesizedSubjectBinding, evaluation_manifest_id, read_evaluation_manifest,
     read_resolved_evaluation,
-    states_product, states_ref, verified_imported_subject, verify_initial_rollout, verify_rollout_selection,
+    states_products, summary_ref, verified_imported_subject, verify_initial_rollout, verify_rollout_selection,
     verify_rollout_trial_axis, verify_synthesized_rollout,
 )
 from feedbax.contracts.rollout_request import initial_evaluation_references
@@ -375,7 +376,7 @@ def verify_initial_evaluation_states(
     from math import isfinite
 
     member = verify_initial_rollout(store, manifest, refs, params)
-    states = states_ref(manifest)
+    states = summary_ref(manifest)
     should_score = "objective" in refs
     with (
         store.open_owned_object(states.object_ref) as path,
@@ -384,7 +385,7 @@ def verify_initial_evaluation_states(
         descriptor = DatasetDescriptor.from_json_value(reader.descriptor.metadata)
         descriptor.validate_tensor_shapes({name: value.shape for name, value in reader.descriptor.tensors.items()})
         if (
-            descriptor.schema_id != params.states_schema
+            descriptor.schema_id != STATES_SCHEMA
             or set(descriptor.dimensions).intersection(("checkpoint", "update"))
             or (
                 descriptor.coords["replicate"].inline_values if "replicate" in descriptor.coords else ()
@@ -423,7 +424,11 @@ def verify_evaluation_success_evidence(
     if read is None:
         read = read_success_evaluation(store, success)
     manifest, params, subject = read.manifest, read.params, read.subject
-    if success.products != {"states": (states_product(manifest),)} or manifest.request != success.request.object:
+    recorded = {"states": states_products(manifest)}
+    if manifest.request != success.request.object or success.products != recorded and (
+        success.supersedes is None or kept_form(success.products) != kept_form(recorded)
+    ):
+        # A custody successor (a release or Keep Result) states some outputs in the other form than the manifest.
         raise ValueError("Accepted Evaluate manifest differs from the typed Store success")
     manifest_objects = (ref,)
     if manifest.resolved_binding is not None:

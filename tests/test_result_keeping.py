@@ -16,10 +16,10 @@ from feedbax.persistence.store_check import check_store
 from feedbax.planner.compile_counts import Derivation, counting
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.contracts.refusal import Refused
-from feedbax.web.services.result_keeping import ResultKeeping
+from feedbax.web.services.result_keeping import ResultKeeping, _marks_edit
 from feedbax.web.services.trial_scope import preview_stored
 from tests.support.host import wait_until
-from tests.support.held_outputs import PRODUCER, READER, _session
+from tests.support.held_outputs import PRODUCER, READER, _definition, _session
 from tests.support.saved_project import save_project
 from tests.support.train_dataset_inputs import _ARMS, budget_project
 
@@ -54,12 +54,12 @@ def _install(store: Store, tmp_path: Path, request: str, data: bytes, digest: st
     source.write_bytes(data)
     with store.db:
         _job(store, f"made-{request}", request, "succeeded")
-        store.held.install("store", request, f"made-{request}", source, digest, len(data))
+        store.held.install("store", request, "out", "out", f"made-{request}", source, digest, len(data))
     source.unlink()
     return store.held.root / artifact_custody.content_object_relative_path(digest)
 
 
-def _released(store: Store) -> list[tuple[str, str]]:
+def _released(store: Store) -> list[tuple[str, str, str, str]]:
     return store.held.release() if store.held.due() else []
 
 
@@ -81,7 +81,7 @@ def test_a_viewer_hold_keeps_an_output_ten_minutes_from_its_last_renewal_and_whi
 
     store.db.execute("UPDATE jobs SET state='succeeded' WHERE id='again'")
     store.held.changed = True
-    assert _released(store) == [("store", "analyze:p")] and not path.exists()
+    assert _released(store) == [("store", "analyze:p", "out", "out")] and not path.exists()
 
 
 def test_bytes_a_viewer_holds_are_held_now_but_not_held_for_failed_runs(tmp_path):
@@ -95,12 +95,12 @@ def test_bytes_a_viewer_holds_are_held_now_but_not_held_for_failed_runs(tmp_path
     assert (held["bytes"], held["failed_bytes"]) == (len(b"viewed") + len(b"failed reader"), len(b"failed reader"))
 
 
-def test_a_hold_names_the_held_object_and_none_once_released(tmp_path):
+def test_a_hold_names_the_held_objects_and_none_once_released(tmp_path):
     store, _ = _host_store(tmp_path)
     path = _install(store, tmp_path, "analyze:p", b"held", "ab" * 32)
-    assert store.hold_output("store", "analyze:p") == str(path)
+    assert store.hold_output("store", "analyze:p") == {"out": {"out": str(path)}}
     assert store.db.execute("SELECT 1 FROM viewer_holds WHERE request='analyze:p'").fetchone() is not None
-    assert store.hold_output("store", "analyze:unmade") is None
+    assert store.hold_output("store", "analyze:unmade") == {}
 
 
 def _authored(session) -> Project:
@@ -264,14 +264,14 @@ def test_keep_settings_are_written_only_where_they_differ_from_what_they_would_t
         based = project.model_copy(update={"steps": project.steps | {
             "variant": project.steps["analyze"].model_copy(update={"base": StepBase(step="analyze"), "keep": False}),
         }})
-        stopping = ResultKeeping._step_edit(based, "analyze", False)
+        stopping, _ = _marks_edit(based, "analyze", {"keep": False})
         assert {
             (file.address.id, patch.op, getattr(patch, "value", None))
             for file in stopping.files for patch in file.patches
         } == {("analyze", "add", False), ("variant", "remove", None)}
         stopped = preview_stored(based, stopping)
         assert step_keep(stopped.steps, "variant") is False
-        restored = preview_stored(stopped, ResultKeeping._step_edit(stopped, "analyze", True))
+        restored = preview_stored(stopped, _marks_edit(stopped, "analyze", {"keep": True})[0])
         assert restored.steps["analyze"].keep is None and step_keep(restored.steps, "variant") is True
 
         with pytest.raises(Refused) as refused:
@@ -453,3 +453,139 @@ def test_remove_kept_results_releases_what_stop_keeping_result_named_and_a_refus
             "stopKeepingResult", f"/steps/analyze/{PRODUCER}",
             folders.read_authored_snapshot(session.project, revision=None).revision,
         )
+
+
+def _keeping_task_fields() -> dict:
+    """The held-outputs project with its Evaluate keeping only its Task's fields and ``summary``: a later attempt makes
+    the fields its reader names, not kept."""
+    definition = _definition(True)
+    definition["steps"]["baseline"] |= {"keep": False, "keep_outputs": {"/v1/task/": True}}
+    return definition
+
+
+def _evaluate_job(jobs: dict[str, dict]) -> dict:
+    (job,) = (job for request, job in jobs.items() if request.startswith("evaluate:"))
+    return job
+
+
+def _custody(state, project: Path) -> dict[str, str]:
+    """Each output of the Evaluate's current result, as `feedbax result outputs` lists it."""
+    from tests.support.commands import command
+
+    code, out, err = command(state, "result", "outputs", "baseline", "--project-dir", project, "--json")
+    assert code == 0, err
+    ((result),) = json.loads(out)["results"]
+    return {item["name"]: item["custody"] for item in result["outputs"]}
+
+
+def test_an_evaluates_outputs_marked_not_kept_are_listed_and_released_alone_and_the_others_stay_kept(
+    inline_host, tmp_path, monkeypatch,
+):
+    """Caught: a release of every kept output of an Evaluate's result, `summary` included; the listing naming outputs
+    still marked kept; `--output` not reaching the step's marks; an output an earlier attempt kept still read as kept
+    once released, when a later attempt is the current result."""
+    from feedbax.contracts.outputs import SUMMARY
+    from tests.support.commands import command
+
+    with _session(tmp_path, inline_host, monkeypatch, definition=_keeping_task_fields()) as session:
+        first = _evaluate_job(session.submit("first", steps=("baseline",)))
+        assert {job["state"] for job in session.submit("readers").values()} == {"succeeded"}
+        state, project = session.client.app.state, tmp_path / session.project
+
+        def run(*argv) -> str:
+            code, out, err = command(state, *argv)
+            assert code == 0, err
+            return out
+
+        before = _custody(state, project)
+        kept = sorted(name for name, custody in before.items() if custody == "kept" and name != SUMMARY)
+        assert len(kept) >= 3, before
+        released, removed, left = kept[:3]
+
+        run("result", "stop-keeping", "baseline", "--output", released, "--project-dir", project)
+        (listed,) = json.loads(run("result", "list", "--marked-not-kept", "--project-dir", project, "--json"))["results"]
+        assert [item["name"] for item in listed["outputs"]] == [released]
+        plan = json.loads(run("store", "retire", project, "--not-kept", "baseline", "--json"))["plan"]
+        run("store", "retire", project, "--not-kept", "baseline", "--apply", plan, "--reason", "released by test")
+        run(
+            "result", "stop-keeping", "baseline", "--output", removed, "--remove-kept", "--project-dir", project,
+        )
+
+        after = _custody(state, project)
+        assert after[released] == after[removed] == "not_kept"
+        assert {name for name, custody in after.items() if custody == "kept"} == {
+            name for name, custody in before.items() if custody == "kept"
+        } - {released, removed}
+        assert after[left] == after[SUMMARY] == "kept"
+        view = SuccessView(session.store)
+        products = {
+            product.name: product for product in view.read_receipt(view.attempt_ref(first["id"])).products["states"]
+        }
+        assert [session.store.object_path(artifact_custody.ContentObjectRef((
+            products[name].recorded.sha256, products[name].recorded.size,
+        ))).exists() for name in (released, removed, left, SUMMARY)] == [False, False, True, True]
+        assert check_store(session.store).findings == ()
+        assert json.loads(run("result", "list", "--marked-not-kept", "--project-dir", project, "--json"))["results"] == []
+
+
+def test_keep_result_on_one_held_evaluate_output_stores_it_alone(
+    inline_host, tmp_path, monkeypatch, evaluate_reader_fails,
+):
+    """Caught: Keep Result reaching only Analyze nodes, storing every held output of the result and not the one named,
+    or leaving its receipt naming it not kept."""
+    from feedbax.contracts.effective_success import NotKeptProduct
+    from tests.support.commands import command
+
+    with _session(tmp_path, inline_host, monkeypatch, definition=_keeping_task_fields()) as session:
+        session.submit("first", steps=("baseline",))
+        later = _evaluate_job(session.submit("readers"))
+        view = SuccessView(session.store)
+        (_, *held) = view.read_receipt(view.attempt_ref(later["id"])).products["states"]
+        assert len(held) >= 2 and all(isinstance(product, NotKeptProduct) for product in held)
+        chosen, *others = held
+
+        state, project = session.client.app.state, tmp_path / session.project
+        code, out, err = command(
+            state, "result", "keep", "baseline", "--output", chosen.name, "--project-dir", project, "--json",
+        )
+
+        assert code == 0, err
+        assert json.loads(out)["kept"] == [later["request"]]
+        assert session.in_store(chosen) and not any(session.in_store(product) for product in others)
+        custody = _custody(state, project)
+        assert custody[chosen.name] == "kept" and {custody[product.name] for product in others} == {"held"}
+
+
+def test_an_evaluates_output_kept_by_an_entry_that_is_gone_is_listed_and_released(
+    inline_host, tmp_path, monkeypatch,
+):
+    """Caught: the project-wide listing and `store retire --not-kept` considering only steps that set a mark, so an
+    Evaluate that kept a Model output through a `keep_outputs` entry and then lost the entry, taking its kind's
+    default, keeps the output in the Store and lists nothing."""
+    from tests.support.commands import command
+
+    prefix = "/v1/model/output/"
+    definition = _definition(True)
+    definition["steps"]["baseline"] |= {"keep_outputs": {prefix: True}}
+    with _session(tmp_path, inline_host, monkeypatch, definition=definition) as session:
+        _evaluate_job(session.submit("first", steps=("baseline",)))
+        state, project = session.client.app.state, tmp_path / session.project
+
+        def run(*argv) -> str:
+            code, out, err = command(state, *argv)
+            assert code == 0, err
+            return out
+
+        custody = _custody(state, project)
+        model = {name for name in custody if name.startswith(prefix)}
+        assert model and {custody[name] for name in model} == {"kept"}
+        run("result", "stop-keeping", "baseline", "--output", prefix, "--project-dir", project)
+        assert "keep_outputs" not in json.loads((project / "steps" / "baseline.json").read_text())
+
+        (listed,) = json.loads(run("result", "list", "--marked-not-kept", "--project-dir", project, "--json"))["results"]
+        assert {item["name"] for item in listed["outputs"]} == model
+        plan = json.loads(run("store", "retire", project, "--not-kept", "--json"))["plan"]
+        run("store", "retire", project, "--not-kept", "--apply", plan, "--reason", "released by test")
+
+        assert {name for name, custody in _custody(state, project).items() if custody == "kept"}.isdisjoint(model)
+        assert json.loads(run("result", "list", "--marked-not-kept", "--project-dir", project, "--json"))["results"] == []

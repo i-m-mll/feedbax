@@ -504,9 +504,16 @@ class Step(StrictModel):
     guards: tuple[Guard, ...] = Field(default=(), exclude_if=lambda value: not value)
     """A Train's conditions on its metrics, checked as it runs. They enter no request and are not inherited."""
     keep: bool | None = None
-    """Whether the Store keeps the outputs of an Analyze step's operations that do not set their own; None takes the
-    setting of the step it is based on, and a step based on none keeps them. It enters no request. A value equal to
-    the one it would take is not held (``Project``)."""
+    """Whether the Store keeps the outputs of an Analyze step's operations that do not set their own, or an Evaluate
+    step's outputs that ``keep_outputs`` does not mark; None takes the setting of the step it is based on, and with
+    none an Analyze step keeps them and an Evaluate step keeps its kind's default. It enters no request. A value
+    equal to the one it would take is not held (``Project``)."""
+    keep_outputs: dict[str, bool] = Field(
+        default_factory=dict, exclude_if=lambda value: not value,
+    )
+    """An Evaluate step's exceptions to ``keep``, by output name or by a name prefix ending in ``/``; the longest
+    entry that matches an output decides it. Entries are added to those of the step it is based on. It enters no
+    request, and an entry equal to what it would inherit is not held (``Project``)."""
 
     @field_validator("group", mode="before")
     @classmethod
@@ -524,8 +531,12 @@ class Step(StrictModel):
     def _no_model_difference(self) -> Step:
         if self.guards and self.kind != "train":
             raise ValueError("Only a Train step has guards")
-        if self.keep is not None and self.kind != "analyze":
-            raise ValueError("Only an Analyze step sets whether its results are kept")
+        if self.keep is not None and self.kind not in ("analyze", "evaluate"):
+            raise ValueError("Only an Analyze or Evaluate step sets whether its results are kept")
+        if self.keep_outputs and self.kind != "evaluate":
+            raise ValueError("Only an Evaluate step marks its outputs kept one by one")
+        if self.keep_outputs.get("summary") is False:
+            raise ValueError("An Evaluate's summary is always kept")
         if isinstance(self.base, InlineBase) and isinstance(self.base.inline, dict) and MODEL_ATTACHMENTS in self.base.inline:
             raise ValueError(f"A step holds no {MODEL_ATTACHMENTS}; a Model change is a document based on the Model")
         if any(
@@ -575,10 +586,60 @@ def step_set_fields(steps: Mapping[str, Step], name: str) -> dict[str, TrialSetF
     return fields
 
 
+def _chain_keep(steps: Mapping[str, Step], chain: Sequence[str]) -> bool | None:
+    return next((keep for member in chain if (keep := steps[member].keep) is not None), None)
+
+
 def step_keep(steps: Mapping[str, Step], name: str) -> bool:
-    """Whether step ``name`` keeps the outputs of its operations that do not set their own: its own setting, else
-    that of the nearest step in its base chain that has one, else kept."""
-    return next((keep for member in _step_chain(steps, name) if (keep := steps[member].keep) is not None), True)
+    """Whether Analyze step ``name`` keeps the outputs of its operations that do not set their own: its own setting,
+    else that of the nearest step in its base chain that has one, else kept."""
+    keep = _chain_keep(steps, _step_chain(steps, name))
+    return True if keep is None else keep
+
+
+def step_kept_outputs(steps: Mapping[str, Step], name: str) -> tuple[bool | None, dict[str, bool]]:
+    """Evaluate step ``name``'s ``keep``, from its base chain as ``step_keep`` reads it but None where no step sets
+    it, and its ``keep_outputs`` added to those of its base chain."""
+    chain = _step_chain(steps, name)
+    marked: dict[str, bool] = {}
+    for member in reversed(chain):
+        marked |= steps[member].keep_outputs
+    return _chain_keep(steps, chain), marked
+
+
+def restated_keep(steps: Mapping[str, Step]) -> dict[str, Step]:
+    """Each step of ``steps`` that restates its ``keep`` or a ``keep_outputs`` entry, as it would be with neither
+    restated: a value equal to the one it would take from its base chain, or the kind's default, is not held."""
+    from feedbax.contracts.outputs import EVALUATE_STATES
+
+    changed = {}
+    for name, step in steps.items():
+        if step.keep is None and not step.keep_outputs:
+            continue
+        base = step.base
+        if not isinstance(base, StepBase):
+            keep, marked = (True if step.kind == "analyze" else None), {}
+        elif base.unresolved or base.step not in steps:
+            continue
+        elif step.kind == "analyze":
+            keep, marked = step_keep(steps, base.step), {}
+        else:
+            keep, marked = step_kept_outputs(steps, base.step)
+        update: dict[str, Any] = {}
+        if step.keep == keep:
+            update["keep"] = None
+        keep = keep if step.keep is None else step.keep
+        own = dict(step.keep_outputs)
+        for entry, value in step.keep_outputs.items():
+            others = marked | {key: kept for key, kept in own.items() if key != entry}
+            inherited = marked[entry] if entry in marked else EVALUATE_STATES.kept(entry, keep, others)
+            if value == inherited:
+                del own[entry]
+        if own != step.keep_outputs:
+            update["keep_outputs"] = own
+        if update:
+            changed[name] = step.model_copy(update=update)
+    return changed
 
 
 def set_field_changes(
@@ -606,20 +667,7 @@ class Project(StrictModel):
 
     @model_validator(mode="after")
     def _inherited_keep(self) -> Project:
-        """A step's ``keep`` equal to the value it would take otherwise is not held, as a restated default is not."""
-        restated = []
-        for name, step in self.steps.items():
-            if step.keep is None:
-                continue
-            base = step.base
-            if not isinstance(base, StepBase):
-                inherited = True
-            elif base.unresolved or base.step not in self.steps:
-                continue
-            else:
-                inherited = step_keep(self.steps, base.step)
-            if step.keep == inherited:
-                restated.append(name)
-        for name in restated:
-            self.steps[name] = self.steps[name].model_copy(update={"keep": None})
+        """A step's ``keep`` or ``keep_outputs`` entry equal to the value it would take otherwise is not held, as a
+        restated default is not."""
+        self.steps.update(restated_keep(self.steps))
         return self

@@ -210,7 +210,7 @@ def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trai
         sync_store(store, destination, shallow, destination_ref="proof/evaluate")
         assert bound.evaluation_subject.closure.checkpoint.transaction in ReceiptClosure(destination).walk(shallow)
         assert [parent.id for parent in manifest.input_training_runs] == [finished["outcome"]["receipt"]["manifest_id"]]
-        with result.open_states() as dataset:
+        with result.open() as dataset:
             assert dataset.data("update").tolist() == observed
             if not observed:
                 assert dataset.descriptor.variables == {}
@@ -247,7 +247,7 @@ def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trai
         assert curve.gaps == detail.checkpoint_gaps
         assert detail.trials == len(curve.trials)
         assert [point.checkpoint.completed_updates for point in curve.points] == observed
-        with jobs.read_evaluation_result(store=plan.store_path, job_id=read.job_id).open_states() as dataset:
+        with jobs.read_evaluation_result(store=plan.store_path, job_id=read.job_id).open() as dataset:
             if observed:
                 assert curve.condition == dataset.data("condition").item()
                 assert curve.trials == dataset.data("trial").tolist()
@@ -387,7 +387,7 @@ def test_a_train_saves_exactly_the_updates_its_rule_states_and_its_last(inline_h
     held = launched_held(inline_host, item.job_id)
     assert [source.pointer.completed_updates for source in held.checkpoints] == [1, 3, 5, 7]
     assert held.closure.kind == "completion"
-    with jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id).open_states() as dataset:
+    with jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id).open() as dataset:
         assert dataset.data("update").tolist() == [update for update in _SAVED if update]
 
 
@@ -456,8 +456,9 @@ def test_each_train_saves_its_starting_state_as_update_zero(inline_host, tmp_pat
         row = wait_until(lambda: row if (row := job_row(inline_host, item.job_id))["outcome"] is not None else None)
         assert row["state"] == "succeeded", row["outcome"]
         producer = evaluations[key].inputs["subject"].producer
-        with jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id).open_states() as dataset:
-            position = next(name for name in dataset.descriptor.variables if name.endswith("effector~1position"))
+        result = jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id)
+        position = next(name for name in result.outputs if name.endswith("effector~1position"))
+        with result.open([position]) as dataset:
             hand = np.asarray(dataset.data(position))
             states[producer.step, producer.row] = dataset.data("update").tolist(), hand
     assert states.keys() == {("train", "rate=base"), ("train", "rate=fast"), ("successor", "default")}

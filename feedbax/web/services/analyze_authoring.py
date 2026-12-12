@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import cast
 
 from feedbax.contracts.base import diagnostic_detail
 from feedbax.analysis.operations import OperationRegistry
@@ -56,7 +57,7 @@ from feedbax.contracts.table_document import table_default_format, table_field_d
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch
 from feedbax.contracts.refusal import Refused
 from feedbax.jobs import JobConflict
-from feedbax.planner.project_plan import EVALUATION_MODEL, PlannedAnalyzeRun, ProjectPlan, RunKey
+from feedbax.planner.project_plan import EVALUATION_MODEL, PlannedAnalyzeRun, PlannedRun, ProjectPlan, RunKey
 from feedbax.plot.templates import FigureTemplateRegistry
 from feedbax.project_members import figure_role_names, generated_name
 from feedbax.web.services.analyze_choices import setting_choices
@@ -65,6 +66,7 @@ from feedbax.web.services.figure_choices import authoring_dataset_port, figure_b
 from feedbax.web.services.project_folder import ProjectFolderInvalid
 from feedbax.web.services.project_plan import ProjectPlanRead, ProjectPlanService
 from feedbax.studio.selection import StoredEdit
+from feedbax.result_accounts import UNREAD
 from feedbax.web.services.trial_scope import (
     base_value_edits, changed_from_base, document_write, lit_steps, preview_stored,
 )
@@ -586,7 +588,8 @@ def _states_port(
 ) -> OfferedDataset | None:
     """The ``states`` port of ``key`` once every Evaluate run it stacks is saved, or none when the step has no
     ``states`` input. Plan describes every field it declares. The saved states add the coordinate values Plan does not
-    list, and the fields they share that Plan does not declare."""
+    list, and the fields they share that Plan does not declare, read from ``summary`` and the outputs that hold those
+    coordinates, or from every output when Plan declares no port."""
     if not bound or row is None:
         return None
     bindings = row.inputs.get("states", ())
@@ -599,12 +602,18 @@ def _states_port(
     states = None
     for member in dict.fromkeys(members):
         standing = view.evaluations.standings.get(member)
-        if standing is None or (success := standing.success) is None or isinstance(success.evaluation_detail(), str):
+        if standing is None or (success := standing.success) is None or isinstance(success.evaluation_detail(), UNREAD):
             return None
-        result = service.jobs.read_evaluation_result(store=view.settled.store_path, job_id=success.job_id)
+        result = service.jobs.read_listed_evaluation_result(
+            project=view.settled.project_id, store=view.settled.store_path, job_id=success.job_id,
+        )
         if result.receipt != success.successful_receipt:
             raise ValueError("A selected Evaluate receipt changed.")
-        with result.open_states() as dataset:
+        items = cast(PlannedRun, view.settled.plan.row(member)).field_items
+        unlisted = result.outputs if planned is None or items is None else items.read(
+            name for name, field in planned.coordinates.items() if field.inline_values is None
+        )
+        with result.open(unlisted) as dataset:
             descriptor = dataset.descriptor
         schema = descriptor.schema_id
         if schema is None:

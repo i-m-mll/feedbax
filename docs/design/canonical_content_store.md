@@ -23,9 +23,6 @@ binding name, root kind, or execution role.
 | Runtime role binding | `feedbax.spec.content_binding.v1` | staged-root custody v1 migrates offline |
 | Migration receipt | `feedbax.spec.content_migration_receipt.v1` | v0 and unknown reject |
 | Manifest packet | `feedbax.spec.manifest_packet.v2` | packet v1 migrates offline; runtime rejects it |
-| Retention root | `feedbax.spec.content_root_record.v1` | v0 and unknown reject |
-| Explicit lease | `feedbax.spec.content_lease_record.v2` | Records written before compact references reject |
-| Retention index | `feedbax.spec.content_retention_index.v2` | Records written before compact references reject |
 
 Tree identity is the SHA-256 of canonical `feedbax.spec.content_tree.v1` descriptor
 bytes. The descriptor contains only ordered directories and ordered
@@ -73,34 +70,29 @@ only inside the explicit migration functions. After a successful migration,
 resolution uses only store refs, so source paths may be removed from runtime
 configuration or made unavailable.
 
-## Retention
+## What holds an object
 
-Retention is part of the same `ImmutableArtifactBlobProvider` authority and the
-same object namespace. Callers explicitly register canonical logical, run,
-export, import, or migration roots. A tree root retains its descriptor and every
-object in its validated tree closure. Nonterminal or restartable run roots
-cannot be released. A light job's or an Evaluate's staging root holds
-its attempt's outputs only until the attempt's receipt is committed; from then
-the receipt holds them, and the root is released when the receipt is published.
+Holding is part of the same `ImmutableArtifactBlobProvider` authority and the
+same object namespace. The Store keeps no table of roots, holds or leases: what
+holds an object is a ref of the Store (a result's receipt and its closure, an
+attempt's staged ref, a checkpoint publication), an object a project document
+names, or a Host job that may still run and reads it. A job's staged ref names
+its outputs until its receipt is committed; from then the receipt holds them.
 
-`acquire_lease` and `release_lease` serialize with other Store
-writes through the store lock. An elapsed lease that has not been explicitly
-released still holds its objects and is reported as a gap in the retention
-evidence. Remote attempt caches may hold leases through this same contract, but
-cannot register roots and never become authoritative content custody.
-
-Retention records are roots of the Store's reachability: the Store measure and
-check, and release and retirement planning, count what they hold. Objects leave
-a Store only through release or retirement (`feedbax store retire`).
+The Store measure and check, and release and retirement planning, count what
+those hold. Objects leave a Store only through a removal: a release, a retirement (`feedbax store retire`)
+or a collection (`feedbax store gc --apply`). Each writes one retirement record
+and moves what it removes to `trash/<record>/` in the Store, which holds it for
+the project's `keep_removed` period (14 days by default; `none` deletes at once).
+`feedbax store restore <record>` puts it back; a collection deletes what the
+trash has held for its period, and `feedbax store gc --empty` deletes all of it.
+A read of an object the trash holds is refused with `object_in_trash`.
 
 ## Stable handoff APIs
 
 Projection and RunPod work may depend on `ContentBinding`, `ContentTreeRef`,
 `ContentObjectRef`, `ImmutableArtifactBlobProvider.get_tree`, `get_object`, and
 `resolve_manifest`. It must not build another CAS or search another root.
-Orchestration may additionally depend on the provider's `acquire_lease`
-and `release_lease` methods. Root methods are
-store-administration surfaces; timing stays caller policy.
 
 ## Execution projection
 
@@ -121,16 +113,7 @@ uploads each missing object once, and hard-links one attempt-local runtime view
 from the verified cache. Transfer evidence reports unique bytes, uploaded bytes,
 and canonical plan metadata bytes independently of role alias count.
 
-Nonterminal projections require the canonical store root and an explicit lease
-duration. Drivers call the
-provider's durable `ContentLeaseRecord` API directly; no narrower adapter
-contract exists. The CLI exposes these runtime-only values as
-`--content-store-root` and `--content-lease-seconds`. Acquisition occurs once
-after input validation and before publication or remote transfer, renewals use
-the same durable owner and targets, and every staging failure releases the
-lease.
-
-Object, tree, manifest-reference, retention, and retirement writes all share one
+Object, tree, manifest-reference and retirement writes all share one
 re-entrant process lock backed by the same OS file lock. Compound tree and
 packet operations hold it across their full publication boundary, so a
 retirement cannot observe a half-published closure or miss a concurrently
@@ -140,28 +123,25 @@ published object and then remove it.
 
 The candidate changes the five reviewed categories as follows:
 
-- Durable schema families: adds the six content schemas and four retention
-  schemas above, advances manifest packet v1 to v2 with offline-only migration,
+- Durable schema families: adds the content schemas above, advances manifest packet v1 to v2 with offline-only migration,
   and advances the existing
   `RunAssemblyRequest` v7 to v8 and `RunBundle` v12 to v13 families to carry
   typed content bindings. No input-projection schema family is added.
 - Authoring grammar: no addition.
-- Guaranteed public surface: proposes the content and retention models,
+- Guaranteed public surface: proposes the content models,
   provider operations, migration functions, and
   `python -m feedbax migrate-content-store` command.
 - Plugin or provider families: no new family; the fixed
   `ImmutableArtifactBlobProvider` is extended in place.
 - Cloud lifecycle state machine: `STAGE_INPUTS` now negotiates a verified,
-  non-authoritative digest cache and holds it through explicit leases. This adds
-  no provider state and chooses no acquisition, renewal or release timing.
+  non-authoritative digest cache. This adds no provider state.
 
 These additions cannot be represented truthfully by `ArtifactRef` or
 staged-root v1: `ArtifactRef` couples object identity to logical presentation,
 and staged-root v1 hashes binding name and root kind into content identity.
 Owner ratification must approve the new durable schemas and public names for
-the Feedbax 0.2.0 boundary, plus packet-v1 and staged-root-v1 runtime rejection.
-It must also approve the remote attempt-cache lease lifecycle addition; ordinary
-merge approval is not sufficient for either surface increase.
+the Feedbax 0.2.0 boundary, plus packet-v1 and staged-root-v1 runtime rejection;
+ordinary merge approval is not sufficient.
 
 The repo-owned clean-install fixture is the relevant Feedbax compatibility
 corpus. Its focused `check_content_store_candidate_contract` case exercises the

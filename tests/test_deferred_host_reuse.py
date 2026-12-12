@@ -86,6 +86,7 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
             attempt, "project", request.id,
             Launch((sys.executable,), payload=LightDelivery(
                 project_id="project", manifest_root=blobs.root, request=request, declaration=declaration,
+                produces={"series" if declaration is not None else "figure": True},
             ).model_dump(mode="json"), warm_entrypoint=LIGHT_ENTRYPOINT, project_root=str(tmp_path)),
             "light", edges=(Edge(parent),) if parent else (),
             data={"manifest_root": str(blobs.root), "run_key": attempt},
@@ -175,6 +176,7 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
                     "UPDATE jobs SET data=json_set(data, '$.collected_evaluate', json('true')) WHERE id=?", (old_plot.id,),
                 )
                 store.db.execute("DROP INDEX jobs_by_collected_resume")
+                store.db.execute("DROP INDEX jobs_by_store_state")
                 store.db.execute("PRAGMA user_version=8")
             store.db.close()
             store = Store(path)

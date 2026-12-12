@@ -132,14 +132,16 @@ def stack_dataset_members(
         reader, role, names = read
         keys = [member.key for member in members]
 
-        def omitted(kept: set[str], fields: Mapping[str, OmittedField]) -> None:
-            for error in omitted_field_errors(reader, role, kept, fields, keys, names):
+        def omitted(
+            kept: set[str], variables: Mapping[str, FieldDescriptor], fields: Mapping[str, OmittedField],
+        ) -> None:
+            for error in omitted_field_errors(reader, role, kept, variables, fields, keys, names):
                 raise error
 
     return _stack(datasets, dict(layout.dimensions), _label_coords(layout), omitted)
 
 
-def _keep_shared(_: set[str], __: Mapping[str, OmittedField]) -> None:
+def _keep_shared(_: set[str], __: Mapping[str, FieldDescriptor], ___: Mapping[str, OmittedField]) -> None:
     pass
 
 
@@ -153,13 +155,13 @@ def stack_updates(outputs: Sequence[tuple[int, Dataset]]) -> Dataset:
     return _stack(datasets, {UPDATE: len(datasets)}, {UPDATE: coordinate}, _differing_fields)
 
 
-def _differing_fields(_: set[str], omitted: Mapping[str, OmittedField]) -> None:
+def _differing_fields(_: set[str], __: Mapping[str, FieldDescriptor], omitted: Mapping[str, OmittedField]) -> None:
     raise ValueError(f"The operation returned different fields for different updates: {sorted(omitted)}")
 
 
 def _stack(
     datasets: Sequence[Dataset], dimensions: dict[str, int], added: dict[str, Variable],
-    omitted: Callable[[set[str], Mapping[str, OmittedField]], None],
+    omitted: Callable[[set[str], Mapping[str, FieldDescriptor], Mapping[str, OmittedField]], None],
 ) -> Dataset:
     axes = tuple(dimensions)
     shape = tuple(dimensions.values())
@@ -173,7 +175,7 @@ def _stack(
     kept_dims = {dim for field in (*common.variables.values(), *common.coordinates.values()) for dim in field.dims}
     dataset_dims = {name: size for name, size in base.dimensions.items() if name in kept_dims}
     if common.omitted:
-        omitted(kept_dims | dimensions.keys(), common.omitted)
+        omitted(kept_dims | dimensions.keys(), common.variables, common.omitted)
 
     attrs = {}
     for name in dict.fromkeys(name for descriptor in descriptors for name in descriptor.attrs):

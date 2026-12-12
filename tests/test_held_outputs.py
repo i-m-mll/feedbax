@@ -1,9 +1,9 @@
 """The Host holds an Analyze output the Store does not keep until the runs that read it settle."""
 
 from collections import Counter
+from hashlib import sha256
 import json
 from pathlib import Path
-import signal
 
 import pytest
 
@@ -12,16 +12,16 @@ from feedbax.contracts.project import Project
 from feedbax.host import light_worker
 from feedbax.host.held_outputs import HeldOutputs
 from feedbax.host.store import Store
-from feedbax.planner.project_plan import RunKey
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.application_registry import application_registries
-from tests.support.host import admit, job_row, run_job, token, wait_until
+from tests.support.host import job_row, token, wait_until
 from tests.support.inline_host import deliveries_held, inline_host_at, serving_at
 from tests.support.saved_project import save_project
 from tests.support.held_outputs import LAST, PRODUCER, READER, Session, _definition, _session
+from feedbax.contracts.effective_success import NotKeptProduct
 from tests.support.refusals import placed
 
 pytest_plugins = ["tests.support.held_outputs"]
@@ -44,6 +44,74 @@ def test_a_failed_reader_holds_the_output_until_it_is_dismissed(inline_host, tmp
         assert not session.in_store(product)
         shown, _ = session.shown(PRODUCER)
         assert shown["status"] == "succeeded" and shown["result"]["not_kept"] is True
+
+
+@pytest.fixture
+def evaluate_holds(monkeypatch):
+    """Each Evaluate makes every output but ``summary`` not kept, as a step marked not kept whose readers will run
+    has it made."""
+    from feedbax.contracts.outputs import SUMMARY, Custody, custody
+    from feedbax.execution.evaluation_fields import EvaluationFields
+
+    original = EvaluationFields.produces
+
+    def produces(self, kept, marked):
+        made = original(self, kept, marked)
+        return {
+            name: value if name == SUMMARY or custody(made, name) is Custody.NOT_MADE else Custody.NOT_KEPT.stored
+            for name, value in made.items()
+        }
+
+    monkeypatch.setattr(EvaluationFields, "produces", produces)
+
+
+def _held_states(session: Session, job: dict) -> list[NotKeptProduct]:
+    """The Evaluate's outputs not kept, after checking that its receipt names each and the Store keeps none."""
+    view = SuccessView(session.store)
+    ref = view.attempt_ref(job["id"])
+    assert ref is not None
+    (summary, *fields) = view.read_receipt(ref).products["states"]
+    assert summary.name == "summary" and not isinstance(summary, NotKeptProduct)
+    assert all(isinstance(product, NotKeptProduct) for product in fields), fields
+    assert not any(session.in_store(product) for product in fields)
+    return fields
+
+
+def _held_paths(host, fields: list[NotKeptProduct]) -> list[Path]:
+    return [host.root / "held" / artifact_custody.content_object_relative_path(product.recorded.sha256) for product in fields]
+
+
+def test_an_evaluates_outputs_not_kept_are_held_apart_while_a_failed_reader_may_run_again(
+    inline_host, tmp_path, monkeypatch, evaluate_reader_fails, evaluate_holds,
+):
+    """Caught: an Evaluate's output not kept is written to the Store, or its receipt misstates its size; the Host
+    holds only one of two outputs of the request, or releases them while a failed reader may run again."""
+    with _session(tmp_path, inline_host, monkeypatch, producer_kept=True) as session:
+        jobs = session.submit("first")
+        evaluate = next(job for request, job in jobs.items() if request.startswith("evaluate:"))
+        reader = session.element(jobs, PRODUCER)
+        assert (evaluate["state"], reader["state"]) == ("succeeded", "failed")
+        fields = _held_states(session, evaluate)
+        assert len(fields) >= 2
+        held = _held_paths(inline_host, fields)
+        assert [path.stat().st_size for path in held] == [product.recorded.size for product in fields]
+
+        response = session.client.post(f"/api/jobs/{reader['id']}/seen")
+        assert response.status_code == 200, response.text
+        wait_until(lambda: not any(path.exists() for path in held))
+        assert not any(session.in_store(product) for product in fields)
+
+
+def test_an_evaluates_outputs_not_kept_are_read_from_the_host_and_released_when_the_reader_succeeds(
+    inline_host, tmp_path, monkeypatch, evaluate_holds,
+):
+    """Caught: a reader of an Evaluate's held outputs cannot open them, or the Host keeps them after it succeeds."""
+    with _session(tmp_path, inline_host, monkeypatch, producer_kept=True) as session:
+        jobs = session.submit("first")
+        assert {job["state"] for job in jobs.values()} == {"succeeded"}
+        evaluate = next(job for request, job in jobs.items() if request.startswith("evaluate:"))
+        held = _held_paths(inline_host, _held_states(session, evaluate))
+        wait_until(lambda: not any(path.exists() for path in held))
 
 
 def test_a_release_reads_again_only_the_rows_that_hold_or_read_the_output(
@@ -277,13 +345,7 @@ def _automatic_run(session: Session, monkeypatch, reader: str, step: str) -> dic
 
     monkeypatch.setattr(JobService, "_reusable", stale_reader)
     monkeypatch.setattr(deferred_reuse, "is_quick", lambda *args: False)
-    state = session.client.app.state
-    revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
-    admission = state.job_service.admit_plan(
-        state.project_folders, state.project_plan.read(session.project, revision=revision, steps={("default", step)}).settled,
-        run_keys=[RunKey("default", step, "default")], token=token(f"automatic-{step}"), automatic=True,
-    )
-    return session.settle(admission.model_dump(mode="json"))
+    return session.settle(session.admit_automatic(f"automatic-{step}", step))
 
 
 @pytest.mark.parametrize("later", [False, True], ids=["same step", "another step"])
@@ -307,6 +369,11 @@ def test_an_automatic_reader_of_a_long_released_output_starts_nothing(inline_hos
 def _held_store(tmp_path: Path) -> tuple[Store, HeldOutputs]:
     store = Store(tmp_path / "host.sqlite")
     return store, store.held
+
+
+def _held(store: Store) -> set[tuple[str, str, str, str]]:
+    """The (Store id, request, role, name) of each output the Host holds."""
+    return {tuple(row) for row in store.db.execute("SELECT store_id, request, role, name FROM held_outputs")}
 
 
 @pytest.mark.parametrize(("reader", "later", "dismissed", "needed"), [
@@ -335,7 +402,7 @@ def test_a_held_output_is_released_when_no_reader_needs_it(tmp_path, reader, lat
     digest = "cd" * 32
     with store.db:
         job("producer", "analyze:p", "succeeded")
-        held.install("store", "analyze:p", "producer", source, digest, len(b"held bytes"))
+        held.install("store", "analyze:p", "out", "out", "producer", source, digest, len(b"held bytes"))
         if reader is not None:
             job("reader", "analyze:r", reader, {"retained": {"analyze:p": ["x", 1]}} if reads == "retained" else None)
             if reads == "edge":
@@ -347,7 +414,7 @@ def test_a_held_output_is_released_when_no_reader_needs_it(tmp_path, reader, lat
 
     released = held.release()
     assert (released == []) == needed
-    assert held.held().keys() == ({("store", "analyze:p")} if needed else set())
+    assert _held(store) == ({("store", "analyze:p", "out", "out")} if needed else set())
     assert (held.root / artifact_custody.content_object_relative_path(digest)).exists() == needed
     assert source.exists()
 
@@ -357,26 +424,39 @@ def test_start_up_keeps_only_recorded_held_objects(tmp_path):
     source = tmp_path / "object"
     source.write_bytes(b"recorded")
     with store.db:
-        held.install("store", "analyze:kept", "job", source, "ef" * 32, len(b"recorded"))
-        store.db.execute("INSERT INTO held_outputs VALUES ('store', 'analyze:lost', 'job', ?, 1)", ("01" * 32,))
+        held.install("store", "analyze:kept", "out", "out", "job", source, "ef" * 32, len(b"recorded"))
+        store.db.execute("INSERT INTO held_outputs VALUES ('store', 'analyze:lost', 'out', 'out', 'job', ?, 1)", ("01" * 32,))
     unrecorded = held.root / artifact_custody.content_object_relative_path("ab" * 32)
     unrecorded.parent.mkdir(parents=True)
     unrecorded.write_bytes(b"unrecorded")
 
     held.reconcile()
 
-    assert held.held().keys() == {("store", "analyze:kept")}
+    assert _held(store) == {("store", "analyze:kept", "out", "out")}
     assert not unrecorded.exists()
 
 
-@pytest.mark.real_process("A worker process is killed by SIGKILL, and the Host must delete its scratch.")
-def test_a_killed_worker_leaves_no_scratch(private_host):
-    job = run_job("killed", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)")
-    admit(private_host, token("killed"), job)
-    ended = wait_until(lambda: job_row(private_host, job.id, "interrupted"))
-    assert ended["outcome"]["signal"] == signal.SIGKILL
-    delivery = private_host.root / "deliveries" / job.id / str(ended["delivery"])
-    assert delivery.is_dir() and not (delivery / "scratch").exists()
+def test_a_held_object_a_later_run_of_its_output_replaces_is_removed_while_the_new_one_is_held(tmp_path):
+    """Caught: the replaced object stays under the held folder until the Host next starts."""
+    store, held = _held_store(tmp_path)
+    with store.db:
+        for job, state in (("first", "succeeded"), ("second", "succeeded"), ("reader", "queued")):
+            store.db.execute(
+                "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
+                (job, "p", "store", "analyze:r" if job == "reader" else "analyze:p", '{"payload": {}}', "light", "{}", state),
+            )
+        store.db.execute("INSERT INTO edges(job, parent, publication) VALUES ('reader', 'second', '')")
+    paths = {}
+    for job, data in (("first", b"first run"), ("second", b"second run")):
+        source = tmp_path / job
+        source.write_bytes(data)
+        digest = sha256(data).hexdigest()
+        with store.db:
+            held.install("store", "analyze:p", "out", "out", job, source, digest, len(data))
+        paths[job] = held.root / artifact_custody.content_object_relative_path(digest)
+
+    assert held.release() == []
+    assert not paths["first"].exists() and paths["second"].read_bytes() == b"second run"
 
 
 def test_a_reader_of_a_held_output_starts_before_a_producer_of_one(tmp_path):
@@ -392,8 +472,8 @@ def test_a_reader_of_a_held_output_starts_before_a_producer_of_one(tmp_path):
     source.write_bytes(b"held")
     with store.db:
         job("held", "analyze:held", "succeeded")
-        held.install("store", "analyze:held", "held", source, "ab" * 32, len(b"held"))
-        job("adds", "analyze:adds", payload={"keep": False})
+        held.install("store", "analyze:held", "out", "out", "held", source, "ab" * 32, len(b"held"))
+        job("adds", "analyze:adds", payload={"produces": {"out": False}})
         job("other", "analyze:other")
         job("reads", "analyze:reads")
         store.db.execute("INSERT INTO edges(job, parent, publication, satisfied) VALUES ('reads', 'held', '', 1)")
@@ -422,9 +502,9 @@ def test_a_step_whose_outputs_not_kept_the_hosts_volume_cannot_take_is_refused_n
     assert response.status_code == 202, response.text
     items = {item["run_key"].rpartition("/")[2]: item for item in response.json()["items"] if "/elements/" in item["run_key"]}
     assert {name: item["disposition"] for name, item in items.items()} == {PRODUCER: "rejected", READER: "rejected"}
-    reason = items[PRODUCER]["reason"]
-    assert reason.startswith("cannot_run /keep: The runs would keep 0 B, and the Store's volume has "), reason
-    assert "its volume has " in reason and "of it is held for runs that failed" in reason, reason
+    refusal = items[PRODUCER]["reason"]
+    assert (refusal["code"], refusal["at"]["step"], refusal["kept"]) == ("no_space", "analyze", 0), refusal
+    assert refusal["held"] > refusal["host"] >= product.recorded.size, refusal
 
 
 def _free(monkeypatch, free: int) -> None:
@@ -465,14 +545,15 @@ def test_a_kept_output_whose_request_changed_is_counted_at_its_runs_previous_siz
         _aligned_at(session, 1)
         _free(monkeypatch, size - 1)
         disposition, reason = _dispositions(session.admit("changed"))[PRODUCER]
-    assert disposition == "rejected" and reason.startswith("cannot_run /keep: The runs would keep "), reason
+    assert disposition == "rejected" and reason["code"] == "no_space" and reason["kept"] >= size, reason
 
 
 def test_an_evaluate_and_an_analyze_that_each_fit_but_not_together_are_not_both_admitted(
     inline_host, tmp_path, monkeypatch,
 ):
     """A first changed submission, on volumes with room, measures what the Evaluate and the Analyze each count; the
-    second is admitted on a volume one byte short of their sum."""
+    second is admitted on a volume one byte short of their sum. The refusal names, of what the two steps keep, the
+    Evaluate's fields the Analyze reads, and not its own node's output that its next node reads."""
     from feedbax import jobs as job_service
 
     taken: list[tuple[tuple[Path, int], ...]] = []
@@ -481,12 +562,18 @@ def test_an_evaluate_and_an_analyze_that_each_fit_but_not_together_are_not_both_
     with _session(tmp_path, inline_host, monkeypatch, producer_kept=True) as session:
         session.submit("first")
         _aligned_at(session, 1)
-        session.settle(session.admit("measured", again_baseline=True))
+        jobs = session.settle(session.admit("measured", again_baseline=True))
         evaluate, analyze = (sum(size for _, size in sizes) for sizes in taken[-2:])
         assert evaluate > 0 and analyze > 0, taken
+        view = SuccessView(session.store)
+        aligned = view.read_receipt(view.attempt_ref(session.element(jobs, PRODUCER)["id"]))
+        read = {item.selection.member for item in aligned.inputs["states"]} - {"summary"}
         _aligned_at(session, 2)
         _free(monkeypatch, evaluate + analyze - 1)
-        dispositions = _dispositions(session.admit("together", again_baseline=True))
+        submission = session.admit("together", again_baseline=True)
+    dispositions = _dispositions(submission)
     assert dispositions["baseline"][0] != "rejected", dispositions
-    assert dispositions[PRODUCER][0] == "rejected", dispositions
-    assert "/keep: The runs would keep " in dispositions[PRODUCER][1], dispositions
+    disposition, refusal = dispositions[PRODUCER]
+    assert disposition == "rejected" and refusal["code"] == "no_space", dispositions
+    (baseline,) = (item["run_key"] for item in submission["items"] if "baseline" in item["run_key"])
+    assert {(output["run"], output["output"]) for output in refusal["outputs"]} == {(baseline, name) for name in read}, refusal

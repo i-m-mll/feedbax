@@ -17,7 +17,7 @@ from feedbax.contracts.execution_target import (
 from feedbax.contracts.loaded_model import ImportedModelProvenance
 from feedbax.contracts.receipt_validity import ReceiptValidity, VersionNotice
 from feedbax.contracts.project import StepKind
-from feedbax.contracts.request_refs import RequestKind
+from feedbax.contracts.request_refs import Name, RequestKind
 from feedbax.contracts.studio_api import TrainingTrajectoryPayload
 from feedbax.contracts.train_guard import GuardViolation
 from feedbax.contracts.model_origin import ModelOrigin, ModelProductKey
@@ -25,7 +25,7 @@ from feedbax.contracts.project_inputs import NonemptyText, ProjectName, StepRefe
 from feedbax.contracts.project_inputs import CheckpointRule
 from feedbax.contracts.project_sources import SourceKind, ValueSource
 from feedbax.contracts.project_sweep import SweepException
-from feedbax.contracts.refusal import AnyRefusal
+from feedbax.contracts.refusal import AnyRefusal, ObjectInTrash
 from feedbax.contracts.studio_place import StudioPlace
 from feedbax.contracts.studio_refinements import validate_cross_field_refinements
 from feedbax.contracts.trial_clock import TrialMeanSelection
@@ -61,6 +61,8 @@ class JobStatus(StrEnum):
     STOPPED = "stopped"
     INTERRUPTED = "interrupted"
     CORRUPT = "corrupt"
+    REMOVED = "removed"
+    """A succeeded attempt whose result a retirement removed from the Store."""
 
 
 class JobError(StrictModel):
@@ -575,6 +577,8 @@ class StudioProjectWindowMapStep(StudioPlanStep):
 class StudioPlanEdge(StrictModel):
     from_key: StudioSavedTrainKey
     to_key: StudioSavedTrainKey
+    outputs: list[Name] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """The outputs of an Evaluate producer that the reader reads, by name."""
 
 
 class StudioProjectWindowMapEdge(StudioPlanEdge):
@@ -1111,6 +1115,10 @@ class StudioActivityJob(StrictModel):
     placement: Literal["live", "ordinary"] | None = Field(default=None, exclude_if=lambda value: value is None)
     target: AttemptTarget = LOCAL_TARGET
     collection_progress: StoreTransferProgress | None = Field(default=None, exclude_if=lambda value: value is None)
+    result_removed_at_ms: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    """When a retirement removed a succeeded attempt's result, in Unix epoch milliseconds."""
+    trash: ObjectInTrash | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The removal whose trash holds an object the attempt made, which is then not read until a restore."""
 
 
 class StudioLocalSession(StrictModel):
@@ -1255,7 +1263,8 @@ class StudioSubmissionItem(StrictModel):
     run_key: str
     job_id: str | None = None
     disposition: Literal["admitted", "attached", "reused", "rejected"]
-    reason: str | None = None
+    reason: AnyRefusal | str | None = None
+    """Why a run was rejected: a declared refusal, or a sentence not yet converted to one."""
 
 
 class StudioJobSubmission(StrictModel):
@@ -1343,9 +1352,11 @@ class StudioTrainMetricSeries(StrictModel):
 
 class StudioTrainMetricHistory(StrictModel):
     """Checkpoint-bounded intervals of a successful Train attempt's retained metrics, its declared metrics in the
-    order Studio shows them."""
+    order Studio shows them. ``attempt_start`` is the update the attempt started from; the history begins at its
+    segment's start, before that update when the attempt resumed an earlier one."""
 
     job_id: str
+    attempt_start: int = Field(ge=0)
     start_exclusive: int = Field(ge=0)
     ends: list[int] = Field(min_length=1)
     metrics: list[StudioTrainMetricSeries]

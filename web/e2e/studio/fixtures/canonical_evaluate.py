@@ -19,7 +19,7 @@ from feedbax.host.job_completion import verify_bound_training_completion
 from feedbax.jobs import JobService
 from feedbax.persistence.array_container import ArrayContainerReader
 from tests.support.application_registry import new_application_registry_bundle
-from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA, state_key
+from feedbax.persistence.canonical_evaluate import STATES_SCHEMA, state_key
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from feedbax.contracts.project_sweep import model_field_path
@@ -221,6 +221,18 @@ def seed_mean_conditions(home: str, project_id: str):
 def seed_mean_figure(home: str, project_id: str):
     """The two-condition project with an Analyze of the baseline that draws Speed by trial."""
     return _seed(home, project_id, _mean_figure_project())
+
+
+def seed_not_kept_mean_figure(home: str, project_id: str):
+    """The Speed by trial Analyze over a baseline that keeps only its Task's fields, its epochs and the positions its
+    Scene draws, so the velocity the figure's Mean reads is not kept."""
+    from feedbax.contracts.rollout_dataset import EPOCH_FIELDS
+
+    raw = _mean_figure_project()
+    raw["steps"]["baseline"] |= {"keep": False, "keep_outputs": {
+        "/v1/task/": True, "/v1/model/state/plant/effector~1position": True, **dict.fromkeys(EPOCH_FIELDS, True),
+    }}
+    return _seed(home, project_id, raw)
 
 
 def seed_selected_figure(home: str, project_id: str):
@@ -488,11 +500,10 @@ def observe(home: str, project: str, revision: str, trial_index: str):
             store=view.settled.store_path, job_id=row.result.job_id,
         )
         assert result.receipt == row.result.receipt
-        assert result.size_bytes == row.result.size_bytes
-        with result.open_states(verify=True) as dataset:
+        with result.open(result.outputs, verify=True) as dataset:
             coordinates = dataset.data("checkpoint").tolist()
             descriptor = dataset.descriptor
-            assert descriptor.schema_id == RAW_STATES_SCHEMA
+            assert descriptor.schema_id == STATES_SCHEMA
             assert descriptor.dimensions["state_time"] == 81
             assert descriptor.dimensions["checkpoint"] == len(coordinates)
             trials = list(view.settled.plan.row(key).evaluation_trials)
@@ -517,7 +528,6 @@ def observe(home: str, project: str, revision: str, trial_index: str):
             "key": [key.variant, key.step, key.row],
             "request_id": row.request_id,
             "receipt": result.receipt.model_dump(mode="json"),
-            "size_bytes": result.size_bytes,
             "trial_index": trial,
             "tensor_reads": [name for name in reads if name != "checkpoint"],
             "position_address": model_state_address(variable).to_text(),
@@ -551,6 +561,7 @@ ACTIONS = {
     "seed-mean-conditions": HomeSeed(seed_mean_conditions),
     "seed-mean-figure": HomeSeed(seed_mean_figure),
     "seed-selected-figure": HomeSeed(seed_selected_figure),
+    "seed-not-kept-mean-figure": HomeSeed(seed_not_kept_mean_figure),
     "seed-member-figure": HomeSeed(seed_member_figure),
     "seed-step-rename": HomeSeed(seed_step_rename),
     "seed-nested-groups": HomeSeed(seed_nested_groups),

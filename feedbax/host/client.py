@@ -11,8 +11,9 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
+from feedbax.host import cache
 from feedbax.contracts.execution_target import HostRuntime
 from feedbax.contracts.refusal import (
     HostClientClosed, HostDidNotStart, HostDidNotStop, HostDisconnected, HostSourceDiffers, HostUnanswered,
@@ -47,6 +48,9 @@ from feedbax.host.records import Admission, AdmissionItem, JobsSnapshot, Touched
 from feedbax.host.source import HostSource
 from feedbax.home import HOST_ROOT_VARIABLE, home_directory
 
+if TYPE_CHECKING:
+    from feedbax.contracts.job_bindings import JobBinding
+
 
 def default_root() -> Path:
     """The Host root of this process's Studio home."""
@@ -56,7 +60,8 @@ def default_root() -> Path:
 def launch_host(
     root: Path, interpreter: Path, env: Mapping[str, str] | None = None, *, owner: int | None = None,
 ) -> subprocess.Popen:
-    """Start a Host process at `root` under `interpreter`, in a session of its own, logging to its `host.log`.
+    """Start a Host process at `root` under `interpreter`, in a session of its own, logging to its `host.log`, which
+    is rotated once at `feedbax.host.cache.LOG_CAP`.
 
     Every start by a client goes through here; `env` replaces the inherited environment. A Host started with an
     `owner` pid ends when that process exits.
@@ -64,7 +69,7 @@ def launch_host(
     if owner is not None:
         env = {**(os.environ if env is None else env), OWNER_ENV: str(owner)}
     private_directory(root)
-    with (root / "host.log").open("ab") as log:
+    with cache.open_log(root / "host.log") as log:
         process = subprocess.Popen(
             python_argv(str(interpreter), "-m", "feedbax.host", "--root", str(root)),
             stdin=subprocess.DEVNULL,
@@ -533,11 +538,15 @@ class HostClient:
             **({"live_store_id": live_store_id} if live_store_id is not None else {}),
         ))
 
-    def output_facts(self, *, project: str, manifest_root: str, requests: Sequence[str]) -> JsonObject:
+    def output_facts(
+        self, *, project: str, manifest_root: str, requests: Sequence[str], start_host: bool = True,
+    ) -> JsonObject:
         """What the Host says of each of ``requests`` (`feedbax.persistence.outputs.HostFacts`, as JSON): its live job
-        and the updates it will save, and its newest attempt."""
+        and the updates it will save, its newest attempt, and the digests of the not-kept outputs it holds for the
+        Store."""
         return cast(JsonObject, self._call(
-            "output_facts", project=project, manifest_root=manifest_root, requests=list(requests),
+            "output_facts", start_host=start_host, project=project, manifest_root=manifest_root,
+            requests=list(requests),
         ))
 
     def stopped_checkpoint(self, job_id: str, *, project: str, manifest_root: str) -> int | None:
@@ -579,14 +588,25 @@ class HostClient:
         rows = cast(list[list[str]], self._call("address_requests", addresses=[list(address) for address in addresses]))
         return {(project, root, address): request for project, root, address, request in rows}
 
+    def bindings(self, store_id: str) -> "list[JobBinding]":
+        """What each job of the Store ``store_id`` that may still run names in it (`feedbax.host.bindings`)."""
+        from feedbax.contracts.job_bindings import JobBinding
+
+        return [
+            JobBinding.model_validate(item)
+            for item in cast(list[JsonObject], self._call("bindings", store_id=store_id))
+        ]
+
     def record_put(self, key: str, value: JsonObject) -> None:
         self._call("record_put", key=key, value=value)
 
-    def hold_output(self, store_id: str, request: str, *, start_host: bool = True) -> str | None:
-        """Place or renew a viewer's hold on the output of ``request`` in the Store ``store_id``, which the Host then
-        keeps for ten minutes, and while a job of the request is live, whether or not it is made yet. Returns the
-        held object's path, or None when the Host holds none."""
-        return cast(str | None, self._call("hold_output", start_host=start_host, store_id=store_id, request=request))
+    def hold_output(self, store_id: str, request: str, *, start_host: bool = True) -> dict[str, dict[str, str]]:
+        """Place or renew a viewer's hold on the outputs of ``request`` in the Store ``store_id``, which the Host then
+        keeps for ten minutes, and while a job of the request is live, whether or not they are made yet. Returns the
+        path of each output the Host holds, by role and name."""
+        return cast(
+            dict[str, dict[str, str]], self._call("hold_output", start_host=start_host, store_id=store_id, request=request),
+        )
 
     def keep_success(self, job: str, receipt: Json) -> None:
         """Name ``receipt``, the kept receipt superseding the success job ``job`` published, as that job's success,

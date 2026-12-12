@@ -38,7 +38,7 @@ def test_authored_store_retains_identity_refs_and_the_same_object_after_move(tmp
 
     store = ImmutableArtifactBlobProvider(load_text_project(root).store_path)
     identity = store.store_id
-    assert json.loads((store.root / "store.json").read_bytes()) == {"format": 2, "id": identity}
+    assert json.loads((store.root / "store.json").read_bytes()) == {"format": 3, "id": identity}
     assert store.compare_and_swap_ref(
         "fixtures/dataset", expected=None, replacement=binding.model_dump(mode="json")
     )

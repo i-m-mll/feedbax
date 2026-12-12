@@ -15,7 +15,9 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
     from starlette.datastructures import State
 
+    from feedbax.contracts.project import Project
     from feedbax.contracts.project_resolution import ProjectDiagnostic
+    from feedbax.project_folder import SettledProjectPlan
     from feedbax.contracts.refusal import Refusal, Refused
     from feedbax.web.services.project_plan import ProjectPlanRead
 
@@ -60,7 +62,7 @@ PROJECT_COMMANDS = {
         configure="configure_side_run_parser", backend=True,
     ),
     "result": ProjectCommand(
-        "result", "Keep, stop keeping or recompute Analyze results, or list those kept that are marked not kept.",
+        "result", "Keep or stop keeping outputs, recompute Analyze and Evaluate results, list kept outputs marked not kept, or list the outputs of results.",
         configure="configure_result_parser", backend=True,
     ),
     "describe": ProjectCommand("describe", "Show authored schemas and registry declarations."),
@@ -96,7 +98,6 @@ class CommandBackend:
         ``selectors`` name, as a step or by an element it holds, in every variant that has them (in ``variants`` only,
         when given) and the steps they read, or of every step when there are none. A selector that does not parse
         names no step. ``status`` hears what the read waits for."""
-        from feedbax.contracts.result_address import AddressProblem, ResultAddress, project_holders
         from feedbax.jobs import counted, listed
         from feedbax.phases import mark
 
@@ -110,9 +111,34 @@ class CommandBackend:
         if not selectors and variants is None:
             status(f"Compiling every step ({len({name for authored in authored_variants.values() for name in authored.steps})})")
             return self.state.project_plan.read(project, revision=before.revision, exact=True, status=status)
-        steps = set() if selectors else {
+        steps = self._named_steps(authored_variants, selectors) if selectors else {
             (variant, name) for variant, authored in authored_variants.items() for name in authored.steps
         }
+        if steps:
+            asked = sorted({name for _, name in steps})
+            read = len({name for at in steps for _, name in before.plan.closure(at)} - set(asked))
+            reads = f" and the {counted(read, 'step')} {'it reads' if len(asked) == 1 else 'they read'}" if read else ""
+            status(f"Compiling {listed(asked)}{reads}")
+        return self.state.project_plan.read(
+            project, revision=before.revision, steps=steps, exact=True, status=status,
+        )
+
+    def compile_steps(self, project_dir: Path, selectors: Sequence[str]) -> SettledProjectPlan:
+        """The compiled plan of the project at or above ``project_dir``, of the steps ``selectors`` name and the steps
+        they read: no saved result or job is read."""
+        project = self.open_project(project_dir)
+        folders = self.state.project_folders
+        before = folders.read_plan(project, revision=None, steps=())
+        return folders.read_plan(
+            project, revision=before.revision, steps=self._named_steps(before.plan.variant_projects, selectors),
+        )
+
+    def _named_steps(self, authored_variants: Mapping[str, Project], selectors: Sequence[str]) -> set[tuple[str, str]]:
+        """The steps ``selectors`` name, as a step or by an element it holds, in every variant that has them. A selector
+        that does not parse names no step."""
+        from feedbax.contracts.result_address import AddressProblem, ResultAddress, project_holders
+
+        steps = set()
         for selector in selectors:
             try:
                 address = ResultAddress.parse(selector)
@@ -125,14 +151,7 @@ class CommandBackend:
                     authored, regions=self.state.project_folders.regions,
                 ).card_of(address.card, address.name), AddressProblem):
                     steps.add((variant, found))
-        if steps:
-            asked = sorted({name for _, name in steps})
-            read = len({name for at in steps for _, name in before.plan.closure(at)} - set(asked))
-            reads = f" and the {counted(read, 'step')} {'it reads' if len(asked) == 1 else 'they read'}" if read else ""
-            status(f"Compiling {listed(asked)}{reads}")
-        return self.state.project_plan.read(
-            project, revision=before.revision, steps=steps, exact=True, status=status,
-        )
+        return steps
 
     def open_project(self, project_dir: Path) -> str:
         """The id of the project at or above ``project_dir``, opened in this backend."""
@@ -148,7 +167,10 @@ class CommandBackend:
 def file_unavailable(error: OSError, path: str | Path) -> Refused:
     """A command's read of its project that could not use a file, as the refusal it is."""
     from feedbax.contracts.refusal import Place, ProjectFileUnavailable, Refused
+    from feedbax.persistence.trash import InTrash
 
+    if isinstance(error, InTrash):
+        return Refused(error.refusal())
     return Refused(ProjectFileUnavailable(at=Place(file=error.filename or str(path))))
 
 
@@ -326,22 +348,41 @@ def configure_result_parser(parser: argparse.ArgumentParser) -> None:
         add_home_argument(command)
 
     for name, summary in (
-        ("keep", "Keep the outputs of these Analyze operations, or of a step's, in the Store, with those the Host holds."),
-        ("stop-keeping", "Stop keeping the outputs of these Analyze operations, or of a step's, from their next run."),
+        (
+            "keep",
+            "Keep the outputs of these Analyze operations or Evaluate steps, or of a step's, in the Store, with those "
+            "the Host holds.",
+        ),
+        (
+            "stop-keeping",
+            "Stop keeping the outputs of these Analyze operations or Evaluate steps, or of a step's, from their next "
+            "run.",
+        ),
         ("recompute", "Make again the outputs of these results that were not kept, and hold them for ten minutes."),
     ):
         command = commands.add_parser(name, help=summary)
         command.add_argument("addresses", nargs="+", metavar="[card/]element[@row][:label=value,...]")
+        if name != "recompute":
+            command.add_argument(
+                "--output", metavar="NAME",
+                help="One output of each addressed Evaluate step, by its name as `feedbax result outputs` lists it "
+                "after the role, or the outputs under a name prefix ending in /.",
+            )
         if name == "stop-keeping":
             command.add_argument(
                 "--remove-kept", action="store_true",
-                help="Also remove from the Store the kept results of the nodes it marks, and record the removal.",
+                help="Also remove from the Store the kept outputs it marks, and record the removal.",
             )
         common(command)
+    outputs = commands.add_parser(
+        "outputs", help="List each output of these results with its size, whether it is kept, and the steps that read it.",
+    )
+    outputs.add_argument("addresses", nargs="+", metavar="[card/]element[@row][:label=value,...]")
+    common(outputs)
     listed = commands.add_parser("list", help="List results.")
     listed.add_argument(
         "--marked-not-kept", action="store_true", required=True,
-        help="Each result the Store keeps whose node is now marked not kept, with its request and size.",
+        help="Each output the Store keeps that is now marked not kept, with its result's request and its size.",
     )
     common(listed)
 
@@ -390,12 +431,38 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
             help="List every path with its size and kind, as JSON.",
         )
 
-    gc = commands.add_parser("gc", help="Report retained and potentially collectable Store bytes.")
-    gc.add_argument("--dry-run", action="store_true", required=True)
+    gc = commands.add_parser(
+        "gc",
+        help=(
+            "Show the collection plan: past results due, those not yet due, unreferenced objects, crash leftovers and "
+            "the removals the trash has held for its period. What it removes goes to the trash; space is freed when "
+            "the trash is emptied."
+        ),
+    )
+    gc.add_argument(
+        "--keep", metavar="DAYS", help="Keep past results this many days (or none) instead of the project's setting.",
+    )
+    gc.add_argument("--apply", metavar="PLAN_ID", help="Remove what the plan with this id lists, and empty its removals.")
+    gc.add_argument("--empty", action="store_true", help="Delete everything the trash holds now.")
+    json_argument(gc)
     project_argument(gc)
 
+    restore = commands.add_parser(
+        "restore", help="Put back what a removal took out of the Store, while the trash holds it.",
+    )
+    restore.add_argument(
+        "record", metavar="ID", nargs="?",
+        help="The removal's retirement record id or its prefix; the newest removal the trash holds when omitted.",
+    )
+    json_argument(restore)
+    project_argument(restore, option=True)
+
     retire = commands.add_parser(
-        "retire", help="Remove chosen attempts and what only they reach from the Store; without --apply, show the plan.",
+        "retire",
+        help=(
+            "Remove chosen attempts and what only they reach from the Store, into the trash; without --apply, show "
+            "the plan. Space is freed when the trash is emptied."
+        ),
     )
     retire.add_argument("--attempt", action="append", default=[], metavar="ID", help="Retire this attempt.")
     retire.add_argument(
@@ -408,7 +475,7 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
     retire.add_argument("--until", metavar="TIME", help="With --host-db, jobs queued at or before this ISO time.")
     retire.add_argument(
         "--not-kept", nargs="?", const="", metavar="ADDRESS",
-        help="Release the kept output of each result whose node is now marked not kept, or of those of ADDRESS.",
+        help="Release each kept output now marked not kept, or those of ADDRESS.",
     )
     retire.add_argument("--apply", metavar="PLAN_ID", help="Remove what the plan with this id lists.")
     retire.add_argument("--reason", help="Why the results are retired; required with --apply.")

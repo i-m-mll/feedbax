@@ -22,7 +22,7 @@ LAYERS: tuple[tuple[str, ...], ...] = (
         "feedbax._interpolation", "feedbax._ode", "feedbax._private_json", "feedbax._secure_fs",
         "feedbax.backends", "feedbax.checkpoint_coordinates", "feedbax.feeds", "feedbax.file_feed", "feedbax.home", "feedbax.phases", "feedbax.plugins", "feedbax.process_state", "feedbax.registry_errors", "feedbax.revision",
         # The Host bootstrap loads these from the installed files without the rest of Feedbax.
-        "feedbax.host.delivery", "feedbax.host.io", "feedbax.host.jax_cache", "feedbax.host.launcher", "feedbax.host.process",
+        "feedbax.host.cache", "feedbax.host.delivery", "feedbax.host.io", "feedbax.host.jax_cache", "feedbax.host.launcher", "feedbax.host.process",
         "feedbax.host.protocol", "feedbax.host.python", "feedbax.host.source_roster", "feedbax.host.watchdog",
         # Any computation reports its progress and claims its memory, which read only the delivery.
         "feedbax.host.progress", "feedbax.progress", "feedbax.host.memory",
@@ -68,7 +68,7 @@ LAYERS: tuple[tuple[str, ...], ...] = (
         "feedbax.project_environment", "feedbax.project_files", "feedbax.project_folder", "feedbax.project_members", "feedbax.project_model_assets",
         "feedbax.project_model_selection",
     ),
-    ("feedbax.jobs", "feedbax.host_evidence", "feedbax.project_retention"),
+    ("feedbax.jobs", "feedbax.host_evidence"),
     ("feedbax.orchestration",),
     ("feedbax.web",),
     ("feedbax.bin", "feedbax.desktop", "feedbax.governance", "feedbax.testing"),

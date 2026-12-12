@@ -107,10 +107,6 @@ export function retainedObservations({ start_exclusive, ends, metrics }: StudioT
   });
 }
 
-/**
- * The metrics and log of an attempt and the attempts it continues. An attempt with a `retained` history
- * plots that history, one point per interval, in place of its progress events; one mapped to `null` plots nothing.
- */
 /** The ids of `job` and of the attempts it continues, as far as `jobs` holds them. */
 export function attemptChain(job: Attempt, jobs: readonly Attempt[]) {
   const byId = new Map(jobs.map((attempt) => [attempt.job_id, attempt]));
@@ -121,6 +117,11 @@ export function attemptChain(job: Attempt, jobs: readonly Attempt[]) {
   return chain;
 }
 
+/**
+ * The metrics of an attempt and the attempts it continues. An attempt with a `retained` history plots that history,
+ * one point per interval, in place of its progress events, and starts where that history says; one mapped to `null`
+ * plots nothing.
+ */
 export function studioRunHistory(
   job: Attempt,
   jobs: readonly Attempt[],
@@ -134,6 +135,9 @@ export function studioRunHistory(
     if (!startByAttempt.has(event.job_id)) {
       startByAttempt.set(event.job_id, event.data.completed);
     }
+  }
+  for (const [jobId, history] of retained) {
+    if (history) startByAttempt.set(jobId, history.attempt_start);
   }
   const attemptCutoffs = new Map([[job.job_id, Infinity]]);
   const attemptStarts = new Map([[job.job_id, startByAttempt.get(job.job_id)]]);

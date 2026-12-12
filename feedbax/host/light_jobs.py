@@ -12,11 +12,7 @@ from pydantic import Field, TypeAdapter, field_validator
 from feedbax.analysis.report_document import (
     PLOTLY_SCRIPT_NAME, REPORT_HTML_NAME, FigureView, TableView, figure_height, render as render_report,
 )
-from feedbax.contracts.artifact_custody import (
-    ContentObjectRef,
-    ContentRetentionTarget,
-    ContentTreeRef,
-)
+from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef
 from feedbax.contracts.dataset_readers import DatasetInputNames
@@ -49,14 +45,14 @@ from feedbax.contracts.request_specs import (
     ReportRequestSpec,
     SynthesisRequestSpec,
 )
-from feedbax.contracts.outputs import reads_as_dataset
+from feedbax.contracts.outputs import Custody, custody, reads_as_dataset
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.synthesis import SynthesisMethodExecution
 from feedbax.contracts.studio_figure import FigureNames
 from feedbax.contracts.table_document import TABLE_ROLE, StoredTableContent, TableDocument, TableProduct
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.content_retention import light_staging_id, read_active_roots
 from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.evidence import staged_outputs
 from feedbax.plugins.declarations import DistributionSource, ResolvedDeclaration, missing_declaration
 
 if TYPE_CHECKING:
@@ -104,8 +100,11 @@ class LightDelivery(StrictModel):
     empty when the input waits on an edge, or the request has none."""
     closure: EvaluationClosure | None = Field(default=None, exclude_if=lambda value: value is None)
     """For a series with updates its Train did not save, the evidence that its lineage will not publish them."""
-    keep: bool = Field(default=True, exclude_if=lambda keep: keep)
-    """False when the Analyze output is not kept: the worker writes it to its scratch and the Host holds it."""
+    items: dict[str, dict[str, tuple[str, ...]]] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """The items each input member reads of an output whose items its reader names, by role and member key."""
+    produces: dict[str, bool | None]
+    """Each output the run makes, and whether the Store keeps it; one not kept the worker writes to its scratch and
+    the Host holds."""
 
     @field_validator("manifest_root")
     @classmethod
@@ -209,6 +208,13 @@ def validate_light_request(
             if not definition.requires_objective(params):
                 raise ValueError("This operation does not read an Objective with these settings.")
     return output, operation
+
+
+def light_outputs(role: str, definition: LightDefinition | None) -> tuple[str, ...]:
+    """The outputs a light run makes, its request's own ``role`` first."""
+    if isinstance(definition, SynthesisMethodExecution):
+        return (role, *sorted(set(definition.outputs) - {role}))
+    return (role,)
 
 
 def validate_light_requirements(request: DecodedRequest, definition: LightDefinition | None) -> str:
@@ -383,26 +389,17 @@ def report_artifacts(
     return documents, assets
 
 
-def light_staging_target(ref: ContentObjectRef | ContentTreeRef) -> ContentRetentionTarget:
-    if isinstance(ref, ContentTreeRef):
-        return ContentRetentionTarget(ref_kind="tree", tree=ref)
-    return ContentRetentionTarget(ref_kind="object", object=ref)
-
-
-def staged_product_target(product: ReceiptProduct) -> ContentRetentionTarget:
-    """What a worker retains in the Store for `product` until its receipt does: its content, or the descriptor object
-    of a product the Store does not keep."""
+def staged_product(product: ReceiptProduct) -> ContentObjectRef | ContentTreeRef:
+    """What a worker stages in the Store for `product` until its receipt names it: its content, or the descriptor
+    object of a product the Store does not keep."""
     if isinstance(product, NotKeptProduct):
-        return light_staging_target(product.descriptor_object)
-    return light_staging_target(success_content_ref(product.content))
+        return product.descriptor_object
+    return success_content_ref(product.content)
 
 
-def not_kept_contents(products: object) -> tuple[ContentRef, ...]:
-    """The content of each product of a worker's result that the Store does not keep."""
-    return tuple(
-        product.recorded for items in _PRODUCTS.validate_python(products).values()
-        for product in items if isinstance(product, NotKeptProduct)
-    )
+def draft_products(products: object) -> Products:
+    """The products of a light worker's result, as its event carries them."""
+    return _PRODUCTS.validate_python(products)
 
 
 def _verify_dataset_output(
@@ -543,7 +540,6 @@ def publish_light_success(
     store = ImmutableArtifactBlobProvider(delivery.manifest_root)
     result = _PRODUCTS.validate_python(products)
     exact_origins = _ORIGINS.validate_python(origins)
-    root_id = light_staging_id(job_id)
     with store._exclusive_lock():
         view = SuccessView(store)
         request = view.read_request(delivery.request)
@@ -555,30 +551,32 @@ def publish_light_success(
         provider_trace = _PROVIDER.validate_python(provider) if provider is not None else None
         if declaration is not None and provider_trace != declaration.provider:
             raise ValueError("The provider that computed this result differs from the admitted declaration.")
-        expected = {role, *definition.outputs} if isinstance(definition, SynthesisMethodExecution) else {role}
-        if result.keys() != expected or any(len(items) != 1 or items[0].name != name for name, items in result.items()):
-            raise ValueError(f"Managed {request.kind} success requires one member for each product in {sorted(expected)!r}.")
-        order = (role, *sorted(expected - {role}))
+        order = light_outputs(role, definition)
+        if result.keys() != set(order) or any(len(items) != 1 or items[0].name != name for name, items in result.items()):
+            raise ValueError(f"Managed {request.kind} success requires one member for each product in {sorted(order)!r}.")
         ordered = tuple(result[name][0] for name in order)
-        if any(isinstance(product, NotKeptProduct) for product in ordered) == delivery.keep:
-            raise ValueError("The products' custody differs from the delivery's keep setting.")
+        if delivery.produces.keys() != {product.name for product in ordered} or any(
+            custody(delivery.produces, product.name) is not (Custody.NOT_KEPT if isinstance(product, NotKeptProduct) else Custody.KEPT)
+            for product in ordered
+        ):
+            raise ValueError("The products' custody differs from what the delivery produces.")
         checkpoints, closure = bound_checkpoints(delivery, checkpoint_bindings)
-        with bind_managed_inputs(
+        _, bindings, excluded = bind_managed_inputs(
             view, delivery.request, origins=exact_origins, checkpoints=checkpoints, closure=closure,
-        ) as (_, bindings, excluded):
-            if view.attempt_ref(job_id) is None:
-                (root,) = read_active_roots(store, (root_id,))
-                if root.targets != tuple(staged_product_target(product) for product in ordered):
-                    raise ValueError("Managed product differs from the exact staged attempt output")
-                for product in ordered:
-                    _verify_staged_product(
-                        store, request, bindings, product, definition,
-                        scratch=ImmutableArtifactBlobProvider(scratch) if scratch is not None else None, held=held,
-                    )
-            success = view.publish_bound(
-                delivery.request, attempt=job_id, products=result, bindings=bindings,
-                provider=provider_trace, target=target,
-                execution_evidence=execution_evidence, excluded=excluded,
-            )
-        store.release_root(root_id)
+            items=delivery.items,
+        )
+        if view.attempt_ref(job_id) is None:
+            staged = staged_outputs(store, job_id)
+            if any(staged_product(product) not in staged for product in ordered):
+                raise ValueError("Managed product differs from the exact staged attempt output")
+            for product in ordered:
+                _verify_staged_product(
+                    store, request, bindings, product, definition,
+                    scratch=ImmutableArtifactBlobProvider(scratch) if scratch is not None else None, held=held,
+                )
+        success = view.publish_bound(
+            delivery.request, attempt=job_id, products=result, bindings=bindings,
+            provider=provider_trace, target=target,
+            execution_evidence=execution_evidence, excluded=excluded,
+        )
     return success.ref.model_dump(mode="json")

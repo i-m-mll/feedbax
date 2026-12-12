@@ -8,7 +8,7 @@ import {
   catalogEntries, projectTrainFields, readStudioTrainAuthoring, useAuthoringCatalog,
 } from '@/api/studioAuthoring';
 import { studioBytes, studioName } from '@/components/activity/studioVocabulary';
-import { declarationHelpId, helpAttributes, type HelpId } from '@/help/studioHelp';
+import { helpAttributes, type HelpId } from '@/help/studioHelp';
 import { labelOf } from './memberLabels';
 import { CatalogPicker } from '@/components/ui/CatalogPicker';
 import { FieldRow } from '@/components/ui/FieldRow';
@@ -127,7 +127,6 @@ const fieldHelp: Readonly<Record<string, HelpId>> = {
   '/params/seed': 'seed',
   '/params/trial_set/count': 'sampleCount',
   '/checkpoint_initialization': 'checkpointCarryover',
-  '/params/retention': declarationHelpId('feedbax.rollout', { section: 'params', name: 'retention' }),
   '/training_config/n_batches': 'batches',
   '/training_config/batch_size': 'batchSize',
   [checkpointsField]: 'checkpoints',
