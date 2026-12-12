@@ -1232,6 +1232,18 @@ def plan_listing(store: ImmutableArtifactBlobProvider, plan: RetirementPlan, sha
 # Records
 
 
+def retirement_record(store: ImmutableArtifactBlobProvider, name: str) -> RetirementRecord | None:
+    """The retirement record at ``refs/retired/<name>``, or None when there is none."""
+    path = store._ref_path(f"{RETIRED_REFS}/{name}")
+    try:
+        value = read_ref_file(store, f"{RETIRED_REFS}/{name}", path)[1]
+    except FileNotFoundError:
+        return None
+    (ref,) = read_store_closure_ref(value).roots
+    assert isinstance(ref, ContentObjectRef)
+    return RetirementRecord.model_validate(strict_json_loads(store.get_object(ref)))
+
+
 def _records(store: ImmutableArtifactBlobProvider) -> Iterator[tuple[str, RetirementRecord]]:
     directory = store.root / "refs" / RETIRED_REFS
     try:
@@ -1239,12 +1251,8 @@ def _records(store: ImmutableArtifactBlobProvider) -> Iterator[tuple[str, Retire
     except FileNotFoundError:
         return
     for name in names:
-        if name.startswith("."):
-            continue
-        value = read_ref_file(store, f"{RETIRED_REFS}/{name}", directory / name)[1]
-        (ref,) = read_store_closure_ref(value).roots
-        assert isinstance(ref, ContentObjectRef)
-        yield name, RetirementRecord.model_validate(strict_json_loads(store.get_object(ref)))
+        if not name.startswith(".") and (record := retirement_record(store, name)) is not None:
+            yield name, record
 
 
 def retirement_records(store: ImmutableArtifactBlobProvider) -> tuple[tuple[str, RetirementRecord], ...]:
@@ -1252,30 +1260,12 @@ def retirement_records(store: ImmutableArtifactBlobProvider) -> tuple[tuple[str,
     return tuple(sorted(_records(store), key=lambda item: item[1].retired_at))
 
 
-def retired_attempts(store: ImmutableArtifactBlobProvider, summaries: ReceiptSummaries | None = None) -> frozenset[str]:
-    """Every attempt a retirement of the Store retired; with ``summaries``, reading only records it has not read."""
-    directory = store.root / "refs" / RETIRED_REFS
-    try:
-        names = [name for name in os.listdir(directory) if not name.startswith(".")]
-    except FileNotFoundError:
-        return frozenset()
-
-    def read(name: str) -> Iterable[str]:
-        value = read_ref_file(store, f"{RETIRED_REFS}/{name}", directory / name)[1]
-        (ref,) = read_store_closure_ref(value).roots
-        assert isinstance(ref, ContentObjectRef)
-        record = RetirementRecord.model_validate(strict_json_loads(store.get_object(ref)))
-        return (item.attempt for item in record.plan.attempts)
-
-    return (summaries if summaries is not None else ReceiptSummaries(None)).retired(names, read)
-
-
 def retirement_of(store: ImmutableArtifactBlobProvider, attempt: str) -> RetirementRecord | None:
     """The record of the retirement that removed ``attempt``, if one did."""
-    return next(
-        (record for _, record in _records(store) if any(item.attempt == attempt for item in record.plan.attempts)),
-        None,
-    )
+    summaries = ReceiptSummaries.studio()
+    if (found := summaries.removal(summaries.sync(store), attempt)) is None:
+        return None
+    return retirement_record(store, found[0].removeprefix(f"{RETIRED_REFS}/"))
 
 
 def unfinished_retirement(store: ImmutableArtifactBlobProvider) -> RetirementRecord | None:

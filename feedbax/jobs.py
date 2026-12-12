@@ -101,7 +101,7 @@ from feedbax.persistence.outputs import (
     launch_checkpoint, resolve, series_gaps,
 )
 from feedbax.persistence.store_damage import inspect_without_recording
-from feedbax.result_accounts import EvaluationDetail, ResultView, project_best_subject
+from feedbax.result_accounts import EvaluationDetail, ResultRemoved, ResultView, project_best_subject
 from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.validity.admission import LONG_RECEIPT_DURATION, QUICK_RECEIPT_DURATION, validity_reason
 from feedbax.validity.kept import KeptValidity
@@ -562,12 +562,14 @@ class PlanJobReader:
             evaluate = request_id.startswith("evaluate:")
             succeeded = job["state"] == "succeeded"
             checkpoint_source = _train_checkpoint_source(job)
-            standing = damage = receipt = validity = notice = provenance = None
+            standing = damage = receipt = validity = notice = provenance = removed = None
             metric_names: tuple[str, ...] = ()
             if succeeded and reads_result:
                 with reading:
                     found = view.job_standing(job)
-                    if isinstance(found, str):
+                    if isinstance(found, ResultRemoved):
+                        removed = found
+                    elif isinstance(found, str):
                         damage = found
                     elif request_id.startswith("train:"):
                         verified_train = _verified_training_receipt(job, view)
@@ -599,7 +601,9 @@ class PlanJobReader:
             intact = not succeeded or (
                 receipt is not None if reads_result else view.attempt_ref(job["id"]) is not None
             )
-            status, reason = _job_status(job, receipt_intact=intact)
+            if not intact and not reads_result:
+                removed = view.removal(job["id"])
+            status, reason = _job_status(job, result=removed or intact)
             if damage is not None:
                 reason = damage
             evaluated = standing is not None and receipt is not None and standing.success.evaluation_manifest is not None
@@ -1565,7 +1569,10 @@ class JobService(PlanJobReader):
 
     @staticmethod
     def _retained_evaluation(job: dict[str, Any], view: ResultView) -> EvaluationResult:
-        return _evaluation_result(view, view.job_standing(job))
+        standing = view.job_standing(job)
+        if isinstance(standing, ResultRemoved):
+            raise job_missing(job["id"])
+        return _evaluation_result(view, standing)
 
     def _training_item(
         self,
@@ -2080,7 +2087,7 @@ class JobService(PlanJobReader):
         result = []
         for job, row in by_id.items():
             activity = _project_activity(
-                row, receipt_intact=job in pending or job in collected,
+                row, result=job in pending or job in collected,
                 seen=_seen_key(job) in seen, earlier_definition=False, actor=None,
             )
             if row["state"] == "succeeded" and job in pending:
@@ -2151,7 +2158,7 @@ class JobService(PlanJobReader):
             if (row := terminal.get(event["job_id"])) is None:
                 continue
             status, _ = _job_status(
-                row, receipt_intact=(
+                row, result=(
                     row["state"] != "succeeded" or _result_intact(ResultView(Path(row["data"]["manifest_root"])), row)
                 ),
             )
@@ -2540,13 +2547,14 @@ class JobService(PlanJobReader):
                 else:
                     # The reused attempt has no row here (it was collected from another Host): the Store's
                     # success for that attempt is the result.
-                    standing = _retained_standing(view(row), row["request"], row["outcome"]["retained_attempt"])
-                    intact = standing is not None
+                    attempt = row["outcome"]["retained_attempt"]
+                    standing = _retained_standing(view(row), row["request"], attempt)
+                    intact = standing is not None or view(row).removal(attempt) or False
                     receipt = standing.receipt.model_dump(mode="json") if standing is not None else None
                 result[row["id"]] = _project_activity(
                     row,
-                    receipt_intact=intact,
-                    reused_receipt=receipt if reused and intact else None,
+                    result=intact,
+                    reused_receipt=receipt if reused and intact is True else None,
                     seen=_seen_key(row["id"]) in seen,
                     earlier_definition=current.get(key, request_id) != request_id,
                     actor=_submission_actor(row["data"]),
@@ -2777,7 +2785,7 @@ def _light_sizes(
             )
         except (KeyError, OSError, ValueError):
             return 0
-        if standing is None or isinstance(standing, str):
+        if standing is None or isinstance(standing, (str, ResultRemoved)):
             return 0
         return sum(product.recorded.size for members in standing.success.products.values() for product in members)
 
@@ -3285,8 +3293,12 @@ def _retained_standing(view: ResultView, request: RequestId, attempt: str) -> Re
     return None if isinstance(standing, str) or standing.success.attempt != attempt else standing
 
 
-def _result_intact(view: ResultView, job: dict[str, Any]) -> bool:
-    if isinstance(view.job_standing(job), str):
+def _result_intact(view: ResultView, job: dict[str, Any]) -> bool | ResultRemoved:
+    """Whether a succeeded job's result is intact, or how a retirement removed it."""
+    found = view.job_standing(job)
+    if isinstance(found, ResultRemoved):
+        return found
+    if isinstance(found, str):
         return False
     return (
         not job["request"].startswith("train:") or _verified_training_receipt(job, view) is not None
@@ -3425,13 +3437,17 @@ def _running_since_ms(job: dict[str, Any]) -> int | None:
     return phase.get("at_ms") if job["state"] in _LIVE_STATES and phase.get("phase") == "running" else None
 
 
-def _job_status(job: dict[str, Any], *, receipt_intact: bool) -> tuple[JobStatus, str | None]:
+def _job_status(job: dict[str, Any], *, result: bool | ResultRemoved) -> tuple[JobStatus, str | None]:
+    """A job's status and reason; ``result`` says whether a succeeded job's result is intact, or how a retirement
+    removed it."""
     state = job["state"]
     outcome = job.get("outcome") or {}
     reason = outcome.get("reason") or (outcome.get("error") or {}).get("message")
     kind = job["request"].partition(":")[0]
     evaluate = kind == "evaluate"
-    if state == "succeeded" and not receipt_intact:
+    if state == "succeeded" and isinstance(result, ResultRemoved):
+        return JobStatus.REMOVED, None
+    if state == "succeeded" and not result:
         label = {"train": "training", "evaluate": "evaluation"}.get(kind, kind)
         return JobStatus.CORRUPT, f"The {label} receipt is missing or has changed."
     if state == "assigned" or (state == "running" and _job_phase(job) not in _RAN_PHASES):
@@ -3472,20 +3488,23 @@ def saved_request_status(
     """Project a request's attempts to its status and the reason that names nothing typed elsewhere.
 
     A refused request's problems and a changed definition's place travel as typed references, so
-    their reason is ``None``.
+    their reason is ``None``. A request whose latest result a retirement removed, with no other result, reads as one
+    never run.
     """
     if refused:
         return JobStatus.CANNOT_RUN, None
     live = active_plan_attempt(attempts)
     if live is not None:
         return live.status, live.reason
+    if attempts and attempts[-1].status is JobStatus.REMOVED and success is None:
+        attempts = ()
     if attempts:
         latest = attempts[-1]
         if latest.status is JobStatus.NOT_CHOSEN:
             return latest.status, latest.reason
         if success is not None and latest.status is not JobStatus.CORRUPT:
             notice = None
-            if latest != success:
+            if latest != success and latest.status is not JobStatus.REMOVED:
                 notice = latest.reason or f"A later attempt was {latest.status.value.replace('_', ' ')}."
             if success.validity is not None:
                 validity = validity_reason(success.validity)
@@ -3512,26 +3531,29 @@ def held_activity(attempt: Mapping[str, Any], store: Path) -> StudioActivityJob:
         total = max(int((job.get("progress") or {}).get("total") or 0), completed)
         job["checkpoint"] = {"completed_updates": completed}
         job["progress"] = {"fraction": completed / total if total else 0, "completed": completed, "total": total}
-    return _project_activity(job, receipt_intact=True, seen=True, earlier_definition=False, actor=None)
+    return _project_activity(job, result=True, seen=True, earlier_definition=False, actor=None)
 
 
 def _project_activity(
     job: dict[str, Any],
     *,
-    receipt_intact: bool,
+    result: bool | ResultRemoved,
     seen: bool,
     earlier_definition: bool,
     actor: StudioSubmissionActor | None,
     reused_receipt: dict | None = None,
 ) -> StudioActivityJob:
+    """``result`` says whether a succeeded or reused job's result is intact, or how a retirement removed it."""
     state = job["state"]
     outcome = job.get("outcome")
-    if state == "reused":
-        status = JobStatus.SUCCEEDED if receipt_intact else JobStatus.CORRUPT
-        reason = "Reused the retained result." if receipt_intact else "The retained result is unavailable."
-        outcome = {"outcome": "succeeded", "receipt": reused_receipt} if receipt_intact else None
+    if state == "reused" and isinstance(result, ResultRemoved):
+        status, reason, outcome = JobStatus.REMOVED, None, None
+    elif state == "reused":
+        status = JobStatus.SUCCEEDED if result else JobStatus.CORRUPT
+        reason = "Reused the retained result." if result else "The retained result is unavailable."
+        outcome = {"outcome": "succeeded", "receipt": reused_receipt} if result else None
     else:
-        status, reason = _job_status(job, receipt_intact=receipt_intact)
+        status, reason = _job_status(job, result=result)
     resumable = can_resume_job(job)
     if state == "stopping":
         actions = ["force"]
@@ -3562,6 +3584,7 @@ def _project_activity(
         )
         if outcome is not None
         else None,
+        result_removed_at_ms=int(result.at.timestamp() * 1000) if isinstance(result, ResultRemoved) else None,
         **{
             key: value
             for key, value in job["data"].items()

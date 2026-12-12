@@ -61,7 +61,7 @@ from feedbax.persistence.evaluation_subject import (
     verify_evaluation_success_evidence,
 )
 from feedbax.persistence.store_damage import (
-    EVALUATION_DETAIL, KnownDamage, checking_explicitly, damaged_digests, require_sound,
+    EVALUATION_DETAIL, KnownDamage, checking_explicitly, outstanding_digests, require_sound,
 )
 
 if TYPE_CHECKING:
@@ -186,11 +186,11 @@ class SuccessView:
         require_sound(self.store, ref)
 
     def damaged(self) -> frozenset[str]:
-        """The digests of the objects the Store has a damage record for; a result owns none of them in the ordinary
-        case, so its owned objects are listed only when there are some."""
+        """The digests of the objects the Store has an outstanding damage record for; a result owns none of them in the
+        ordinary case, so its owned objects are listed only when there are some."""
         if checking_explicitly(self.store):
             return frozenset()
-        return frozenset(damaged_digests(self.store))
+        return outstanding_digests(self.store)
 
     def read_current_format(self, ref: ContentObjectRef) -> Success:
         """Read the receipt and its format-dependent evidence without opening product tensors."""

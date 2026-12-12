@@ -28,6 +28,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView, store_request
 from feedbax.persistence.evidence import stage_evidence, store_execution_evidence
 from feedbax.persistence.retirement import apply_retirement, plan_retirement, select_attempts
+from feedbax.persistence.store_check import recorded_damage
 from feedbax.persistence.store_damage import record_damage
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -241,6 +242,72 @@ def test_a_process_that_has_read_before_replies_like_a_new_one_after_a_change(re
     assert (row.job_id, row.status, row.validity and row.validity.state) == expected
 
 
+def _activity(reports: _SavedReports, job: dict):
+    """The job's row in Activity, as a backend reads it."""
+    from feedbax.jobs import JobService
+
+    row = job | {
+        "submitted_at_ms": 1, "ended_at_ms": 2, "continued": False, "outcome": job["outcome"] | {"outcome": "succeeded"},
+    } | {"data": job["data"] | {
+        "run_key": "default/report/default", "stage_id": "report", "scenario_id": "default", "label": "Report",
+        "coordinates": {},
+    }}
+    host = SimpleNamespace(
+        jobs_snapshot=lambda **_: JobsSnapshot(cursor={"instance": "one", "position": 1}, jobs=[row]),
+        record_get_many=lambda keys: {}, address_requests=lambda keys: {},
+    )
+    (activity,) = JobService(host, new_application_registry_bundle()).activity_snapshot(project="reports").rows
+    return activity
+
+
+def test_a_retired_result_reads_as_removed_until_it_is_restored_and_a_lost_one_as_damaged(reports):
+    """Caught: a succeeded job whose result a retirement removed reads as damaged, or reading it records damage in the
+    Store, or its Activity row does not say when it was removed; a record an earlier read made of a removed object
+    missing is reported as damage; a restored result is not that job's result again; or a result lost with no
+    retirement record reads as removed and hides the loss."""
+    from feedbax.persistence.collection import restore
+
+    job = reports.job(reports.other)
+    reports.jobs.append(job)
+    reports.backend()
+    request = job["request"]
+
+    def status() -> JobStatus:
+        (row,) = reports.read()[request]
+        return row.status
+
+    def retire(keep: int):
+        planned = plan_retirement(reports.store, select_attempts(reports.store, attempts=["other"], selectors=("t",)))
+        return apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(keep))
+
+    def damage() -> set[Path]:
+        return set((reports.store.root / "integrity").rglob("*"))
+
+    assert status() is JobStatus.SUCCEEDED
+    record = retire(14)
+    assert status() is JobStatus.REMOVED
+    activity = _activity(reports, job)
+    assert (activity.status, activity.reason) == (JobStatus.REMOVED, None)
+    assert activity.result_removed_at_ms == int(record.retired_at.timestamp() * 1000)
+    restore(reports.store, record.id)
+    assert status() is JobStatus.SUCCEEDED and _activity(reports, job).status is JobStatus.SUCCEEDED
+
+    before = damage()
+    record = retire(0)
+    reports.backend()
+    assert status() is JobStatus.REMOVED and _activity(reports, job).status is JobStatus.REMOVED
+    assert damage() == before
+    with pytest.raises(FileNotFoundError):
+        reports.store.get_object(reports.other.ref)
+    assert damage() != before
+    assert recorded_damage(reports.store) == () and not SuccessView(reports.store).damaged()
+
+    name = f"retired/{record.id}"
+    reports.store.compare_and_swap_ref(name, expected=reports.store.read_ref(name), replacement=None)
+    reports.backend()
+    assert status() is JobStatus.CORRUPT
+
+
 def _results(root: Path, *, asked: int, others: int, history: int, files: tuple = ()) -> _SavedReports:
     """Saved reports: ``asked`` requests the check asks for, each run ``history`` times before its current result, and
     ``others`` it does not ask for. The code of every second asked request also read `other.py`, and every result
@@ -347,6 +414,31 @@ def test_a_check_of_unchanged_results_decides_reads_and_looks_up_nothing(tmp_pat
             reports.read()
         assert published[name]["observe_files"] == 1, (name, published[name])
     assert len({frozenset(counts.items()) for counts in published.values()}) == 1, published
+
+
+def test_a_check_of_intact_results_looks_up_no_retirement_whatever_was_retired_or_the_rest(tmp_path, monkeypatch):
+    """Caught: a check looks up a retirement for each succeeded job rather than only for one whose attempt has no ref,
+    so a status of intact rows pays for the Store's retirements.
+
+    Varies the attempts the Store's retirements removed and the project's other results."""
+    from feedbax.persistence.receipt_summaries import ReceiptSummaries
+
+    lookups: Counter[str] = Counter()
+    for cls, name in ((ReceiptSummaries, "removal"), (result_accounts.ResultView, "removal")):
+        def counted(self, *args, _name=f"{cls.__name__}.{name}", _original=getattr(cls, name)):
+            lookups[_name] += 1
+            return _original(self, *args)
+        monkeypatch.setattr(cls, name, counted)
+    for others in (0, 6):
+        for retired in (0, 50):
+            reports = _results(tmp_path / f"{others}-{retired}", asked=2, others=others, history=0)
+            if retired:
+                gone = [reports.publish(f"gone-{index}", f"Gone {index}").receipt.attempt for index in range(retired)]
+                planned = plan_retirement(reports.store, select_attempts(reports.store, attempts=gone, selectors=("t",)))
+                apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14))
+            reports.backend()
+            assert all(row.status is JobStatus.SUCCEEDED for rows in reports.read().values() for row in rows)
+            assert not lookups, (others, retired, lookups)
 
 
 def test_a_restarted_backend_walks_no_evidence_for_files_and_hashes_no_unchanged_data_file(tmp_path, monkeypatch):

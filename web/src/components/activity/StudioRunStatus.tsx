@@ -3,6 +3,7 @@ import { SeenStatusMark, StatusMark, UnreadStatus, type SeenRun } from '@/compon
 import type { JobProgress, StoreTransferProgress, StudioActivityJob } from '@/generated/studioContracts';
 import {
   studioBytes,
+  studioDateTime,
   studioDuration,
   studioLastSeen,
   studioName,
@@ -57,6 +58,7 @@ export function StudioRunReason({ job }: { job: StudioActivityJob }) {
   return (
     <>
       {reason && <p className="text-xs text-shell-muted">{studioReason('observed', reason)}</p>}
+      {job.result_removed_at_ms != null && <p className="text-xs text-shell-muted">{studioDateTime(job.result_removed_at_ms)}</p>}
       {job.can_resume && <p className="text-xs text-shell-muted">{studioReason('canResume', studioName('run'))}</p>}
     </>
   );

@@ -1246,6 +1246,7 @@
       "stopped": "Stopped",
       "interrupted": "Interrupted",
       "corrupt": "Damaged",
+      "removed": "Result removed",
       "version": "Other version"
     },
     "machine": {
