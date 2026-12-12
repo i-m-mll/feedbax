@@ -149,15 +149,21 @@ class Restored:
     """Refs that changed after the removal, left as they are."""
 
 
-def restore(store: ImmutableArtifactBlobProvider, record: str) -> Restored:
-    """Put back what the removal ``record`` (its digest, or a prefix naming one) took out of the Store: every file the
-    trash holds of it, and each ref it changed that is still as the removal left it. Its retirement record goes, since
-    nothing it lists is removed any more."""
+def restore(store: ImmutableArtifactBlobProvider, record: str | None) -> Restored:
+    """Put back what the removal ``record`` (its digest, or a prefix naming one; with none, the newest the trash holds)
+    took out of the Store: every file the trash holds of it, and each ref it changed that is still as the removal left
+    it. Its retirement record goes, since nothing it lists is removed any more."""
     with store._exclusive_lock(create=False):
-        names = [name for name in _retired(store) if name.startswith(record)]
-        if len(names) != 1:
-            raise ValueError(f"{len(names)} removals match {record!r}")
-        (name,) = names
+        if record is None:
+            held = [removal for removal in removals(store) if removal.removed_at is not None]
+            if not held:
+                raise ValueError("The trash holds no removal to restore")
+            name = max(held, key=lambda removal: removal.removed_at).record
+        else:
+            names = [name for name in _retired(store) if name.startswith(record)]
+            if len(names) != 1:
+                raise ValueError(f"{len(names)} removals match {record!r}")
+            (name,) = names
         found = _record(store, name)
         assert found is not None
         if not trash.folder(store.root, name).is_dir():

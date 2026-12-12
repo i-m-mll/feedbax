@@ -412,7 +412,10 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
     restore = commands.add_parser(
         "restore", help="Put back what a removal took out of the Store, while the trash holds it.",
     )
-    restore.add_argument("record", metavar="ID", help="The removal's retirement record id or its prefix.")
+    restore.add_argument(
+        "record", metavar="ID", nargs="?",
+        help="The removal's retirement record id or its prefix; the newest removal the trash holds when omitted.",
+    )
     json_argument(restore)
     project_argument(restore, option=True)
 
