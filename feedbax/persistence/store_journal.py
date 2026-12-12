@@ -1,7 +1,7 @@
 """The Store's journal: the file that serves the Store's feed.
 
-One line per name about to be written. A name is what a reader can hold: ``refs/<name>``, ``objects/<digest>``,
-``integrity/<digest>`` or ``retention``. A writer holding the Store's exclusive lock appends the name and syncs it
+One line per name about to be written. A name is what a reader can hold: ``refs/<name>``, ``objects/<digest>`` or
+``integrity/<digest>``. A writer holding the Store's exclusive lock appends the name and syncs it
 before it writes the thing itself, so the journal may name a write that a crash prevented and never misses one that
 happened. A reader that sees a new line takes the lock shared, which waits for the writer that appended it.
 

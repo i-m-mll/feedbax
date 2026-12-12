@@ -1,9 +1,8 @@
-"""Contracts of the content Store: object, tree and manifest references, retention records and the provider protocol."""
+"""Contracts of the content Store: object, tree and manifest references and the provider protocol."""
 
 from __future__ import annotations
 
 from collections.abc import Buffer, Sequence
-from datetime import datetime, timezone
 from pathlib import Path
 import unicodedata
 from typing import Annotated, Literal, Protocol
@@ -21,16 +20,6 @@ CONTENT_MANIFEST_REF_SCHEMA_ID = "feedbax.spec.content_manifest_ref"
 CONTENT_MANIFEST_REF_SCHEMA_VERSION = "feedbax.spec.content_manifest_ref.v1"
 CONTENT_BINDING_SCHEMA_ID = "feedbax.spec.content_binding"
 CONTENT_BINDING_SCHEMA_VERSION = "feedbax.spec.content_binding.v1"
-CONTENT_ROOT_RECORD_SCHEMA_ID = "feedbax.spec.content_root_record"
-CONTENT_ROOT_RECORD_SCHEMA_VERSION = "feedbax.spec.content_root_record.v1"
-CONTENT_HOLD_RECORD_SCHEMA_ID = "feedbax.spec.content_hold_record"
-CONTENT_HOLD_RECORD_SCHEMA_VERSION = "feedbax.spec.content_hold_record.v1"
-CONTENT_LEASE_RECORD_SCHEMA_ID = "feedbax.spec.content_lease_record"
-CONTENT_LEASE_RECORD_SCHEMA_VERSION_V1 = "feedbax.spec.content_lease_record.v1"
-CONTENT_LEASE_RECORD_SCHEMA_VERSION = "feedbax.spec.content_lease_record.v2"
-CONTENT_RETENTION_INDEX_SCHEMA_ID = "feedbax.spec.content_retention_index"
-CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V1 = "feedbax.spec.content_retention_index.v1"
-CONTENT_RETENTION_INDEX_SCHEMA_VERSION = "feedbax.spec.content_retention_index.v2"
 CONTENT_OBJECT_REF_PREFIX = "content-object://sha256/"
 CONTENT_TREE_REF_PREFIX = "content-tree://sha256/"
 CONTENT_MANIFEST_REF_PREFIX = "content-manifest://"
@@ -204,12 +193,6 @@ class ContentBinding(StrictModel):
     tree: ContentTreeRef
 
 
-def _require_utc(value: datetime) -> datetime:
-    if value.tzinfo is None or value.utcoffset() is None:
-        raise ValueError("retention timestamps must be timezone-aware")
-    return value.astimezone(timezone.utc)
-
-
 class ContentRetentionTarget(StrictModel):
     """One exact object, tree, or manifest reference retained as a root."""
 
@@ -230,127 +213,6 @@ class ContentRetentionTarget(StrictModel):
             or sum(value is not None for value in populated.values()) != 1
         ):
             raise ValueError("retention target must populate exactly the field named by ref_kind")
-        return self
-
-
-class ContentRootRecord(StrictModel):
-    """Explicit durable root whose complete referenced closure remains live."""
-
-    schema_id: Literal[CONTENT_ROOT_RECORD_SCHEMA_ID] = CONTENT_ROOT_RECORD_SCHEMA_ID
-    schema_version: Literal[CONTENT_ROOT_RECORD_SCHEMA_VERSION] = CONTENT_ROOT_RECORD_SCHEMA_VERSION
-    root_id: str = Field(min_length=1)
-    domain: Literal["canonical", "remote-attempt-cache"] = "canonical"
-    root_kind: Literal[
-        "logical-ref",
-        "run",
-        "export",
-        "import",
-        "migration",
-    ]
-    targets: tuple[ContentRetentionTarget, ...] = Field(min_length=1)
-    nonterminal: bool = False
-    restartable: bool = False
-    released: bool = False
-
-    @model_validator(mode="after")
-    def _validate_run_state(self) -> "ContentRootRecord":
-        if self.root_kind != "run" and (self.nonterminal or self.restartable):
-            raise ValueError("nonterminal and restartable state is valid only for run roots")
-        if self.released and (self.nonterminal or self.restartable):
-            raise ValueError("a nonterminal or restartable run cannot be released")
-        return self
-
-
-class ContentHoldRecord(StrictModel):
-    """Explicit scientific or owner hold, released only by an exact caller action."""
-
-    schema_id: Literal[CONTENT_HOLD_RECORD_SCHEMA_ID] = CONTENT_HOLD_RECORD_SCHEMA_ID
-    schema_version: Literal[CONTENT_HOLD_RECORD_SCHEMA_VERSION] = CONTENT_HOLD_RECORD_SCHEMA_VERSION
-    hold_id: str = Field(min_length=1)
-    domain: Literal["canonical", "remote-attempt-cache"] = "canonical"
-    hold_kind: Literal["scientific", "owner"]
-    reason: str = Field(min_length=1)
-    targets: tuple[ContentRetentionTarget, ...] = Field(min_length=1)
-    released: bool = False
-
-
-class ContentLeaseRecord(StrictModel):
-    """Explicit lease with an authored expiry disposition."""
-
-    schema_id: Literal[CONTENT_LEASE_RECORD_SCHEMA_ID] = CONTENT_LEASE_RECORD_SCHEMA_ID
-    schema_version: Literal[CONTENT_LEASE_RECORD_SCHEMA_VERSION] = (
-        CONTENT_LEASE_RECORD_SCHEMA_VERSION
-    )
-    lease_id: str = Field(min_length=1)
-    domain: Literal["canonical", "remote-attempt-cache"] = "canonical"
-    owner: str = Field(min_length=1)
-    targets: tuple[ContentRetentionTarget, ...] = Field(min_length=1)
-    expires_at: datetime
-    expiry_disposition: Literal["block", "release"] = "block"
-    released: bool = False
-
-    _utc_expiry = field_validator("expires_at")(_require_utc)
-
-
-class ContentGcDecision(StrictModel):
-    """One exact object decision made by a GC generation."""
-
-    object_id: str
-    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    size_bytes: int = Field(ge=0)
-    decision: Literal["live", "candidate", "quarantined", "deleted", "error"]
-    reason: str = Field(min_length=1)
-
-    @model_validator(mode="after")
-    def _validate_identity(self) -> "ContentGcDecision":
-        if self.object_id != f"{CONTENT_OBJECT_REF_PREFIX}{self.sha256}":
-            raise ValueError("GC decision object_id does not match its SHA-256")
-        return self
-
-
-class ContentPendingGc(StrictModel):
-    """Crash-recoverable marked candidate set for one exact generation."""
-
-    receipt_id: str
-    domain: Literal["canonical", "remote-attempt-cache"]
-    generation: int = Field(ge=0)
-    stage: Literal["marked", "quarantined"]
-    root_ids: tuple[str, ...] = ()
-    lease_ids: tuple[str, ...] = ()
-    expired_lease_ids: tuple[str, ...] = ()
-    hold_ids: tuple[str, ...] = ()
-    decisions: tuple[ContentGcDecision, ...]
-
-
-class ContentRetentionIndex(StrictModel):
-    """Canonical mutable index for retention state under one content store."""
-
-    schema_id: Literal[CONTENT_RETENTION_INDEX_SCHEMA_ID] = CONTENT_RETENTION_INDEX_SCHEMA_ID
-    schema_version: Literal["feedbax.spec.content_retention_index.v2"] = (
-        CONTENT_RETENTION_INDEX_SCHEMA_VERSION
-    )
-    generation: int = Field(default=0, ge=0)
-    roots: tuple[ContentRootRecord, ...] = ()
-    leases: tuple[ContentLeaseRecord, ...] = ()
-    holds: tuple[ContentHoldRecord, ...] = ()
-    pending_gc: ContentPendingGc | None = None
-
-    @model_validator(mode="after")
-    def _validate_index(self) -> "ContentRetentionIndex":
-        for records, key in (
-            (self.roots, "root_id"),
-            (self.leases, "lease_id"),
-            (self.holds, "hold_id"),
-        ):
-            ids = tuple(getattr(item, key) for item in records)
-            if tuple(sorted(set(ids))) != ids:
-                raise ValueError("retention record IDs must be unique and canonically ordered")
-        if self.pending_gc is not None:
-            if self.pending_gc.generation != self.generation:
-                raise ValueError("pending GC generation must equal the retention index generation")
-            digests = tuple(item.sha256 for item in self.pending_gc.decisions)
-            if len(digests) != len(set(digests)):
-                raise ValueError("pending GC decisions must have unique object identities")
         return self
 
 
@@ -383,10 +245,6 @@ class ArtifactBlobProvider(Protocol):
         manifest_id: str,
     ) -> tuple[ContentManifestRef, bytes]: ...
 
-    def acquire_lease(self, lease: ContentLeaseRecord) -> ContentLeaseRecord: ...
-
-    def release_lease(self, lease_id: str) -> ContentLeaseRecord: ...
-
     def get_tree(self, tree_ref: ContentTreeRef) -> ContentTree: ...
 
 
@@ -396,16 +254,6 @@ __all__ = [
     "CONTENT_MANIFEST_REF_PREFIX",
     "CONTENT_MANIFEST_REF_SCHEMA_ID",
     "CONTENT_MANIFEST_REF_SCHEMA_VERSION",
-    "CONTENT_ROOT_RECORD_SCHEMA_ID",
-    "CONTENT_ROOT_RECORD_SCHEMA_VERSION",
-    "CONTENT_HOLD_RECORD_SCHEMA_ID",
-    "CONTENT_HOLD_RECORD_SCHEMA_VERSION",
-    "CONTENT_LEASE_RECORD_SCHEMA_ID",
-    "CONTENT_LEASE_RECORD_SCHEMA_VERSION",
-    "CONTENT_LEASE_RECORD_SCHEMA_VERSION_V1",
-    "CONTENT_RETENTION_INDEX_SCHEMA_ID",
-    "CONTENT_RETENTION_INDEX_SCHEMA_VERSION",
-    "CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V1",
     "CONTENT_OBJECT_REF_PREFIX",
     "CONTENT_OBJECT_REF_SCHEMA_ID",
     "CONTENT_OBJECT_REF_SCHEMA_VERSION",
@@ -420,13 +268,7 @@ __all__ = [
     "ContentBinding",
     "ContentManifestConflictError",
     "ContentManifestRef",
-    "ContentGcDecision",
-    "ContentHoldRecord",
-    "ContentLeaseRecord",
-    "ContentPendingGc",
-    "ContentRetentionIndex",
     "ContentRetentionTarget",
-    "ContentRootRecord",
     "ContentObjectRef",
     "PortableContentObjectRef",
     "ContentTree",

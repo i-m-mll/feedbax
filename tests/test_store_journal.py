@@ -1,4 +1,4 @@
-"""The Store's journal names every ref, object, damage record and retention index that a writer changes."""
+"""The Store's journal names every ref, object and damage record that a writer changes."""
 
 from hashlib import sha256
 import os
@@ -9,7 +9,6 @@ import threading
 import numpy as np
 
 from feedbax.persistence.liveness import Days
-from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRootRecord
 from feedbax.contracts.effective_success import NotKeptProduct, Product
 from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import ContentRef
@@ -60,14 +59,11 @@ def _files(store: ImmutableArtifactBlobProvider) -> dict[str, bytes]:
                     path = Path(directory, name)
                     relative = path.relative_to(store.root / folder).parts
                     found[f"{family}/{'/'.join(relative) if family == 'refs' else relative[-1]}"] = path.read_bytes()
-    retention = store.root / "retention" / "index.json"
-    if retention.exists():
-        found["retention"] = retention.read_bytes()
     return found
 
 
 def _journaled(store: ImmutableArtifactBlobProvider, operation) -> None:
-    """Run ``operation`` and require that every ref, integrity record and the retention index it created, changed or
+    """Run ``operation`` and require that every ref and integrity record it created, changed or
     removed, and every object it changed or removed, is named in the journal after the cursor taken before it."""
     before = _files(store)
     cursor = store.changes(None).cursor
@@ -89,10 +85,6 @@ def test_every_writer_names_what_it_changes_before_it_writes(tmp_path):
     not_kept = _not_kept(store, "gain", "gain")
     publish_dataset(store, _dataset(3.0))
     _journaled(store, lambda: SuccessView(store).keep(not_kept.ref))
-    _journaled(store, lambda: store.register_root(ContentRootRecord(
-        root_id="run:test", root_kind="run",
-        targets=(ContentRetentionTarget(ref_kind="object", object=store.store_object(b"held")),),
-    )))
     damaged = store.store_object(b"damaged")
     _journaled(store, lambda: record_damage(store, damaged, ValueError("changed"), verifier="test"))
     _journaled(store, lambda: clear_damage(store, damaged.sha256))

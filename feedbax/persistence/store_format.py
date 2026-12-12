@@ -9,16 +9,19 @@ format.
 from __future__ import annotations
 
 from collections.abc import Callable
+import shutil
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from pydantic import AwareDatetime, Field
 
+from feedbax._atomic import sync_directory
+
 if TYPE_CHECKING:
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 
 
-STORE_FORMAT = 2
+STORE_FORMAT = 3
 INDEX_REF = "proof/effective-successes-v1"
 """Format 1's success index, which step 2 replaces by one ref per attempt."""
 
@@ -121,7 +124,6 @@ def _one_ref_per_attempt(store: ImmutableArtifactBlobProvider) -> None:
     object's modification time. Each current result's run ref names it; a run ref with no current result in the index
     an import wrote, and is marked so. Then the index is deleted. No object is touched and no receipt is opened."""
     from feedbax.contracts.store_closure import read_store_closure_ref
-    from feedbax._atomic import sync_directory
     from feedbax.persistence.committed import (
         ATTEMPT_REFS, attempt_ref_name, attempt_value, run_receipt, run_ref_name, run_value,
     )
@@ -172,4 +174,12 @@ def _one_ref_per_attempt(store: ImmutableArtifactBlobProvider) -> None:
     sync_directory(proof.parent)
 
 
-_STEPS: dict[int, Callable[[ImmutableArtifactBlobProvider], None]] = {2: _one_ref_per_attempt}
+def _without_retention_index(store: ImmutableArtifactBlobProvider) -> None:
+    """Step 3: the retention index, which no longer holds anything, is deleted. No object is touched."""
+    shutil.rmtree(store.root / "retention", ignore_errors=True)
+    sync_directory(store.root)
+
+
+_STEPS: dict[int, Callable[[ImmutableArtifactBlobProvider], None]] = {
+    2: _one_ref_per_attempt, 3: _without_retention_index,
+}

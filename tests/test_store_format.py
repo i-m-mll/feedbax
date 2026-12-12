@@ -135,17 +135,20 @@ def _format_one(store: ImmutableArtifactBlobProvider) -> None:
 
 def test_a_store_written_with_the_success_index_is_converted_once_when_opened(tmp_path):
     """Caught: a conversion that loses an attempt, its acceptance time or a current result, reads an imported result
-    as published here, touches an object, or leaves the index or an earlier format behind."""
+    as published here, touches an object, or leaves the success index, the retention index or an earlier format
+    behind."""
     store, results = _results(tmp_path)
     expected = _refs(store.root)
     _format_one(store)
+    (store.root / "retention").mkdir()
+    (store.root / "retention" / "index.json").write_bytes(b'{"roots":[]}')
     objects = _objects(store.root)
     store_id = store.read_store_id()
 
     converted = _reopened(store.root)
     assert _refs(store.root) == expected
-    assert json.loads((store.root / "store.json").read_bytes()) == {"format": 2, "id": store_id}
-    assert not (store.root / "refs" / "proof").exists()
+    assert json.loads((store.root / "store.json").read_bytes()) == {"format": 3, "id": store_id}
+    assert not (store.root / "refs" / "proof").exists() and not (store.root / "retention").exists()
     assert _objects(store.root) == objects
     view = SuccessView(converted)
     assert view.authored(results["rerun"].receipt.request.id) == results["rerun"]
@@ -157,16 +160,14 @@ def test_a_store_a_later_release_wrote_is_refused(tmp_path):
     """Caught: a Store in a format this release does not know opened as if it were its own."""
     store, _ = _results(tmp_path)
     before = _refs(store.root)
-    _store_document(store, {"format": 3, "id": store.read_store_id()})
-    with pytest.raises(StoreFormatError, match="format 3"):
+    _store_document(store, {"format": 4, "id": store.read_store_id()})
+    with pytest.raises(StoreFormatError, match="format 4"):
         _reopened(store.root)
     assert _refs(store.root) == before
 
 
 def _publish_cost(store: ImmutableArtifactBlobProvider, title: str) -> int:
-    """Bytes written to the Store's files by one publish, counting what the journal appends. The retention index is
-    left out: a published receipt is still rooted there, and rewriting it whole grows with the Store until the
-    retention index is deleted."""
+    """Bytes written to the Store's files by one publish, counting what the journal appends."""
     def files() -> dict[str, int]:
         return {path.relative_to(store.root).as_posix(): path.stat().st_size for path in store.root.rglob("*") if path.is_file()}
 
@@ -178,7 +179,7 @@ def _publish_cost(store: ImmutableArtifactBlobProvider, title: str) -> int:
     return sum(
         size - before.get(path, 0) if path == "journal" else size
         for path, size in after.items()
-        if (before.get(path) != size or path not in before) and path != "retention/index.json"
+        if (before.get(path) != size or path not in before)
     )
 
 

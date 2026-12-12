@@ -13,7 +13,6 @@ from pydantic import BaseModel
 
 from feedbax._frozen_json import thaw_json
 from feedbax.analysis.operations import DatasetOutput, OperationDeclaration
-from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRootRecord
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.effective_success import BoundMember
@@ -179,13 +178,6 @@ def test_native_archive_preserves_replicas_in_a_new_store(native_archive, tmp_pa
         assert result.weights == checkpoint.tree and result.encoding == checkpoint.encoding
         pinned = decode_imported_model_document(store.get_object(result.model))
         assert pinned.scientific_projection() == model.scientific_projection()
-        store.register_root(ContentRootRecord(
-            root_id="archive-test", root_kind="import",
-            targets=(
-                ContentRetentionTarget(ref_kind="object", object=result.model),
-                ContentRetentionTarget(ref_kind="tree", tree=result.weights),
-            ),
-        ))
     slot = SemanticModelSlot.open_store(store, result.weights, result.encoding, components=components)
     assert slot.replica_ids == ("a", "b")
     first, second = slot.restore_all((template, template))
