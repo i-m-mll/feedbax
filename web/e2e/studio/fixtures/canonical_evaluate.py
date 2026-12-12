@@ -224,12 +224,23 @@ def seed_mean_figure(home: str, project_id: str):
 
 
 def seed_not_kept_mean_figure(home: str, project_id: str):
-    """The Speed by trial Analyze over a baseline that keeps only its Task's fields and its epochs, so the velocity the
-    figure's Mean reads is not kept."""
+    """The Speed by trial Analyze over a baseline that keeps only its Task's fields, its epochs and the positions its
+    Scene draws, so the velocity the figure's Mean reads is not kept. Its Task has no ``catch``: Mean's By reads it,
+    and no Evaluate records it as an output."""
+    import json
+
     from feedbax.contracts.rollout_dataset import EPOCH_FIELDS
 
-    raw = _mean_figure_project()
-    raw["steps"]["baseline"] |= {"keep": False, "keep_outputs": {"/v1/task/": True, **dict.fromkeys(EPOCH_FIELDS, True)}}
+    raw = json.loads(json.dumps(_mean_figure_project()).replace("where(catch, start, target)", "target").replace(
+        "where(catch, 1, 0)", "0",
+    ))
+    task = raw["documents"]["task"]["payload"]
+    del task["variables"]["catch"]
+    for trial in task["validation_trials"].values():
+        del trial["variables"]["catch"]
+    raw["steps"]["baseline"] |= {"keep": False, "keep_outputs": {
+        "/v1/task/": True, "/v1/model/state/plant/effector~1position": True, **dict.fromkeys(EPOCH_FIELDS, True),
+    }}
     return _seed(home, project_id, raw)
 
 
