@@ -11,6 +11,7 @@ from tests.support.host import wait_until
 pytest_plugins = ["tests.support.held_outputs"]
 
 TASK = "/v1/task/"
+VARIABLE = "/v1/task/variable/"
 
 
 def _keeping_task_fields(others: int = 0) -> dict:
@@ -264,3 +265,46 @@ def test_a_figure_on_its_trial_clock_reads_each_evaluate_output_from_the_attempt
             )["states"]
             clock, _ = recorded.read_trial("left", (0, 0))
         assert clock.timeline
+
+
+def test_a_figure_on_the_trial_clock_has_its_evaluate_make_the_clock_fields_it_does_not_keep(
+    inline_host, tmp_path, monkeypatch,
+):
+    """Caught: no reader names the fields a figure's trial clock reads (the epoch fields and the Task variables of each
+    trial), so an Evaluate that keeps nothing never makes them and the figure cannot be drawn under Mean; or every
+    figure has them made, on the clock or not."""
+    from feedbax.contracts.rollout_dataset import EPOCH_FIELDS
+
+    definition = _definition(True)
+    definition["steps"]["baseline"]["keep"] = False
+    definition["documents"]["velocity-analysis"]["payload"]["views"] = {"path": {
+        "label": "Path", "inputs": {"states": {"input": "states"}}, "figure": {
+            "data": ["states"], "layout": {"path": {"row": 1, "col": 1}},
+            "layers": {"path": {"role": "states", "panel": "path", "mark": "points", "group": ["condition", "trial"], "encode": {
+                "x": "state_time",
+                "y": {"variable": "/v1/model/state/plant/effector~1position", "select": {"xy": {"index": 0}}},
+            }}},
+        },
+    }}
+    with _session(tmp_path, inline_host, monkeypatch, "clock", definition=definition) as session:
+        def made(jobs: dict[str, dict]) -> set[str]:
+            _, receipt = _receipt(session, _evaluate(jobs))
+            return {product.name for product in receipt.products["states"] if isinstance(product, NotKeptProduct)}
+
+        off_clock = session.submit("off-clock")
+        assert not {name for name in made(off_clock) if name in EPOCH_FIELDS or name.startswith(VARIABLE)}
+        session.edit("/payload/views/path/figure/layers/path/mark", "line")
+        held = session.client.post(f"/api/projects/{session.project}/result-keeping/holds", json={
+            "request_ids": [_evaluate(off_clock)["request"]],
+        })
+        assert held.status_code == 204, held.text
+        jobs = session.submit("on-clock")
+        on_clock = made(jobs)
+        assert on_clock >= set(EPOCH_FIELDS) and any(name.startswith(VARIABLE) for name in on_clock), on_clock
+        (figure,) = (job for request, job in jobs.items() if request.startswith("render:"))
+        assert figure["state"] == "succeeded", figure
+        drawn = session.client.post(f"/api/projects/{session.project}/figures/mean", json={
+            "revision": session.client.get(f"/api/projects/{session.project}").json()["revision"],
+            "job_id": figure["id"], "mean": {"align": "move"},
+        })
+        assert drawn.status_code == 200, drawn.text
