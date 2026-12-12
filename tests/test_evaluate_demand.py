@@ -73,6 +73,24 @@ def test_a_reader_of_fields_its_evaluate_does_not_keep_runs_it_again_for_them_al
         assert {item["disposition"] for item in session.admit("again")["items"]} == {"reused"}
 
 
+def test_a_later_attempt_is_charged_to_the_volumes_only_what_it_makes(inline_host, tmp_path, monkeypatch):
+    """Caught: a later attempt of an Evaluate counted against the Store's volume at every output its step keeps, though
+    it writes again only ``summary``; or the outputs it makes for its readers and does not keep counted against neither
+    volume."""
+    from feedbax import jobs as job_service
+
+    taken: list[tuple[tuple[object, int], ...]] = []
+    take = job_service._VolumeSpace.take
+    monkeypatch.setattr(job_service._VolumeSpace, "take", lambda self, *sizes: taken.append(sizes) or take(self, *sizes))
+    with _demand(tmp_path, inline_host, monkeypatch) as session:
+        session.submit("first", steps=("baseline",))
+        ((_, first_kept), (_, first_held)) = taken[-1]
+        taken.clear()
+        session.submit("readers")
+        ((_, later_kept), (_, later_held)) = taken[0]
+    assert first_held == 0 and later_kept < first_kept and later_held > 0, (first_kept, later_kept, later_held)
+
+
 def test_a_reader_whose_evaluate_ends_without_its_field_ends_with_that_problem(inline_host, tmp_path, monkeypatch):
     """Caught: a reader whose Evaluate succeeded without a field it names stays queued, or fails as if its input were
     damaged."""

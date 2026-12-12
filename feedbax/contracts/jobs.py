@@ -1259,7 +1259,8 @@ class StudioSubmissionItem(StrictModel):
     run_key: str
     job_id: str | None = None
     disposition: Literal["admitted", "attached", "reused", "rejected"]
-    reason: str | None = None
+    reason: AnyRefusal | str | None = None
+    """Why a run was rejected: a declared refusal, or a sentence not yet converted to one."""
 
 
 class StudioJobSubmission(StrictModel):

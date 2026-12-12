@@ -58,7 +58,9 @@ from feedbax.contracts.jobs import (
     StudioVenueStream,
 )
 from feedbax.contracts.model_origin import ModelProductKey
-from feedbax.contracts.refusal import AdmissionChanged, JobMissing, ObjectInTrash, Place, Refused, RunsUnconfirmed
+from feedbax.contracts.refusal import (
+    AdmissionChanged, JobMissing, KeptOutput, NoSpace, ObjectInTrash, Place, Refused, RunsUnconfirmed,
+)
 from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT, LiveEvaluationObservation
 from feedbax.contracts.manifest import (
     TrainingRunManifest,
@@ -92,7 +94,7 @@ from feedbax.feeds import Cursor, ReadAgain
 from feedbax.host import Admission, AdmissionItem, Edge, HostClient, Job, Launch
 from feedbax.host.live_evaluate import DELEGATION_EVENT
 from feedbax.host.plan_history import plan_run_key
-from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, HostCursor, ReusePolicy, can_resume_attempt
+from feedbax.host.protocol import EVALUATE_ENTRYPOINT, JsonObject, LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, HostCursor, ReusePolicy, can_resume_attempt
 from feedbax.host.records import DeferredReuse, HeldState, JobsEvidence, KeptEvidence, TerminalReuse
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -976,8 +978,9 @@ class JobService(PlanJobReader):
                     candidate = _Candidate(
                         name, uuid4().hex, run.request_id, data,
                         partial(self._evaluation_job, project, current.plan, run, build),
-                        terminal=terminal, held=held, kept_bytes=run.kept_bytes or 0,
+                        terminal=terminal, held=held, sizes=run.kept_size.fields if run.kept_size is not None else {},
                         produces=_demanded_outputs(run.produces, demand.get(key, ())),
+                        read=frozenset(demand.get(key, ())),
                         last_checkpoint=checkpoint.request_id if isinstance(checkpoint, ProductRef)
                         and isinstance(checkpoint.select, LastMember) else None,
                         edges=(Edge(waits, authenticated_completion=True),) if waits is not None else (),
@@ -2001,7 +2004,7 @@ class JobService(PlanJobReader):
             held=lambda: self.host.jobs_snapshot(
                 project=record["project"], start_host=False, requests=(), held_store=store_id,
             ).get("held", _NOTHING_HELD),
-            size=_light_sizes(snapshot, history, view),
+            sizes=predicted_sizes(snapshot, history, view),
         )
         phases.mark(f"admission {attempt + 1} reuse", items=len(decided))
         chosen = [
@@ -2762,17 +2765,6 @@ def free_space(path: Path) -> int:
     return shutil.disk_usage(path).free
 
 
-def _byte_text(count: int) -> str:
-    scale = 0
-    while scale < 4 and float(f"{count:.3g}") >= 1000 ** (scale + 1):
-        scale += 1
-    return f"{count / 1000 ** scale:.3g} {('B', 'kB', 'MB', 'GB', 'TB')[scale]}"
-
-
-def _too_large(expected: int, free: int) -> str:
-    return f"The run would keep {_byte_text(expected)}, and the Store's volume has {_byte_text(free)} free."
-
-
 def _reader_demand(nodes: Iterable[PlannedRun | PlannedElement]) -> dict[RunKey, set[str]]:
     """The items the light runs among ``nodes`` read of each Evaluate run, by its key."""
     demand: dict[RunKey, set[str]] = {}
@@ -2873,18 +2865,21 @@ def _unreadable_producers(
 _NOTHING_HELD: HeldState = {"requests": {}, "bytes": 0, "failed_bytes": 0}
 
 
-def _light_sizes(
+def predicted_sizes(
     snapshot: JobsEvidence, history: Mapping[str, Sequence[dict[str, Any]]], view: ResultView,
-) -> Callable[[_Candidate], int]:
-    """A light run's estimated size: that in its request's last receipt, else in its run's previous result, both from
-    the admission's own Host read; a run never made counts nothing."""
+) -> Callable[[_Candidate], Mapping[str, int]]:
+    """Each output's predicted bytes for a run: the size its kind declares (an Evaluate's, from its plan), else that
+    recorded in its request's last receipt, else in its run's previous result, both from the admission's own Host
+    read; a run never made predicts nothing."""
     ours = {row["id"] for rows in history.values() for row in rows}
     made = {
         address: row for row in cast(list[dict[str, Any]], snapshot["jobs"])
         if row["id"] in ours and row["state"] == "succeeded" and (address := row["data"].get("run_key")) is not None
     }
 
-    def size(candidate: _Candidate) -> int:
+    def sizes(candidate: _Candidate) -> Mapping[str, int]:
+        if candidate.sizes:
+            return candidate.sizes
         latest = next((row for row in reversed(history.get(candidate.request, ())) if row["state"] == "succeeded"), None)
         try:
             standing = (
@@ -2894,86 +2889,121 @@ def _light_sizes(
                 else None
             )
         except (KeyError, OSError, ValueError):
-            return 0
+            return {}
         if standing is None or isinstance(standing, (*UNREAD, ResultRemoved)):
-            return 0
-        return sum(product.recorded.size for members in standing.success.products.values() for product in members)
+            return {}
+        return {
+            role: sum(product.recorded.size for product in members)
+            for role, members in standing.success.products.items()
+        }
 
-    return size
+    return sizes
+
+
+def _declared_sizes(candidate: _Candidate) -> Mapping[str, int]:
+    return candidate.sizes
 
 
 def _within_volumes(
     decided: list[AdmissionItem | _Candidate], store: Path, host_root: Path, *,
-    held: Callable[[], HeldState] = lambda: _NOTHING_HELD, size: Callable[[_Candidate], int] = lambda candidate: 0,
+    held: Callable[[], HeldState] = lambda: _NOTHING_HELD,
+    sizes: Callable[[_Candidate], Mapping[str, int]] = _declared_sizes,
 ) -> list[AdmissionItem | _Candidate]:
-    """``decided`` with every Evaluate that starts and every light run of a step the volumes cannot take refused, and
-    every run that waits on one.
+    """``decided`` with the runs of every step the volumes cannot take refused, and every run that waits on one.
 
-    Each volume has one running figure of free bytes for the submission. The Evaluates that start draw on the Store's
-    first, in plan order, each at the size its plan states. Then each step's light runs, at their estimated ``size``:
-    its kept runs on the Store's volume, and its runs not kept on the Host root's, as do the bytes the Host holds now,
-    which ``held`` reads when there are light runs; each may execute, so their sum bounds the peak of what the Host
-    holds. The worker checks each output's exact size before writing it."""
-    space = _VolumeSpace()
-
-    def step(candidate: AdmissionItem | _Candidate) -> tuple[str, str] | None:
-        if isinstance(candidate, _Candidate) and _is_light_request(candidate.request):
-            return candidate.data["scenario_id"], candidate.data["stage_id"]
-        return None
-
-    gone: dict[str, str] = {}
-    for candidate in decided:
-        if isinstance(candidate, _Candidate) and candidate.kept_bytes and not space.take((store, candidate.kept_bytes)):
-            gone[candidate.id] = f"/keep: {_too_large(candidate.kept_bytes, max(space.free(store), 0))}"
+    Each volume has one running figure of free bytes for the submission. Each step in turn, in plan order, charges the
+    ``sizes`` of what its runs that start make: each output kept to the Store's volume, and each not kept to the Host
+    root's, as do the bytes the Host holds now, which ``held`` reads when a run may make an output not kept. Each may
+    execute, so their sum bounds the peak of what the Host holds. The worker checks each output's exact size before
+    writing it."""
+    runs = [candidate for candidate in decided if isinstance(candidate, _Candidate) and _charged(candidate)]
+    predicted = {candidate.id: sizes(candidate) for candidate in runs}
     steps: dict[tuple[str, str], list[int]] = {}
-    for candidate in decided:
-        if (key := step(candidate)) is not None:
-            assert isinstance(candidate, _Candidate)
-            steps.setdefault(key, [0, 0])[0 if candidate.keep else 1] += size(candidate)
-    held_now = held() if steps else _NOTHING_HELD
-    if steps:
-        space.draw(host_root, held_now["bytes"])
+    for candidate in runs:
+        charge = steps.setdefault(_step(candidate), [0, 0])
+        for name, size in predicted[candidate.id].items():
+            match _custody(candidate, name):
+                case Custody.KEPT:
+                    charge[0] += size
+                case Custody.NOT_KEPT:
+                    charge[1] += size
+    held_now = held() if any(not_kept for _, not_kept in steps.values()) or any(
+        _is_light_request(candidate.request) for candidate in runs
+    ) else _NOTHING_HELD
+    space = _VolumeSpace()
+    space.draw(host_root, held_now["bytes"])
     scratch = held_now["bytes"]
-    refused = {}
-    for key, (kept, not_kept) in steps.items():
-        if not space.take((store, kept), (host_root, not_kept)):
-            refused[key] = _too_large_light(
-                kept, max(space.free(store), 0), scratch + not_kept, space.free(host_root) + scratch,
-                held_now["failed_bytes"],
-            )
+    refused: dict[tuple[str, str], NoSpace] = {}
+    for (variant, step), (kept, not_kept) in steps.items():
+        if space.take((store, kept), (host_root, not_kept)):
+            scratch += not_kept
             continue
-        scratch += not_kept
-    gone |= {
-        candidate.id: f"/keep: {reason}" for candidate in decided
-        if isinstance(candidate, _Candidate) and (key := step(candidate)) is not None
-        and (reason := refused.get(key)) is not None
+        refused[variant, step] = NoSpace(
+            kept=kept, store=max(space.free(store), 0), held=scratch + not_kept,
+            host=max(space.free(host_root) + scratch, 0), failed=held_now["failed_bytes"],
+            outputs=_read_elsewhere(runs, predicted) if space.free(store) < kept else (),
+            at=Place(variant=variant, step=step),
+        )
+    gone: dict[str, JsonObject | str] = {
+        candidate.id: refusal.model_dump(mode="json") for candidate in runs
+        if (refusal := refused.get(_step(candidate))) is not None
     }
-    if not gone:
-        return decided
     waiting = True
     while waiting:
         waiting = False
         for candidate in decided:
-            if isinstance(candidate, _Candidate) and candidate.id not in gone and (reason := next((
-                gone[edge.job_id] for edge in candidate.edges if edge.job_id in gone
-            ), None)) is not None:
-                gone[candidate.id], waiting = reason, True
+            if isinstance(candidate, _Candidate) and candidate.id not in gone and any(
+                edge.job_id in gone for edge in candidate.edges
+            ):
+                gone[candidate.id], waiting = "cannot_run /inputs: a run it reads cannot start.", True
     return [
-        _rejected(candidate.run_key, f"cannot_run {gone[candidate.id]}")
+        _rejected(candidate.run_key, gone[candidate.id])
         if isinstance(candidate, _Candidate) and candidate.id in gone else candidate
         for candidate in decided
     ]
 
 
-def _too_large_light(kept: int, free: int, scratch: int, scratch_free: int, failed: int) -> str:
-    return (
-        f"The runs would keep {_byte_text(kept)}, and the Store's volume has {_byte_text(free)} free. "
-        f"The Host would hold {_byte_text(scratch)}, and its volume has {_byte_text(scratch_free)} free; "
-        f"{_byte_text(failed)} of it is held for runs that failed."
+def _charged(candidate: _Candidate) -> bool:
+    """Whether the volume check charges a run: an Evaluate or a light run."""
+    return _is_evaluate(candidate) or _is_light_request(candidate.request)
+
+
+def _is_evaluate(candidate: _Candidate) -> bool:
+    return outputs.kind_of(candidate.request) == "evaluate"
+
+
+def _step(candidate: _Candidate) -> tuple[str, str]:
+    return candidate.data["scenario_id"], candidate.data["stage_id"]
+
+
+def _custody(candidate: _Candidate, name: str) -> Custody:
+    """What a run that starts does with its output ``name``: an Evaluate as its ``produces`` says; a light run keeps
+    every output, or none when its node is not kept."""
+    if _is_evaluate(candidate):
+        return custody(candidate.produces, name)
+    return Custody.KEPT if candidate.keep else Custody.NOT_KEPT
+
+
+def _read_elsewhere(runs: Sequence[_Candidate], predicted: Mapping[str, Mapping[str, int]]) -> tuple[KeptOutput, ...]:
+    """What ``runs`` would keep that runs of other steps among them read, and so could be made for those runs and not
+    kept: each output an Evaluate keeps that a light run reads, but its ``summary``, which is always kept; and each
+    output of an Analyze node kept that a light run of another step reads."""
+    by_id = {candidate.id: candidate for candidate in runs}
+    read_by_other = {
+        edge.job_id for reader in runs if _is_light_request(reader.request) for edge in reader.edges
+        if (producer := by_id.get(edge.job_id)) is not None and _step(producer) != _step(reader)
+    }
+    return tuple(
+        KeptOutput(run=candidate.run_key, output=name, size=size)
+        for candidate in runs
+        if _is_evaluate(candidate) or candidate.id in read_by_other and outputs.kind_of(candidate.request) == "analyze"
+        for name, size in predicted[candidate.id].items()
+        if _custody(candidate, name) is Custody.KEPT
+        and (name in candidate.read and name != SUMMARY if _is_evaluate(candidate) else True)
     )
 
 
-def _rejected(run_key: str, reason: str) -> AdmissionItem:
+def _rejected(run_key: str, reason: JsonObject | str) -> AdmissionItem:
     return AdmissionItem(run_key=run_key, disposition="rejected", reason=reason)
 
 
@@ -3014,10 +3044,12 @@ class _Candidate:
     project_root: Path | None = None
     keep: bool = True
     """Whether the Store keeps a light run's outputs."""
-    kept_bytes: int = 0
-    """What an Evaluate that starts keeps in the Store, from its plan."""
+    sizes: Mapping[str, int] = field(default_factory=dict)
+    """The bytes of each output an Evaluate that starts can make, from its plan."""
     produces: Produces = field(default_factory=dict)
     """What an Evaluate that starts makes: what its step marks kept and what its readers in the submission name."""
+    read: frozenset[str] = frozenset()
+    """The outputs of an Evaluate that light runs in the submission read."""
 
     def job(self) -> Job:
         job = self.build(self)

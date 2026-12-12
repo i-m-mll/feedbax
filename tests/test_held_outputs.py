@@ -526,9 +526,9 @@ def test_a_step_whose_outputs_not_kept_the_hosts_volume_cannot_take_is_refused_n
     assert response.status_code == 202, response.text
     items = {item["run_key"].rpartition("/")[2]: item for item in response.json()["items"] if "/elements/" in item["run_key"]}
     assert {name: item["disposition"] for name, item in items.items()} == {PRODUCER: "rejected", READER: "rejected"}
-    reason = items[PRODUCER]["reason"]
-    assert reason.startswith("cannot_run /keep: The runs would keep 0 B, and the Store's volume has "), reason
-    assert "its volume has " in reason and "of it is held for runs that failed" in reason, reason
+    refusal = items[PRODUCER]["reason"]
+    assert (refusal["code"], refusal["at"]["step"], refusal["kept"]) == ("no_space", "analyze", 0), refusal
+    assert refusal["held"] > refusal["host"] >= product.recorded.size, refusal
 
 
 def _free(monkeypatch, free: int) -> None:
@@ -569,14 +569,15 @@ def test_a_kept_output_whose_request_changed_is_counted_at_its_runs_previous_siz
         _aligned_at(session, 1)
         _free(monkeypatch, size - 1)
         disposition, reason = _dispositions(session.admit("changed"))[PRODUCER]
-    assert disposition == "rejected" and reason.startswith("cannot_run /keep: The runs would keep "), reason
+    assert disposition == "rejected" and reason["code"] == "no_space" and reason["kept"] >= size, reason
 
 
 def test_an_evaluate_and_an_analyze_that_each_fit_but_not_together_are_not_both_admitted(
     inline_host, tmp_path, monkeypatch,
 ):
     """A first changed submission, on volumes with room, measures what the Evaluate and the Analyze each count; the
-    second is admitted on a volume one byte short of their sum."""
+    second is admitted on a volume one byte short of their sum. The refusal names, of what the two steps keep, the
+    Evaluate's fields the Analyze reads, and not its own node's output that its next node reads."""
     from feedbax import jobs as job_service
 
     taken: list[tuple[tuple[Path, int], ...]] = []
@@ -585,12 +586,18 @@ def test_an_evaluate_and_an_analyze_that_each_fit_but_not_together_are_not_both_
     with _session(tmp_path, inline_host, monkeypatch, producer_kept=True) as session:
         session.submit("first")
         _aligned_at(session, 1)
-        session.settle(session.admit("measured", again_baseline=True))
+        jobs = session.settle(session.admit("measured", again_baseline=True))
         evaluate, analyze = (sum(size for _, size in sizes) for sizes in taken[-2:])
         assert evaluate > 0 and analyze > 0, taken
+        view = SuccessView(session.store)
+        aligned = view.read_receipt(view.attempt_ref(session.element(jobs, PRODUCER)["id"]))
+        read = {item.selection.member for item in aligned.inputs["states"]} - {"summary"}
         _aligned_at(session, 2)
         _free(monkeypatch, evaluate + analyze - 1)
-        dispositions = _dispositions(session.admit("together", again_baseline=True))
+        submission = session.admit("together", again_baseline=True)
+    dispositions = _dispositions(submission)
     assert dispositions["baseline"][0] != "rejected", dispositions
-    assert dispositions[PRODUCER][0] == "rejected", dispositions
-    assert "/keep: The runs would keep " in dispositions[PRODUCER][1], dispositions
+    disposition, refusal = dispositions[PRODUCER]
+    assert disposition == "rejected" and refusal["code"] == "no_space", dispositions
+    (baseline,) = (item["run_key"] for item in submission["items"] if "baseline" in item["run_key"])
+    assert {(output["run"], output["output"]) for output in refusal["outputs"]} == {(baseline, name) for name in read}, refusal

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { dismissSideRun, fetchSideRuns, launchSideRun, promoteSideRun, rerunSideRun, sideRunRefusal } from '@/api/jobs';
+import { refusalMessage } from '@/api/request';
 import { StudioRunProgress, StudioRunCompleted, StudioRunStatus } from '@/components/activity/StudioRunStatus';
 import { studioAccessibleName, studioName, studioProblemDetail, studioReason } from '@/components/activity/studioVocabulary';
 import { Button } from '@/components/ui/Button';
@@ -271,7 +272,8 @@ export function useSideRuns(inputs: SideRunInputs) {
     submission.current = undefined;
     inputs.refresh();
     void refreshListing();
-    return result.items.find(({ disposition, reason }) => disposition === 'rejected' && reason)?.reason ?? undefined;
+    const reason = result.items.find(({ disposition, reason }) => disposition === 'rejected' && reason)?.reason;
+    return typeof reason === 'string' || reason == null ? reason ?? undefined : refusalMessage([reason]);
   }
 
   function launch(gathered: Launching, confirmed: readonly string[] = []) {
