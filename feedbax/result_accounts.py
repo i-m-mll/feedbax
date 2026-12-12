@@ -434,7 +434,6 @@ def store_followed(root: Path, callback: StatusesChanged) -> Iterator[None]:
 class EvaluationDetail:
     """What an Evaluate result shows beyond its standing: its trials, replicates, checkpoints and Model."""
 
-    states: DatasetProductRef
     checkpoint_gaps: tuple[StudioEvaluationCheckpointGap, ...] | None
     placement: Literal["ordinary", "live"]
     checkpoint_source: StudioTrainCheckpointSource | None = None
@@ -471,8 +470,7 @@ class ResultStanding:
         """The size of an Evaluate's retained states, which its receipt records."""
         if self.success.evaluation_manifest is None:
             return None
-        (states,) = self.success.products["states"]
-        return states.recorded.size
+        return sum(item.recorded.size for item in self.success.products["states"])
 
 
 @dataclass(frozen=True)
@@ -800,7 +798,7 @@ class ResultView(SuccessView):
 def read_evaluation_detail(store: ImmutableArtifactBlobProvider, success: Success) -> EvaluationDetail | None:
     """The detail of an Evaluate success, decoding its manifest, request, binding and states descriptor once each."""
     from feedbax.contracts.rollout_request import evaluation_checkpoint_coordinates
-    from feedbax.persistence.canonical_evaluate import recorded_rollout_trials, states_ref
+    from feedbax.persistence.canonical_evaluate import recorded_rollout_trials, summary_ref
     from feedbax.persistence.evaluation_subject import read_success_evaluation, verify_evaluation_success_evidence
     from feedbax.persistence.evaluation_trial_records import read_trial_layout
 
@@ -810,8 +808,7 @@ def read_evaluation_detail(store: ImmutableArtifactBlobProvider, success: Succes
         return None
     read = read_success_evaluation(store, success)
     manifest, subject = read.manifest, read.subject
-    states = states_ref(manifest)
-    descriptor = _states_descriptor(store, states)
+    descriptor = _states_descriptor(store, summary_ref(manifest))
     verify_evaluation_success_evidence(store, success, verify_bound_closure=False, read=read, descriptor=descriptor)
     if "trial" in descriptor.dimensions:
         read_trial_layout(descriptor)
@@ -821,7 +818,7 @@ def read_evaluation_detail(store: ImmutableArtifactBlobProvider, success: Succes
     trials = recorded_rollout_trials(read.binding)
     if isinstance(subject, ContentRef) or is_synthesized_model_product(subject):
         return EvaluationDetail(
-            states, None, "ordinary", trials=trials, loaded_model=manifest.loaded_model,
+            None, "ordinary", trials=trials, loaded_model=manifest.loaded_model,
             model_origin=manifest.model_origin, replicates=replicates,
         )
     source = bound.evaluation_subject
@@ -854,7 +851,7 @@ def read_evaluation_detail(store: ImmutableArtifactBlobProvider, success: Succes
             raise ValueError("Collected Best result differs from its selected Train subject.")
         best = project_best_subject(subject, chosen, success.attempt, checkpoint, evidence)
     return EvaluationDetail(
-        states=states, checkpoint_gaps=gaps,
+        checkpoint_gaps=gaps,
         placement="live" if manifest.metadata.get("placement") == "live" else "ordinary",
         checkpoint_source=checkpoint_source,
         checkpoint_sources=() if single else checkpoints,

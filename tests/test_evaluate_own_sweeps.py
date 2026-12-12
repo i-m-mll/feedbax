@@ -105,7 +105,7 @@ def test_a_task_field_value_reaches_the_evaluated_states(inline_host, tmp_path, 
     settled = wait_until(lambda: job_row(host, job, "succeeded") or job_row(host, job, "failed"))
     assert settled["state"] == "succeeded", settled["outcome"]
     result = jobs.read_evaluation_result(store=plan.store_path, job_id=job)
-    with result.open_states() as states:
+    with result.open() as states:
         np.testing.assert_allclose(states.data("/v1/task/output/reach_target")[..., 0], 0.3)
 
 

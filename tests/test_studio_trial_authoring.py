@@ -457,7 +457,7 @@ def test_revision_bound_task_and_objective_edits_run_on_host(inline_host, tmp_pa
             finished[job]["edges"][0]["binding"]["terminal"]["receipt"] == train_receipt
             for job in (control, evaluated)
         )
-        with jobs.read_evaluation_result(store=plan.store_path, job_id=control).open_states() as dataset:
+        with jobs.read_evaluation_result(store=plan.store_path, job_id=control).open() as dataset:
             assert dataset.data("trial").tolist() == ["0"]
             assert all(dataset.data(f"objective/coverage/{term}").item() == 1
                        for term in ("effort", "move-effort", "target-variable", "target-signal"))
@@ -465,7 +465,7 @@ def test_revision_bound_task_and_objective_edits_run_on_host(inline_host, tmp_pa
             control_positions = dataset.data(position).copy()
             control_effort = dataset.data("objective/terms/effort").item()
         result = jobs.read_evaluation_result(store=plan.store_path, job_id=evaluated)
-        with result.open_states() as dataset:
+        with result.open() as dataset:
             assert dataset.data("trial").tolist() == ["0"]
             for key in ("effort", "target-signal"):
                 assert dataset.data(f"objective/coverage/{key}").item() == 1
@@ -486,7 +486,7 @@ def test_revision_bound_task_and_objective_edits_run_on_host(inline_host, tmp_pa
         ]}))
         assert author(revision).objective.terms["effort"].label == "Effort"
         assert ids() == after
-        with jobs.read_evaluation_result(store=plan.store_path, job_id=evaluated).open_states() as dataset:
+        with jobs.read_evaluation_result(store=plan.store_path, job_id=evaluated).open() as dataset:
             assert int(dataset.data("objective/coverage/effort").item()) == 1
 
 

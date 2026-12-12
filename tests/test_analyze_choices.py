@@ -100,7 +100,7 @@ def test_saved_states_add_what_plan_does_not_declare_without_renaming_what_it_do
         },
     )
     result = SimpleNamespace(
-        job_id="saved", receipt="receipt", open_states=lambda: nullcontext(SimpleNamespace(descriptor=descriptor)),
+        job_id="saved", receipt="receipt", open=lambda: nullcontext(SimpleNamespace(descriptor=descriptor)),
     )
     service = SimpleNamespace(jobs=SimpleNamespace(read_evaluation_result=lambda **_: result))
     view = SimpleNamespace(

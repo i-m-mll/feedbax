@@ -9,7 +9,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from feedbax.compiler.model_anchors import anchored_outputs
-from feedbax.contracts.dataset import FieldDType, FieldDescriptor, element_axes
+from feedbax.contracts.dataset import REPLICATE_DIM, FieldDType, FieldDescriptor, element_axes
 from feedbax.contracts.expression_units import canonical_unit
 from feedbax.contracts.expression_values import Level, ValueType
 from feedbax.contracts.model_attachment import is_trial_binding
@@ -41,6 +41,9 @@ def rollout_places(
 ) -> TrialPlacePlan:
     return bind_trial_places(objective, task, anchored_outputs(model, components, scope.leaves))
 
+
+_TOTAL_DIMS = frozenset({"condition", "checkpoint", "update", REPLICATE_DIM})
+"""The dimensions of a run's totals: a value for each Model it evaluates, and nothing finer."""
 
 _ITEM_BYTES: Mapping[FieldDType, int] = MappingProxyType({"bool": 1, "int": 4, "float": 4, "complex": 8})
 """The bytes of one stored value of each dtype, at the rollout's 32-bit precision."""
@@ -76,6 +79,25 @@ class EvaluationFields:
     """The per-step fields a retention list may name, each without the masks kept with it."""
     size: KeptSize = KeptSize(MappingProxyType({}), 0)
     """The bytes the run stores for one Model: one replicate at one update."""
+    companions: Mapping[str, tuple[str, ...]] = MappingProxyType({})
+    """The masks stored with each per-step field that has any."""
+
+    def outputs(self, dataset: Dataset) -> dict[str, Dataset]:
+        """A run's outputs: ``summary``, with the run's totals, its index coordinates and its attributes, then each
+        recorded field with the masks stored with it, in the order of their keys."""
+        descriptor = dataset.descriptor
+        summary = [name for name, field in descriptor.variables.items() if set(field.dims) <= _TOTAL_DIMS]
+        index = [name for name, field in descriptor.coords.items() if set(field.dims) <= _TOTAL_DIMS | {"trial"}]
+        outputs = {"summary": dataset.part(summary, coords=index, attrs=True)}
+        masks = {mask for group in self.companions.values() for mask in group}
+        stored = set(summary)
+        for name in sorted(descriptor.variables.keys() - masks - stored):
+            group = (name, *(mask for mask in self.companions.get(name, ()) if mask in descriptor.variables))
+            outputs[name] = dataset.part(group)
+            stored.update(group)
+        if missing := descriptor.variables.keys() - stored:
+            raise ValueError(f"Evaluate of {self.source} stores mask {min(missing)!r} with no field.")
+        return outputs
 
     def kept(self, key: str) -> bool:
         return key not in self.dropped
@@ -323,5 +345,5 @@ def declare_evaluation_fields(
     source = documented_task.id if documented_task is not None else type(task).__name__
     return EvaluationFields(
         with_coordinate_value_labels(port, names), stored, clock, source, dropped, retainable,
-        KeptSize(field_sizes, sum(map(size, variables))),
+        KeptSize(field_sizes, sum(map(size, variables))), MappingProxyType(companions),
     )

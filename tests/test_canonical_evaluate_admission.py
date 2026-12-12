@@ -26,7 +26,9 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax import result_accounts
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from feedbax.runtime.raw_state import StateLayoutError, bind_raw_state
-from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA, STATES_SCHEMA, evaluation_manifest_id, state_key
+from feedbax.persistence.canonical_evaluate import (
+    RAW_STATES_SCHEMA, STATES_SCHEMA, evaluation_manifest_id, state_key, states_refs,
+)
 from feedbax.host import evaluate_worker
 from feedbax.host.method_checkpoint import read_method_checkpoint
 from feedbax.runtime._graph_key_schedule import model_initialization_key
@@ -283,7 +285,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
 
     with monkeypatch.context() as context:
         context.setattr(ArrayContainerReader, "read_unverified_slice", observed)
-        with outcomes[baseline].open_states() as dataset:
+        with outcomes[baseline].open() as dataset:
             assert not selected
             descriptor = dataset.descriptor
             assert descriptor.schema_id == RAW_STATES_SCHEMA
@@ -314,7 +316,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
             first = dataset.select(position, labels={"trial": trial_ids[0]})[0, 0, :3]
         assert selected == [position]
         selected.clear()
-        with outcomes[baseline].open_states() as dataset:
+        with outcomes[baseline].open() as dataset:
             hidden = dataset.select(carry, labels={"trial": trial_ids[0]})[0, 0, :3]
         assert selected == [carry]
         selected.clear()
@@ -341,17 +343,15 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     arrays = {}
     for key, result in outcomes.items():
         manifest = result._manifest()
-        (artifact,) = manifest.artifacts
-        ref = DatasetProductRef(
+        paths = [store.object_path(DatasetProductRef(
             content={"sha256": artifact.sha256, "size": artifact.size_bytes},
             descriptor_sha256=artifact.metadata["descriptor_sha256"],
-        )
-        path = store.object_path(ref.object_ref)
-        assert result.size_bytes == path.stat().st_size > 0
-        assert sha256(path.read_bytes()).hexdigest() == ref.content.sha256
+        ).object_ref) for artifact in manifest.artifacts]
+        assert result.size_bytes == sum(path.stat().st_size for path in paths) > 0
+        assert [sha256(path.read_bytes()).hexdigest() for path in paths] == [item.sha256 for item in manifest.artifacts]
         assert manifest.input_training_runs[0].id.endswith(source.job_id)
         assert manifest.provenance.parents[0].metadata["completed_updates"] == 2
-        with result.open_states() as dataset:
+        with result.open() as dataset:
             pos = dataset.data(position)[0, 0]
             tgt = dataset.data(target)[0, 0]
             loss = dataset.data("objective/total")[0, 0]
@@ -360,7 +360,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
             assert len({value.tobytes() for value in tgt}) > 1
             arrays[key] = pos, tgt, dataset.data("condition")[0]
     base_pos, base_tgt, base_condition = arrays[baseline]
-    with outcomes[baseline].open_states() as dataset:
+    with outcomes[baseline].open() as dataset:
         from feedbax.builtins.operations import AlignedVelocityParameters, aligned_velocity
 
         analysis = aligned_velocity(dataset, AlignedVelocityParameters(
@@ -386,7 +386,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     live = held(store)
     for result in outcomes.values():
         assert result.receipt.manifest_sha256 in live
-        assert result._manifest().artifacts[0].sha256 in live
+        assert all(artifact.sha256 in live for artifact in result._manifest().artifacts)
 
     unavailable = RunKey("default", "unsupported-condition", "default")
     (unsupported_condition,) = launch(jobs, (unavailable,), "unsupported-condition").items
@@ -404,7 +404,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     assert terminal["receipt"] == trained["outcome"]["store_success"]
     observation_result = jobs.read_evaluation_result(store=root, job_id=observation_attempt.job_id)
     assert observation_result.size_bytes > 0
-    with observation_result.open_states() as dataset:
+    with observation_result.open() as dataset:
         assert dataset.descriptor.schema_id == STATES_SCHEMA
         assert "source_graph_sha256" not in dataset.descriptor.attrs
         assert not any(name.startswith(("/v1/model/state/", "/v1/model/carry/")) for name in dataset.descriptor.variables)
@@ -439,41 +439,37 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     restart(host)
     assert launch(jobs, (*keys, copy), "evaluate") == together
     original = outcomes[baseline]
-    artifact = original._manifest().artifacts[0]
-    ref = DatasetProductRef(
-        content={"sha256": artifact.sha256, "size": artifact.size_bytes},
-        descriptor_sha256=artifact.metadata["descriptor_sha256"],
-    )
-    data_path = store.object_path(ref.object_ref)
-    raw = data_path.read_bytes()
-    header_end = 8 + int.from_bytes(raw[:8], "little")
-    parts = json.loads(raw[8:header_end])
+    refs = states_refs(original._manifest())
+    saved = {name: store.object_path(refs[name].object_ref).read_bytes() for name in (carry, position)}
 
     def corrupt_part(name):
-        begin, _ = parts[name]["data_offsets"]
+        raw, data_path = saved[name], store.object_path(refs[name].object_ref)
+        header_end = 8 + int.from_bytes(raw[:8], "little")
+        begin, _ = json.loads(raw[8:header_end])[name]["data_offsets"]
         offset = header_end + begin
         with writable_store_object(data_path):
             data_path.write_bytes(raw[:offset] + bytes([raw[offset] ^ 1]) + raw[offset + 1:])
 
     try:
         corrupt_part(carry)
-        with original.open_states(verify=True) as dataset:
+        with original.open(verify=True) as dataset:
             np.testing.assert_array_equal(dataset.select(position, labels={"trial": trial_ids[0]})[0, 0], base_pos[0])
             with pytest.raises(ArrayContainerError):
                 dataset.select(carry, labels={"trial": trial_ids[0]})
         corrupt_part(position)
-        with original.open_states(verify=True) as dataset:
+        with original.open(verify=True) as dataset:
             with pytest.raises(ArrayContainerError):
                 dataset.select(position, labels={"trial": trial_ids[0]})
             np.testing.assert_array_equal(dataset.data(target)[0, 0], base_tgt)
     finally:
-        with writable_store_object(data_path):
-            data_path.write_bytes(raw)
-        assert store.store_object(raw) == ref.object_ref
+        for name, raw in saved.items():
+            with writable_store_object(data_path := store.object_path(refs[name].object_ref)):
+                data_path.write_bytes(raw)
+            assert store.store_object(raw) == refs[name].object_ref
 
     (rerun,) = launch(jobs, (baseline,), "evaluate-rerun", again=True).items
     assert rerun.disposition == "admitted" and rerun.job_id != submitted_items[0].job_id
-    with original.open_states() as dataset:
+    with original.open() as dataset:
         np.testing.assert_array_equal(dataset.select(position, labels={"trial": trial_ids[0]})[0, 0], base_pos[0])
     manifest_ref, raw = store.resolve_manifest("EvaluationRunManifest", outcomes[baseline].receipt.manifest_id)
     manifest_path = store.object_path(manifest_ref.object)

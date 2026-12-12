@@ -18,11 +18,11 @@ from feedbax.contracts.effective_success import (
     read_committed_success,
     read_effective_request,
     read_success_object,
-    select_bound_product,
-    select_success_product,
+    select_bound_products,
+    select_success_products,
 )
 from feedbax.contracts.request_identity import DecodedRequest, retained_request_inputs
-from feedbax.contracts.request_refs import ConditionalProduct, ContentRef, ProductRef
+from feedbax.contracts.request_refs import ConditionalProduct, ContentRef, ProductRef, by_member
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.contracts.strict_json import StrictJsonError
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -276,12 +276,16 @@ class ReceiptClosure:
             else:
                 if consumer is None:
                     held = receipt.model_copy(update={"products": self.held_products(receipt)})
-                    product = select_success_product(root.product, held)
+                    products = select_success_products(root.product, held)
                     projection = None
-                    products = (product,)
+                    product = products[0] if len(products) == 1 else None
                 else:
                     request, binding = consumer
-                    product, occurrence = select_bound_product(request, root.product, receipt)
+                    selected, occurrence = select_bound_products(request, root.product, receipt)
+                    product = next(
+                        (item for item in selected if binding.selection and item.name == binding.selection.member),
+                        selected[0],
+                    )
                     if isinstance(root.product, ConditionalProduct):
                         from feedbax.persistence.train_metrics import passes_final_metric_condition
 
@@ -303,7 +307,7 @@ class ReceiptClosure:
                     if held != receipt.products:  # The output's form changed since it was bound.
                         product = next(item for item in held[root.product.role] if item.name == product.name)
                     products = (product,)
-                key = root.receipt.sha256, root.product.role, product.name, projection
+                key = root.receipt.sha256, root.product.role, product.name if product else None, projection
             if key in visited:
                 continue
             visited.add(key)
@@ -336,15 +340,16 @@ class ReceiptClosure:
             needed.append(receipt.evaluation_manifest)
             needed.extend(verify_evaluation_success_evidence(self.store, receipt, visitors=visitors))
         for role, members in retained_request_inputs(decoded, receipt.excluded).items():
-            for member, bound in zip(members, receipt.inputs[role], strict=True):
+            for member, items in zip(members, by_member(receipt.inputs[role]).values(), strict=True):
                 reference = member.reference
+                bound = items[0]
                 if bound.checkpoint_bound or bound.evaluation_subject is not None:
                     continue
                 if isinstance(reference, ProductRef):
-                    if bound.selection is None:
+                    if any(item.selection is None for item in items):
                         raise ValueError(f"Missing producer selection for {role}.{bound.key}")
                 elif (
-                    not isinstance(reference, ContentRef) or bound.content != reference
+                    not isinstance(reference, ContentRef) or len(items) != 1 or bound.content != reference
                     or bound.selection is not None or bound.descriptor is not None
                 ):
                     raise ValueError(f"Unexpected producer evidence for {role}.{bound.key}")
@@ -367,16 +372,18 @@ class ReceiptClosure:
                     assert isinstance(member.reference, ProductRef)
                     needed.extend(exclusion_objects(self.store, proof, member.reference.request_id))
         for role, members in retained_request_inputs(decoded, receipt.excluded).items():
-            for member, bound in zip(members, receipt.inputs[role], strict=True):
+            for member, items in zip(members, by_member(receipt.inputs[role]).values(), strict=True):
                 reference = member.reference
+                bound = items[0]
                 if bound.checkpoint_bound:
                     derive = checkpoint_model_objects if bound.checkpoint_model is not None else checkpoint_series_objects
                     held.extend(derive(self.store, member, bound, visitors=visitors))
                 elif bound.evaluation_subject is not None:
                     held.extend(evaluation_subject_objects(self.store, decoded, member, bound, visitors=visitors, read=self.read))
                 elif isinstance(reference, ProductRef):
-                    assert bound.selection is not None
-                    inputs.append((ReceiptRoot(receipt=bound.selection.receipt, product=reference), (decoded, bound)))
+                    for item in items:
+                        assert item.selection is not None
+                        inputs.append((ReceiptRoot(receipt=item.selection.receipt, product=reference), (decoded, item)))
                 else:
                     needed.extend(success_content_objects(self.store, reference, visitors=visitors))
         ancestry = self._ancestries[ref.sha256] = tuple(needed), tuple(held), tuple(inputs)

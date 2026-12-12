@@ -128,7 +128,7 @@ def saved_evaluation(tmp_path):
 
 def test_saved_mean_groups_discrete_values_and_intersects_aligned_times(unequal_epochs, saved_evaluation, monkeypatch):
     result = saved_evaluation
-    monkeypatch.setattr(result, "open_states", lambda: nullcontext(unequal_epochs))
+    monkeypatch.setattr(result, "open", lambda: nullcontext(unequal_epochs))
 
     one = result.replay(ReplayTrial(kind="trial", id="second"))
     assert one.drawn.kind == "trials"
@@ -186,7 +186,7 @@ def test_saved_replay_selects_one_replicate_before_checkpoint_and_trial_views(
         )
 
     stacked = stack_replicates(("first-seed", "second-seed"), (checkpoints(0), checkpoints(100)), after="update")
-    monkeypatch.setattr(saved_evaluation, "open_states", lambda: nullcontext(stacked))
+    monkeypatch.setattr(saved_evaluation, "open", lambda: nullcontext(stacked))
     for position, offset in enumerate((20, 120)):
         selected = saved_evaluation.replay(ReplayTrial(kind="trial", id="second"), replicate=position, checkpoint=20)
         assert selected.drawn.kind == "trials" and selected.position is not None
@@ -213,7 +213,7 @@ def test_saved_replay_selects_one_replicate_before_checkpoint_and_trial_views(
     for invalid in (-1, 2):
         with pytest.raises(CannotRun, match="/replicate: the chosen replicate is absent"):
             saved_evaluation.replay(ReplayTrials(kind="trials"), replicate=invalid, checkpoint=20)
-    monkeypatch.setattr(saved_evaluation, "open_states", lambda: nullcontext(unequal_epochs))
+    monkeypatch.setattr(saved_evaluation, "open", lambda: nullcontext(unequal_epochs))
     with pytest.raises(CannotRun, match="/replicate: the retained result has no replicate dimension"):
         saved_evaluation.replay(ReplayTrials(kind="trials"), replicate=0)
 
@@ -382,7 +382,7 @@ def test_loaded_linear_state_replay_poses_and_averages_retained_replicates(
         )
 
     dataset = stack_replicates(("alpha", "beta"), (replicate(0), replicate(100)))
-    monkeypatch.setattr(saved_evaluation, "open_states", lambda: nullcontext(dataset))
+    monkeypatch.setattr(saved_evaluation, "open", lambda: nullcontext(dataset))
     replay = saved_evaluation.replay(ReplayTrial(kind="trial", id="second"), replicate=1, components=registry)
     assert replay.position is not None
     [trial] = trial_rows(replay.drawn)

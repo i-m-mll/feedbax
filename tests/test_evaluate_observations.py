@@ -54,6 +54,12 @@ def _output(name):
 
 
 def _evaluate(tmp_path, *selections, model=None):
+    for retention in ("raw_states", "observations", *selections):
+        prepared, params, evaluation = _rollout(tmp_path, retention, model=model)
+        yield prepared.layout, evaluation, rollout_dataset(prepared, evaluation, params, update_axis=None)
+
+
+def _rollout(tmp_path, retention, model=None):
     registry = new_application_registry_bundle()
     store = ImmutableArtifactBlobProvider(tmp_path)
     model = StoredModelDocument.model_validate(model or _model()).lower(registry.components)
@@ -72,11 +78,9 @@ def _evaluate(tmp_path, *selections, model=None):
     for role, value in (("subject", InitialModelSource(document=model)), ("task", task), ("objective", objective)):
         refs[role], encoded = encode_document_input(value)
         store.store_object(encoded)
-    for retention in ("raw_states", "observations", *selections):
-        params = RolloutParameters(seed=0, trial_set={"kind": "sample", "count": 1}, retention=retention)
-        prepared = _prepare_initial_rollout(refs, params, registry=registry, store=store)
-        evaluation = evaluate(prepared.scorer, prepared.graph, capture_state=prepared.layout.capture)
-        yield prepared.layout, evaluation, rollout_dataset(prepared, evaluation, params, update_axis=None)
+    params = RolloutParameters(seed=0, trial_set={"kind": "sample", "count": 1}, retention=retention)
+    prepared = _prepare_initial_rollout(refs, params, registry=registry, store=store)
+    return prepared, params, evaluate(prepared.scorer, prepared.graph, capture_state=prepared.layout.capture)
 
 
 def test_observations_capture_only_declared_outputs_at_their_sample_times(tmp_path):
@@ -296,6 +300,34 @@ def test_a_listed_retention_keeps_those_fields_and_every_per_trial_field(tmp_pat
         np.testing.assert_array_equal(selected.data(key), observed.data(key), err_msg=key)
     speed = trial_speed(selected, TrialSpeedParameters(velocity=_output("velocity")))
     np.testing.assert_allclose(speed.data("speed")[0, 0], np.sqrt([20, 20, 40, 100]))
+
+
+def test_an_evaluate_stores_each_kept_field_apart_and_its_readers_join_them_into_what_it_recorded(tmp_path):
+    """Catches a field stored without its mask, coordinates or the trial record, so that a reader of the joined
+    outputs sees a different dataset from the one the run recorded; and a field the run did not keep gaining an
+    output."""
+    from feedbax.dataset import Dataset
+    from feedbax.host.evaluate_worker import rollout_fields
+
+    signal = semantic_key("task", "output", (), "drive")
+    kept = [_STATE, _output("velocity"), signal]
+    prepared, params, evaluation = _rollout(tmp_path, kept)
+    recorded = rollout_dataset(prepared, evaluation, params, update_axis=None)
+    outputs = rollout_fields(prepared, params, None).outputs(recorded)
+
+    per_step = {name for name, output in outputs.items() if "transition" in output.descriptor.dimensions
+                or "state_time" in output.descriptor.dimensions}
+    assert next(iter(outputs)) == "summary" and per_step == set(kept)
+    assert set(outputs[signal].descriptor.variables) == {signal, "/v1/task/presence/drive"}
+    assert outputs["summary"].descriptor.attrs == recorded.descriptor.attrs
+    joined = Dataset.join(list(outputs.values())).descriptor
+    expected = recorded.descriptor
+    assert (joined.variables, joined.coords, joined.dimensions, joined.attrs, joined.schema_id) == (
+        expected.variables, expected.coords, expected.dimensions, expected.attrs, expected.schema_id,
+    )
+    for output in outputs.values():
+        for name in output.descriptor.tensor_names:
+            np.testing.assert_array_equal(output.data(name), recorded.data(name), err_msg=name)
 
 
 def test_studio_edits_an_evaluate_s_kept_fields_by_label(tmp_path):

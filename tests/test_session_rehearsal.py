@@ -403,7 +403,7 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
         assert observed.job_id == evaluation_id
         assert observed.detail is not None and observed.detail.read().checkpoint_source.job_id == train_id
         result = local_jobs.read_evaluation_result(store=destination_store, job_id=evaluation_id)
-        with result.open_states(verify=True) as recorded:
+        with result.open(verify=True) as recorded:
             assert recorded.descriptor.dimensions["checkpoint"] == 1
             assert recorded.descriptor.dimensions["trial"] > 0
     finally:

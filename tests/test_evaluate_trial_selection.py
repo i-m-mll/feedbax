@@ -58,7 +58,7 @@ def _initial_evidence(store, task, params, *, recorded, coordinate=None):
     manifest = EvaluationRunManifest(
         id="initial-proof", status="completed", request=store.store_object(b"request"), resolved_binding=resolved,
         provenance=initial_evaluation_provenance(refs), artifacts=[ArtifactRef(
-            role="states", logical_name="states", sha256=states.content.sha256, size_bytes=states.content.size,
+            role="states", logical_name="summary", sha256=states.content.sha256, size_bytes=states.content.size,
             media_type=STATES_MEDIA_TYPE, storage_backend="feedbax-cas",
             metadata={"descriptor_sha256": states.descriptor_sha256},
         )],

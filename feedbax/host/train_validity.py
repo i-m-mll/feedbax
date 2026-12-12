@@ -234,7 +234,7 @@ def _reprepare(
     datasets = train_dataset_inputs(decoded)
     dataset_inputs = {}
     for role, reference in datasets.items():
-        (bound,) = inputs[role]
+        bound = inputs[role][0]
         if bound.selection is None:
             raise ValueError(f"Train receipt does not pin the product its {role} input read.")
         dataset_inputs[reference.request_id] = bound.selection.receipt

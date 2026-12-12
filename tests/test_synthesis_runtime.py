@@ -222,7 +222,7 @@ def test_saved_synthesize_model_runs_evaluation_train_start_and_export(inline_ho
         kind="synthesized", key=ModelProductKey(variant="default", step="synthesize", row=synthesis.row),
         job_id=admitted.job_id, request_id=receipt.request.id,
     )
-    with result.open_states() as dataset:
+    with result.open() as dataset:
         assert "checkpoint" not in dataset.descriptor.dimensions
         assert dataset.data("trial").tolist() == selected
     run = plan.plan.row(evaluate)

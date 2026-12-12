@@ -604,7 +604,7 @@ def _states_port(
         result = service.jobs.read_evaluation_result(store=view.settled.store_path, job_id=success.job_id)
         if result.receipt != success.successful_receipt:
             raise ValueError("A selected Evaluate receipt changed.")
-        with result.open_states() as dataset:
+        with result.open() as dataset:
             descriptor = dataset.descriptor
         schema = descriptor.schema_id
         if schema is None:

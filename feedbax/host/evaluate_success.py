@@ -21,7 +21,7 @@ from feedbax.persistence.evaluation_subject import (
 )
 from feedbax.persistence.canonical_evaluate import (
     BoundEvaluationJobInput, exact_evaluation_subject, read_resolved_evaluation, recorded_rollout_trials,
-    states_product, states_ref, verify_evaluation_receipt, verify_held_closure,
+    states_products, summary_ref, verify_evaluation_receipt, verify_held_closure,
 )
 from feedbax.contracts.rollout_request import evaluation_checkpoint_coordinates
 from feedbax.persistence.evidence import read_execution_evidence, verify_execution_replay
@@ -66,15 +66,15 @@ def _publish(
     if manifest.request != launch.canonical_request.request:
         raise ValueError("Evaluate receipt differs from its admitted canonical request")
     request = RequestObject(id=request_id, object=launch.canonical_request.request, documents=())
-    states = states_ref(manifest)
-    product = states_product(manifest)
+    summary = summary_ref(manifest)
+    products = states_products(manifest)
     decoded = view.read_request(request)
     (member,) = decoded.inputs["subject"]
     if existing is not None:
         saved = existing.receipt
         if (
             saved.request != request or saved.evaluation_manifest != manifest_object or saved.target != target
-            or saved.products != {"states": (product,)}
+            or saved.products != {"states": products}
         ):
             raise ValueError("Published Evaluate attempt differs from its accepted result")
         verify_execution_replay(saved, execution_evidence)
@@ -92,7 +92,7 @@ def _publish(
         require_evaluation_coverage(computation, ((None, len(replicas), _trial_count(store, manifest)),))
         _, bindings = view.bind(request, origins={})
         return view.publish_bound(
-            request, attempt=attempt, products={"states": (product,)}, bindings=bindings,
+            request, attempt=attempt, products={"states": products}, bindings=bindings,
             evaluation_manifest=manifest_object, target=target,
             execution_evidence=execution_evidence,
         ).ref
@@ -104,7 +104,7 @@ def _publish(
         require_evaluation_coverage(computation, ((None, 1, _trial_count(store, manifest)),))
         _, bindings = view.bind(request, origins={subject.request_id: source.receipt})
         return view.publish_bound(
-            request, attempt=attempt, products={"states": (product,)}, bindings=bindings,
+            request, attempt=attempt, products={"states": products}, bindings=bindings,
             evaluation_manifest=manifest_object, target=target,
             execution_evidence=execution_evidence,
         ).ref
@@ -161,15 +161,15 @@ def _publish(
     ))
     observed = [item.coordinate for item in value.resolved.members] if value.resolved else []
     with (
-        store.open_owned_object(states.object_ref) as path,
-        open_array_container(path, expected_descriptor_sha256=states.descriptor_sha256) as reader,
+        store.open_owned_object(summary.object_ref) as path,
+        open_array_container(path, expected_descriptor_sha256=summary.descriptor_sha256) as reader,
     ):
         descriptor = DatasetDescriptor.from_json_value(reader.descriptor.metadata)
         descriptor.validate_tensor_shapes({name: value.shape for name, value in reader.descriptor.tensors.items()})
         if (
             descriptor.schema_id != params.states_schema or reader.read_tensor(value.axis).tolist() != observed
             or (observed and descriptor.coords["trial"].inline_values != trials)
-            or (not observed and descriptor.variables)
+            or (not observed and (descriptor.variables or len(products) != 1))
         ):
             raise ValueError("Evaluate states differ from accepted checkpoint coverage or trials")
 
@@ -192,9 +192,9 @@ def _publish(
     bounds = {"subject": (bound,)}
     if explicit := decoded.inputs.get("objective"):
         (objective,) = explicit
-        bounds["objective"] = (view.resolve(decoded, objective, None),)
+        bounds["objective"] = view.resolve(decoded, objective, None)
     return view.publish_bound(
-        request, attempt=attempt, products={"states": (product,)}, bindings=bounds,
+        request, attempt=attempt, products={"states": products}, bindings=bounds,
         evaluation_manifest=manifest_object, target=target,
         execution_evidence=execution_evidence,
     ).ref

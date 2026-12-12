@@ -238,7 +238,7 @@ _Events.append = append
     assert retained_curve.lineage == [producer, resumed.job_id]
     assert retained_curve.points[:2] == active_curve.points
     assert [point.checkpoint.completed_updates for point in retained_curve.points] == [2, 4, 6, 8]
-    with live.open_states() as dataset:
+    with live.open() as dataset:
         assert dataset.data("update").tolist() == [2, 4, 6, 8]
     (late,) = jobs.admit_plan(
         folders, plan, run_keys=(rows["baseline"].key,), token=token("late"), again=(rows["baseline"].key,),
@@ -247,7 +247,7 @@ _Events.append = append
     ordinary_result = jobs.read_evaluation_result(store=plan.store_path, job_id=late.job_id)
     assert job_row(host, late.job_id)["data"]["placement_detail"]["reason"] == "late"
     assert ordinary_result._manifest().metadata["placement"] == "ordinary"
-    assert ordinary_result._manifest().artifacts[0].sha256 == live._manifest().artifacts[0].sha256
+    assert ordinary_result._manifest().artifacts == live._manifest().artifacts
     assert job_row(host, late.job_id)["request"] == result["request"] == rows["baseline"].request_id
     view = SuccessView(ImmutableArtifactBlobProvider(plan.store_path))
     first, second = view.read_attempt(evaluation), view.read_attempt(late.job_id)
