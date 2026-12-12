@@ -1,14 +1,12 @@
 """The planned Evaluate port describes the fields a saved result actually contains."""
 
 from copy import deepcopy
-from functools import partial
 
 from fastapi.testclient import TestClient
 import numpy as np
 import pytest
 
 from tests.support.application_registry import application_registries, new_application_registry_bundle
-from feedbax.contracts.outputs import produced
 from feedbax.contracts.project import Project
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.rollout import RolloutParameters
@@ -41,9 +39,8 @@ def test_evaluate_declares_its_saved_result(keep_outputs, tmp_path):
     for ref in refs.values():
         store.store_object(plan.documents[ref.sha256])
     params = RolloutParameters.model_validate(decoded.spec.params)
-    prepared = _prepare_initial_rollout(
-        refs, params, kept=partial(produced, row.produces), registry=registry, store=store,
-    )
+    # The plan declares every output a run can make, which a run whose readers name them all records.
+    prepared = _prepare_initial_rollout(refs, params, kept=lambda _: True, registry=registry, store=store)
     evaluated = evaluate(prepared.scorer, prepared.graph, capture_state=prepared.layout.capture)
     product = rollout_dataset(prepared, evaluated, params, update_axis=None)
     port = row.dataset_port

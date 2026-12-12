@@ -214,12 +214,14 @@ class Session:
 @contextmanager
 def _session(
     tmp_path: Path, host: HostClient, monkeypatch, project: str = "held", *, producer_kept: bool = False,
-    chain: bool = False, later: bool = False, twin: bool = False,
+    chain: bool = False, later: bool = False, twin: bool = False, definition: dict | None = None,
 ):
-    """A Studio over a new project whose producer is not kept, unless ``producer_kept``."""
+    """A Studio over a new project whose producer is not kept, unless ``producer_kept``; or over ``definition``."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    save_project(tmp_path / project, Project.model_validate(_definition(producer_kept, chain=chain, later=later, twin=twin)))
+    if definition is None:
+        definition = _definition(producer_kept, chain=chain, later=later, twin=twin)
+    save_project(tmp_path / project, Project.model_validate(definition))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         yield Session(host, client, project, ImmutableArtifactBlobProvider(tmp_path / project / "results"))

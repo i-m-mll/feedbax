@@ -1101,6 +1101,39 @@ class Store:
         except (ValueError, TypeError, KeyError, OSError) as error:
             raise CompletionFileError(str(error)) from error
 
+    def ended_without(self, row: sqlite3.Row, origins: Mapping[str, dict]) -> ProducerEndedWithout | None:
+        """Whether a reader's producer ended without an item the reader names: each item a light job's or a Train's
+        dataset input names is looked up through the resolver in the attempts of the result its origin names."""
+        from feedbax.persistence.outputs import named_item
+
+        launch = json.loads(row["launch"])
+        payload = launch["payload"]
+        reads: dict[str, tuple[str, set[str]]] = {}
+        if launch["warm_entrypoint"] == LIGHT_ENTRYPOINT:
+            items = payload.get("items", {})
+            for role, members in self._light_request(launch, row["project"], row["request"]).inputs.items():
+                for member in members:
+                    if (named := items.get(role, {}).get(member.key)) and isinstance(member.reference, ProductRef):
+                        reads.setdefault(member.reference.request_id, (member.reference.role, set()))[1].update(named)
+        else:
+            request = payload.get("canonical_request") or {}
+            for role, named in request.get("dataset_items", {}).items():
+                reference = ProductRef.model_validate(request["datasets"][role])
+                reads.setdefault(reference.request_id, (reference.role, set()))[1].update(named)
+        try:
+            view = self._success_view(payload["manifest_root"])
+            for producer, (role, names) in reads.items():
+                if (origin := origins.get(producer)) is not None and "cause" not in origin:
+                    ref = ContentObjectRef.model_validate(origin)
+                    receipt = view.read_receipt(ref)
+                    if missing := sorted(name for name in names if named_item(view, ref, receipt, role, name) is None):
+                        return ProducerEndedWithout(
+                            producer=producer, job=receipt.attempt, outputs=tuple(f"{role}/{name}" for name in missing),
+                        )
+        except (ValueError, TypeError, KeyError, OSError) as error:
+            raise CompletionFileError(str(error)) from error
+        return None
+
     def synthesized_subject(self, row: sqlite3.Row, payload: dict):
         from feedbax.contracts.model_origin import ModelProductKey
         from feedbax.persistence.canonical_evaluate import SynthesizedSubjectBinding

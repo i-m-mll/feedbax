@@ -10,7 +10,7 @@ from feedbax.contracts.model_input import InitialModelSource, encode_document_in
 from feedbax.contracts.objective_document import StoredObjectiveDocument
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.operation import chosen_axis, chosen_field, stacking_dimensions
-from feedbax.contracts.outputs import EVALUATE_STATES
+from feedbax.contracts.outputs import EVALUATE_STATES, custody
 from feedbax.contracts.project import Project
 from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.semantic_values import semantic_key
@@ -53,6 +53,15 @@ _OUTPUTS = {"/v1/model/state/": False, "/v1/model/carry/": False, "/v1/model/out
 def _only(fields):
     """The keep setting that keeps ``fields`` and ``summary`` only."""
     return {"keep": False, "keep_outputs": dict.fromkeys(fields, True)}
+
+
+def _recorded(run):
+    """The variables of an Evaluate run's port that a run its readers ask nothing of records: those of ``summary`` and
+    of the outputs its step keeps."""
+    return {
+        name: field for name, field in run.dataset_port.variables.items()
+        if any(output == "summary" or custody(run.produces, output) for output in run.field_items.holders[name])
+    }
 
 
 def _summary(variables):
@@ -115,7 +124,7 @@ def test_observations_capture_only_declared_outputs_at_their_sample_times(tmp_pa
     np.testing.assert_allclose(speed.data("speed")[0, 0], np.sqrt([20, 20, 40, 100]))
 
 
-def test_planned_observations_refuse_a_figure_bound_to_hidden_state():
+def test_planned_observations_admit_a_figure_bound_to_a_state_not_kept():
     registry = new_application_registry_bundle()
     registry.seal()
     raw = rollout_project("feedbax.trial_speed").model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -143,7 +152,7 @@ def test_planned_observations_refuse_a_figure_bound_to_hidden_state():
     plan = incremental(Project.model_validate(raw), registry)
     rollout = next(run for run in plan.runs if run.kind == "evaluate")
     variables = rollout.dataset_port.variables
-    assert _STATE not in variables
+    assert not custody(rollout.produces, _STATE)
     state = variables[_output("state")]
     assert (state.label, state.units, state.dims[2]) == ("State vector", "1", "state_time")
     velocity = variables[_output("velocity")]
@@ -151,10 +160,8 @@ def test_planned_observations_refuse_a_figure_bound_to_hidden_state():
         "Observed velocity", "m/s", "free", ("condition", "trial", "state_time", "xy"),
     )
     assert all(variables[_output(name)].dims[2] == "transition" for name in ("step", "mixed"))
-    (diagnostic,) = plan.diagnostics
-    assert (diagnostic.element, diagnostic.path) == ("hidden", "payload.views.hidden.figure.layers.hidden.encode.y")
-    assert _STATE not in diagnostic.detail
-    assert {key.name for key in plan.elements} == {"speed"}
+    assert not plan.diagnostics
+    assert {key.name for key in plan.elements} == {"speed", "hidden"}
 
     raw["documents"]["point-mass"]["payload"]["ports"]["outputs"]["velocity"]["label"] = "Hand velocity"
     renamed = incremental(Project.model_validate(raw), registry)
@@ -287,7 +294,7 @@ def test_an_evaluate_that_keeps_nothing_but_listed_fields_records_those_and_its_
     raw["steps"]["rollout"] |= _only(kept)
     narrowed = compile_project(Project.model_validate(raw), registry)
     assert not narrowed.diagnostics
-    variables = next(run for run in narrowed.runs if run.kind == "evaluate").dataset_port.variables
+    variables = _recorded(next(run for run in narrowed.runs if run.kind == "evaluate"))
     assert variables.keys() == _summary(variables) | set(kept) | {"/v1/task/presence/drive"}
     assert {key.name for key in narrowed.elements} == {"speed"}
 
@@ -345,7 +352,7 @@ def test_an_evaluate_keeps_a_recurrent_network_s_hidden_state(tmp_path):
 
     narrowed = plan()
     assert not narrowed.diagnostics
-    planned = next(run for run in narrowed.runs if run.kind == "evaluate").dataset_port.variables
+    planned = _recorded(next(run for run in narrowed.runs if run.kind == "evaluate"))
     assert planned.keys() == _summary(planned) | set(kept)
     elements = chosen_field(_HIDDEN, FieldDescriptor(dims=("trial", "state_time", chosen_axis(0))))
     assert stacking_dimensions(_HIDDEN, planned[_HIDDEN], elements) is not None

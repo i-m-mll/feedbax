@@ -656,12 +656,19 @@ class Host:
                 model_subject = self.store.synthesized_subject(row, launch["payload"])
             elif row["request"].startswith("train:"):
                 origins = self.store.train_dataset_origins(row, launch["payload"])
+            ended = self.store.ended_without(row, origins) if origins is not None else None
             self.store.verify_completion_bindings(row, launch, bindings)
         except CompletionFileError as error:
             with self.store.db:
                 self.store.finished(
                     row, failure("dependency_corrupt", str(error), outcome="blocked")
                 )
+            return
+        if ended is not None:
+            with self.store.db:
+                self.store.finished(row, {"outcome": "blocked", "error": {
+                    "code": ended.code, "message": ended.text(), "path": "/inputs",
+                }})
             return
         if self.session is not None and not self.session.accepts_work:
             return

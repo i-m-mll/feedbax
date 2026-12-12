@@ -6,7 +6,7 @@ import logging
 import os
 import shutil
 import sys
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from functools import partial
@@ -74,8 +74,10 @@ from feedbax.planner.project_plan import (
 from feedbax.contracts.project_resolution import ProjectDiagnostic
 from feedbax.contracts.request_identity import DecodedRequest, decode_request
 from feedbax.contracts.receipt_validity import InputDifference, ReceiptValidity, VersionNotice
+from feedbax.contracts.outputs import SUMMARY, Produces, custody
 from feedbax.contracts.effective_success import (
-    BoundMember, EvaluationClosure, EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion, NotKeptProduct, TerminalTrainSubject,
+    BoundMember, EvaluationClosure, EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion, NotKeptProduct,
+    Product, TerminalTrainSubject,
 )
 from feedbax.contracts.request_refs import (
     BatchMember, BatchSetMember, BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, RequestId, RequestKind,
@@ -917,6 +919,10 @@ class JobService(PlanJobReader):
                     ))
                 return known_facts[request]
 
+            current_nodes = (
+                _planned_light_runs(current.plan, selected.values(), follow_upstream=expanded is None) if light else {}
+            )
+            demand = _reader_demand(current_nodes.values())
             for name, key in heavy_selection.items():
                 old, run = before.get(key), after.get(key)
                 if (problem := _row_problem(current.plan, key)) is not None:
@@ -971,6 +977,7 @@ class JobService(PlanJobReader):
                         name, uuid4().hex, run.request_id, data,
                         partial(self._evaluation_job, project, current.plan, run, build),
                         terminal=terminal, held=held, kept_bytes=run.kept_bytes or 0,
+                        produces=_demanded_outputs(run.produces, demand.get(key, ())),
                         last_checkpoint=checkpoint.request_id if isinstance(checkpoint, ProductRef)
                         and isinstance(checkpoint.select, LastMember) else None,
                         edges=(Edge(waits, authenticated_completion=True),) if waits is not None else (),
@@ -1112,7 +1119,6 @@ class JobService(PlanJobReader):
                             if anchor is not None
                         ))
             if light:
-                current_nodes = _planned_light_runs(current.plan, selected.values(), follow_upstream=expanded is None)
                 for key, old in light.items():
                     name = plan_attempt_key(key)
                     order.append(name)
@@ -1412,7 +1418,7 @@ class JobService(PlanJobReader):
             project_id=project,
             request_id=run.request_id,
             manifest_root=store.root,
-            produces=dict(run.produces),
+            produces=dict(candidate.produces),
             canonical_request=EvaluationRequestBinding(
                 request=build.imports.add(raw),
                 checkpoint=subject if not isinstance(subject, ContentRef) and not is_synthesized_model_product(subject) else None,
@@ -1933,6 +1939,11 @@ class JobService(PlanJobReader):
                         reused_parents=reused_parents, terminal=pin,
                         requires_terminal=producer_request is not None,
                     )
+                    if isinstance(reusable, PublishedSuccess) and (
+                        later := _later_attempt(candidate.produces, reusable, view)
+                    ) is not None:
+                        candidate = replace(candidate, produces=later)
+                        reusable = "it has not made an output its readers read"
                     if candidate.id in demand and isinstance(reusable, PublishedSuccess):
                         reusable = self._on_demand(reusable, attempts, policy)
                     if automatic and isinstance(reusable, DeferredReuse) and _not_kept(view.read_receipt(reusable.receipt)):
@@ -2762,6 +2773,55 @@ def _too_large(expected: int, free: int) -> str:
     return f"The run would keep {_byte_text(expected)}, and the Store's volume has {_byte_text(free)} free."
 
 
+def _reader_demand(nodes: Iterable[PlannedRun | PlannedElement]) -> dict[RunKey, set[str]]:
+    """The items the light runs among ``nodes`` read of each Evaluate run, by its key."""
+    demand: dict[RunKey, set[str]] = {}
+    for node in nodes:
+        for bindings in planned_input_groups(node).values():
+            for binding in bindings:
+                if binding.items and binding.producer is not None and binding.element is None:
+                    demand.setdefault(binding.producer, set()).update(binding.items)
+    return demand
+
+
+def _demanded_outputs(produces: Produces, read: Iterable[str]) -> dict[str, bool | None]:
+    """``produces`` with each output ``read`` names that it does not keep made for its readers and not kept."""
+    return dict(produces) | {name: False for name in sorted(read) if not custody(produces, name)}
+
+
+def _unmade(produces: Produces, made: Collection[str]) -> dict[str, bool | None]:
+    """``produces`` less the outputs ``made`` holds, for a later attempt of a result: a name it holds, and a prefix
+    under which it holds an output; an output not made (None) stays only below a prefix still to be made. ``summary``
+    is made by every attempt."""
+    left = {
+        name: value for name, value in produces.items()
+        if value is None or not (any(item.startswith(name) for item in made) if name.endswith("/") else name in made)
+    }
+    left = {
+        name: value for name, value in left.items()
+        if value is not None or any(left[prefix] and name.startswith(prefix) for prefix in left if prefix.endswith("/"))
+    }
+    return {SUMMARY: True, **left} if any(value is not None for value in left.values()) else {}
+
+
+def _later_attempt(produces: Produces, result: PublishedSuccess, view: ResultView) -> dict[str, bool | None] | None:
+    """What a later attempt of an Evaluate's ``result`` makes when its attempts have not made every output ``produces``
+    names (`_unmade`); None when they have, an output the Host may hold included."""
+    if not produces:
+        return None
+    from feedbax.persistence.outputs import attempts_of
+
+    kept: set[str] = set()
+    held: set[str] = set()
+    for _, attempt in attempts_of(view, result.ref, result.receipt):
+        for product in attempt.products.get("states", ()):
+            (kept if isinstance(product, Product) else held).add(product.name)
+        left = _unmade(produces, kept)
+        if all(value is None or name == SUMMARY or name in held for name, value in left.items()):
+            return None
+    return left
+
+
 def _not_kept(receipt: Success) -> bool:
     return any(isinstance(product, NotKeptProduct) for items in receipt.products.values() for product in items)
 
@@ -2945,6 +3005,8 @@ class _Candidate:
     """Whether the Store keeps a light run's outputs."""
     kept_bytes: int = 0
     """What an Evaluate that starts keeps in the Store, from its plan."""
+    produces: Produces = field(default_factory=dict)
+    """What an Evaluate that starts makes: what its step marks kept and what its readers in the submission name."""
 
     def job(self) -> Job:
         job = self.build(self)
@@ -3359,10 +3421,18 @@ def _evaluation_result(view: ResultView, standing: ResultStanding | str) -> Eval
         raise Refused(detail)
     if isinstance(detail, str):
         raise JobConflict(f"The completed Evaluate receipt cannot be authenticated: {detail}")
+    from feedbax.host.light_jobs import dataset_member
+    from feedbax.persistence.outputs import result_items
+
     (subject,) = success.inputs["subject"]
     return EvaluationResult(
         view.store.root, success.attempt, success.request.id, standing.receipt,
         manifest_object=manifest, subject_input=subject,
+        earlier=lambda: MappingProxyType({
+            name: dataset_member(product)
+            for name, (holder, product) in result_items(view, standing.ref, success, "states").items()
+            if holder != standing.ref and isinstance(product, Product)
+        }),
     )
 
 

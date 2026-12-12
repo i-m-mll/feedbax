@@ -6638,11 +6638,25 @@ class _Compiler:
     def not_kept_inputs(
         self, inputs: Mapping[str, PlannedInput], repeated: Mapping[str, tuple[PlannedInput, ...]],
     ) -> tuple[RunProblem, ...]:
-        """A Problem on each input role that reads an Analyze output not kept, which only a light job can read."""
+        """A Problem on each input role that reads an Analyze output or an Evaluate field not kept, which only a light
+        job can read."""
+        from feedbax.contracts.outputs import custody
+
         problems = {}
         for role, bindings in {**{role: (binding,) for role, binding in inputs.items()}, **repeated}.items():
             for binding in bindings:
-                if (element := binding.element) is None or role in problems:
+                if role in problems:
+                    continue
+                if (element := binding.element) is None:
+                    evaluate = self.rows.get(binding.producer) if binding.producer is not None else None
+                    if isinstance(evaluate, PlannedRun) and evaluate.dataset_port is not None and (name := next((
+                        item for item in binding.items if not custody(evaluate.produces, item)
+                    ), None)) is not None:
+                        field = evaluate.dataset_port.variables.get(name)
+                        problems[role] = RunProblem(refusal_codes.InputNotKept(
+                            step=self.steps[evaluate.key.variant, evaluate.key.step].name,
+                            output=field.label if field is not None and field.label else name, at=_at(f"/inputs/{role}"),
+                        ))
                     continue
                 producer = self.rows[element.run]
                 if isinstance(producer, PlannedAnalyzeRun) and not producer.elements[element].keep:
@@ -6676,6 +6690,7 @@ class _Compiler:
         omissions: Mapping[str, str], repeated: Mapping[str, tuple[PlannedInput, ...]] = MappingProxyType({}),
     ) -> PlannedRun | None:
         row = self.rows[key]
+        inputs = self.method_reads(lowered.encoded_spec, inputs)
         if row.kind in HEAVY_READERS and (refused := self.not_kept_inputs(inputs, repeated)):
             lowered = replace(lowered, problems=(*lowered.problems, *refused))
         followed = lowered.followed_documents
@@ -6734,7 +6749,7 @@ class _Compiler:
         self.requests[encoded.id] = encoded.data
         self.documents.update(encoded.documents)
         self.documents.update(lowered.input_objects)
-        inputs = {**self.method_reads(lowered.encoded_spec, inputs), **lowered.document_inputs}
+        inputs = {**inputs, **lowered.document_inputs}
         if lowered.model_source is not None:
             self.model_sources[key] = (
                 lowered.model_source if lowered.model_source.trial is not None
@@ -7445,15 +7460,16 @@ class _Compiler:
         keep, marked = step_kept_outputs(self.variants[key.variant].steps, key.step)
         rule = keep, tuple(sorted(marked.items()))
 
-        def narrowed(_) -> dict[str, Any]:
+        def kept_outputs(_) -> dict[str, Any]:
             kept = partial(EVALUATE_STATES.kept, keep=keep, marked=marked)
-            recorded = evaluation.narrowed(kept)
-            return {
-                "dataset_port": recorded.port, "field_items": recorded.items(),
-                "produces": MappingProxyType(evaluation.produces(kept, marked)), "kept_size": evaluation.size,
-            }
+            return {"produces": MappingProxyType(evaluation.produces(kept, marked))}
 
-        return self.share(("kept evaluation", id(evaluation), rule), lambda _: None, narrowed)
+        return {
+            "dataset_port": evaluation.port, "field_items": self.share(("field items", id(evaluation)), lambda _: None,
+                                                                       lambda _: evaluation.items()),
+            "kept_size": evaluation.size,
+            **self.share(("kept evaluation", id(evaluation), rule), lambda _: None, kept_outputs),
+        }
 
     def analyze_source(self, producer: RunKey, request_id: RequestId) -> DatasetStepSource:
         """What an Analyze row reads of a producer's request, shared by the rows that read it."""
