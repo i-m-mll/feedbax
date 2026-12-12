@@ -22,7 +22,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.checked_runs import whole_train_runs
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import ended, token
 from tests.support.builtin_operations import PARAMETERS, _states
 from tests.support.saved_project import save_project
 from tests.support.evaluate_condition_coordinates import DISTANCE, _project as listed_set_project
@@ -169,9 +169,7 @@ def test_table_and_report_use_current_set_names_without_rerunning_table(inline_h
             for item in items:
                 if item["disposition"] == "reused":
                     continue
-                job = wait_until(lambda: (
-                    saved if (saved := job_row(inline_host, item["job_id"])) and saved["outcome"] is not None else None
-                ))
+                job = ended(inline_host, item["job_id"])
                 assert job["state"] == "succeeded", job["outcome"]
             return items
 
@@ -302,9 +300,7 @@ def test_a_repeated_report_writes_one_figure_and_one_table_per_run(inline_host, 
         })
         assert response.status_code == 202, response.text
         for item in response.json()["items"]:
-            job = wait_until(lambda: (
-                saved if (saved := job_row(inline_host, item["job_id"])) and saved["outcome"] is not None else None
-            ))
+            job = ended(inline_host, item["job_id"])
             assert job["state"] == "succeeded", job["outcome"]
         window = whole_train_runs(client, project, revision)["window_map"]
         assert not window["problems"], window["problems"]

@@ -121,7 +121,7 @@ def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(inline
     from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID
     from feedbax.web.app import create_app
     from feedbax.web.services.project_folder import ProjectFolderService
-    from tests.support.host import job_row, token, wait_until
+    from tests.support.host import ended, token
     from tests.support.native_model_archive import publish_model_archive
 
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
@@ -216,9 +216,7 @@ def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(inline
         }), 202)
         assert len(submission["items"]) == 5
         for item in submission["items"]:
-            result = wait_until(lambda: (
-                row if (row := job_row(inline_host, item["job_id"])) and row["outcome"] is not None else None
-            ))
+            result = ended(inline_host, item["job_id"])
             assert result["state"] == "succeeded", result["outcome"]
         window = whole_train_runs(client, "stability", revision)["window_map"]
         assert not window["problems"], window["problems"]

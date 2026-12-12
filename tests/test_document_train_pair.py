@@ -641,7 +641,7 @@ def test_training_document_problem_is_placed_in_the_document(authored, key, valu
     for problem in plan.diagnostics:
         assert problem.document == "training"
         assert problem.document_path.startswith(path)
-        located = definition_place(path_parts(problem.path), lambda _slot: problem.document)
+        located = definition_place(path_parts(problem.path), lambda _slot, problem=problem: problem.document)
         assert (located.part, located.document) == (place, "training")
 
 

@@ -150,7 +150,7 @@ def test_every_block_runs_one_program_and_nothing_compiles_once_blocks_run():
             prepared = prepare(_call(blocking=("trials",)))
             limit = _between(prepared, fraction)
             seen = []
-            assert isinstance(prepared.run(limit, observe=lambda block: seen.append((block.lowered, len(lowerings)))), Ran)
+            assert isinstance(prepared.run(limit, observe=lambda block, seen=seen: seen.append((block.lowered, len(lowerings)))), Ran)
             assert len(seen) > 1 and len({id(lowered) for lowered, _ in seen}) == 1
             assert {count for _, count in seen} == {len(lowerings)}
     finally:

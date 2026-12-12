@@ -4,6 +4,7 @@ Each job runs a mapped call in a real worker process, whose resident memory is p
 A test reads each job's prediction before it claims, and sets the pool from it.
 """
 
+from functools import partial
 import json
 import os
 import signal
@@ -27,7 +28,7 @@ def _start(host, control, *names):
     admit(host, "-".join(names), *jobs)
     claims = {}
     for name in names:
-        prepared = json.loads(wait_until(lambda: _read(control / f"{name}.prepared")))
+        prepared = json.loads(wait_until(partial(_read, control / f"{name}.prepared")))
         claims[name] = (prepared["held"] + prepared["need"], prepared["held"] + prepared["least"])
     return claims
 
@@ -72,7 +73,7 @@ def test_a_claim_whose_least_fits_what_is_left_runs_at_once_in_smaller_blocks(lo
     assert job_row(local_host, "first", "running") is not None
     for name in claims:
         memory_worker.release(tmp_path, name)
-        wait_until(lambda: job_row(local_host, name, "succeeded"))
+        wait_until(partial(job_row, local_host, name, "succeeded"))
 
 
 def test_a_claim_whose_least_exceeds_the_pool_fails_with_the_problem_and_runs_nothing(local_host, tmp_path):

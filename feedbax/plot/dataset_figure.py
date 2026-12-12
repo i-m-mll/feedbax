@@ -122,12 +122,7 @@ def _layer_groups(
             members = [(fixed, key) for fixed, key in members if fixed[dimension] == choice.index]
         else:
             values = source.read(name)
-
-            def matches(fixed: Mapping[str, int]) -> bool:
-                value = values[tuple(fixed[dim] for dim in field.dims)]
-                return matches_coordinate_value(value.item() if isinstance(value, np.generic) else value, choice)
-
-            members = [(fixed, key) for fixed, key in members if matches(fixed)]
+            members = [(fixed, key) for fixed, key in members if _matches(values, field.dims, choice, fixed)]
         if not members:
             raise empty_coordinate_selection(f"layers.{layer.name}.select.{name}", name, field)
 
@@ -155,6 +150,12 @@ class _Samples:
         else:
             name = self.name.replace("_", " ")
         return AxisTitle(self.field.label or self.field.quantity or name, self.field.units)
+
+
+def _matches(values, dims: Sequence[str], choice, fixed: Mapping[str, int]) -> bool:
+    """Whether the coordinate ``values`` at the position ``fixed`` match ``choice``."""
+    value = values[tuple(fixed[dim] for dim in dims)]
+    return matches_coordinate_value(value.item() if isinstance(value, np.generic) else value, choice)
 
 
 def _encoded(

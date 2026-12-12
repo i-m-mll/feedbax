@@ -27,7 +27,7 @@ from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
 from feedbax.plugins.declarations import DistributionSource
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.environment_project import rollout_project
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import ended, token
 from tests.support.saved_project import save_project
 from tests.support.managed_dynamics_operations import dynamics_project
 from tests.support.application_registry import application_registries, new_application_registry_bundle
@@ -294,7 +294,7 @@ def test_select_publishes_a_host_receipt_for_the_input_schema(inline_host, tmp_p
         key = RunKey("default", name, "default")
         (item,) = jobs.admit_plan(folders, settled, run_keys=(key,), token=token(name)).items
         assert item.disposition == "admitted", item
-        job = wait_until(lambda: job_row(inline_host, item.job_id, "succeeded") or job_row(inline_host, item.job_id, "failed"))
+        job = ended(inline_host, item.job_id)
         assert job["state"] == "succeeded", job["outcome"]
     store = ImmutableArtifactBlobProvider(settled.store_path)
     receipt = SuccessView(store).read_attempt(item.job_id).receipt

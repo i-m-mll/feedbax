@@ -250,7 +250,7 @@ def test_stab10_trains_and_restores_a_semantic_checkpoint(tmp_path, cell):
     changed = []
     for owner, symbol, attr in (("cell", "input_kernel", "cell.weight_ih"), ("readout", "kernel", "layer.weight")):
         address = semantic_key("model", "value", ("controller", owner), symbol)
-        def weights(graph):
+        def weights(graph, attr=attr, owner=owner):
             return attrgetter(attr)(graph.nodes["controller"].nodes[owner])
 
         changed.append(not np.array_equal(weights(runtime), weights(trained)))

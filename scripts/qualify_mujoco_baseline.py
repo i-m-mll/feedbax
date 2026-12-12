@@ -62,79 +62,84 @@ def central_fd(fun, x, h=1e-5):
 
 def check_wrap():
     for side in (0.09, 0.01):
-        native_model = mujoco.MjModel.from_xml_string(WRAP.format(side=side))
-        model = mjx.put_model(native_model, impl="jax")
-        data = mjx.make_data(model)
+        check_wrap_side(side)
 
-        def cpu(q):
-            native_data = mujoco.MjData(native_model)
-            native_data.qpos[0] = q
-            mujoco.mj_forward(native_model, native_data)
-            return native_data.ten_length[0]
 
-        @jax.jit
-        def length(q):
-            kinematic = mjx.kinematics(model, data.replace(qpos=data.qpos.at[0].set(q)))
-            return mjx.tendon(model, kinematic).ten_length[0]
+def check_wrap_side(side):
+    native_model = mujoco.MjModel.from_xml_string(WRAP.format(side=side))
+    model = mjx.put_model(native_model, impl="jax")
+    data = mjx.make_data(model)
 
-        derivative = jax.grad(length)
-        for q in (0.0, 0.3, 0.6, 1.0):
-            value = float(length(q))
-            slope = float(derivative(q))
-            reference = cpu(q)
-            reference_slope = central_fd(cpu, q)
-            print(f"wrap side={side} q={q}: length={value:.12g} native={reference:.12g} "
-                  f"AD={slope:.12g} native FD={reference_slope:.12g}")
-            np.testing.assert_allclose(value, reference, rtol=0, atol=1e-12)
-            if side == 0.09:
-                np.testing.assert_allclose(slope, reference_slope, rtol=0, atol=1e-8)
-            else:
-                assert np.isnan(slope)
+    def cpu(q):
+        native_data = mujoco.MjData(native_model)
+        native_data.qpos[0] = q
+        mujoco.mj_forward(native_model, native_data)
+        return native_data.ten_length[0]
+
+    @jax.jit
+    def length(q):
+        kinematic = mjx.kinematics(model, data.replace(qpos=data.qpos.at[0].set(q)))
+        return mjx.tendon(model, kinematic).ten_length[0]
+
+    derivative = jax.grad(length)
+    for q in (0.0, 0.3, 0.6, 1.0):
+        value = float(length(q))
+        slope = float(derivative(q))
+        reference = cpu(q)
+        reference_slope = central_fd(cpu, q)
+        print(f"wrap side={side} q={q}: length={value:.12g} native={reference:.12g} "
+              f"AD={slope:.12g} native FD={reference_slope:.12g}")
+        np.testing.assert_allclose(value, reference, rtol=0, atol=1e-12)
+        if side == 0.09:
+            np.testing.assert_allclose(slope, reference_slope, rtol=0, atol=1e-8)
+        else:
+            assert np.isnan(slope)
 
 
 def check_constraint_solver():
-    solutions = []
-    for iterations in (1, 12):
-        native_model = mujoco.MjModel.from_xml_string(STACK.format(iterations=iterations))
-        model = mjx.put_model(native_model, impl="jax")
-        data = mjx.make_data(model)
-
-        def cpu(f):
-            native_data = mujoco.MjData(native_model)
-            native_data.qfrc_applied[-1] = f
-            mujoco.mj_forward(native_model, native_data)
-            return native_data.qacc.copy(), native_data.solver_niter[0]
-
-        @jax.jit
-        def acceleration(f):
-            state = mjx.forward(model, data.replace(qfrc_applied=data.qfrc_applied.at[-1].set(f)))
-            return state.qacc
-
-        force = -1.0
-        value = np.asarray(acceleration(force))
-        reference, used_iterations = cpu(force)
-        reference_slope = central_fd(lambda f: cpu(f)[0][0], force)
-        print(f"CG limit={iterations}: qacc={value} native={reference} "
-              f"native iterations={used_iterations} native FD={reference_slope:.12g}")
-        np.testing.assert_allclose(value, reference, rtol=0, atol=1e-10)
-        solutions.append(value)
-        derivative = jax.grad(lambda f: acceleration(f)[0])
-        if iterations == 1:
-            slope = float(derivative(force))
-            print(f"CG limit={iterations}: AD={slope:.12g}")
-            np.testing.assert_allclose(slope, reference_slope, rtol=0, atol=1e-8)
-        else:
-            assert 1 < used_iterations < iterations
-            try:
-                derivative(force)
-            except ValueError as error:
-                if "Reverse-mode differentiation does not work for lax.while_loop" not in str(error):
-                    raise
-                print(f"CG limit={iterations}: {error}")
-            else:
-                raise AssertionError("Expected the stock constrained reverse-mode failure")
-
+    solutions = [constraint_solution(iterations) for iterations in (1, 12)]
     assert np.linalg.norm(solutions[0] - solutions[1]) > 1.0
+
+
+def constraint_solution(iterations):
+    native_model = mujoco.MjModel.from_xml_string(STACK.format(iterations=iterations))
+    model = mjx.put_model(native_model, impl="jax")
+    data = mjx.make_data(model)
+
+    def cpu(f):
+        native_data = mujoco.MjData(native_model)
+        native_data.qfrc_applied[-1] = f
+        mujoco.mj_forward(native_model, native_data)
+        return native_data.qacc.copy(), native_data.solver_niter[0]
+
+    @jax.jit
+    def acceleration(f):
+        state = mjx.forward(model, data.replace(qfrc_applied=data.qfrc_applied.at[-1].set(f)))
+        return state.qacc
+
+    force = -1.0
+    value = np.asarray(acceleration(force))
+    reference, used_iterations = cpu(force)
+    reference_slope = central_fd(lambda f: cpu(f)[0][0], force)
+    print(f"CG limit={iterations}: qacc={value} native={reference} "
+          f"native iterations={used_iterations} native FD={reference_slope:.12g}")
+    np.testing.assert_allclose(value, reference, rtol=0, atol=1e-10)
+    derivative = jax.grad(lambda f: acceleration(f)[0])
+    if iterations == 1:
+        slope = float(derivative(force))
+        print(f"CG limit={iterations}: AD={slope:.12g}")
+        np.testing.assert_allclose(slope, reference_slope, rtol=0, atol=1e-8)
+    else:
+        assert 1 < used_iterations < iterations
+        try:
+            derivative(force)
+        except ValueError as error:
+            if "Reverse-mode differentiation does not work for lax.while_loop" not in str(error):
+                raise
+            print(f"CG limit={iterations}: {error}")
+        else:
+            raise AssertionError("Expected the stock constrained reverse-mode failure")
+    return value
 
 
 def check_unconstrained_step():

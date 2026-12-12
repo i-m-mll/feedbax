@@ -254,7 +254,7 @@ def test_saved_evaluates_use_their_own_trials_and_the_placing_trains_weights(inl
         plant_index = graph.nodes["plant"].state_index
         direct = evaluate_trials(
             paired.execution, paired.objective, graph, seed=731, trial_ids=trial_ids,
-            capture_state=lambda state, _: {"velocity": state.get(plant_index).effector.vel},
+            capture_state=lambda state, _, plant_index=plant_index: {"velocity": state.get(plant_index).effector.vel},
         )
         assert direct.objective is not None and direct.history is not None
         result = jobs.read_evaluation_result(store=snapshot.store_path, job_id=job.job_id)

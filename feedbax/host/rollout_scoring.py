@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from operator import itemgetter
 from typing import TYPE_CHECKING, Any
 
 import equinox as eqx
@@ -115,12 +116,12 @@ class RolloutKernel:
         shared = not self.scorer.execution.task.reads_model
 
         def replica(index):
-            return jax.tree.map(lambda value: value[index], (objective, retained, history, traces))
+            return jax.tree.map(itemgetter(index), (objective, retained, history, traces))
 
         evaluations = []
         for index in range(replicates):
             objective_r, retained_r, history_r, traces_r = replica(index)
-            trial = outputs["trial"] if shared else jax.tree.map(lambda value: value[index], outputs["trial"])
+            trial = outputs["trial"] if shared else jax.tree.map(itemgetter(index), outputs["trial"])
             evaluations.append(_evaluation(objective_r, trial, retained_r, history_r, traces_r))
         return tuple(evaluations)
 

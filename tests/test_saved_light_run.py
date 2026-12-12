@@ -46,7 +46,7 @@ from tests.support.checked_runs import whole_train_runs, with_run_details
 from tests.support.commands import command
 from tests.support.saved_project import save_project
 from tests.support.finite_train import install_inline_finite_gate
-from tests.support.host import INLINE_SOURCE, admit, held_until_released, job_row, inline_job, token, wait_until
+from tests.support.host import ended, INLINE_SOURCE, admit, held_until_released, job_row, inline_job, token, wait_until
 from tests.support.inline_host import InlineHost
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.project_analyze_plan import _operations
@@ -90,9 +90,7 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host
 
         def wait_for_jobs(job_ids):
             for job_id in job_ids:
-                job = wait_until(lambda: (
-                    job if (job := job_row(inline_host, job_id)) and job["outcome"] is not None else None
-                ))
+                job = ended(inline_host, job_id)
                 assert job["state"] == "succeeded", job["outcome"]
 
         def run(name, rows):
@@ -283,9 +281,7 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
 
     def succeeded(job_ids):
         for job_id in job_ids:
-            job = wait_until(lambda: (
-                observed if (observed := job_row(inline_host, job_id)) and observed["outcome"] is not None else None
-            ))
+            job = ended(inline_host, job_id)
             assert job["state"] == "succeeded", job["outcome"]
 
     def products(elements):
@@ -593,7 +589,7 @@ def test_running_train_is_joined_and_a_failed_chain_can_be_retried(inline_host, 
         assert [item["disposition"] for item in retry] == ["admitted", "admitted"]
         assert {item["job_id"] for item in retry}.isdisjoint({train["job_id"], evaluate["job_id"]})
         for item in retry:
-            job = wait_until(lambda: job_row(inline_host, item["job_id"], "succeeded") or job_row(inline_host, item["job_id"], "failed"))
+            job = ended(inline_host, item["job_id"])
             assert job["state"] == "succeeded", job["outcome"]
 
 
@@ -756,9 +752,7 @@ def test_saved_operation_products_can_be_read_without_a_figure(inline_host, tmp_
             "run_keys": [{"variant": "default", "step": step, "row": "default"} for step in ("baseline", "analyze")],
         }), 202)
         for item in submission["items"]:
-            job = wait_until(lambda: (
-                observed if (observed := job_row(inline_host, item["job_id"])) and observed["outcome"] is not None else None
-            ))
+            job = ended(inline_host, item["job_id"])
             assert job["state"] == "succeeded", job["outcome"]
 
         _, elements = projection()

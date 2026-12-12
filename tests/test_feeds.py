@@ -48,12 +48,15 @@ def test_changes_and_appends_follow_what_was_appended_or_read_again(capacity, op
             continue
         _, kind, pick = op
         head = len(model)
-        after = {
-            "seen": lambda: seen[pick % len(seen)],
-            "other_instance": lambda: Cursor("two", min(pick, head)),
-            "ahead": lambda: Cursor("one", head + 1 + pick),
-            "none": lambda: None,
-        }[kind]()
+        match kind:
+            case "seen":
+                after = seen[pick % len(seen)]
+            case "other_instance":
+                after = Cursor("two", min(pick, head))
+            case "ahead":
+                after = Cursor("one", head + 1 + pick)
+            case "none":
+                after = None
         answer = journal.changes(after, 0)
         appended = journal.appends(after, 0)
         assert answer.cursor == appended.cursor == Cursor("one", head)

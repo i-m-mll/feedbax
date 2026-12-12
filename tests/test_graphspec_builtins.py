@@ -1315,7 +1315,7 @@ def test_stateful_signal_blocks_compile_and_round_trip_with_float32_carry() -> N
     }
     for candidate in (graph, rebuilt):
 
-        def step(state, sample):
+        def step(state, sample, candidate=candidate):
             outputs, next_state = candidate({"input": sample}, state, key=key)
             return next_state, outputs
 

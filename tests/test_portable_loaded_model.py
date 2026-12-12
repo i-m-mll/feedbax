@@ -23,7 +23,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.model_tree import MODEL_CHECKPOINT_STORE
 from feedbax.web.app import create_app
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import ended, token
 from tests.support.saved_project import save_project
 from tests.support.portable_loaded_model import check_plan, expect, load, _loaded, seed
 
@@ -159,11 +159,7 @@ def test_copied_project_runs_loaded_evaluate_and_train_from_exact_portable_asset
         }), 202)["items"]
         assert [item["disposition"] for item in started] == ["admitted", "admitted"]
         for item in started:
-            def complete():
-                job = job_row(inline_host, item["job_id"])
-                return job if job is not None and job["outcome"] is not None else None
-
-            job = wait_until(complete)
+            job = ended(inline_host, item["job_id"])
             assert job["state"] == "succeeded", job["outcome"]
             outcome = ContentObjectRef.model_validate(job["outcome"]["store_success"])
             receipt = SuccessView(store).read_success(outcome).receipt

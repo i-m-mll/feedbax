@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import partial
 from typing import TYPE_CHECKING
 
 from pydantic import Field, ValidationError
@@ -218,21 +219,21 @@ def read_trial_record(
     term_names = (
         path_parts("/" + path)[-1] for path in dataset.descriptor.variables if path.startswith("objective/steps/")
     )
+    def point(name: str, index: int) -> Evaluation | None:
+        values = _point_field(name, index, "values")
+        if values not in dataset.descriptor.variables:
+            return None
+        return Evaluation(
+            dataset.data(values, selection),
+            dataset.data(_point_field(name, index, "defined"), selection),
+        )
+
     terms = {}
     for name in term_names:
-        def point(index: int) -> Evaluation | None:
-            values = _point_field(name, index, "values")
-            if values not in dataset.descriptor.variables:
-                return None
-            return Evaluation(
-                dataset.data(values, selection),
-                dataset.data(_point_field(name, index, "defined"), selection),
-            )
-
         covered = dataset.data(_term_field("trial_coverage", name), selection).item()
         values_field = _term_field("values", name)
         weights_field = _term_field("weights", name)
-        relations, places = project_term_places(layout.term_places.get(name), point)
+        relations, places = project_term_places(layout.term_places.get(name), partial(point, name))
         terms[name] = TrialTerm(
             steps=dataset.data(_term_field("steps", name), selection).tolist(),
             covered=covered,

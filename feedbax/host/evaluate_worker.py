@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from hashlib import sha256
+from operator import itemgetter
 from typing import TYPE_CHECKING
 
 from feedbax._secure_fs import directory_operation
@@ -422,7 +423,7 @@ def rollout_dataset(
     if layout.values:
         history = jax.tree.map(np.asarray, evaluated.history)
         n_trials = evaluated.trials.epochs.starts.shape[0]
-        trials = [jax.tree.map(lambda value: value[i], history) for i in range(n_trials)]
+        trials = [jax.tree.map(itemgetter(i), history) for i in range(n_trials)]
         variables, state_coordinates = layout.dataset_fields(trials, axes=(*leading, "trial"))
     if evaluated.objective is not None:
         for name, term in evaluated.objective.terms.items():

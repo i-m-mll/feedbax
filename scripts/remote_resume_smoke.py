@@ -501,7 +501,7 @@ class Smoke:
                 self.gate.hold(UUID(quote["id"]), cut)
             session = self._approve(name, project, quote, settle=attempt > 0)
             try:
-                train = self._on_machine(session, project, f"the Train on {name}", lambda: self._new_train(project, known, continues))
+                train = self._on_machine(session, project, f"the Train on {name}", partial(self._new_train, project, known, continues))
             except OpeningFailed as failed:
                 self.log(f"{name}: {failed}\n{failed.timeline}")
                 tries.append(str(failed))

@@ -38,7 +38,7 @@ from feedbax.runtime.graph import Graph
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.checked_runs import whole_train_runs
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import ended, token
 from tests.support.saved_project import save_project
 from tests.support.project_analyze_plan import _operations
 from tests.support.trial_replay import trial_rows
@@ -161,9 +161,7 @@ def test_listed_set_family_coordinates_keep_ids_and_current_names(inline_host, t
         items = response.json()["items"]
         assert len(items) == 3, items
         for item in items:
-            job = wait_until(lambda: (
-                row if (row := job_row(inline_host, item["job_id"])) and row["outcome"] is not None else None
-            ))
+            job = ended(inline_host, item["job_id"])
             assert job["state"] == "succeeded", job["outcome"]
 
     store = ImmutableArtifactBlobProvider(tmp_path / "listed-set" / "results")
@@ -210,11 +208,7 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
             }), 202)
             jobs = {}
             for item in submission["items"]:
-                def finished():
-                    job = job_row(inline_host, item["job_id"])
-                    return job if job is not None and job["outcome"] is not None else None
-
-                job = wait_until(finished)
+                job = ended(inline_host, item["job_id"])
                 assert job["state"] == "succeeded", job["outcome"]
                 jobs[job["request"]] = job["id"]
             return jobs

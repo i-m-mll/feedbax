@@ -25,7 +25,7 @@ from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.saved_project import save_project
-from tests.support.host import admit, held_until_released, job_row, restart, inline_job, token, wait_until
+from tests.support.host import ended, admit, held_until_released, job_row, restart, inline_job, token, wait_until
 from tests.support.saved_best_evaluate import authored_best
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 
@@ -222,9 +222,7 @@ def test_saved_grouped_best_binds_and_freezes_each_group(inline_host, tmp_path, 
         assert len(sources) == 2 and all(not edge["satisfied"] for edge in row["edges"])
     release.touch()
     for run in runs:
-        row = wait_until(lambda: (
-            current if (current := job_row(inline_host, ids[run.key]))["outcome"] is not None else None
-        ))
+        row = ended(inline_host, ids[run.key])
         assert row["state"] == "succeeded", row["outcome"]
     view = SuccessView(ImmutableArtifactBlobProvider(saved.store_path))
     scores = {

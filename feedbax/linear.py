@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from operator import itemgetter
 import equinox as eqx
 from equinox.nn import State
 from functools import cache, partial
@@ -279,7 +280,7 @@ class _Quadratics:
         for index in range(count):
             yield self.judge(
                 tuple(part[index] for part in measured), bases[index],
-                jax.tree.map(lambda value: value[index], member_args),
+                jax.tree.map(itemgetter(index), member_args),
             )
 
 
@@ -908,7 +909,7 @@ def linearize_trajectories(
         for index, member in enumerate(members):
             factor = None
             if factors is not None:
-                row = jax.tree.map(lambda value: value[index], (values["objective"], values["observations"]))
+                row = jax.tree.map(itemgetter(index), (values["objective"], values["observations"]))
                 factor = factors.judge(*row, trials[member], keys[member])
                 if isinstance(factor, Problem):
                     yield (factor,)
@@ -979,10 +980,10 @@ def equilibrium_samples(
             if not bool(trials.present[signal][index, transition]):
                 raise ValueError(f"Task condition {condition!r} has no input at transition {transition}.")
         inputs = dict(execution.driven_defaults) | {
-            port: jax.tree.map(lambda value: value[index, transition], trials.inputs[signal])
+            port: jax.tree.map(itemgetter((index, transition)), trials.inputs[signal])
             for port, signal in execution.input_bindings
         }
-        state, carry = jax.tree.map(lambda value: value[index, transition], history)
+        state, carry = jax.tree.map(itemgetter((index, transition)), history)
         samples.append(EquilibriumSample(state, carry, inputs, trial_model_key(keys[index])))
     return graph, tuple(samples)
 
@@ -1184,6 +1185,14 @@ def _require_constant_plant(
 
 def _stack_jacobians(jac, drive: _Drive):
     return tuple(_constant_or_series(list(part[..., drive.start:drive.stop])) for part in jac)
+
+
+def _modulation(x_scaling, u_scaling, x_delta, u_delta, drive_delta):
+    """The bilinear response of a state- and command-scaled noise channel to the deltas."""
+    return (
+        jnp.einsum("tijw,tj,tw->ti", x_scaling, x_delta, drive_delta)
+        + jnp.einsum("tijw,tj,tw->ti", u_scaling, u_delta, drive_delta)
+    )
 
 
 def _zero_or_tensor(tensor):
@@ -1546,7 +1555,7 @@ def _verify_synthesis_trials(
     ]
     if source.condition_ids:
         trials, keys = sample_evaluation_trials(source, TaskParameters(), key=key, trial_ids=source.condition_ids)
-        candidates.extend((jax.tree.map(lambda array: array[index], trials), sample_key) for index, sample_key in enumerate(keys))
+        candidates.extend((jax.tree.map(itemgetter(index), trials), sample_key) for index, sample_key in enumerate(keys))
 
     def score(trial, baseline, key, states, commands):
         return objective.trial_loss(observe(trial, baseline, key, states, commands), trial, key, key)
@@ -1689,13 +1698,8 @@ def _linear_inputs(cut, dynamics, baseline, external, time, key, xs, values, As,
             jnp.swapaxes(part[:, :, band, :limit], -1, -2)
             for part, limit in ((bx, xs.shape[1]), (bu, command_width), (dx, xs.shape[1]), (du, command_width))
         )
-        def modulation(x_scaling, u_scaling):
-            return (
-                jnp.einsum("tijw,tj,tw->ti", x_scaling, x_delta, u_delta[:, band])
-                + jnp.einsum("tijw,tj,tw->ti", u_scaling, u_delta[:, :command_width], u_delta[:, band])
-            )
-        state_prediction += modulation(*mixed_terms[:2])
-        measurement_prediction += modulation(*mixed_terms[2:])
+        state_prediction += _modulation(*mixed_terms[:2], x_delta, u_delta[:, :command_width], u_delta[:, band])
+        measurement_prediction += _modulation(*mixed_terms[2:], x_delta, u_delta[:, :command_width], u_delta[:, band])
         covariance = jnp.eye(drive.stop - drive.start, dtype=b.dtype) * source.noise_std ** 2
         channels[name] = LinearInput("noise", b, d, covariance, *map(_zero_or_tensor, mixed_terms))
     actual = evaluations(*baseline, external, time, key, x_delta, u_delta)

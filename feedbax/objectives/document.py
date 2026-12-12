@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Mapping, Set
 from dataclasses import dataclass
 from enum import Enum
+from functools import partial
 from typing import NamedTuple
 
 import equinox as eqx
@@ -370,25 +371,7 @@ class ObjectiveExecutor(eqx.Module):
             t = (k - start) * self.period
             duration = (last - start + 1) * self.period
 
-            def step(states, data):
-                measure_state, weight_state = states
-                sample, environment, mask, local, fraction = data
-                values = fixed | environment
-                measure_step = measure_inputs._replace(values=values, step=sample, defined=mask)
-                points = term.measure.observe_points(measure_step, measure_state, paths)
-                measure, measure_state = term.measure.evaluate_step(measure_step, measure_state)
-                weight = None
-                if weight_is_step:
-                    weight, weight_state = term.weight.evaluate_step(
-                        weight_inputs._replace(
-                            values=values | {"u": fraction, "t": local, "T": duration},
-                            step=sample,
-                            defined=mask,
-                        ),
-                        weight_state,
-                    )
-                return (measure_state, weight_state), (measure, weight, points)
-
+            step = partial(_term_step, term, paths, fixed, measure_inputs, weight_inputs, weight_is_step, duration)
             _, (samples, weight, points) = jax.lax.scan(
                 step, (measure_state, weight_state), (k, traces, available, t, u)
             )
@@ -400,6 +383,27 @@ class ObjectiveExecutor(eqx.Module):
             reduced = _reduce(values, steps, term.reduction)
             results[term.id] = TermTrace(values, steps, reduced, weights if show_weight else None, points)
         return results
+
+
+def _term_step(term, paths, fixed, measure_inputs, weight_inputs, weight_is_step, duration, states, data):
+    """One step of a term's scan over a trial."""
+    measure_state, weight_state = states
+    sample, environment, mask, local, fraction = data
+    values = fixed | environment
+    measure_step = measure_inputs._replace(values=values, step=sample, defined=mask)
+    points = term.measure.observe_points(measure_step, measure_state, paths)
+    measure, measure_state = term.measure.evaluate_step(measure_step, measure_state)
+    weight = None
+    if weight_is_step:
+        weight, weight_state = term.weight.evaluate_step(
+            weight_inputs._replace(
+                values=values | {"u": fraction, "t": local, "T": duration},
+                step=sample,
+                defined=mask,
+            ),
+            weight_state,
+        )
+    return (measure_state, weight_state), (measure, weight, points)
 
 
 def _weight_trace(weight: Evaluation, selected: jax.Array) -> Evaluation:

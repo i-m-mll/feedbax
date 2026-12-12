@@ -12,7 +12,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
-from tests.support.host import job_row, token, wait_until, stream_start
+from tests.support.host import ended, token, stream_start
 from tests.support.saved_project import save_project
 from tests.support.saved_update_series import definition
 from tests.support.application_registry import new_application_registry_bundle
@@ -81,9 +81,7 @@ def test_final_metric_condition_excludes_one_replicated_candidate(inline_host, t
         attempts = {}
         for item in admitted.items:
             assert item.disposition == "admitted", item
-            row = wait_until(lambda: (
-                current if (current := job_row(inline_host, item.job_id))["outcome"] is not None else None
-            ))
+            row = ended(inline_host, item.job_id)
             attempts[row["request"]] = row
         return attempts
 

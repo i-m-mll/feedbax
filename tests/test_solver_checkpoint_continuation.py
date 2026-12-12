@@ -1,5 +1,6 @@
 """Solver checkpoints resume their stored model and persistent runtime state."""
 
+from functools import partial
 import json
 import shutil
 import subprocess
@@ -118,7 +119,7 @@ def _exercise_checkpoint_continuation(tmp_path, kind, solver_type, *, publish=Tr
     )
     if kind == "nested":
         first_input = {
-            name: jt.map(lambda value: jnp.full_like(value, scale), node.input_proto)
+            name: jt.map(partial(jnp.full_like, fill_value=scale), node.input_proto)
             for (name, node), scale in zip(model.nodes.items(), (1, -2), strict=True)
         }
     next_input = jt.map(lambda value: -value, first_input)

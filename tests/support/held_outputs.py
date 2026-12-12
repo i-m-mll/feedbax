@@ -20,7 +20,7 @@ from feedbax.planner.project_plan import RunKey
 from feedbax.web.app import create_app
 from feedbax.web.services.project_plan import admit_run_selection
 from tests.support.checked_runs import whole_train_runs
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import ended, token
 from tests.support.project_report_plan import report_project
 from tests.support.saved_project import save_project
 
@@ -189,9 +189,7 @@ class Session:
         for item in submission["items"]:
             if item["job_id"] is None:
                 continue
-            job = wait_until(lambda: (
-                observed if (observed := job_row(host, item["job_id"])) and observed["outcome"] is not None else None
-            ))
+            job = ended(host, item["job_id"])
             jobs[job["request"]] = job
         return jobs
 

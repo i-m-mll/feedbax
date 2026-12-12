@@ -171,6 +171,8 @@ def test_each_named_operation_has_core_and_http_file_parity(tmp_path, monkeypatc
     registry = new_application_registry_bundle()
     core = ProjectFolder(direct, registry)
     cases = {}
+    ids = [count()]
+    monkeypatch.setattr(model_edit, "uuid4", lambda: UUID(int=next(ids[0])))
     for operation, fields in _edit_cases().items():
         for root in (direct, served):
             _setup(root, model_project, operation)
@@ -180,8 +182,7 @@ def test_each_named_operation_has_core_and_http_file_parity(tmp_path, monkeypatc
             "revision": before.revision, "presentation_revision": before.presentation_revision,
             "document": _DOCUMENTS.get(operation, "reach-model"), "command": {"operation": {"op": operation, **fields}},
         })
-        ids = count()
-        monkeypatch.setattr(model_edit, "uuid4", lambda: UUID(int=next(ids)))
+        ids[0] = count()
         result = core.apply_model_command(
             operation, body, partial(model_document_store, core, operation),
         )
@@ -195,7 +196,7 @@ def test_each_named_operation_has_core_and_http_file_parity(tmp_path, monkeypatc
 
     with TestClient(create_app(projects_dir=served)) as client:
         for operation, (body, result) in cases.items():
-            ids = count()
+            ids[0] = count()
             response = client.post(
                 f"/api/projects/{operation}/model/edit", json=body.model_dump(mode="json", exclude_unset=True),
             )

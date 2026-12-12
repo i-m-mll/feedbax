@@ -45,6 +45,10 @@ def union(intervals: list[tuple[float, float]]) -> float:
     return total + (current[1] - current[0] if current is not None else 0.0)
 
 
+def clip(intervals: list[tuple[float, float]], low: float, high: float) -> list[tuple[float, float]]:
+    return [(max(a, low), min(b, high)) for a, b in intervals if min(b, high) > max(a, low)]
+
+
 def analyze(processes: dict[int, list[dict]]) -> dict:
     tests = collections.defaultdict(lambda: collections.defaultdict(float))
     counts = collections.defaultdict(collections.Counter)
@@ -206,14 +210,10 @@ def analyze(processes: dict[int, list[dict]]) -> dict:
         if not windows[test]:
             continue
         low, high = min(windows[test]), max(windows[test])
-
-        def clip(intervals):
-            return [(max(a, low), min(b, high)) for a, b in intervals if min(b, high) > max(a, low)]
-
         for phase, intervals in phases.items():
-            tests[test][f"{phase}_wall"] = union(clip(intervals))
+            tests[test][f"{phase}_wall"] = union(clip(intervals, low, high))
         tests[test]["host_or_worker_busy_wall"] = union(
-            clip(phases["host_start"] + phases["worker_import"] + phases["any_job"]))
+            clip(phases["host_start"] + phases["worker_import"] + phases["any_job"], low, high))
     for test in tests:
         t = tests[test]
         t["wall"] = t["pytest_setup"] + t["pytest_call"] + t["pytest_teardown"]

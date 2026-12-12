@@ -1,5 +1,6 @@
 """Realised trajectory derivatives and gains of authored systems."""
 
+from operator import itemgetter
 import json
 import subprocess
 import sys
@@ -319,14 +320,14 @@ def test_trajectory_blocks_isolate_an_invalid_member_and_keep_each_valid_gain():
 
         gains = []
         for limit in (_least, None):
-            members = (jax.tree.map(lambda value: value[index], trials) for index in range(len(sampled.ids)))
+            members = (jax.tree.map(itemgetter(index), trials) for index in range(len(sampled.ids)))
             trajectories = linearize_trajectories(
                 pair, members, map(trial_model_key, sampled.keys), inputs=(DRIVE,), outputs=("objective",),
                 openings=(), about=None, noise="realised",
             )
             received = {}
 
-            def receive(members, results):
+            def receive(members, results, received=received):
                 received.update(zip(members, results, strict=True))
 
             prepared = prepare(trajectories.call(stream=receive))

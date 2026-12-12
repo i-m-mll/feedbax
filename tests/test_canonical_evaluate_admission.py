@@ -34,7 +34,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, read_settled_project_plan
 from tests.support.trial_replay import trial_rows
 from tests.support.store_walk import held
-from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until
+from tests.support.host import ended, admit, held_until_released, job_row, restart, run_job, token, wait_until
 from tests.support.store_damage import writable_store_object
 from tests.support.object_memo import forget_read_objects
 from tests.support.host import no_guards, resume
@@ -245,9 +245,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     store = ImmutableArtifactBlobProvider(root)
     outcomes = {}
     for key, item in zip(keys, submitted_items, strict=True):
-        row = wait_until(lambda: (
-            job_row(host, item.job_id, "succeeded") or job_row(host, item.job_id, "failed")
-        ))
+        row = ended(host, item.job_id)
         assert row["state"] == "succeeded", row.get("outcome")
         assert row["request"] == by_key[key].request_id
         (edge,) = row["edges"]

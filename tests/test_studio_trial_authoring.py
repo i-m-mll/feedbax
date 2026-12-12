@@ -31,7 +31,7 @@ from tests.support.trial_replay import trial_rows
 from tests.support.saved_project import save_project
 from tests.support.document_task_parity import model_payload
 from tests.support.document_train_pair import authored_documents, document_project
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import ended, token
 from tests.support.python_task import reaching_python_task  # noqa: F401
 from tests.support.plugins.reaching_task import REACHING_TASK, ReachingParameters, reaching_document
 from tests.support.studio_trial_authoring import python_project
@@ -449,7 +449,7 @@ def test_revision_bound_task_and_objective_edits_run_on_host(inline_host, tmp_pa
         trained, control, evaluated = submit(run, "train"), submit(control_run, "control"), submit(test_run, "probe")
         finished = {}
         for job in (trained, control, evaluated):
-            row = wait_until(lambda: job_row(host, job, "succeeded") or job_row(host, job, "failed"))
+            row = ended(host, job)
             assert row["state"] == "succeeded", row.get("outcome")
             finished[job] = row
         train_receipt = finished[trained]["outcome"]["store_success"]

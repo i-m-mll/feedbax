@@ -30,7 +30,7 @@ from tests.support.device_number import boot
 from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, environment_project, rollout_project
 from tests.support.saved_project import save_project
 from tests.support.hang import HANG_SECONDS
-from tests.support.host import wait_until
+from tests.support.host import ended
 from tests.support.run_project_runtime import REPO, STUDIO, _fake_uv, install_package, _interpreter, uv_project
 
 
@@ -237,7 +237,7 @@ def test_runs_from_temporary_interpreters_compute_with_a_host_that_outlives_them
             assert run.returncode == 0, run.stderr
             submission = StudioJobSubmission.model_validate_json(run.stdout)
             (item,) = [item for item in submission.items if item.run_key == speed_key]
-            settled = wait_until(lambda: (rows := host.jobs(job_id=item.job_id)) and rows[0]["outcome"] and rows[0])
+            settled = ended(host, item.job_id)
             assert settled["state"] == "succeeded", settled
             assert Path(psutil.Process(host.ping()["pid"]).cmdline()[0]) == interpreter
             published = SuccessView(store).read_attempt(item.job_id)

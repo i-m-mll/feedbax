@@ -1090,6 +1090,11 @@ def _patch_parent(root_fd: int, relative: Path, *, create: bool = False) -> Iter
         os.close(descriptor)
 
 
+def _check_unchanged(relative: Path, directory_fd: int, exact_name: bool, before: str | None) -> None:
+    if _patch_preimage(relative, directory_fd, exact_name=exact_name)[1] != before:
+        raise ProjectFolderInvalid(f"{relative} changed during a Studio edit")
+
+
 def _patch_preimage(relative: Path, directory_fd: int, *, exact_name: bool = False) -> tuple[int, str | None]:
     if exact_name and relative.name not in os.listdir(directory_fd):
         return 0o600, None
@@ -1149,10 +1154,7 @@ def _finish_patch_at(root: Path, root_fd: int) -> list[str]:
                     os.fsync(directory_fd)
                     continue
 
-                def guard() -> None:
-                    if _patch_preimage(relative, directory_fd, exact_name=exact_name)[1] != file.before:
-                        raise ProjectFolderInvalid(f"{relative} changed during a Studio edit")
-
+                guard = partial(_check_unchanged, relative, directory_fd, exact_name, file.before)
                 if data is None:
                     guard()
                     os.unlink(relative.name, dir_fd=directory_fd)

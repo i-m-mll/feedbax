@@ -163,6 +163,8 @@ target-version = "py312"
 line-length = 100
 
 [tool.ruff.lint]
+# A function defined in a loop must bind the loop variables it reads
+extend-select = ["B023"]
 # Equinox array annotations
 ignore = ["F722"]
 # Prevent removal of unused imports

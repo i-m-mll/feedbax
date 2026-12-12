@@ -22,7 +22,7 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.application_registry import application_registries
 from tests.support.checked_runs import whole_train_runs
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import ended, job_row, token
 from tests.support.saved_project import save_project
 from tests.support.managed_dynamics_operations import dynamics_project
 from tests.support.refusals import placed
@@ -77,9 +77,7 @@ def test_analyze_saved_activity_and_fixed_points_of_trained_example(inline_host,
             for item in submission["items"]:
                 run_key = item["run_key"].partition("/elements/")[0]
                 assert item["disposition"] == ("admitted" if run_key in selected else "reused"), item
-                job = wait_until(lambda: (
-                    observed if (observed := job_row(inline_host, item["job_id"])) and observed["outcome"] is not None else None
-                ))
+                job = ended(inline_host, item["job_id"])
                 assert job["state"] == "succeeded", job["outcome"]
 
         run("train")
@@ -191,9 +189,7 @@ def test_pca_accepts_a_delayed_state_and_offers_only_vector_states(inline_host, 
             "revision": revision, "token": token("delay-pca"), "run_keys": [key("rollout"), key("analyze")],
         }), 202)["items"]
         for item in items:
-            job = wait_until(lambda: (
-                row if (row := job_row(inline_host, item["job_id"])) and row["outcome"] is not None else None
-            ))
+            job = ended(inline_host, item["job_id"])
             assert job["state"] == "succeeded", job["outcome"]
         window = whole_train_runs(client, name, revision)["window_map"]
         pca, = [entry for entry in window["analysis_elements"] if entry["name"] == "pca"]

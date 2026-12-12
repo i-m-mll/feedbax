@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal, Protocol, TypeGuard
 from urllib.parse import quote
@@ -921,7 +922,7 @@ class RunPodAcquisition:
                     raise SessionOpeningFailed("RunPod did not expose an authenticated direct SSH endpoint.")
                 endpoint = self._probe_endpoint(
                     state, config, resource, pod, ip, port, remaining(),
-                    answered=lambda: observe(venue.model_copy(update={"ssh": "answered"})),
+                    answered=partial(observe, venue.model_copy(update={"ssh": "answered"})),
                 )
                 if endpoint is not None:
                     remaining()

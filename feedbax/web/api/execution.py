@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
+from operator import itemgetter
 
 import jax
 import jax.numpy as jnp
@@ -234,7 +235,7 @@ def _sample_trials(
     def term_record(name, trace, index):
         relations, lone = project_term_places(
             places.terms.get(name),
-            lambda slot: jax.tree.map(lambda values: values[index], trace.points[slot]) if trace.points else None,
+            lambda slot: jax.tree.map(itemgetter(index), trace.points[slot]) if trace.points else None,
         )
         return TrialTerm(
             steps=trace.steps[index].tolist(), covered=bool(trace.covered[index]),
@@ -246,7 +247,7 @@ def _sample_trials(
 
     trials = [
         trial_record(
-            jax.tree.map(lambda values: values[index], samples),
+            jax.tree.map(itemgetter(index), samples),
             id=id, epoch_ids=task.epochs,
             terms={name: term_record(name, trace, index) for name, trace in term_traces.items()},
             document=preview.document, set_choices=set_choices,
