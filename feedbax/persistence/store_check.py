@@ -20,7 +20,7 @@ from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.receipt_content import ClosureVisitors
 from feedbax.persistence.store_damage import (
     EVALUATION_DETAIL, READ_FAILURES, DamageObservation, ObjectVerificationError, clear_damage, damage_records,
-    explicit_check, observe_failure, occurrence, outstanding_digests, read_damage, record_damage,
+    explicit_check, observe_failure, occurrence, read_damage, record_damage, stale_records,
 )
 from feedbax.persistence.store_refs import read_ref_file, ref_files, ref_names
 from feedbax.persistence.store_snapshot import read_unlocked
@@ -150,7 +150,8 @@ class _Check:
             self.sound[digest] = isinstance(self.verdicts[digest], _Sound)
 
     def settle(self) -> None:
-        """Record each verdict's damage, and clear what a sound object's earlier observation recorded, under the lock."""
+        """Record each verdict's damage, and clear what a sound object's earlier observation recorded and every
+        observation that is not outstanding, under the lock."""
         for digest, ref in self.objects.items():
             match self.verdicts[digest]:
                 case _Sound():
@@ -166,6 +167,8 @@ class _Check:
         for digest, observation in self.observed.items():
             if self.sound[digest] and observation.verifier != EVALUATION_DETAIL:
                 clear_damage(self.store, digest)
+        for digest in stale_records(self.store):
+            clear_damage(self.store, digest)
 
     def details(self, receipts: Sequence[ContentObjectRef]) -> None:
         """Read the detail of each sound Evaluate receipt again: record a failure, and clear the record of an earlier
@@ -342,11 +345,10 @@ def check_store(store: ImmutableArtifactBlobProvider, *, attempt: str | None = N
 
 def recorded_damage(store: ImmutableArtifactBlobProvider) -> tuple[StoreCheckFinding, ...]:
     """The outstanding damage records already in the Store, without reading any object or taking the Store lock."""
-    outstanding = outstanding_digests(store)
     return tuple(
         StoreCheckFinding(
             code="damaged_object", address=observation.expected.object_id,
             path=str(store.object_path(observation.expected)), detail=observation.found,
         )
-        for observation in damage_records(store) if observation.expected.sha256 in outstanding
+        for observation in damage_records(store)
     )

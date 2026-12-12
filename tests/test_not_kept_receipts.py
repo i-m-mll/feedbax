@@ -1,13 +1,17 @@
 """A receipt can name a product the Store does not hold; the Store's walkers take only what it holds."""
 
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+import faulthandler
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
+import threading
 
 from feedbax.persistence.liveness import Days
 from feedbax.contracts.artifact_custody import ContentObjectRef
@@ -26,7 +30,12 @@ from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.retirement import (
     Released, Selection, apply_retirement, plan_release, plan_retirement, retirement_records, select_attempts,
 )
-from feedbax.persistence.store_check import check_store
+from feedbax.persistence import receipt_summaries
+from feedbax.persistence.receipt_summaries import ReceiptSummaries
+from feedbax.persistence.store_check import check_store, recorded_damage
+from feedbax.persistence.store_damage import (
+    KnownDamage, damage_records, record_damage, removed_missing, require_sound,
+)
 from scripts.proofs.effective_binding_witness import document_product, report_request
 from tests.support.store_walk import held, store_gaps
 
@@ -216,11 +225,11 @@ def _kept_producer(store: ImmutableArtifactBlobProvider, title: str, attempt: st
     return _publish(store, title, attempt, product)
 
 
-def _release(store: ImmutableArtifactBlobProvider, *requests: str):
+def _release(store: ImmutableArtifactBlobProvider, *requests: str, keep_removed: Days = Days(14)):
     selection = Selection(selectors=("test",), attempts=(), releases=dict.fromkeys(requests, Released("Lagged gain · linearisation", _OUTPUT)))
     planned = plan_release(store, selection)
     assert planned.refusals == (), planned.refusals
-    return planned, apply_retirement(planned, planned.plan.id, reason="released", source="test", keep_removed=Days(14))
+    return planned, apply_retirement(planned, planned.plan.id, reason="released", source="test", keep_removed=keep_removed)
 
 
 def _object(product: Product) -> ContentObjectRef:
@@ -252,6 +261,112 @@ def test_releasing_a_kept_output_leaves_its_result_not_kept_and_its_earlier_read
 
     again = plan_release(store, Selection(selectors=("test",), attempts=(), releases={request: Released(None, _OUTPUT)}))
     assert [refusal.subject for refusal in again.refusals] == [request]  # Nothing is kept now.
+
+
+def _integrity(store: ImmutableArtifactBlobProvider) -> list[Path]:
+    return [path for path in (store.root / "integrity").rglob("*") if path.is_file()]
+
+
+@pytest.mark.parametrize("keep_removed", (Days(14), Days(0)), ids=("in-trash", "trash-empty"))
+def test_a_kept_reader_of_a_released_output_reads_and_records_no_damage(tmp_path, keep_removed):
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    producer = _kept_producer(store, "linearisation", "producer-01")
+    reader = _read(store, "gain", producer, "reader-01")
+    (output,) = producer.receipt.products["output"]
+    _release(store, producer.receipt.request.id, keep_removed=keep_removed)
+    assert not store.object_path(_object(output)).exists()
+
+    view = SuccessView(store)
+    assert view.read_success(reader.ref).receipt == reader.receipt
+    assert view.read_success(producer.ref).receipt == producer.receipt
+    receipt = reader.receipt
+    assert view.verify_bindings(receipt.request, receipt.inputs, excluded=receipt.excluded) == receipt.effective
+    assert _integrity(store) == []
+
+    (bound,) = receipt.inputs["data"]
+    other = publish_dataset(store, _dataset(3.0)).content.model_copy(update={"media_type": DATASET_MEDIA_TYPE})
+    with pytest.raises(ValueError):
+        view.verify_bindings(receipt.request, {"data": (bound.model_copy(update={"content": other}),)}, excluded=receipt.excluded)
+
+
+def test_a_missing_object_a_retirement_removed_is_not_damage(tmp_path):
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    producer = _kept_producer(store, "linearisation", "producer-01")
+    (output,) = producer.receipt.products["output"]
+    released = _object(output)
+    _release(store, producer.receipt.request.id, keep_removed=Days(0))
+
+    for read in (store.get_object, store.verify_object):
+        with pytest.raises(FileNotFoundError):
+            read(released)
+    assert _integrity(store) == []
+
+    record_damage(store, released, FileNotFoundError("gone"), verifier="object verification")
+    with pytest.raises(KnownDamage):
+        require_sound(store, released)
+    assert recorded_damage(store) == () and len(_integrity(store)) == 1
+    assert check_store(store).findings == ()
+    assert _integrity(store) == []
+
+    never = ContentObjectRef((sha256(b"never stored").hexdigest(), len(b"never stored")))
+    with pytest.raises(FileNotFoundError):
+        store.get_object(never)
+    with pytest.raises(KnownDamage):
+        require_sound(store, never)
+    assert [record.expected for record in damage_records(store)] == [never]
+
+
+@contextmanager
+def _deadline(seconds: float):
+    """Fail with every thread's stack, rather than hang the suite, if the body does not return."""
+    faulthandler.dump_traceback_later(seconds, exit=True)
+    try:
+        yield
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+
+
+def test_a_fresh_process_reads_a_recorded_missing_receipt_a_ref_names_as_damage(tmp_path):
+    """Caught: deciding whether a missing object is damage reads the Store through a summary sync whose own reads ask
+    that question again, so the first read of a damaged object in a new process never returns."""
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    producer = _kept_producer(store, "linearisation", "producer-01")
+    _read(store, "gain", producer, "reader-01")
+    store.object_path(producer.ref).unlink()
+    with pytest.raises(FileNotFoundError):
+        store.get_object(producer.ref)
+    receipt_summaries._studio.cache_clear()
+    with _deadline(20):
+        with pytest.raises(KnownDamage):
+            require_sound(store, producer.ref)
+        summaries = ReceiptSummaries.studio()
+        summaries.sync(store)
+    assert [record.expected for record in damage_records(store)] == [producer.ref]
+
+
+@pytest.mark.parametrize("held", ("summary sync", "store"))
+def test_whether_a_missing_object_was_removed_is_known_while_another_thread_holds_a_lock(tmp_path, held):
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    producer = _kept_producer(store, "linearisation", "producer-01")
+    (output,) = producer.receipt.products["output"]
+    _release(store, producer.receipt.request.id, keep_removed=Days(0))
+    lock = ReceiptSummaries.studio()._syncing if held == "summary sync" else store._exclusive_lock(create=False)
+    holding, done = threading.Event(), threading.Event()
+
+    def hold():
+        with lock:
+            holding.set()
+            done.wait()
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        holding.wait()
+        with _deadline(20):
+            assert removed_missing(store, {output.content.sha256}) == {output.content.sha256}
+    finally:
+        done.set()
+        holder.join()
 
 
 def test_an_output_another_kept_result_holds_survives_its_release(tmp_path):
