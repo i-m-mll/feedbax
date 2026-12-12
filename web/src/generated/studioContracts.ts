@@ -4183,6 +4183,7 @@ export type Step = {
   "group"?: Array<string>;
   "guards"?: Array<Guard>;
   "keep"?: boolean | null;
+  "keep_outputs"?: Record<string, boolean>;
 };
 
 export type StepBase = {
@@ -4743,6 +4744,7 @@ export type StudioAnalyzeStep = {
   "group"?: Array<string>;
   "guards"?: Array<Guard>;
   "keep"?: boolean | null;
+  "keep_outputs"?: Record<string, boolean>;
 };
 
 export type StudioAnalyzeTableColumnValues = {
@@ -5050,6 +5052,7 @@ export type StudioEvaluateStep = {
   "group"?: Array<string>;
   "guards"?: Array<Guard>;
   "keep"?: boolean | null;
+  "keep_outputs"?: Record<string, boolean>;
 };
 
 export type StudioEvaluateValueSource = {
@@ -6184,6 +6187,7 @@ export type StudioReportStep = {
   "group"?: Array<string>;
   "guards"?: Array<Guard>;
   "keep"?: boolean | null;
+  "keep_outputs"?: Record<string, boolean>;
 };
 
 export type StudioReportValues = {
@@ -6851,6 +6855,7 @@ export type StudioSynthesizeStep = {
   "group"?: Array<string>;
   "guards"?: Array<Guard>;
   "keep"?: boolean | null;
+  "keep_outputs"?: Record<string, boolean>;
 };
 
 export type StudioTaskCatalog = {
@@ -6979,6 +6984,7 @@ export type StudioTrainStep = {
   "group"?: Array<string>;
   "guards"?: Array<Guard>;
   "keep"?: boolean | null;
+  "keep_outputs"?: Record<string, boolean>;
 };
 
 export type StudioTrainingPlace = {
@@ -15992,7 +15998,8 @@ export const StepSchema: z.ZodType<Step> = z.lazy(() =>
     "group": z.array(z.string().min(1)).optional(),
     "guards": z.array(GuardSchema).optional(),
     "keep": z.union([z.boolean(), z.null()]).optional(),
-  }).strict().superRefine((input, ctx) => { const value = { ...{"deltas": [], "set_fields": {}, "inputs": {}, "requires": [], "group": [], "guards": []}, ...input }; if (('inline' in value.base && value.base.inline != null && 'model_attachments' in value.base.inline) || (value.deltas ?? []).some((delta) => (delta.patches ?? []).some((patch) => patch.path === 'model_attachments' || patch.path.startsWith('model_attachments.')))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "A step holds no model_attachments; a Model change is a document based on the Model" }); })
+    "keep_outputs": z.record(z.string(), z.boolean()).optional(),
+  }).strict().superRefine((input, ctx) => { const value = { ...{"deltas": [], "set_fields": {}, "inputs": {}, "requires": [], "group": [], "guards": [], "keep_outputs": {}}, ...input }; if (('inline' in value.base && value.base.inline != null && 'model_attachments' in value.base.inline) || (value.deltas ?? []).some((delta) => (delta.patches ?? []).some((patch) => patch.path === 'model_attachments' || patch.path.startsWith('model_attachments.')))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "A step holds no model_attachments; a Model change is a document based on the Model" }); })
 );
 
 export const StepBaseSchema: z.ZodType<StepBase> = z.lazy(() =>
@@ -16760,6 +16767,7 @@ export const StudioAnalyzeStepSchema: z.ZodType<StudioAnalyzeStep> = z.lazy(() =
     "group": z.array(z.string().min(1)).optional(),
     "guards": z.array(GuardSchema).optional(),
     "keep": z.union([z.boolean(), z.null()]).optional(),
+    "keep_outputs": z.record(z.string(), z.boolean()).optional(),
   }).strict()
 );
 
@@ -17167,6 +17175,7 @@ export const StudioEvaluateStepSchema: z.ZodType<StudioEvaluateStep> = z.lazy(()
     "group": z.array(z.string().min(1)).optional(),
     "guards": z.array(GuardSchema).optional(),
     "keep": z.union([z.boolean(), z.null()]).optional(),
+    "keep_outputs": z.record(z.string(), z.boolean()).optional(),
   }).strict()
 );
 
@@ -18609,6 +18618,7 @@ export const StudioReportStepSchema: z.ZodType<StudioReportStep> = z.lazy(() =>
     "group": z.array(z.string().min(1)).optional(),
     "guards": z.array(GuardSchema).optional(),
     "keep": z.union([z.boolean(), z.null()]).optional(),
+    "keep_outputs": z.record(z.string(), z.boolean()).optional(),
   }).strict()
 );
 
@@ -19464,6 +19474,7 @@ export const StudioSynthesizeStepSchema: z.ZodType<StudioSynthesizeStep> = z.laz
     "group": z.array(z.string().min(1)).optional(),
     "guards": z.array(GuardSchema).optional(),
     "keep": z.union([z.boolean(), z.null()]).optional(),
+    "keep_outputs": z.record(z.string(), z.boolean()).optional(),
   }).strict()
 );
 
@@ -19624,6 +19635,7 @@ export const StudioTrainStepSchema: z.ZodType<StudioTrainStep> = z.lazy(() =>
     "group": z.array(z.string().min(1)).optional(),
     "guards": z.array(GuardSchema).optional(),
     "keep": z.union([z.boolean(), z.null()]).optional(),
+    "keep_outputs": z.record(z.string(), z.boolean()).optional(),
   }).strict()
 );
 

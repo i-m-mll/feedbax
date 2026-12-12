@@ -18,7 +18,7 @@ from feedbax.contracts.base import StrictModel, ValidationFailure
 from feedbax.contracts.dataset import FieldDescriptor, REPLICATE_DIM, replica_coordinate
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort, TaskPort, carried_coordinates
 from feedbax.contracts.retained_state import STATE_FIELD, state_component_indices, state_field_descriptor
-from feedbax.contracts.rollout import RAW_STATES_SCHEMA
+from feedbax.contracts.rollout import STATES_SCHEMA
 from feedbax.contracts.rollout_dataset import rollout_coordinates
 from feedbax.contracts.semantic_values import model_state_key_parts
 from feedbax.dataset import Dataset, Variable
@@ -34,7 +34,7 @@ _CPU = JaxOperation(backend="cpu", floating_point_bits=32)
 CONDITION = "condition"
 _ROLLOUT_AXES = ("checkpoint", "update", "condition", "trial", "state_time")
 _PCA_INPUT = DatasetInputPort(
-    label="States", schema_ids=(RAW_STATES_SCHEMA,), takes="one", selected_variables={"state": FieldDescriptor(dims=())},
+    label="States", schema_ids=(STATES_SCHEMA,), takes="one", selected_variables={"state": FieldDescriptor(dims=())},
 )
 _PCA = DatasetPort(
     schema_ids=("feedbax.analysis.hidden_state_pca.v1",),

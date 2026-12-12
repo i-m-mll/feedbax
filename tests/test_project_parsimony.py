@@ -25,7 +25,7 @@ from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, StoredFigureDocument
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.project import (
-    BasedDocument, Project, RootDocument, Step, StepKind, apply_differences, diff, json_pointer_parts, step_keep,
+    BasedDocument, Project, RootDocument, Step, StepKind, apply_differences, diff, json_pointer_parts, step_keep, step_kept_outputs,
     step_set_fields,
 )
 from feedbax.contracts.project_io import ProjectConfiguration, dump_text_project, parse_text_project_files, TextProjectManifest
@@ -154,7 +154,7 @@ _STEP_FIXTURES = {
               "trial_documents": _TRIALS | {"input_bindings": {}}},
     "synthesize": _TRIALS | {"method": "feedbax.constant_parameters", "settings": {"value": 0.0}},
     "evaluate": {"evaluation_type": ROLLOUT_TYPE, "params": {
-        "seed": 7, "trial_policy": "paired", "variation": [], "retention": ["/v1/model/state/cell/hidden"],
+        "seed": 7, "trial_policy": "paired", "variation": [],
         "trial_set": {"kind": "every_condition"},
     }},
     "analyze": _ANALYSIS,
@@ -351,13 +351,19 @@ def test_a_model_that_lists_trained_values_stores_the_list_as_written(tmp_path):
     assert stored["trainable"] == ["recurrent_kernel", "input_kernel"]
 
 
+_STEP_KEEP = {
+    "analyze": {"keep": False},
+    "evaluate": {"keep": False, "keep_outputs": {"/v1/model/state/cell/hidden": True}},
+}
+
+
 @pytest.mark.parametrize("kind", get_args(StepKind.__value__))
 def test_each_inline_step_has_a_parsimonious_file(tmp_path, kind):
     assert kind in _STEP_FIXTURES, f"Register an inline step harness fixture for {kind}."
     step = Step.model_validate({
         "kind": kind, "label": kind.title(), "base": {"inline": _STEP_FIXTURES[kind]},
         "group": ["Hold pilot", "Test bank", "Responses"],
-    } | ({"keep": False} if kind == "analyze" else {}))
+    } | _STEP_KEEP.get(kind, {}))
     verify_parsimony(tmp_path, Project(steps={kind: step}))
 
 
@@ -528,6 +534,39 @@ def test_a_based_analyze_step_writes_keep_only_where_it_differs_from_its_base(tm
     authored = json.loads(files["steps/inherits.json"])
     authored["keep"] = False
     restated = files | {"steps/inherits.json": json.dumps(authored).encode()}
+    _, _, expected = read(restated, tmp_path, observe)
+    with pytest.raises(AssertionError, match="repeats a default"):
+        verify_essential_keys(restated, tmp_path, observe, expected)
+
+
+@pytest.mark.parametrize(("member", "value"), [
+    ("keep", False),
+    ("/v1/model/state/", False),
+    ("/v1/model/state/plant/", True),
+    ("/v1/model/output/", False),
+    ("summary", True),
+])
+def test_a_based_evaluate_writes_only_the_outputs_it_keeps_differently_from_its_base(tmp_path, member, value):
+    """Catches a based Evaluate that restates its base's keep, one of its base's marked outputs, or what the kind
+    keeps by default."""
+    evaluate = {"kind": "evaluate", "base": {"inline": _STEP_FIXTURES["evaluate"]}}
+    project = Project.model_validate({"steps": {
+        "bank": evaluate | {"label": "Bank", "keep": False, "keep_outputs": {"/v1/model/state/plant/": True}},
+        "hidden": {"kind": "evaluate", "label": "Hidden", "base": {"step": "bank"},
+                   "keep_outputs": {"/v1/model/state/plant/vector": False, "/v1/model/carry/cell/": True}},
+    }})
+    observe = lambda project: {name: step_kept_outputs(project.steps, name) for name in project.steps}  # noqa: E731
+    files = verify_parsimony(tmp_path, project, observe=observe)
+    assert observe(project)["hidden"] == (False, {
+        "/v1/model/state/plant/": True, "/v1/model/state/plant/vector": False, "/v1/model/carry/cell/": True,
+    })
+
+    authored = json.loads(files["steps/hidden.json"])
+    if member == "keep":
+        authored["keep"] = value
+    else:
+        authored["keep_outputs"][member] = value
+    restated = files | {"steps/hidden.json": json.dumps(authored).encode()}
     _, _, expected = read(restated, tmp_path, observe)
     with pytest.raises(AssertionError, match="repeats a default"):
         verify_essential_keys(restated, tmp_path, observe, expected)

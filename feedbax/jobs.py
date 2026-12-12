@@ -968,7 +968,7 @@ class JobService(PlanJobReader):
                     candidate = _Candidate(
                         name, uuid4().hex, run.request_id, data,
                         partial(self._evaluation_job, project, current.plan, run, build),
-                        terminal=terminal, held=held, kept_bytes=run.kept_size.total if run.kept_size is not None else 0,
+                        terminal=terminal, held=held, kept_bytes=run.kept_bytes or 0,
                         last_checkpoint=checkpoint.request_id if isinstance(checkpoint, ProductRef)
                         and isinstance(checkpoint.select, LastMember) else None,
                         edges=(Edge(waits, authenticated_completion=True),) if waits is not None else (),
@@ -1402,6 +1402,7 @@ class JobService(PlanJobReader):
             project_id=project,
             request_id=run.request_id,
             manifest_root=store.root,
+            produces=dict(run.produces),
             canonical_request=EvaluationRequestBinding(
                 request=build.imports.add(raw),
                 checkpoint=subject if not isinstance(subject, ContentRef) and not is_synthesized_model_product(subject) else None,
@@ -2826,7 +2827,7 @@ def _within_volumes(
     gone: dict[str, str] = {}
     for candidate in decided:
         if isinstance(candidate, _Candidate) and candidate.kept_bytes and not space.take((store, candidate.kept_bytes)):
-            gone[candidate.id] = f"/params/retention: {_too_large(candidate.kept_bytes, max(space.free(store), 0))}"
+            gone[candidate.id] = f"/keep: {_too_large(candidate.kept_bytes, max(space.free(store), 0))}"
     steps: dict[tuple[str, str], list[int]] = {}
     for candidate in decided:
         if (key := step(candidate)) is not None:

@@ -20,7 +20,7 @@ from feedbax.contracts.expression_values import CallValue, LiteralValue, ValueTy
 from feedbax.contracts.model_values import ModelFacts, StateValue
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort, TaskPort
 from feedbax.contracts.portable import ComponentOptions, Ports
-from feedbax.contracts.rollout import RAW_STATES_SCHEMA
+from feedbax.contracts.rollout import STATES_SCHEMA
 from feedbax.contracts.semantic_values import semantic_key
 from feedbax.contracts.task_document import Cell, Epoch, Rest, Signal, TaskDocument
 from feedbax.dataset import Dataset, Variable
@@ -233,7 +233,7 @@ def fixed_points(
 @operation(settings=NoSettings, numerical=JaxOperation(backend="cpu", floating_point_bits=32))
 def linearise(
     model: Annotated[Graph, ModelPort(label="Model")],
-    states: Annotated[Dataset, DatasetInputPort(label="States", schema_ids=(RAW_STATES_SCHEMA,))],
+    states: Annotated[Dataset, DatasetInputPort(label="States", schema_ids=(STATES_SCHEMA,))],
     params: NoSettings,
 ) -> Annotated[Dataset, DatasetOutput("jacobians", DatasetPort(schema_ids=(LINEARISED,)), label="Jacobians")]:
     """Differentiate one model step at the pre-transition recorded states and inputs."""

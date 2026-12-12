@@ -1,6 +1,7 @@
 """The planned Evaluate port describes the fields a saved result actually contains."""
 
 from copy import deepcopy
+from functools import partial
 
 from fastapi.testclient import TestClient
 import numpy as np
@@ -9,6 +10,7 @@ import pytest
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from feedbax.compiler.model_signals import boundary_signal_port
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
+from feedbax.contracts.outputs import produced
 from feedbax.contracts.project import Project
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.rollout import RolloutParameters
@@ -22,7 +24,11 @@ from tests.support.evaluate_observations import _model, _task
 from tests.support.rollout_evaluation import evaluate
 
 
-def evaluation_project(retention):
+_OUTPUTS = {"/v1/model/state/": False, "/v1/model/carry/": False, "/v1/model/output/": True}
+"""Keeps the Model's outputs in place of its states."""
+
+
+def evaluation_project(keep_outputs=None):
     authored = rollout_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     authored["documents"]["point-mass"]["payload"] = _model()
     task = _task()
@@ -38,16 +44,18 @@ def evaluation_project(retention):
     }
     step = authored["steps"]["rollout"]
     step["inputs"]["objective"] = {"kind": "objective", "source": {"document": "velocity-cost"}}
-    step["base"]["inline"]["params"].update(retention=retention, trial_set={"kind": "sample", "count": 1})
+    step["base"]["inline"]["params"].update(trial_set={"kind": "sample", "count": 1})
+    if keep_outputs:
+        step["keep_outputs"] = keep_outputs
     return authored
 
 
-@pytest.mark.parametrize("retention", ("raw_states", "observations"))
-def test_evaluate_declares_its_saved_result(retention, tmp_path):
+@pytest.mark.parametrize("keep_outputs", (None, _OUTPUTS))
+def test_evaluate_declares_its_saved_result(keep_outputs, tmp_path):
     registry = new_application_registry_bundle()
     registry.seal()
     plan = compile_project(
-        Project.model_validate(evaluation_project(retention)),
+        Project.model_validate(evaluation_project(keep_outputs)),
         application_registries(operations=registry.operations, components=registry.components),
     )
     assert not plan.diagnostics
@@ -58,7 +66,9 @@ def test_evaluate_declares_its_saved_result(retention, tmp_path):
     for ref in refs.values():
         store.store_object(plan.documents[ref.sha256])
     params = RolloutParameters.model_validate(decoded.spec.params)
-    prepared = _prepare_initial_rollout(refs, params, registry=registry, store=store)
+    prepared = _prepare_initial_rollout(
+        refs, params, kept=partial(produced, row.produces), registry=registry, store=store,
+    )
     evaluated = evaluate(prepared.scorer, prepared.graph, capture_state=prepared.layout.capture)
     product = rollout_dataset(prepared, evaluated, params, update_axis=None)
     port = row.dataset_port
@@ -72,7 +82,7 @@ def test_evaluate_declares_its_saved_result(retention, tmp_path):
     assert any("intervention_window" in key for key in product.descriptor.variables)
     assert product.data("/v1/task/variable/speed-target")[0, 0].tolist() == [1.0, 2.0, 3.0]
 
-    if retention == "observations":
+    if keep_outputs:
         # Represent the two ways an extension's TrialSource could violate its own interface.
         variables = dict(evaluated.trials.variables)
         extra = evaluated.trials._replace(variables=variables | {"invented": np.array([1.0])})
@@ -85,7 +95,7 @@ def test_evaluate_declares_its_saved_result(retention, tmp_path):
 
 
 def test_figure_and_table_read_named_evaluate_fields_before_run(tmp_path, monkeypatch):
-    authored = evaluation_project("observations")
+    authored = evaluation_project(_OUTPUTS)
     task = authored["documents"]["simple-reaches-task"]["payload"]
     task["signals"]["drive"]["label"] = task["variables"]["speed-target"]["label"] = "Kick"
     del authored["steps"]["rollout"]["inputs"]["objective"]
@@ -140,7 +150,7 @@ def test_figure_and_table_read_named_evaluate_fields_before_run(tmp_path, monkey
 
 
 def test_stack_omissions_use_the_same_named_problem_in_plan_and_the_catalog(tmp_path, monkeypatch):
-    authored = evaluation_project("observations")
+    authored = evaluation_project(_OUTPUTS)
     task = authored["documents"]["simple-reaches-task"]["payload"]
     task["variables"]["gain"] = {"label": "Test gain", "type": {"base": "integer"}, "value": 1}
     task["validation_trials"] = {"case": {"label": "Case", "variables": {"gain": 2}}}
