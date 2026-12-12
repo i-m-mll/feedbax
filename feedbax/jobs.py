@@ -1336,7 +1336,7 @@ class JobService(PlanJobReader):
             excluded=dict(candidate.excluded), retained=dict(candidate.retained), checkpoints=candidate.checkpoints,
             closure=candidate.closure,
             declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
-            keep=candidate.keep,
+            items=_read_items(node), keep=candidate.keep,
         )
         profile = self._light_worker
         slot = "light"
@@ -1445,7 +1445,10 @@ class JobService(PlanJobReader):
                 demanded = finite_coordinates(tuple(sorted(set(demanded) | set(requested))))
             except ValueError as error:
                 raise _CannotStart(f"/demanded: {error}") from error
-        binding = binding.model_copy(update={"start": candidate.start, "dataset_receipts": dict(candidate.dataset_receipts)})
+        binding = binding.model_copy(update={
+            "start": candidate.start, "dataset_receipts": dict(candidate.dataset_receipts),
+            "dataset_items": {role: items for role, named in _read_items(run).items() for items in named.values()},
+        })
         item = self._training_item(
             project, run.request_id, {"run_key": candidate.run_key}, build.store.root,
             canonical_request=binding, demanded=demanded, attempt=attempt,
@@ -2642,6 +2645,15 @@ def _planned_light_runs(
         else:
             visit(key)
     return result
+
+
+def _read_items(node: PlannedRun | PlannedElement) -> dict[str, dict[str, tuple[str, ...]]]:
+    """The items each member of ``node``'s inputs reads of an output whose items its reader names, by role and
+    member key."""
+    return {
+        role: named for role, bindings in planned_input_groups(node).items()
+        if (named := {binding.member.key: binding.items for binding in bindings if binding.items})
+    }
 
 
 def run_label(plan: ProjectPlan, run: PlannedRow, node: PlannedElement | None = None) -> str:

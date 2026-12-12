@@ -129,7 +129,7 @@ def test_external_owner_trains_checkpoints_and_records_an_evaluate_difference(ho
     result = jobs.read_evaluation_result(
         store=reviewed.store_path, job_id=evaluated["id"],
     )
-    with result.open() as states:
+    with result.open([f"/v1/model/state/{name}" for name in ("probe/last", "readout/last", "cell/output")]) as states:
         probe = states.data("/v1/model/state/probe/last", (0, 0, 0))
         np.testing.assert_array_equal(probe[0], np.zeros(2))
         np.testing.assert_array_equal(probe[1:], np.full((task["fixed_steps"], 2), 0.125))

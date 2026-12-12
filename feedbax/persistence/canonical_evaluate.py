@@ -36,6 +36,7 @@ from feedbax.contracts.model_input import (
 )
 from feedbax.contracts.model_origin import ModelProductKey, SynthesizedModelOrigin
 from feedbax.contracts.objective_document import ObjectiveDocument, objective_term_labels
+from feedbax.contracts.outputs import SUMMARY
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import DecodedRequest, decode_request
 from feedbax.contracts.request_refs import (
@@ -63,7 +64,9 @@ from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.contracts.trial_clock import TrialMeanSelection
 from feedbax.contracts.trial_record import StudioTrialReplayResponse, TrialReplayMean
 from feedbax.contracts.task_document import TaskSource, PythonTaskSelection, TaskDocument
-from feedbax.persistence.evaluation_trial_records import read_linear_state_track, read_trial_layout, read_trial_record
+from feedbax.persistence.evaluation_trial_records import (
+    clock_fields, read_linear_state_track, read_trial_layout, read_trial_record,
+)
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.project_subject import imported_model_provenance, read_imported_model
 
@@ -564,14 +567,14 @@ def states_refs(manifest: EvaluationRunManifest) -> dict[str, DatasetProductRef]
             descriptor_sha256=artifact.metadata["descriptor_sha256"],
         )).content.sha256 != artifact.sha256:
             raise ValueError("Evaluation states name an output twice.")
-    if next(iter(refs), None) != "summary":
+    if next(iter(refs), None) != SUMMARY:
         raise ValueError("Evaluation states do not begin with their summary.")
     return refs
 
 
 def summary_ref(manifest: EvaluationRunManifest) -> DatasetProductRef:
     """The run's totals, index coordinates and attributes."""
-    return states_refs(manifest)["summary"]
+    return states_refs(manifest)[SUMMARY]
 
 
 def states_products(manifest: EvaluationRunManifest):
@@ -665,17 +668,21 @@ class EvaluationResult:
     def size_bytes(self) -> int:
         return sum(ref.content.size for ref in states_refs(self._manifest()).values())
 
+    @property
+    def outputs(self) -> tuple[str, ...]:
+        """The run's outputs by name, ``summary`` first, as its receipt lists them; reading them opens no dataset."""
+        return tuple(states_refs(self._manifest()))
+
     @contextmanager
-    def open(self, names: Collection[str] | None = None, *, verify: bool = False) -> Iterator[Dataset]:
-        """The run's outputs joined into one dataset: the named ones with ``summary``, or all of them. Reads
-        Store-owned slices, or authenticates selected tensors on request."""
+    def open(self, names: Collection[str] = (), *, verify: bool = False) -> Iterator[Dataset]:
+        """``summary`` and the outputs ``names`` names, joined into one dataset. Reads Store-owned slices, or
+        authenticates selected tensors on request."""
         store = ImmutableArtifactBlobProvider(self._root)
         manifest, _, _ = self._verified_manifest(store)
         refs = states_refs(manifest)
-        if names is not None:
-            if missing := set(names) - refs.keys():
-                raise ValueError(f"This Evaluate records no field {min(missing)!r}.")
-            refs = {name: ref for name, ref in refs.items() if name == "summary" or name in names}
+        if missing := set(names) - refs.keys():
+            raise ValueError(f"This Evaluate records no field {min(missing)!r}.")
+        refs = {name: ref for name, ref in refs.items() if name == SUMMARY or name in names}
         with open_states(store, refs, verify=verify) as dataset:
             if dataset.descriptor.schema_id != STATES_SCHEMA:
                 raise ValueError("Evaluation receipt names an incompatible states schema.")
@@ -684,15 +691,17 @@ class EvaluationResult:
     def _recorded_scene_points(
         self, variables: Collection[str], member_index: int, components: ComponentRegistry,
     ) -> tuple[tuple[str, LinearStatePoint], ...]:
-        if not any(name.startswith("/v1/model/state/") and name.endswith("/vector") for name in variables):
+        if not any(map(_state_vector, variables)):
             return ()
         store = ImmutableArtifactBlobProvider(self._root)
         manifest, params, subject = self._verified_manifest(store)
         return _scene_points(store, manifest, subject, self._subject_input, member_index, params, components, variables)
 
     def recorded_pose_addresses(self, components: ComponentRegistry) -> frozenset[str]:
-        """Identify the retained state samples and their derived planar point addresses."""
-        with self.open() as dataset:
+        """Identify the retained state samples and their derived planar point addresses, opening only the outputs of
+        the Model's states and outputs."""
+        model = [name for name in self.outputs if name.startswith(("/v1/model/state/", "/v1/model/output/"))]
+        with self.open(model) as dataset:
             variables = dataset.descriptor.variables
             return frozenset(
                 retained_model_address(name).to_text()
@@ -710,7 +719,14 @@ class EvaluationResult:
         from feedbax.execution.trial_record import aggregate_trials, shared_trial_records
 
         trial = show.id if isinstance(show, ReplayTrial) else None
-        with self.open() as dataset:
+        outputs = self.outputs
+        with self.open() as summary:
+            layout = read_trial_layout(summary.descriptor)
+        read = {*clock_fields(layout), *layout.positions, *layout.configurations}
+        with self.open([
+            name for name in outputs if name in read or name.startswith(("/v1/task/", "objective/"))
+            or components is not None and _state_vector(name)
+        ]) as dataset:
             replicates = dataset.descriptor.dimensions.get(REPLICATE_DIM)
             if replicates is not None:
                 if replicate is None:
@@ -741,7 +757,6 @@ class EvaluationResult:
             state_time = dataset.data("state_time")
             n_steps = len(state_time) - 1
             selection = (*selected, 0)
-            layout = read_trial_layout(descriptor)
             position = retained_model_address(layout.positions[0]).to_text() if layout.positions else None
             points = (
                 self._recorded_scene_points(descriptor.variables, selected[0] if selected else 0, components)
@@ -841,6 +856,15 @@ def _held_objective_checkpoint(producer: str, source: CheckpointPublicationSourc
     )
 
 
+_TERM_PREFIXES = ("objective/terms", "objective/coverage")
+"""Where a run's ``summary`` holds each authored term's value and coverage, by the term's pointer."""
+
+
+def _state_vector(name: str) -> bool:
+    """Whether ``name`` is a Model state's vector, from which a scene derives its points."""
+    return name.startswith("/v1/model/state/") and name.endswith("/vector")
+
+
 def _objective_points(
     dataset: Dataset, checkpoints: list[StudioEvaluationCheckpoint], objective: ObjectiveDocument, trials: int,
 ) -> list[StudioEvaluationObjectivePoint]:
@@ -849,19 +873,16 @@ def _objective_points(
             raise ValueError(f"Unexpected axes for {name}.")
         return dataset.data(name, (slice(None), 0)).tolist()
 
-    totals = values("objective/total")
-    term_prefix = "objective/terms"
-    coverage_prefix = "objective/coverage"
-    paths = {key.removeprefix(term_prefix) for key in dataset.descriptor.variables if key.startswith(term_prefix + "/")}
-    coverage_paths = {
-        key.removeprefix(coverage_prefix) for key in dataset.descriptor.variables if key.startswith(coverage_prefix + "/")
-    }
     labels = {pointer((key,)): label for key, label in objective_term_labels(objective).items()}
-    if paths != coverage_paths or paths != labels.keys():
+    variables = dataset.descriptor.variables
+    if any(f"{prefix}{path}" not in variables for path in labels for prefix in _TERM_PREFIXES):
         raise ValueError("Evaluate objective terms and coverage differ from the authored Objective.")
+    totals = values("objective/total")
     terms: list[list[StudioEvaluationObjectiveTerm]] = [[] for _ in checkpoints]
-    for path in sorted(paths):
-        for row, value, coverage in zip(terms, values(term_prefix + path), values(coverage_prefix + path), strict=True):
+    for path in sorted(labels):
+        for row, value, coverage in zip(
+            terms, *(values(f"{prefix}{path}") for prefix in _TERM_PREFIXES), strict=True,
+        ):
             if coverage > trials:
                 raise ValueError("Evaluate term coverage exceeds the authored trial count.")
             row.append(StudioEvaluationObjectiveTerm(

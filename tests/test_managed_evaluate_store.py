@@ -269,7 +269,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
                        if row.job_id in {attempt, prior["id"]})
         finally:
             train_path.write_bytes(train_raw)
-    with original.open(verify=True) as dataset:
+    with original.open(original.outputs, verify=True) as dataset:
         position = dataset.descriptor.attrs["trial_record"]["positions"][0]
         trial = dataset.data("trial")[1]
         expected = dataset.data(position, (0, 0, 1))
@@ -289,7 +289,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
     with monkeypatch.context() as probe:
         probe.setattr(ArrayContainerReader, "read_unverified_slice", observe_slice)
         probe.setattr(ArrayContainerReader, "read_tensor", unexpected_tensor)
-        with original.open() as dataset:
+        with original.open([position]) as dataset:
             assert not reads
             np.testing.assert_array_equal(dataset.data(position, (0, 0, 1)), expected)
             assert reads == [(position, (0, 0, 1))]
@@ -313,13 +313,13 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
     path.chmod(mode | 0o200)
     try:
         with pytest.raises(ArtifactBlobIntegrityError, match="changed during read"):
-            with original.open() as dataset:
+            with original.open([position]) as dataset:
                 np.testing.assert_array_equal(dataset.data(position, (0, 0, 1)), expected)
                 path.write_bytes(altered)
-        with original.open() as dataset:
+        with original.open([position]) as dataset:
             assert dataset.data(position, (0, 0, 1)).tobytes() != expected.tobytes()
         with pytest.raises(ArrayContainerError, match="digest mismatch"):
-            with original.open(verify=True) as dataset:
+            with original.open([position], verify=True) as dataset:
                 dataset.data(position, (0, 0, 1))
         with pytest.raises(ArtifactBlobIntegrityError):
             store.verify_object(states_binding.object_ref)
@@ -347,7 +347,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
         path.chmod(mode)
     # A read of restored bytes does not clear an outstanding observation.
     with pytest.raises(ArtifactBlobIntegrityError, match=states.content.sha256):
-        with original.open():
+        with original.open([position]):
             pytest.fail("known damaged result was opened")
     (recomputed,) = submit("recompute-damaged").items
     assert recomputed.disposition == "admitted" and recomputed.job_id != attempt

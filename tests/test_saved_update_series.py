@@ -456,8 +456,9 @@ def test_each_train_saves_its_starting_state_as_update_zero(inline_host, tmp_pat
         row = wait_until(lambda: row if (row := job_row(inline_host, item.job_id))["outcome"] is not None else None)
         assert row["state"] == "succeeded", row["outcome"]
         producer = evaluations[key].inputs["subject"].producer
-        with jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id).open() as dataset:
-            position = next(name for name in dataset.descriptor.variables if name.endswith("effector~1position"))
+        result = jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id)
+        position = next(name for name in result.outputs if name.endswith("effector~1position"))
+        with result.open([position]) as dataset:
             hand = np.asarray(dataset.data(position))
             states[producer.step, producer.row] = dataset.data("update").tolist(), hand
     assert states.keys() == {("train", "rate=base"), ("train", "rate=fast"), ("successor", "default")}

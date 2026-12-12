@@ -106,7 +106,7 @@ def _run(jobs, inline_host, folders, project_id, authored):
     assert row.admission_problem is None, row.problems
     (job,) = run_rows(jobs, folders, plan, (key,), name=project_id)
     result = jobs.read_evaluation_result(store=plan.store_path, job_id=job["id"])
-    with result.open() as states:
+    with result.open(result.outputs) as states:
         fields = states.descriptor.coords | states.descriptor.variables
         arrays = {name: np.asarray(states.data(name)).copy() for name in fields}
         per_trial = {

@@ -8,8 +8,6 @@ import numpy as np
 import pytest
 
 from tests.support.application_registry import application_registries, new_application_registry_bundle
-from feedbax.compiler.model_signals import boundary_signal_port
-from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.outputs import produced
 from feedbax.contracts.project import Project
 from feedbax.contracts.request_identity import decode_request
@@ -18,36 +16,13 @@ from feedbax.host.evaluate_worker import _prepare_initial_rollout, rollout_datas
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
 from feedbax.web.app import create_app
-from tests.support.environment_project import rollout_project
 from tests.support.saved_project import save_project
-from tests.support.evaluate_observations import _model, _task
+from tests.support.evaluate_observations import evaluation_project
 from tests.support.rollout_evaluation import evaluate
 
 
 _OUTPUTS = {"/v1/model/state/": False, "/v1/model/carry/": False, "/v1/model/output/": True}
 """Keeps the Model's outputs in place of its states."""
-
-
-def evaluation_project(keep_outputs=None):
-    authored = rollout_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
-    authored["documents"]["point-mass"]["payload"] = _model()
-    task = _task()
-    task["signals"]["drive"]["intervention"] = boundary_signal_port((), "inputs", "drive").to_authored_text()
-    task["variables"]["speed-target"] = {"label": "Speed target", "type": {"base": "real"}, "value": "1 + time / (1 s)"}
-    authored["documents"]["simple-reaches-task"]["payload"] = task
-    authored["documents"]["velocity-cost"] = {
-        "schema": STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, "label": "Velocity cost",
-        "payload": {"id": "last-speed", "terms": {"speed": {
-            "label": "Squared speed", "measure": "sqnorm(outputs.velocity)",
-            "measure_type": {"base": "real", "dimensions": {"length": 2, "time": -2}}, "reduction": "last",
-        }}},
-    }
-    step = authored["steps"]["rollout"]
-    step["inputs"]["objective"] = {"kind": "objective", "source": {"document": "velocity-cost"}}
-    step["base"]["inline"]["params"].update(trial_set={"kind": "sample", "count": 1})
-    if keep_outputs:
-        step["keep_outputs"] = keep_outputs
-    return authored
 
 
 @pytest.mark.parametrize("keep_outputs", (None, _OUTPUTS))

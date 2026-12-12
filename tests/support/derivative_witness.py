@@ -16,6 +16,7 @@ from feedbax.analysis.fp_finder import FixedPointFinder, fp_adam_optimizer
 from feedbax.analysis.operations import DatasetOutput, operation
 from feedbax.builtins.runtime.components import GRU, Linear
 from feedbax.contracts.component import PortType
+from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.expression_values import CallValue, LiteralValue, ValueType
 from feedbax.contracts.model_values import ModelFacts, StateValue
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort, TaskPort
@@ -230,15 +231,21 @@ def fixed_points(
     )
 
 
+_FEEDBACK = semantic_key("model", "state", ("feedback",), "value")
+_DRIVE = semantic_key("task", "output", (), "drive")
+
+
 @operation(settings=NoSettings, numerical=JaxOperation(backend="cpu", floating_point_bits=32))
 def linearise(
     model: Annotated[Graph, ModelPort(label="Model")],
-    states: Annotated[Dataset, DatasetInputPort(label="States", schema_ids=(STATES_SCHEMA,))],
+    states: Annotated[Dataset, DatasetInputPort(label="States", schema_ids=(STATES_SCHEMA,), variables={
+        _FEEDBACK: FieldDescriptor(dims=("condition", "trial", "state_time", "feedback:unit")),
+        _DRIVE: FieldDescriptor(dims=("condition", "trial", "transition", f"{_DRIVE}:axis0")),
+    })],
     params: NoSettings,
 ) -> Annotated[Dataset, DatasetOutput("jacobians", DatasetPort(schema_ids=(LINEARISED,)), label="Jacobians")]:
     """Differentiate one model step at the pre-transition recorded states and inputs."""
-    state_field = semantic_key("model", "state", ("feedback",), "value")
-    input_field = semantic_key("task", "output", (), "drive")
+    state_field, input_field = _FEEDBACK, _DRIVE
     points = jnp.asarray(states.data(state_field)).reshape(-1)[:-1, None]
     inputs = jnp.asarray(states.data(input_field)).reshape(-1, 1)
     key = jax.random.PRNGKey(0)

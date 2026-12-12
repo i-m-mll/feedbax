@@ -14,6 +14,7 @@ from feedbax import phases
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import CodeTrace, ReceiptEvidence
 from feedbax.contracts.effective_success import ExcludedProduct, EvaluationSubjectValue, Success, select_bound_products
+from feedbax.contracts.outputs import SUMMARY, joins_items
 from feedbax.contracts.receipt_validity import FileDifference, InputDifference, ReceiptValidity, VersionNotice
 from feedbax.contracts.request_refs import ContentRef, LastMember, ProductRef, by_member
 from feedbax.validity.admission import decide_validity, observe_files, observe_notice
@@ -269,9 +270,11 @@ def current_input_differences(
                 if bound is not None:
                     differences.append(InputDifference(role=role, member=member.key, before=bound.content, after=None))
                 continue
+            joined = isinstance(reference, ProductRef) and joins_items(reference.request_id, reference.role)
+            named = tuple(item.selection.member for item in items if item.selection is not None) if joined else None
             if bound is None:
                 if isinstance(matched, ContentObjectRef):
-                    content = view.resolve(decoded, member, matched)[0].content
+                    content = view.resolve(decoded, member, matched, (SUMMARY,) if joined else None)[0].content
                     differences.append(InputDifference(role=role, member=member.key, before=None, after=content))
                 elif authenticate_origins:
                     raise ValueError(f"Missing admitted producer for {role}/{member.key}.")
@@ -298,11 +301,13 @@ def current_input_differences(
                     content = terminal.model.content
             elif origin is not None:
                 if authenticate_origins:
-                    selected = tuple((item.content, item.descriptor) for item in view.resolve(decoded, member, origin))
+                    selected = tuple(
+                        (item.content, item.descriptor) for item in view.resolve(decoded, member, origin, named)
+                    )
                 else:
                     try:
                         producer = view.read_receipt(origin)
-                        products, _ = select_bound_products(decoded, reference, producer)
+                        products, _ = select_bound_products(decoded, reference, producer, named)
                         selected = tuple((product.recorded, product.descriptor) for product in products)
                     except (KeyError, OSError, ValueError):
                         pass

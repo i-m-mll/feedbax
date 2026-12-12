@@ -5,12 +5,10 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack
 from dataclasses import asdict
-from functools import cache, lru_cache
-from pathlib import Path
+from functools import cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-import numpy as np
 
 from feedbax._secure_fs import directory_operation
 from feedbax.host import progress
@@ -20,7 +18,7 @@ from feedbax.mapped_call import Admission
 from feedbax.analysis.operation_inputs import OperationParametersInvalid
 from feedbax.analysis.table_document import evaluate_table
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef
+from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
 from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads
 from feedbax.contracts.effective_success import (
     Bindings, BoundMember, NotKeptProduct, Product, Products, ReceiptProduct, success_content_ref,
@@ -29,6 +27,7 @@ from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE, FigureBindingEr
 from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
 from feedbax.contracts.operation import DatasetInputPort
+from feedbax.contracts.outputs import SUMMARY, joins_items
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import DecodedRequest
 from feedbax.contracts.model_input import read_document_input
@@ -67,7 +66,7 @@ from feedbax.persistence.evidence import release_staged, stage_outputs
 from feedbax.persistence.dataset import encode_dataset, open_stored_dataset, publish_dataset, publish_encoded
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.persistence.evaluation_trial_records import read_trial_clock, read_trial_layout
+from feedbax.persistence.evaluation_trial_records import clock_fields, read_trial_clock, read_trial_layout
 from feedbax.plot.dataset_figure import render as render_figure
 from feedbax.plot.figure_trial_clock import FigureRecordedDataset
 from feedbax.plot.figure_labels import project_figure_task_labels
@@ -77,27 +76,6 @@ if TYPE_CHECKING:
     from feedbax.contracts.receipt_validity import ResultReplay, ValidityCheckEvidence
     from feedbax.application.bundle import ApplicationRegistryBundle
     from feedbax.plugins.declarations import ResolvedDeclaration
-
-
-_MAX_CACHED_DATASET_BYTES = 4 * 1024 * 1024
-
-
-@lru_cache(maxsize=2)
-def _decoded_dataset(root: Path, digest: str, size: int, descriptor_sha256: str) -> Dataset:
-    ref = DatasetProductRef(
-        content=ContentRef(sha256=digest, size=size, media_type=DATASET_MEDIA_TYPE),
-        descriptor_sha256=descriptor_sha256,
-    )
-    with open_stored_dataset(ImmutableArtifactBlobProvider(root), ref) as source:
-        descriptor = source.descriptor
-        arrays = {name: np.array(source.data(name), copy=True) for name in descriptor.tensor_names}
-    for array in arrays.values():
-        array.flags.writeable = False
-    return Dataset.bind(
-        descriptor,
-        tensor_shapes={name: array.shape for name, array in arrays.items()},
-        load_tensor=lambda name, index: arrays[name][index],
-    )
 
 
 def _open_input(
@@ -110,11 +88,7 @@ def _open_input(
         if held is None:
             raise ValueError(f"Input {member.key!r} is not kept, and this delivery has no held outputs to read it from.")
         store = held
-    ref = dataset_member(member)
-    # The Store binds and verifies the exact object before every cache lookup.
-    if ref.content.size <= _MAX_CACHED_DATASET_BYTES:
-        return _decoded_dataset(store.root, ref.content.sha256, ref.content.size, ref.descriptor_sha256)
-    return stack.enter_context(open_stored_dataset(store, ref))
+    return stack.enter_context(open_stored_dataset(store, dataset_member(member)))
 
 
 def _open_member(
@@ -177,29 +151,38 @@ def _figure_recorded_dataset(dataset: Dataset, member_keys: frozenset[str]) -> F
 def _recorded_figure_trials(
     success: SuccessView, roles: set[str], bindings: Bindings, stack: ExitStack,
 ) -> dict[str, list[FigureRecordedDataset]]:
-    """Find the exact source clocks, retaining the member keys of stacked Analyze inputs."""
+    """Find the exact source clocks, retaining the member keys of stacked Analyze inputs: the Evaluate items each
+    member reads, with its run's ``summary`` and the fields its clock reads."""
     opened: dict[tuple[str, ...], Dataset] = {}
+
+    def open_item(product: BoundMember | ReceiptProduct) -> Dataset:
+        return stack.enter_context(open_stored_dataset(success.store, dataset_member(product)))
 
     def recorded(
         items: tuple[BoundMember, ...], keys: frozenset[str],
     ) -> Iterator[tuple[tuple[str, ...], frozenset[str]]]:
-        digests = tuple(item.content.sha256 for item in items)
-        dataset = opened.get(digests)
-        if dataset is None:
-            dataset = opened[digests] = Dataset.join([
-                stack.enter_context(open_stored_dataset(success.store, dataset_member(item))) for item in items
-            ])
         member = items[0]
+        if member.selection is None:
+            return
         keys = keys | {member.key}
-        descriptor = dataset.descriptor
-        if "trial_record" in descriptor.attrs and "epoch_start" in descriptor.variables:
-            yield digests, keys
-        elif member.selection is not None:
-            producer = success.read_receipt(member.selection.receipt)
+        producer = success.read_receipt(member.selection.receipt)
+        if not joins_items(producer.request.id, "states"):
             for members in producer.inputs.values():
                 for parent in by_member(members).values():
                     if parent[0].content.media_type == DATASET_MEDIA_TYPE:
                         yield from recorded(parent, keys)
+            return
+        digests = tuple(item.content.sha256 for item in items)
+        if digests not in opened:
+            outputs = {product.name: product for product in producer.products["states"]}
+            summary = open_item(outputs[SUMMARY])
+            bound = {item.selection.member for item in items if item.selection is not None}
+            clock = [name for name in clock_fields(read_trial_layout(summary.descriptor)) if name in outputs]
+            opened[digests] = Dataset.join([
+                summary, *(open_item(outputs[name]) for name in clock if name not in bound),
+                *(open_item(item) for item in items if item.selection is not None and item.selection.member != SUMMARY),
+            ])
+        yield digests, keys
 
     sources = {}
     for role in roles:
@@ -432,14 +415,15 @@ def _compute_products(
             spec, registry=operation_application(), artifacts=store,
             datasets=_dataset_inputs(store, request, bindings, stack, input_names=input_names, held=held),
         )
-    if isinstance(prepared, tuple):
-        problem = prepared[0]
-        address = problem.model_address
-        raise CannotRun(pointer(("model", *address.stored_path()) if address is not None else problem.path), problem.reason)
+        if isinstance(prepared, tuple):
+            problem = prepared[0]
+            address = problem.model_address
+            raise CannotRun(pointer(("model", *address.stored_path()) if address is not None else problem.path), problem.reason)
+        encoded = {name: encode_dataset(dataset) for name, dataset in sorted(prepared.datasets.items())}
     products = {}
     with store._exclusive_lock():
-        for name, dataset in sorted(prepared.datasets.items()):
-            ref = publish_dataset(store, dataset)
+        for name, dataset in encoded.items():
+            ref = publish_encoded(store, dataset)
             products[name] = (Product(
                 name=name, content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
                 descriptor={"descriptor_sha256": ref.descriptor_sha256},
@@ -483,6 +467,7 @@ def main(_argv: list[str]) -> int:
         checkpoints, closure = bound_checkpoints(delivery, exact.bindings)
         _, bindings, _ = bind_managed_inputs(
             view, delivery.request, origins=exact.origins, checkpoints=checkpoints, closure=closure,
+            items=delivery.items,
         )
         progress.phase("running")
         products = _compute_products(

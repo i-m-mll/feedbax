@@ -1,5 +1,9 @@
 """Builders shared by the tests of evaluate observations."""
 
+from feedbax.compiler.model_signals import boundary_signal_port
+from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
+from feedbax.contracts.semantic_values import semantic_key
+from tests.support.environment_project import rollout_project
 from tests.support.model_input_defaults import _wire
 
 
@@ -61,3 +65,32 @@ def _task():
             "cells": {"drive": {"first_epoch": "go", "last_epoch": "go", "value": "vector(1 m/s, 2 m/s)"}},
         }},
     }
+
+
+_STATE = semantic_key("model", "state", ("plant",), "vector")
+
+
+def _output(name):
+    return semantic_key("model", "output", (), boundary_signal_port((), "outputs", name).to_text())
+
+
+def evaluation_project(keep_outputs=None):
+    authored = rollout_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    authored["documents"]["point-mass"]["payload"] = _model()
+    task = _task()
+    task["signals"]["drive"]["intervention"] = boundary_signal_port((), "inputs", "drive").to_authored_text()
+    task["variables"]["speed-target"] = {"label": "Speed target", "type": {"base": "real"}, "value": "1 + time / (1 s)"}
+    authored["documents"]["simple-reaches-task"]["payload"] = task
+    authored["documents"]["velocity-cost"] = {
+        "schema": STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, "label": "Velocity cost",
+        "payload": {"id": "last-speed", "terms": {"speed": {
+            "label": "Squared speed", "measure": "sqnorm(outputs.velocity)",
+            "measure_type": {"base": "real", "dimensions": {"length": 2, "time": -2}}, "reduction": "last",
+        }}},
+    }
+    step = authored["steps"]["rollout"]
+    step["inputs"]["objective"] = {"kind": "objective", "source": {"document": "velocity-cost"}}
+    step["base"]["inline"]["params"].update(trial_set={"kind": "sample", "count": 1})
+    if keep_outputs:
+        step["keep_outputs"] = keep_outputs
+    return authored

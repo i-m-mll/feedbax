@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from math import prod
 from types import MappingProxyType
@@ -16,6 +16,7 @@ from feedbax.contracts.model_attachment import is_trial_binding
 from feedbax.contracts.outputs import produced
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.operation import DatasetPort, with_coordinate_value_labels
+from feedbax.contracts.outputs import SUMMARY
 from feedbax.contracts.rollout_dataset import (
     XY, XY_NAMES, RolloutModelOutput, UpdateAxis, intervention_key, point_field, rollout_coordinates,
     rollout_leading, rollout_signal_field, task_field, term_field, trial_variable_key, value_dtype,
@@ -72,6 +73,38 @@ class KeptSize:
 
 
 @dataclass(frozen=True)
+class FieldItems:
+    """Which of an Evaluate run's outputs hold each field it records."""
+
+    holders: Mapping[str, tuple[str, ...]]
+    """Each variable and coordinate with the outputs that hold it, in their order: a field its own, a mask each output
+    of a field it is stored with, a coordinate ``summary`` or each output whose fields use its dimensions."""
+
+    def read(self, names: Iterable[str]) -> tuple[str, ...]:
+        """The outputs a reader of ``names`` opens, in order: ``summary``, each output of a field named, and for each
+        mask or coordinate named that none of those holds, its first holder. A name the run does not record adds
+        nothing."""
+        chosen = {SUMMARY}
+        shared = []
+        for name in names:
+            match self.holders.get(name, ()):
+                case (own,):
+                    chosen.add(own)
+                case ():
+                    pass
+                case holders:
+                    shared.append(holders)
+        for holders in shared:
+            if chosen.isdisjoint(holders):
+                chosen.add(holders[0])
+        return (SUMMARY, *sorted(chosen - {SUMMARY}))
+
+    def merged(self, other: FieldItems) -> FieldItems:
+        """The holders of either run, this one's first, for a reader of a result that evaluates either."""
+        return FieldItems(MappingProxyType({**other.holders, **self.holders}))
+
+
+@dataclass(frozen=True)
 class EvaluationFields:
     port: DatasetPort
     stored_variables: Mapping[str, FieldDescriptor]
@@ -124,22 +157,52 @@ class EvaluationFields:
             self.opaque, self.unrecorded | dropped,
         )
 
-    def outputs(self, dataset: Dataset) -> dict[str, Dataset]:
-        """A run's outputs: ``summary``, with the run's totals, its index coordinates and its attributes, then each
-        recorded field with the masks stored with it, in the order of their keys."""
-        descriptor = dataset.descriptor
-        summary = [name for name, field in descriptor.variables.items() if set(field.dims) <= _TOTAL_DIMS]
-        index = [name for name, field in descriptor.coords.items() if set(field.dims) <= _TOTAL_DIMS | {"trial"}]
-        outputs = {"summary": dataset.part(summary, coords=index, attrs=True)}
+    def _groups(
+        self, variables: Mapping[str, FieldDescriptor], coordinates: Mapping[str, FieldDescriptor],
+    ) -> dict[str, tuple[tuple[str, ...], tuple[str, ...]]]:
+        """A run's outputs, each with the variables and coordinates it holds: ``summary``, with the run's totals and
+        its index coordinates (those of the run's trials and of each dimension alone), then each recorded field with
+        the masks stored with it, in the order of their keys. An output also holds each coordinate whose dimensions its
+        fields use."""
+        summary = tuple(name for name, field in variables.items() if set(field.dims) <= _TOTAL_DIMS)
+        index = {
+            name for name, field in coordinates.items()
+            if set(field.dims) <= _TOTAL_DIMS | {"trial"} or len(field.dims) == 1
+        }
         masks = {mask for group in self.companions.values() for mask in group}
+
+        def held(names: tuple[str, ...], explicit: set[str] = set()) -> tuple[tuple[str, ...], tuple[str, ...]]:
+            fields = {**variables, **coordinates}
+            used = {dim for name in (*names, *explicit) for dim in fields[name].dims}
+            return names, tuple(
+                name for name, field in coordinates.items() if name in explicit or set(field.dims) <= used
+            )
+
+        groups = {SUMMARY: held(summary, index)}
         stored = set(summary)
-        for name in sorted(descriptor.variables.keys() - masks - stored):
-            group = (name, *(mask for mask in self.companions.get(name, ()) if mask in descriptor.variables))
-            outputs[name] = dataset.part(group)
+        for name in sorted(variables.keys() - masks - stored):
+            group = (name, *(mask for mask in self.companions.get(name, ()) if mask in variables))
+            groups[name] = held(group)
             stored.update(group)
-        if missing := descriptor.variables.keys() - stored:
+        if missing := variables.keys() - stored:
             raise ValueError(f"Evaluate of {self.source} stores mask {min(missing)!r} with no field.")
-        return outputs
+        return groups
+
+    def outputs(self, dataset: Dataset) -> dict[str, Dataset]:
+        """A run's outputs, each read lazily from ``dataset``, ``summary`` with its attributes."""
+        descriptor = dataset.descriptor
+        return {
+            name: dataset.part(variables, coords=coords, attrs=name == SUMMARY)
+            for name, (variables, coords) in self._groups(descriptor.variables, descriptor.coords).items()
+        }
+
+    def items(self) -> FieldItems:
+        """Which of the run's outputs hold each field of its port."""
+        holders: dict[str, tuple[str, ...]] = {}
+        for output, (variables, coords) in self._groups(self.port.variables, self.port.coordinates).items():
+            for name in (*variables, *coords):
+                holders[name] = (*holders.get(name, ()), output)
+        return FieldItems(MappingProxyType(holders))
 
     def kept(self, key: str) -> bool:
         """Whether a run records ``key``; a field never declared is, so that ``variable`` refuses it."""

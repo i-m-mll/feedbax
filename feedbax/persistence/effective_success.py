@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import os
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from pydantic import JsonValue, TypeAdapter, ValidationError
@@ -45,9 +46,11 @@ from feedbax.contracts.request_refs import (
     InputMember,
     ProductRef,
     RequestId,
+    ReadItems,
     RequestInputs,
     by_member,
 )
+from feedbax.contracts.outputs import joins_items
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef, read_store_closure_ref
 from feedbax.contracts.strict_json import StrictJsonError
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, ObjectBatch, content_object_ref
@@ -131,6 +134,14 @@ def store_request(store: ImmutableArtifactBlobProvider, request: EncodedRequest)
     stored = request_object(request.id, request.data, request.documents, imports.add)
     imports.commit()
     return stored
+
+
+def _named_items(member: InputMember, items: tuple[BoundMember, ...]) -> tuple[str, ...] | None:
+    """The items a bound member names, when it reads an output whose items its reader names."""
+    reference = member.reference
+    if not isinstance(reference, ProductRef) or not joins_items(reference.request_id, reference.role):
+        return None
+    return tuple(item.selection.member for item in items if item.selection is not None)
 
 
 class SuccessView:
@@ -237,8 +248,10 @@ class SuccessView:
 
     def resolve(
         self, request: DecodedRequest, member: InputMember, origin: ContentObjectRef | None,
+        items: tuple[str, ...] | None = None,
     ) -> tuple[BoundMember, ...]:
-        """The items one authored member binds: its content, or each item it selects of its producer's result."""
+        """The items one authored member binds: its content, or what it selects of its producer's result, which for
+        an output whose items its reader names is ``items``."""
         reference = member.reference
         if isinstance(reference, ContentRef):
             verify_success_content(self.store, reference)
@@ -256,7 +269,9 @@ class SuccessView:
                 raise ValueError("The producer's final metrics do not meet the rule")
         else:
             read_effective_request(producer, self.store.get_object)
-        products, occurrence = select_bound_products(request, reference, producer)
+        if items is None and joins_items(reference.request_id, reference.role):
+            raise ValueError(f"Input {member.key!r} names none of the items it reads")
+        products, occurrence = select_bound_products(request, reference, producer, items)
         for product in products:
             verify_success_content(self.store, product)
         return tuple(
@@ -289,13 +304,16 @@ class SuccessView:
                 self.store.verify_object(ref)
         else:
             origin = bound.selection.receipt if bound.selection else None
-            if self.resolve(decoded, member, origin) != items:
+            if self.resolve(decoded, member, origin, _named_items(member, items)) != items:
                 raise ValueError(f"Receipt input provenance differs for {member.key!r}")
 
     def bind(
         self, request: RequestObject, *, origins: Mapping[RequestId, ContentObjectRef] | None = None,
         checkpoint_bound: BoundMember | None = None, excluded: ExcludedInputs | None = None,
+        items: ReadItems = MappingProxyType({}),
     ) -> tuple[EffectiveBindingId, Bindings]:
+        """Bind ``request``'s inputs from ``origins``; a member of an output whose items its reader names reads
+        ``items``."""
         decoded = self.read_request(request)
         retained = self.retained_inputs(decoded, excluded or {})
         checkpoint = exact_model_checkpoint_input(decoded)
@@ -326,6 +344,7 @@ class SuccessView:
                         origin(member.reference.request_id)
                         if isinstance(member.reference, ProductRef)
                         else None,
+                        items.get(role, {}).get(member.key),
                     )
                 )
             )

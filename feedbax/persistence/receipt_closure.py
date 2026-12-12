@@ -21,6 +21,7 @@ from feedbax.contracts.effective_success import (
     select_bound_products,
     select_success_products,
 )
+from feedbax.contracts.outputs import joins_items
 from feedbax.contracts.request_identity import DecodedRequest, retained_request_inputs
 from feedbax.contracts.request_refs import ConditionalProduct, ContentRef, ProductRef, by_member
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
@@ -281,11 +282,11 @@ class ReceiptClosure:
                     product = products[0] if len(products) == 1 else None
                 else:
                     request, binding = consumer
-                    selected, occurrence = select_bound_products(request, root.product, receipt)
-                    product = next(
-                        (item for item in selected if binding.selection and item.name == binding.selection.member),
-                        selected[0],
+                    named = (
+                        (binding.selection.member,) if binding.selection is not None
+                        and joins_items(root.product.request_id, root.product.role) else None
                     )
+                    (product, *_), occurrence = select_bound_products(request, root.product, receipt, named)
                     if isinstance(root.product, ConditionalProduct):
                         from feedbax.persistence.train_metrics import passes_final_metric_condition
 

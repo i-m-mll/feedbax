@@ -87,7 +87,8 @@ def test_a_drawn_coordinate_offers_its_values_only_at_run():
 
 def test_saved_states_add_what_plan_does_not_declare_without_renaming_what_it_does():
     key = RunKey("default", "analyze", "default")
-    row = compile_project(Project.model_validate(_project()), application_registries(operations=_operations())).row(key)
+    plan = compile_project(Project.model_validate(_project()), application_registries(operations=_operations()))
+    row = plan.row(key)
     planned = row.dataset_inputs["states"]
     position = next(iter(planned.variables))
     extra = FieldDescriptor(dims=("trial",), label="Saved only")
@@ -100,11 +101,12 @@ def test_saved_states_add_what_plan_does_not_declare_without_renaming_what_it_do
         },
     )
     result = SimpleNamespace(
-        job_id="saved", receipt="receipt", open=lambda: nullcontext(SimpleNamespace(descriptor=descriptor)),
+        job_id="saved", receipt="receipt", outputs=("summary", position, "extra"),
+        open=lambda names: nullcontext(SimpleNamespace(descriptor=descriptor)),
     )
     service = SimpleNamespace(jobs=SimpleNamespace(read_evaluation_result=lambda **_: result))
     view = SimpleNamespace(
-        settled=SimpleNamespace(store_path=None),
+        settled=SimpleNamespace(store_path=None, plan=plan),
         evaluations=SimpleNamespace(standings={binding.producer: SimpleNamespace(success=SimpleNamespace(
             job_id=result.job_id, successful_receipt=result.receipt, evaluation_detail=lambda: None,
         )) for binding in row.inputs["states"]}),

@@ -284,7 +284,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
 
     with monkeypatch.context() as context:
         context.setattr(ArrayContainerReader, "read_unverified_slice", observed)
-        with outcomes[baseline].open() as dataset:
+        with outcomes[baseline].open(outcomes[baseline].outputs) as dataset:
             assert not selected
             descriptor = dataset.descriptor
             assert descriptor.schema_id == STATES_SCHEMA
@@ -315,7 +315,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
             first = dataset.select(position, labels={"trial": trial_ids[0]})[0, 0, :3]
         assert selected == [position]
         selected.clear()
-        with outcomes[baseline].open() as dataset:
+        with outcomes[baseline].open(outcomes[baseline].outputs) as dataset:
             hidden = dataset.select(carry, labels={"trial": trial_ids[0]})[0, 0, :3]
         assert selected == [carry]
         selected.clear()
@@ -350,7 +350,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
         assert [sha256(path.read_bytes()).hexdigest() for path in paths] == [item.sha256 for item in manifest.artifacts]
         assert manifest.input_training_runs[0].id.endswith(source.job_id)
         assert manifest.provenance.parents[0].metadata["completed_updates"] == 2
-        with result.open() as dataset:
+        with result.open(result.outputs) as dataset:
             pos = dataset.data(position)[0, 0]
             tgt = dataset.data(target)[0, 0]
             loss = dataset.data("objective/total")[0, 0]
@@ -359,7 +359,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
             assert len({value.tobytes() for value in tgt}) > 1
             arrays[key] = pos, tgt, dataset.data("condition")[0]
     base_pos, base_tgt, base_condition = arrays[baseline]
-    with outcomes[baseline].open() as dataset:
+    with outcomes[baseline].open(outcomes[baseline].outputs) as dataset:
         from feedbax.builtins.operations import AlignedVelocityParameters, aligned_velocity
 
         analysis = aligned_velocity(dataset, AlignedVelocityParameters(
@@ -403,7 +403,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     assert terminal["receipt"] == trained["outcome"]["store_success"]
     observation_result = jobs.read_evaluation_result(store=root, job_id=observation_attempt.job_id)
     assert observation_result.size_bytes > 0
-    with observation_result.open() as dataset:
+    with observation_result.open(observation_result.outputs) as dataset:
         assert dataset.descriptor.schema_id == STATES_SCHEMA
         assert not any(name.startswith(("/v1/model/state/", "/v1/model/carry/")) for name in dataset.descriptor.variables)
         assert any(name.startswith("/v1/model/output/") for name in dataset.descriptor.variables)
@@ -425,12 +425,12 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
 
     try:
         corrupt_part(carry)
-        with original.open(verify=True) as dataset:
+        with original.open([position, carry, target], verify=True) as dataset:
             np.testing.assert_array_equal(dataset.select(position, labels={"trial": trial_ids[0]})[0, 0], base_pos[0])
             with pytest.raises(ArrayContainerError):
                 dataset.select(carry, labels={"trial": trial_ids[0]})
         corrupt_part(position)
-        with original.open(verify=True) as dataset:
+        with original.open([position, carry, target], verify=True) as dataset:
             with pytest.raises(ArrayContainerError):
                 dataset.select(position, labels={"trial": trial_ids[0]})
             np.testing.assert_array_equal(dataset.data(target)[0, 0], base_tgt)
@@ -442,7 +442,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
 
     (rerun,) = launch(jobs, (baseline,), "evaluate-rerun", again=True).items
     assert rerun.disposition == "admitted" and rerun.job_id != submitted_items[0].job_id
-    with original.open() as dataset:
+    with original.open(original.outputs) as dataset:
         np.testing.assert_array_equal(dataset.select(position, labels={"trial": trial_ids[0]})[0, 0], base_pos[0])
     manifest_ref, raw = store.resolve_manifest("EvaluationRunManifest", outcomes[baseline].receipt.manifest_id)
     manifest_path = store.object_path(manifest_ref.object)

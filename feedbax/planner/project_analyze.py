@@ -27,7 +27,7 @@ from feedbax.contracts.analysis_document import (
 )
 from feedbax.contracts.base import diagnostic_detail, validation_failures
 from feedbax.contracts.dataset_readers import (
-    DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads, omitted_field_errors,
+    DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads, omitted_field_errors, reader_fields,
 )
 from feedbax.contracts.figure_document import (
     STORED_FIGURE_DOCUMENT_SCHEMA_ID,
@@ -85,6 +85,7 @@ from feedbax.plugins.declarations import UnknownDeclaration, missing_declaration
 
 if TYPE_CHECKING:
     from feedbax.analysis.operations import OperationRegistry, RegisteredOperation
+    from feedbax.execution.evaluation_fields import FieldItems
     from feedbax.plot.templates import FigureTemplateRegistry
 
 
@@ -239,6 +240,8 @@ class DatasetStepSource:
     """The producing step named outside a figure."""
     step: LabelName
     """The producing step as a figure names it."""
+    items: FieldItems | None = None
+    """Which of an Evaluate producer's outputs hold each field of its ``states``."""
 
     @cached_property
     def rollout(self) -> RolloutParameters:
@@ -413,6 +416,23 @@ class _Lowerer:
                 )
             ports.append(producer.ports.get(reference.role) or DatasetPort(schema_ids=(STATES_SCHEMA,)))
         return self._stacked_input(inputs, ports, path)
+
+    def _read(self, reader: DatasetReader | None, role: str, source: _DatasetInput) -> _DatasetInput:
+        """``source`` with each member of an Evaluate's ``states`` reading the items of the fields ``reader`` names,
+        or of every field of the input when no reader declares them."""
+        names: list[str] | None = None
+        bindings = []
+        for binding in source.bindings:
+            producer = self.datasets.get(binding.producer) if binding.producer is not None else None
+            if producer is None or producer.items is None or binding.producer_element is not None:
+                bindings.append(binding)
+                continue
+            if names is None:
+                names = [name for _, name in reader_fields(reader, role, source.port.dimensions)] if (
+                    reader is not None
+                ) else [*source.port.variables, *source.port.coordinates]
+            bindings.append(replace(binding, items=producer.items.read(names)))
+        return replace(source, bindings=tuple(bindings))
 
     def _stacked_input(
         self, inputs: tuple[PlannedInput, ...], ports: Sequence[DatasetPort], path: str,
@@ -943,7 +963,11 @@ class _Lowerer:
                 wire_path = f"inputs.{role}"
                 if not isinstance(expected, DatasetPort):
                     continue
-                datasets[role] = self._input(source, wire_path)
+                datasets[role] = self._read(
+                    OperationReads(expected, params, registered.value.setting_paths)
+                    if isinstance(expected, DatasetInputPort) else None,
+                    role, self._input(source, wire_path),
+                )
                 inputs[role] = datasets[role].bindings
             if requires_objective:
                 if objective := self.step_inputs.get("objective"):
@@ -1021,12 +1045,12 @@ class _Lowerer:
     def table_view(self, name: str, element: TableElement) -> None:
         path = f"payload.views.{name}"
         ((role, source),) = element.inputs.items()
+        table = TableDocument(dataset=role, **element.table.model_dump())
         try:
-            dataset = self._input(source, f"inputs.{role}")
+            dataset = self._read(table, role, self._input(source, f"inputs.{role}"))
         except _ElementIssue as error:
             self.problem(f"{path}.{error.path}", str(error), name, code=ResolutionCode.BAD_REFERENCE)
             return
-        table = TableDocument(dataset=role, **element.table.model_dump())
         inputs = {role: dataset.bindings}
         if self._refuse_omitted_reads(name, f"{path}.table", [(table, role, dataset)]):
             return
@@ -1090,7 +1114,10 @@ class _Lowerer:
             return
         self.figures[name] = figure
         try:
-            datasets = self._inputs(element.inputs, set(figure.data))
+            datasets = {
+                role: self._read(figure, role, dataset)
+                for role, dataset in self._inputs(element.inputs, set(figure.data)).items()
+            }
         except _ElementIssue as error:
             self.problem(
                 f"{path}.{error.path}", str(error), name, code=ResolutionCode.BAD_REFERENCE

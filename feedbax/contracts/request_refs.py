@@ -309,6 +309,11 @@ EffectiveInputs = Mapping[Name, tuple[EffectiveInputMember, ...]]
 per item of it, consecutive under the member's key."""
 
 
+ReadItems = Mapping[Name, Mapping[Name, tuple[Name, ...]]]
+"""The items each input member reads of an output whose items its reader names (an Evaluate's ``states``), by role and
+member key. The plan derives them from what the reader reads; a launch carries them, and the request does not."""
+
+
 def by_member[M: EffectiveInputMember](items: Sequence[M]) -> dict[Name, tuple[M, ...]]:
     """A role's bound items grouped under their member's key, in authored order."""
     grouped: dict[Name, list[M]] = {}

@@ -2339,14 +2339,18 @@ def test_a_plan_published_after_a_step_shares_every_part_of_the_plan_before_it(t
         assert all(after.parts[at] is part for at, part in before.parts.items())
 
 
-def _demand_calls(root: Path, steps: int, revisions: int) -> int:
-    """The Python calls of the compile of one Report step of the swept project of ``steps`` steps, and the steps it
-    reads, in a revision that relabels its Train, after ``revisions`` earlier revisions were each compiled whole. The
-    revision's files are read before."""
+def _demand_calls(root: Path, steps: int, revisions: int, step: str = "report-0", readers: int = 0) -> int:
+    """The Python calls of the compile of ``step`` of the swept project of ``steps`` steps, and the steps it reads, in
+    a revision that relabels its Train, after ``revisions`` earlier revisions were each compiled whole; ``readers``
+    more Analyzes read the first Evaluate. The revision's files are read before."""
     from feedbax.planner.compile_session import answering
     from tests.support.populated_project import swept_project
 
     project = swept_project(steps, 3)
+    for reader in range(readers):
+        project.steps[f"reader-{reader}"] = project.steps["velocity-analysis-0"].model_copy(
+            update={"label": f"Reader {reader}"},
+        )
     folders = ProjectFolder(root, application_registries())
     for revision in range(revisions + 1):
         project.steps["train-0"].label = f"Train {revision}"
@@ -2357,7 +2361,7 @@ def _demand_calls(root: Path, steps: int, revisions: int) -> int:
     location = folders._folder(NAME)
     text = folders._read_authored_snapshot(location, revision=saved, declaration=None)
     with answering(), _python_calls() as calls:
-        folders._compile(location, text, steps={("default", "report-0")})
+        folders._compile(location, text, steps={("default", step)})
     folders.close()
     return calls[0]
 
@@ -2370,6 +2374,22 @@ def test_a_one_step_read_does_not_grow_with_the_rest_of_the_project_or_its_earli
     larger = _demand_calls(tmp_path / "larger", 20, 1)
     older = _demand_calls(tmp_path / "older", 10, 5)
     assert larger < 1.1 * base and older < 1.1 * base, (base, larger, older)
+
+
+def test_a_read_of_an_evaluate_does_not_grow_with_its_readers_the_rest_of_the_project_or_its_earlier_revisions(
+    tmp_path, first_compile,
+):
+    """Caught: compiling an Evaluate's step compiles or derives for the readers that name its fields, or pays for the
+    project's other steps or each revision compiled before it."""
+    _demand_calls(tmp_path / "warm", 10, 1, "evaluate-0")
+    calls = {
+        (steps, revisions, readers): _demand_calls(
+            tmp_path / f"{steps}-{revisions}-{readers}", steps, revisions, "evaluate-0", readers,
+        )
+        for steps, revisions, readers in ((10, 1, 0), (10, 1, 3), (10, 1, 10), (20, 1, 0), (10, 5, 0))
+    }
+    base = calls[10, 1, 0]
+    assert all(count < 1.1 * base for count in calls.values()), calls
 
 
 @contextmanager
@@ -4371,3 +4391,56 @@ def test_a_save_applies_again_only_the_variant_rows_that_read_what_it_changed(tm
 
     named, _, _ = _saved_change(tmp_path / "step", project, 0, seed, {("r0", "report-0")}, monkeypatch)
     assert not named["expanded"] and dict(named["rows"]) == {"r0": 1}, (named["expanded"], named["rows"])
+
+
+def _evaluate_reader(field: str, kept: list[str]) -> Project:
+    """A rollout that keeps the fields ``kept``, and a figure of ``field`` over time that reads it."""
+    from tests.support.evaluate_observations import evaluation_project
+
+    authored = evaluation_project(dict.fromkeys(kept, True))
+    authored["steps"]["rollout"]["keep"] = False
+    authored["documents"]["reader"] = {"schema": "feedbax.analysis_document.v2", "label": "Reader", "payload": {
+        "inputs": {"states": {"kind": "dataset"}}, "views": {"trace": {
+            "label": "Trace", "inputs": {"states": {"input": "states"}}, "figure": {
+                "data": ["states"], "layout": {"panel": {"row": 1, "col": 1}}, "layers": {"line": {
+                    "mark": "line", "role": "states", "panel": "panel", "encode": {"x": "transition_start", "y": field},
+                }},
+            },
+        }},
+    }}
+    authored["steps"]["read"] = {
+        "kind": "analyze", "label": "Read", "base": {"document": "reader"}, "inputs": {"states": {"step": "rollout"}},
+    }
+    return Project.model_validate(authored)
+
+
+def test_a_reader_opens_only_the_outputs_of_the_fields_it_names(inline_host, tmp_path, monkeypatch):
+    """Caught: a reader of one field of an Evaluate opening the outputs of fields it does not name, so that its reads
+    grow with what the Evaluate keeps."""
+    from feedbax.jobs import JobService
+    from feedbax.planner.project_plan import RunKey
+    from tests.support.application_registry import new_application_registry_bundle
+    from tests.support.host import run_rows
+    from tests.support.evaluate_observations import _STATE, _output
+
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    registry = new_application_registry_bundle()
+    jobs = JobService(inline_host, registry)
+    field = "/v1/task/variable/speed-target"
+    read = {}
+    others = [_output("state"), _output("velocity"), _STATE]
+    for name, kept in (("few", [field]), ("many", [field, *others])):
+        folders = ProjectFolderService(tmp_path / name, registry)
+        try:
+            save_project(folders.root / name, _evaluate_reader(field, kept))
+            plan = folders.read_plan(name, revision=None)
+            (rollout,) = run_rows(jobs, folders, plan, [RunKey("default", "rollout", "default")], name=name)
+            receipt = SuccessView(ImmutableArtifactBlobProvider(plan.store_path)).read_attempt(rollout["id"]).receipt
+            outputs = {item.content.sha256: item.name for item in receipt.products["states"]}
+            assert set(kept) <= set(outputs.values())
+            with _opened(plan.store_path, monkeypatch) as opened:
+                run_rows(jobs, folders, plan, [RunKey("default", "read", "default")], name=f"{name}-read")
+            read[name] = {outputs[digest] for digest in opened if digest in outputs}
+        finally:
+            folders.close()
+    assert field in read["few"] and read["few"] == read["many"] and not read["many"] & {*others}, read

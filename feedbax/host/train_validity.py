@@ -24,6 +24,7 @@ from feedbax.contracts.computation_validity import (
 )
 from feedbax.contracts.effective_success import RequestObject
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
+from feedbax.contracts.outputs import joins_items
 from feedbax.contracts.request_refs import ReferenceValue
 from feedbax.training.train_driver import TRAIN_DRIVER_REVISION, TRAIN_PREFIX_UPDATES, TrainBlock, TrainSchedule, drive_train
 from feedbax.validity.computation import (
@@ -232,12 +233,14 @@ def _reprepare(
     decoded = decode_request(data, lambda digest: store.get_object(documents[digest]))
     _, checkpoint, imported_model, model = _train_inputs(request.id, decoded)
     datasets = train_dataset_inputs(decoded)
-    dataset_inputs = {}
+    dataset_inputs, dataset_items = {}, {}
     for role, reference in datasets.items():
         bound = inputs[role][0]
         if bound.selection is None:
             raise ValueError(f"Train receipt does not pin the product its {role} input read.")
         dataset_inputs[reference.request_id] = bound.selection.receipt
+        if joins_items(reference.request_id, reference.role):
+            dataset_items[role] = tuple(item.selection.member for item in inputs[role] if item.selection is not None)
     model_receipt = None
     if model is not None:
         (source,) = inputs["checkpoint"]
@@ -248,7 +251,7 @@ def _reprepare(
         project_id="validity-check", request_id=request.id, manifest_root=store.root,
         canonical_request=CanonicalTrainRequestBinding(
             request=request.object, documents=request.documents, checkpoint=checkpoint, imported_model=imported_model,
-            model=model, model_receipt=model_receipt, datasets=datasets,
+            model=model, model_receipt=model_receipt, datasets=datasets, dataset_items=dataset_items,
         ), demanded=replay.checkpoint_catalog, dataset_inputs=dataset_inputs,
     )
     binding = resolve_training_request_binding(launch, registries=registries)

@@ -230,7 +230,7 @@ from feedbax.planner.trial_names import (
 
 if TYPE_CHECKING:
     from feedbax.compiler.set_fields import TaskFieldLabels
-    from feedbax.execution.evaluation_fields import EvaluationFields, KeptSize
+    from feedbax.execution.evaluation_fields import EvaluationFields, FieldItems, KeptSize
     from feedbax.contracts.dataset_readers import DatasetInputNames
     from feedbax.execution.trial_resolution import TrialPair, TrialPairs
     from feedbax.objectives.document import ObjectiveExecutor
@@ -426,6 +426,9 @@ class PlannedInput:
     model_document: ModelDocument | None = field(default=None, repr=False, compare=False)
     best_path: str = field(default="inputs.subject.where.rule", compare=False)
     """Where a ranked member's Best is authored: its role's, or its list item's."""
+    items: tuple[str, ...] = ()
+    """The items the member reads of an Evaluate's ``states``: ``summary``, then each output that holds a field its
+    reader names, in the receipt's order. Empty for a member of any other output."""
 
     @property
     def sources(self) -> tuple[RunKey, ...]:
@@ -660,6 +663,8 @@ class PlannedRun(PlannedRow):
     inputs: Mapping[str, PlannedInput]
     omissions: Mapping[str, str]
     dataset_port: DatasetPort | None = None
+    field_items: FieldItems | None = None
+    """Which of an Evaluate's outputs hold each field of ``dataset_port``."""
     produces: Mapping[str, bool] = field(default_factory=dict)
     """The outputs an Evaluate run records: those its step marks kept (``EvaluationFields.produces``)."""
     kept_size: KeptSize | None = None
@@ -6648,6 +6653,24 @@ class _Compiler:
                     ))
         return tuple(problems.values())
 
+    def method_reads(self, spec: RequestSpec | None, inputs: Mapping[str, PlannedInput]) -> Mapping[str, PlannedInput]:
+        """``inputs`` with each member of an Evaluate's ``states`` that a Train's or Synthesize's method reads reading
+        the items of the fields its port for that role declares."""
+        if isinstance(spec, SynthesisRequestSpec):
+            ports = self.registries.synthesis_methods.resolve(spec.method).declaration.inputs
+        elif isinstance(spec, DocumentTrainingRequestSpec):
+            ports = self.registries.training_methods.resolve(spec.method).inputs
+        else:
+            return inputs
+        read = dict(inputs)
+        for role, port in ports.items():
+            if (binding := inputs.get(role)) is None or binding.producer is None:
+                continue
+            producer = self.rows.get(binding.producer)
+            if isinstance(producer, PlannedRun) and producer.field_items is not None:
+                read[role] = replace(binding, items=producer.field_items.read((*port.variables, *port.coordinates)))
+        return read
+
     def record_run(
         self, key: RunKey, lowered: _LoweredRow, inputs: Mapping[str, PlannedInput],
         omissions: Mapping[str, str], repeated: Mapping[str, tuple[PlannedInput, ...]] = MappingProxyType({}),
@@ -6711,7 +6734,7 @@ class _Compiler:
         self.requests[encoded.id] = encoded.data
         self.documents.update(encoded.documents)
         self.documents.update(lowered.input_objects)
-        inputs = {**inputs, **lowered.document_inputs}
+        inputs = {**self.method_reads(lowered.encoded_spec, inputs), **lowered.document_inputs}
         if lowered.model_source is not None:
             self.model_sources[key] = (
                 lowered.model_source if lowered.model_source.trial is not None
@@ -7424,9 +7447,10 @@ class _Compiler:
 
         def narrowed(_) -> dict[str, Any]:
             kept = partial(EVALUATE_STATES.kept, keep=keep, marked=marked)
+            recorded = evaluation.narrowed(kept)
             return {
-                "dataset_port": evaluation.narrowed(kept).port, "produces": MappingProxyType(evaluation.produces(kept, marked)),
-                "kept_size": evaluation.size,
+                "dataset_port": recorded.port, "field_items": recorded.items(),
+                "produces": MappingProxyType(evaluation.produces(kept, marked)), "kept_size": evaluation.size,
             }
 
         return self.share(("kept evaluation", id(evaluation), rule), lambda _: None, narrowed)
@@ -7456,7 +7480,7 @@ class _Compiler:
             name = LabelName(row.key.row, printed, kind="row", group=tuple(step.group))
         source = self.analyze_sources[producer] = DatasetStepSource(
             spec, name, ports, member_name(self.variants[row.key.variant].steps, row.key.step),
-            step_label_name(step, row.key.step),
+            step_label_name(step, row.key.step), row.field_items,
         )
         return source
 

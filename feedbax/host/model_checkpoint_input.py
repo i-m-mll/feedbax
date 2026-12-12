@@ -1,10 +1,13 @@
 """Bind exact Host publications as immutable model inputs."""
 
 from collections.abc import Mapping, Sequence
+from types import MappingProxyType
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import Bindings, BoundMember, EvaluationClosure, RequestObject, ExcludedInputs, ExcludedProduct, exact_model_checkpoint_input, excluded_inputs
-from feedbax.contracts.request_refs import BatchMember, EffectiveBindingId, ProductRef, RequestId, UpdateSeriesMember
+from feedbax.contracts.request_refs import (
+    BatchMember, EffectiveBindingId, ProductRef, ReadItems, RequestId, UpdateSeriesMember,
+)
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.outputs import series_member
@@ -14,9 +17,11 @@ def bind_managed_inputs(
     view: SuccessView, request: RequestObject, *,
     origins: Mapping[RequestId, ContentObjectRef | ExcludedProduct],
     checkpoints: Sequence[BoundMember] = (), closure: EvaluationClosure | None = None,
+    items: ReadItems = MappingProxyType({}),
 ) -> tuple[EffectiveBindingId, Bindings, ExcludedInputs]:
-    """Bind ``request``'s inputs. Its exact checkpoint input is bound by the resolver (``checkpoints``, one item per
-    saved update in requested order, and the ``closure`` of a series' gaps), at admission or on its waiting edge."""
+    """Bind ``request``'s inputs, each member of an output whose items its reader names to its ``items``. Its exact
+    checkpoint input is bound by the resolver (``checkpoints``, one item per saved update in requested order, and the
+    ``closure`` of a series' gaps), at admission or on its waiting edge."""
     decoded = view.read_request(request)
     exact = exact_model_checkpoint_input(decoded)
     excluded = excluded_inputs(decoded, origins)
@@ -24,13 +29,15 @@ def bind_managed_inputs(
     if exact is None:
         if checkpoints:
             raise ValueError("Unexpected checkpoint binding")
-        effective, bindings = view.bind(request, origins=chosen, excluded=excluded)
+        effective, bindings = view.bind(request, origins=chosen, excluded=excluded, items=items)
         return effective, bindings, excluded
     if not checkpoints:
         raise ValueError("Analyze requires its exact checkpoint input bound")
     _, member, reference = exact
     bound = _admitted_member(view.store, checkpoints, closure, member.key, reference)
-    effective, bindings = view.bind(request, origins=chosen, checkpoint_bound=bound, excluded=excluded)
+    effective, bindings = view.bind(
+        request, origins=chosen, checkpoint_bound=bound, excluded=excluded, items=items,
+    )
     return effective, bindings, excluded
 
 

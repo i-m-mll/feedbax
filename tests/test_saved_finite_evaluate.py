@@ -179,7 +179,7 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
         recorded = service.step_trials(project, revision=plan.revision, variant=by_step[name].key.variant, step=name)
         trials = [trial.id for trial in recorded.recorded[recorded.results[row["id"]]]]
         assert settled.evaluations[by_step[name].key].trials == detail.trials == len(trials)
-        with result.open() as dataset:
+        with result.open([target, position]) as dataset:
             assert dataset.descriptor.dimensions["checkpoint"] == 2
             assert dataset.descriptor.dimensions["state_time"] == 81
             assert dataset.data("checkpoint").tolist() == coordinates

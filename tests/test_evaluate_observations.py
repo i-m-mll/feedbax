@@ -6,7 +6,6 @@ import numpy as np
 
 from tests.support.application_registry import new_application_registry_bundle
 from feedbax.builtins.operations import TrialSpeedParameters, trial_speed
-from feedbax.compiler.model_signals import boundary_signal_port
 from feedbax.contracts.model_input import InitialModelSource, encode_document_input
 from feedbax.contracts.objective_document import StoredObjectiveDocument
 from feedbax.contracts.dataset import FieldDescriptor
@@ -23,13 +22,10 @@ from feedbax.persistence.evaluation_trial_records import read_trial_layout
 from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
 from tests.support.environment_project import rollout_project
 from tests.support.model_input_defaults import _wire
-from tests.support.evaluate_observations import _model, _task
+from tests.support.evaluate_observations import _STATE, _model, _output, _task
 from tests.support.saved_project import save_project
 from tests.support.rollout_evaluation import evaluate
 from tests.support.incremental_compile import Incremental
-
-
-_STATE = semantic_key("model", "state", ("plant",), "vector")
 
 
 _HIDDEN = semantic_key("model", "carry", (), "hidden-register", wire="recur")
@@ -52,10 +48,6 @@ def _recurrent_model():
 
 _OUTPUTS = {"/v1/model/state/": False, "/v1/model/carry/": False, "/v1/model/output/": True}
 """Keeps the Model's outputs in place of its states."""
-
-
-def _output(name):
-    return semantic_key("model", "output", (), boundary_signal_port((), "outputs", name).to_text())
 
 
 def _only(fields):

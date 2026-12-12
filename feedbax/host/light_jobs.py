@@ -100,6 +100,8 @@ class LightDelivery(StrictModel):
     empty when the input waits on an edge, or the request has none."""
     closure: EvaluationClosure | None = Field(default=None, exclude_if=lambda value: value is None)
     """For a series with updates its Train did not save, the evidence that its lineage will not publish them."""
+    items: dict[str, dict[str, tuple[str, ...]]] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """The items each input member reads of an output whose items its reader names, by role and member key."""
     keep: bool = Field(default=True, exclude_if=lambda keep: keep)
     """False when the Analyze output is not kept: the worker writes it to its scratch and the Host holds it."""
 
@@ -554,6 +556,7 @@ def publish_light_success(
         checkpoints, closure = bound_checkpoints(delivery, checkpoint_bindings)
         _, bindings, excluded = bind_managed_inputs(
             view, delivery.request, origins=exact_origins, checkpoints=checkpoints, closure=closure,
+            items=delivery.items,
         )
         if view.attempt_ref(job_id) is None:
             staged = staged_outputs(store, job_id)

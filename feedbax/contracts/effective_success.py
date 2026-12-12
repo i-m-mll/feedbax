@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import Annotated, Literal, Protocol, TypeGuard
 
 from pydantic import AwareDatetime, ConfigDict, Field, JsonValue, model_validator
@@ -577,13 +577,23 @@ def select_success_product(reference: ProductRef, receipt: Success) -> ReceiptPr
             )
 
 
-def select_success_products(reference: ProductRef, receipt: Success) -> tuple[ReceiptProduct, ...]:
-    """The items a reference reads: every item of an output read joined when it selects none, else its one member."""
+def select_success_products(
+    reference: ProductRef, receipt: Success, items: Collection[str] | None = None,
+) -> tuple[ReceiptProduct, ...]:
+    """The items a reference reads: of an output whose items its reader names, those of ``items`` in the receipt's
+    order (every item when None, for the output's own closure); otherwise its one member."""
     if reference.select is None and joins_items(reference.request_id, reference.role):
         members = receipt.products.get(reference.role)
         if receipt.request.id != reference.request_id or not members:
             raise ValueError(f"Receipt does not supply {reference.request_id}/{reference.role}")
-        return members
+        if items is None:
+            return members
+        chosen = tuple(member for member in members if member.name in items)
+        if missing := set(items) - {member.name for member in chosen}:
+            raise ValueError(f"Product role {reference.role!r} has no member {min(missing)!r}")
+        return chosen
+    if items is not None:
+        raise ValueError(f"Product role {reference.role!r} has no items a reader names")
     return (select_success_product(reference, receipt),)
 
 
@@ -591,9 +601,11 @@ def select_bound_products(
     request: DecodedRequest,
     reference: ProductRef,
     receipt: Success,
+    items: Collection[str] | None = None,
 ) -> tuple[tuple[ReceiptProduct, ...], CheckpointOccurrenceRef | None]:
-    """The items a consuming request reads, with the selected occurrence projected according to it."""
-    products = select_success_products(reference, receipt)
+    """The items a consuming request reads (``items`` of an output whose items its reader names), with the selected
+    occurrence projected according to it."""
+    products = select_success_products(reference, receipt, items)
     spec = request.spec
     if reference.role != "checkpoint" or not isinstance(spec, DocumentTrainingRequestSpec):
         return products, None

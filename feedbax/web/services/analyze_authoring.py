@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import cast
 
 from feedbax.contracts.base import diagnostic_detail
 from feedbax.analysis.operations import OperationRegistry
@@ -56,7 +57,7 @@ from feedbax.contracts.table_document import table_default_format, table_field_d
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch
 from feedbax.contracts.refusal import Refused
 from feedbax.jobs import JobConflict
-from feedbax.planner.project_plan import EVALUATION_MODEL, PlannedAnalyzeRun, ProjectPlan, RunKey
+from feedbax.planner.project_plan import EVALUATION_MODEL, PlannedAnalyzeRun, PlannedRun, ProjectPlan, RunKey
 from feedbax.plot.templates import FigureTemplateRegistry
 from feedbax.project_members import figure_role_names, generated_name
 from feedbax.web.services.analyze_choices import setting_choices
@@ -587,7 +588,8 @@ def _states_port(
 ) -> OfferedDataset | None:
     """The ``states`` port of ``key`` once every Evaluate run it stacks is saved, or none when the step has no
     ``states`` input. Plan describes every field it declares. The saved states add the coordinate values Plan does not
-    list, and the fields they share that Plan does not declare."""
+    list, and the fields they share that Plan does not declare, read from ``summary`` and the outputs that hold those
+    coordinates, or from every output when Plan declares no port."""
     if not bound or row is None:
         return None
     bindings = row.inputs.get("states", ())
@@ -605,7 +607,11 @@ def _states_port(
         result = service.jobs.read_evaluation_result(store=view.settled.store_path, job_id=success.job_id)
         if result.receipt != success.successful_receipt:
             raise ValueError("A selected Evaluate receipt changed.")
-        with result.open() as dataset:
+        items = cast(PlannedRun, view.settled.plan.row(member)).field_items
+        unlisted = result.outputs if planned is None or items is None else items.read(
+            name for name, field in planned.coordinates.items() if field.inline_values is None
+        )
+        with result.open(unlisted) as dataset:
             descriptor = dataset.descriptor
         schema = descriptor.schema_id
         if schema is None:
