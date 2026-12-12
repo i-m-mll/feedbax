@@ -55,6 +55,7 @@ from feedbax.persistence.committed import (
 )
 from feedbax.persistence.checkpoint_publication import checkpoint_model_objects, checkpoint_series_objects
 from feedbax.persistence.receipt_content import continuation_objects, verify_success_content
+from feedbax.persistence.trash import InTrash
 from feedbax.persistence.evaluation_subject import (
     evaluation_subject_objects,
     terminal_train_subject_at,
@@ -384,7 +385,8 @@ class SuccessView:
         return PublishedSuccess(receipt_ref, receipt)
 
     def owned_damage(self, attempt: str, ref: ContentObjectRef) -> str | None:
-        """Say why this result's current read dependencies cannot be read, without rereading its product bytes."""
+        """Say why this result's current read dependencies cannot be read, without rereading its product bytes. A read
+        of an object in the trash raises `InTrash`: the object is not damaged."""
         if self.attempt_ref(attempt) != ref:
             raise ValueError(f"Receipt differs from the indexed attempt {attempt!r}")
         try:
@@ -396,6 +398,8 @@ class SuccessView:
                 for member in self.owned_objects(ref, receipt):
                     if member.sha256 in damaged:
                         self.require_sound(member)
+        except InTrash:
+            raise
         except (OSError, KeyError, ValueError) as error:
             return str(error)
         return None

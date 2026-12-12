@@ -145,7 +145,7 @@ from feedbax.planner.figure_names import dataset_view_names
 from feedbax.planner.plan_requests import run_key
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_labels
 from feedbax.contracts.project_resolution import ProjectDiagnostic, diagnostic_refusal
-from feedbax.contracts.refusal import defect_ref, CannotRunRequest, DatasetFieldMissing, JobMissing, NotReproducible, PlanHasNoRun, PlanHasNoStep, Place, Refusal, Refused, UndeclaredMetric
+from feedbax.contracts.refusal import defect_ref, CannotRunRequest, DatasetFieldMissing, JobMissing, NotReproducible, ObjectInTrash, PlanHasNoRun, PlanHasNoStep, Place, Refusal, Refused, UndeclaredMetric
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import parse_labels
 from feedbax.contracts.project_sweep import (
@@ -203,7 +203,7 @@ from feedbax.project_folder import KEPT_COMPILE_SESSIONS, PlanProgress, SavedPro
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.store_damage import inspect_without_recording
-from feedbax.result_accounts import EvaluationDetail, ResultView, store_followed
+from feedbax.result_accounts import UNREAD, EvaluationDetail, ResultView, store_followed
 from feedbax.persistence.canonical_evaluate import (
     EvaluationResult, decode_evaluation_request, decode_rollout_request, read_evaluation_objective,
 )
@@ -363,6 +363,17 @@ class ProjectPlanRead:
             else:
                 reason = None if row_problems or row.problems else "No request could be planned."
                 yield PlanStatusRow(row.key, label, JobStatus.CANNOT_RUN, reason)
+
+    def trash_problems(self, steps: Collection[StepAt] | None) -> Iterator[ObjectInTrash]:
+        """For each run of ``steps`` whose result has an object in the trash, the removal that holds it, once."""
+        for row in self.settled.plan.rows_of(steps):
+            if not isinstance(row, (PlannedRun, PlannedAnalyzeRun)):
+                continue
+            at = Place(variant=row.key.variant, step=row.key.step, row=row.key.row)
+            yield from dict.fromkeys(
+                trash.within(at) for request in _row_requests(row)
+                if (attempts := self.jobs.by_request.get(request)) and (trash := attempts[-1].trash) is not None
+            )
 
     def latest_attempt(self, key: RunKey | ElementKey) -> PlanJobAttempt | None:
         """The latest attempt of a run's Train or Evaluate request, or of a Report, Synthesize or Analyze element's."""
@@ -587,6 +598,7 @@ class ProjectPlanRead:
                     problem for history in self.light.values()
                     if (problem := history.problem) is not None and includes(problem.at.variant, problem.at.step)
                 ),
+                *(problem for problem in self.trash_problems(steps) if includes(problem.at.variant, problem.at.step)),
                 *(UndeclaredMetric(detail=attempts[-1].metric_problem, at=Place(
                     variant=row.key.variant, step=row.key.step, row=row.key.row, path="method",
                     part=definition_place(("method",), row.document_ids.get),
@@ -2348,7 +2360,7 @@ class ProjectPlanService:
                 account = view.standing(request, ref)
             except (ValueError, KeyError) as error:
                 raise job_missing(job_id) from error
-            if isinstance(account, str):
+            if isinstance(account, UNREAD):
                 raise job_missing(job_id)
         else:
             nodes = self._nodes_showing(settled, receipt, view)
@@ -3088,7 +3100,7 @@ def _superseded(view: ResultView, current: PlanJobAttempt | None) -> PlanJobAtte
         standing = view.standing(request, ref)
     except (KeyError, OSError, ValueError):
         return None
-    if isinstance(standing, str):
+    if isinstance(standing, UNREAD):
         return None
     success = standing.success
     return PlanJobAttempt(

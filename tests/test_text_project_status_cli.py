@@ -14,7 +14,8 @@ from feedbax.contracts.project_io import STUDIO_WRITE_LOCK_FILENAME, read_text_p
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.collection import restore
 from feedbax.persistence.liveness import Days
-from feedbax.persistence.retirement import apply_retirement, plan_retirement, select_attempts
+from feedbax.persistence.retirement import RetirementPlan, apply_retirement, commit, plan_retirement, select_attempts
+from feedbax.contracts.refusal import ObjectInTrash, Place
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.project_plan import RunKey
 from feedbax.planner.plan_requests import load_plan_requests
@@ -182,7 +183,7 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(inline_host, tm
         mounted = studio.window_map()
 
         def named(step):
-            return " | ".join(problem.detail for problem in mounted.problems if (problem.step, problem.row) == (step, "default"))
+            return " | ".join(problem.text() for problem in mounted.problems if (problem.at.step, problem.at.row) == (step, "default"))
 
         changed = f"Definition changed at {history.change.path}." if history.change and state is JobStatus.STALE else None
         assert table["train"] == ("default", state.value, history.reason or changed or named("train"))
@@ -218,6 +219,26 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(inline_host, tm
         result_accounts._store_accounts.cache_clear()
         assert compare(JobStatus.CORRUPT).result is None
         receipt.write_bytes(raw)
+    # An object of a stated result removed by a wrong marking is not damage: the run names the removal that holds it,
+    # once, until a restore puts it back.
+    integrity = sorted((store.root / "integrity").rglob("*"))
+    with store._exclusive_lock(create=False):
+        marking = commit(
+            store, RetirementPlan(objects=(SuccessView(store).attempt_ref(snapshot["jobs"][0]["id"]),)),
+            source="test", reason="test", command=None, act="collection", selectors=("test",),
+            keep_removed=Days(14),
+        )
+    result_accounts._store_accounts.cache_clear()
+    trashed = compare(JobStatus.REMOVED)
+    assert trashed.result is None and trashed.reason is None
+    assert [problem for problem in service.read(root.name, revision=None).window_map().problems
+            if problem.code == "object_in_trash"] == [
+        ObjectInTrash(record=marking.id, at=Place(variant="default", step="train", row="default")),
+    ]
+    assert sorted((store.root / "integrity").rglob("*")) == integrity
+    assert command(backend_state, "store", "restore", marking.id, "--project-dir", root)[0] == 0
+    result_accounts._store_accounts.cache_clear()
+    assert compare(JobStatus.SUCCEEDED).result is not None
 
     attempts = snapshot["jobs"]
     attempts.append(

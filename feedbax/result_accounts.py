@@ -38,6 +38,7 @@ from feedbax.contracts.jobs import (
 )
 from feedbax.contracts.loaded_model import ImportedModelProvenance
 from feedbax.contracts.model_origin import ModelOrigin
+from feedbax.contracts.refusal import ObjectInTrash
 from feedbax.contracts.request_identity import DecodedRequest, effective_binding_id, restore_request
 from feedbax.contracts.request_refs import (
     BestCandidate, BestRank, ContentRef, ProductRef, RequestId, is_synthesized_model_product,
@@ -49,6 +50,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.committed import attempt_ref_name
 from feedbax.persistence.effective_success import SuccessView, run_ref_name, terminal_train_subject
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
+from feedbax.persistence.trash import InTrash
 from feedbax.persistence.evidence import (
     EvidenceSegment, read_evidence_segment, read_sources, segment_objects, walk_evidence,
 )
@@ -475,6 +477,11 @@ class ResultStanding:
         return states.recorded.size
 
 
+type Unread = str | ObjectInTrash
+"""Why a result cannot be read: an object it owns is in the trash, or a reason that names nothing typed."""
+UNREAD = (str, ObjectInTrash)
+
+
 @dataclass(frozen=True)
 class ResultRemoved:
     """A succeeded job's result that a retirement removed from the Store: its attempt has no ref, and a retirement
@@ -688,7 +695,7 @@ class ResultView(SuccessView):
 
         return self.keep("damaged", listed)
 
-    def standing(self, request: RequestId, ref: ContentObjectRef) -> ResultStanding | str:
+    def standing(self, request: RequestId, ref: ContentObjectRef) -> ResultStanding | Unread:
         """Read a result's standing, or say why something it owns cannot be read: a function of the Store alone.
 
         Raises ValueError or KeyError when the receipt is not a valid current receipt of the request.
@@ -696,17 +703,21 @@ class ResultView(SuccessView):
         with phases.attributed(f"standing {request.partition(':')[0]}"), self.status_of(request):
             return self.keep(("standing", request, ref.root), lambda: self._standing(request, ref))
 
-    def _standing(self, request: RequestId, ref: ContentObjectRef) -> ResultStanding | str:
+    def _standing(self, request: RequestId, ref: ContentObjectRef) -> ResultStanding | Unread:
         try:
             success = self.read_receipt(ref)
+        except InTrash as error:
+            return error.refusal()
         except (OSError, ArtifactBlobIntegrityError) as error:
             return str(error)
         if success.request.id != request:
             raise ValueError("The Store receipt names a different request.")
-        if (damage := self.owned_damage(success.attempt, ref)) is not None:
-            return damage
         try:
+            if (damage := self.owned_damage(success.attempt, ref)) is not None:
+                return damage
             segment = self._receipt_segment(success)
+        except InTrash as error:
+            return error.refusal()
         except (OSError, TypeError, KeyError, ValueError) as error:
             return f"Cannot assess the committed result: {error}"
         return ResultStanding(
@@ -714,7 +725,7 @@ class ResultView(SuccessView):
             self._collected_checkpoint(success), segment,
         )
 
-    def detail(self, ref: ContentObjectRef) -> EvaluationDetail | str | None:
+    def detail(self, ref: ContentObjectRef) -> EvaluationDetail | Unread | None:
         """Read what an Evaluate result shows beyond its standing, checking the format of the objects it reads, or say
         why it cannot be read; None for a result of another kind.
 
@@ -723,10 +734,12 @@ class ResultView(SuccessView):
         """
         return self.keep(("detail", ref.root), lambda: self._detail(ref))
 
-    def _detail(self, ref: ContentObjectRef) -> EvaluationDetail | str | None:
-        success = self.read_receipt(ref)
+    def _detail(self, ref: ContentObjectRef) -> EvaluationDetail | Unread | None:
         try:
+            success = self.read_receipt(ref)
             return read_evaluation_detail(self.store, success)
+        except InTrash as error:
+            return error.refusal()
         except (OSError, TypeError, KeyError, ValueError, ArtifactBlobIntegrityError) as error:
             if self.store.read_completely() and not isinstance(error, READ_FAILURES):
                 observe_unreadable(self.store, success.evaluation_manifest or ref, error)
@@ -746,7 +759,7 @@ class ResultView(SuccessView):
 
         return self.keep(("removal", attempt), read)
 
-    def job_standing(self, job: dict[str, Any]) -> ResultStanding | ResultRemoved | str:
+    def job_standing(self, job: dict[str, Any]) -> ResultStanding | ResultRemoved | Unread:
         """Read the standing of the result a succeeded Host job published, or say how a retirement removed it or why it
         is not that job's result. A removed result's receipt is not read."""
         if self.attempt_ref(job["id"]) is None and (removed := self.removal(job["id"])) is not None:
@@ -756,7 +769,7 @@ class ResultView(SuccessView):
             outcome = job["outcome"]
             ref = ContentObjectRef.model_validate(outcome["store_success"])
             standing = self.standing(job["request"], ref)
-            if isinstance(standing, str):
+            if isinstance(standing, UNREAD):
                 return standing
             if standing.success.attempt != job["id"]:
                 raise ValueError("its receipt names another attempt.")

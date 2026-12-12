@@ -65,6 +65,7 @@ from feedbax.web.services.figure_choices import authoring_dataset_port, figure_b
 from feedbax.web.services.project_folder import ProjectFolderInvalid
 from feedbax.web.services.project_plan import ProjectPlanRead, ProjectPlanService
 from feedbax.studio.selection import StoredEdit
+from feedbax.result_accounts import UNREAD
 from feedbax.web.services.trial_scope import (
     base_value_edits, changed_from_base, document_write, lit_steps, preview_stored,
 )
@@ -599,7 +600,7 @@ def _states_port(
     states = None
     for member in dict.fromkeys(members):
         standing = view.evaluations.standings.get(member)
-        if standing is None or (success := standing.success) is None or isinstance(success.evaluation_detail(), str):
+        if standing is None or (success := standing.success) is None or isinstance(success.evaluation_detail(), UNREAD):
             return None
         result = service.jobs.read_evaluation_result(store=view.settled.store_path, job_id=success.job_id)
         if result.receipt != success.successful_receipt:
