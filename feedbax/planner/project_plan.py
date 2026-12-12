@@ -99,7 +99,7 @@ from feedbax.contracts.project_inputs import (
     select_step_rows,
 )
 from feedbax.contracts import refusal as refusal_codes
-from feedbax.contracts.outputs import store_only_readers
+from feedbax.contracts.outputs import Produces, store_only_readers
 from feedbax.contracts.refusal import PlanHasNoStep, Place, Refusal, Refused, declared_refusals
 from feedbax.contracts.project_resolution import (
     FILE_READERS,
@@ -665,8 +665,8 @@ class PlannedRun(PlannedRow):
     dataset_port: DatasetPort | None = None
     field_items: FieldItems | None = None
     """Which of an Evaluate's outputs hold each field of ``dataset_port``."""
-    produces: Mapping[str, bool] = field(default_factory=dict)
-    """The outputs an Evaluate run records: those its step marks kept (``EvaluationFields.produces``)."""
+    produces: Produces = field(default_factory=dict)
+    """The outputs an Evaluate run makes: those its step marks kept (``EvaluationFields.produces``)."""
     kept_size: KeptSize | None = None
     """The bytes an Evaluate run stores of each output it can record, were it kept."""
     metric_names: frozenset[str] = frozenset()

@@ -63,7 +63,7 @@ from feedbax.host.light_jobs import (
 )
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.evidence import release_staged, stage_outputs
-from feedbax.persistence.dataset import encode_dataset, open_stored_dataset, publish_dataset, publish_encoded
+from feedbax.persistence.dataset import encode_dataset, hold_dataset, open_stored_dataset, publish_dataset, publish_encoded
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evaluation_trial_records import clock_fields, read_trial_clock, read_trial_layout
@@ -360,12 +360,8 @@ def _publish_not_kept(
     store: ImmutableArtifactBlobProvider, output: ImmutableArtifactBlobProvider, dataset: Dataset, attempt: str,
     role: str,
 ) -> NotKeptProduct:
-    """Write the dataset to `output` without the Store's lock, and only its descriptor object to the Store."""
-    encoded = encode_dataset(dataset)
-    ref = publish_encoded(output, encoded)
-    with store._exclusive_lock():
-        descriptor = store.store_object(encoded.descriptor)
-        stage_outputs(store, attempt, descriptor)
+    """Write the dataset to `output` and only its descriptor object to the Store."""
+    ref, descriptor = hold_dataset(store, output, dataset, attempt)
     return NotKeptProduct(
         name=role, content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
         descriptor={"descriptor_sha256": ref.descriptor_sha256}, descriptor_object=descriptor, kept=False,
@@ -473,7 +469,7 @@ def main(_argv: list[str]) -> int:
         products = _compute_products(
             store, request, bindings, attempt, role, operation, delivery.input_names,
             held=ImmutableArtifactBlobProvider(current.held) if current.held is not None else None,
-            output=None if delivery.keep else ImmutableArtifactBlobProvider(current.scratch),
+            output=None if delivery.produces[role] else ImmutableArtifactBlobProvider(current.scratch),
         )
     except OperationStopped:
         append(log, "result", {"outcome": "stopped"}, sync=True)

@@ -13,7 +13,7 @@ from feedbax.contracts.dataset import REPLICATE_DIM, FieldDType, FieldDescriptor
 from feedbax.contracts.expression_units import canonical_unit
 from feedbax.contracts.expression_values import Level, ValueType
 from feedbax.contracts.model_attachment import is_trial_binding
-from feedbax.contracts.outputs import produced
+from feedbax.contracts.outputs import Produces, custody
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.operation import DatasetPort, with_coordinate_value_labels
 from feedbax.contracts.outputs import SUMMARY
@@ -67,9 +67,9 @@ class KeptSize:
         fields = {key: max(size, other.fields.get(key, 0)) for key, size in self.fields.items()}
         return KeptSize(MappingProxyType({**other.fields, **fields}))
 
-    def kept(self, produces: Mapping[str, bool]) -> int:
+    def kept(self, produces: Produces) -> int:
         """The bytes of the outputs ``produces`` marks kept."""
-        return sum(size for name, size in self.fields.items() if produced(produces, name))
+        return sum(size for name, size in self.fields.items() if custody(produces, name))
 
 
 @dataclass(frozen=True)
@@ -119,12 +119,12 @@ class EvaluationFields:
     unrecorded: frozenset[str] = frozenset()
     """Declared fields a run does not record (``narrowed``)."""
 
-    def produces(self, kept: Callable[[str], bool], marked: Mapping[str, bool]) -> dict[str, bool]:
-        """The outputs a run records, as its launch names them: each declared output ``kept`` accepts; and for each
-        opaque state, its prefix with what ``kept`` decides for it and the entries of ``marked`` below it, which
-        decide its leaves as they decide ``kept``."""
-        opaque = {prefix: kept(prefix) for prefix in self.opaque} | {
-            entry: value for entry, value in marked.items() if entry.startswith(self.opaque)
+    def produces(self, kept: Callable[[str], bool], marked: Mapping[str, bool]) -> dict[str, bool | None]:
+        """The outputs a run makes, all kept, as its launch names them: each declared output ``kept`` accepts; and for
+        each opaque state, its prefix where ``kept`` accepts it and the entries of ``marked`` below it, which decide
+        its leaves as they decide ``kept``, a leaf not kept being one not made."""
+        opaque = {prefix: True for prefix in self.opaque if kept(prefix)} | {
+            entry: True if value else None for entry, value in marked.items() if entry.startswith(self.opaque)
         }
         return {name: True for name in self.size.fields if kept(name)} | opaque
 

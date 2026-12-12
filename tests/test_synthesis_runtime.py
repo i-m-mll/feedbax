@@ -392,7 +392,7 @@ def test_analyze_reads_a_declared_synthesis_dataset(tmp_path, monkeypatch):
     published = light_jobs.publish_light_success(
         light_jobs.LightDelivery(
             project_id="test", manifest_root=store.root, request=source_object,
-            declaration=light_jobs.AdmittedDeclaration.of(provider),
+            declaration=light_jobs.AdmittedDeclaration.of(provider), produces={"model": True, "diagnostic": True},
         ).model_dump(mode="json"),
         "synthesized", source_id, {}, products, provider=asdict(provider.source),
     )

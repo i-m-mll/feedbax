@@ -167,8 +167,12 @@ def marks_kept(project: Project, regions: StoredRegionResolver, step: str, eleme
     return step_keep(project.steps, step) if operation.get("keep") is None else bool(operation["keep"])
 
 
-def _not_kept_products(receipt: Success) -> tuple[NotKeptProduct, ...]:
-    return tuple(product for members in receipt.products.values() for product in members if isinstance(product, NotKeptProduct))
+def _not_kept_products(receipt: Success) -> tuple[tuple[str, NotKeptProduct], ...]:
+    """Each output of ``receipt`` the Store does not keep, with its role."""
+    return tuple(
+        (role, product) for role, members in receipt.products.items() for product in members
+        if isinstance(product, NotKeptProduct)
+    )
 
 
 class ResultKeeping:
@@ -460,17 +464,19 @@ class ResultKeeping:
         receipt and name it as its job's success, which ends the hold placed for the copy; False when an output is no
         longer held. The held objects fall to the release rule, so a reader that bound the not-kept receipt goes on
         reading them."""
-        for product in _not_kept_products(receipt):
+        held = None
+        for role, product in _not_kept_products(receipt):
             content = product.recorded
             if store.object_path(ContentObjectRef((content.sha256, content.size))).exists():
                 continue
-            try:
-                path = self.jobs.host.hold_output(store.store_id, receipt.request.id, start_host=False)
-            except Refused as error:
-                if host_absent(error):
-                    return False
-                raise
-            if path is None:
+            if held is None:
+                try:
+                    held = self.jobs.host.hold_output(store.store_id, receipt.request.id, start_host=False)
+                except Refused as error:
+                    if host_absent(error):
+                        return False
+                    raise
+            if (path := held.get(role, {}).get(product.name)) is None:
                 return False
             try:
                 store.store_file(Path(path), sha256=content.sha256, size_bytes=content.size)

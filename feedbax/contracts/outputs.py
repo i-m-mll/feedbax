@@ -57,10 +57,20 @@ def marked_entry(item: str, marked: Mapping[str, bool]) -> str | None:
     )
 
 
-def produced(produces: Mapping[str, bool], name: str) -> bool:
-    """Whether a run records output ``name``: as the longest entry of ``produces`` that is the name or a prefix of it
-    ending in ``/``, and not where none is."""
-    return (entry := marked_entry(name, produces)) is not None and produces[entry]
+type Produces = Mapping[str, bool | None]
+"""What a run makes, as its launch names it: each output by name, or by a name prefix ending in ``/``, mapped to
+whether the Store keeps it (true), or the Host holds it (false). None, only below a prefix, is an output not made."""
+
+
+def custody(produces: Produces, name: str) -> bool | None:
+    """Whether a run's output ``name`` is kept (true) or held (false), as the longest entry of ``produces`` that is
+    the name or a prefix of it ending in ``/``; None when the run does not make it."""
+    return None if (entry := marked_entry(name, produces)) is None else produces[entry]
+
+
+def produced(produces: Produces, name: str) -> bool:
+    """Whether a run makes output ``name``."""
+    return custody(produces, name) is not None
 
 
 @dataclass(frozen=True)

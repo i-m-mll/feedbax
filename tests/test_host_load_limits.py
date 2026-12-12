@@ -100,6 +100,7 @@ def test_host_admits_a_light_job_with_edges_without_importing_jax(tmp_path, monk
             attempt, "project", request.id,
             Launch((sys.executable,), payload=LightDelivery(
                 project_id="project", manifest_root=blobs.root, request=request, declaration=declaration,
+                produces={"series" if declaration is not None else "figure": True},
             ).model_dump(mode="json"), warm_entrypoint=LIGHT_ENTRYPOINT, project_root=str(tmp_path)),
             "light", edges=(Edge(parent),) if parent else (),
             data={"manifest_root": str(blobs.root), "run_key": attempt},
