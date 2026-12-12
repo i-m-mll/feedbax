@@ -23,7 +23,8 @@ from feedbax.contracts.request_refs import BestRank
 from feedbax.persistence.checkpoint_selection import CheckpointSelection
 from feedbax.persistence.outputs import launch_checkpoint
 from feedbax.host.live_evaluate import PLACEMENT_EVENT
-from feedbax.contracts.refusal import Refused, RetainedAttemptElsewhere, StoreUnreadable
+from feedbax.contracts.refusal import Refused, RetainedAttemptElsewhere
+from feedbax.persistence.trash import unreadable
 from feedbax.host.protocol import LIGHT_ENTRYPOINT, MANAGED_ENTRYPOINTS
 from feedbax.host.records import DeferredReuse
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -80,7 +81,7 @@ class DeferredAdmissions:
             ):
                 raise ValueError("Deferred reuse requires exact producer edges or a result the Store does not keep.")
         except (*_UNAVAILABLE, OverflowError) as error:
-            raise Refused(StoreUnreadable(detail=str(error))) from error
+            raise Refused(unreadable(error)) from error
         self.db.execute(
             """INSERT INTO deferred_reuses(job, attempt, receipt, policy, threshold_seconds, roots)
                VALUES (?, ?, ?, ?, ?, ?)""",

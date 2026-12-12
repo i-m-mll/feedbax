@@ -173,6 +173,8 @@ class ReceiptClosure:
             return ()
         found: list[ContentObjectRef] = []
         while (previous := receipt.supersedes) is not None:
+            if previous.sha256 not in self._documents and not self.store.holds(previous):
+                break  # The past result of another attempt, which the Store need not hold.
             try:
                 earlier = read_success_object(previous, self.read)
             except (ValidationError, StrictJsonError, OSError):
@@ -221,7 +223,9 @@ class ReceiptClosure:
         return self._walk(closure, carried=carried)
 
     def for_admission(self, ref: ContentObjectRef) -> SuccessClosure:
-        """Resolve whole receipts for the exact attempt, its inputs and superseded results."""
+        """Resolve whole receipts for the exact attempt and its inputs, with each attempt's earlier custody receipts.
+        The result of another attempt that a receipt supersedes is a past result: admission neither reads nor carries
+        it."""
         receipts: dict[str, tuple[ContentObjectRef, Success]] = {}
         closure = StoreClosureRef(roots=(ReceiptRoot(receipt=ref),), include_ancestry=True)
         objects = self._walk(closure, admitted=receipts)
@@ -265,10 +269,6 @@ class ReceiptClosure:
                 admitted[root.receipt.sha256] = root.receipt, receipt
                 if root.product is not None:
                     pending.append((ReceiptRoot(receipt=root.receipt), None))
-                if (prior := receipt.supersedes) is not None:
-                    if prior == root.receipt or self.receipt_at(prior).request.id != receipt.request.id:
-                        raise ValueError("Superseded receipt differs from the authored request")
-                    pending.append((ReceiptRoot(receipt=prior), None))
             if root.product is None:
                 key = root.receipt.sha256, None, None, None
                 products = tuple(

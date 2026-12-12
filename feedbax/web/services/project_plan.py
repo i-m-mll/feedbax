@@ -3095,6 +3095,8 @@ def _superseded(view: ResultView, current: PlanJobAttempt | None) -> PlanJobAtte
     """The earlier result of the same request that ``current`` supersedes, read from the receipt ``current`` names."""
     if current is None or current.light_success is None or (ref := current.light_success.supersedes) is None:
         return None
+    if not view.store.holds(ref):
+        return None  # A past result the Store no longer holds.
     request = current.light_success.request.id
     try:
         standing = view.standing(request, ref)

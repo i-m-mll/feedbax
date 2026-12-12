@@ -269,14 +269,23 @@ def test_a_queued_readers_producer_is_retired_only_once_the_reader_has_succeeded
     assert not _retire(store, [stores.attempts["render-0"]], bindings=bindings(host.db, store.read_store_id())).refusals
 
 
+def test_a_result_whose_predecessor_was_retired_is_retired(stores, tmp_path):
+    """Caught: a retirement refused because a remaining result supersedes what it retires, or a later retirement of that
+    result failing on the predecessor the Store no longer holds."""
+    store = _store(stores, stores.rerun, tmp_path)
+    _apply(store, [attempt for step, attempt in stores.attempts.items() if step != "train"])
+    request = _request(store, stores.rerun_attempt)
+    _apply(store, [stores.rerun_attempt])
+    assert _index(store).authored_ref(request) is None
+    _check(store)
+
+
 def test_retirement_refuses_what_a_remaining_root_still_uses(stores, tmp_path):
     store = _store(stores, stores.rerun, tmp_path)
     attempts = stores.attempts
     used = _refusals(_retire(store, [attempts["train"]]))
     train = _request(store, attempts["train"])
     assert train in used[f"success:{attempts['evaluate']}"]
-    superseded = _refusals(_retire(store, [attempts["evaluate"]]))
-    assert superseded[f"success:{stores.rerun_attempt}"] == "supersedes a retired result"
     request = _index(store).attempt_ref(attempts["render-0"])
     render = _request(store, attempts["render-0"])
     live = _refusals(_retire(store, [attempts["render-0"]], bindings=[JobBinding(job="queued-job", request=render, state="queued")]))

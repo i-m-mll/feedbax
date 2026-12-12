@@ -1225,6 +1225,11 @@ class ImmutableArtifactBlobProvider:
         digest, _ = _object_identity(object_ref)
         return self._canonical_path(digest)
 
+    def holds(self, object_ref: ContentObjectRef) -> bool:
+        """Whether the object is in the Store, found without reading it, so that a miss is recorded as no damage: the
+        test for an object the Store need not hold, such as the past result a receipt supersedes."""
+        return self.object_path(object_ref).exists()
+
     @contextmanager
     def open_owned_object(
         self, object_ref: ContentObjectRef, *, allow_damaged: bool = False,

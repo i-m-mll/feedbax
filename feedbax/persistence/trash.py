@@ -14,7 +14,7 @@ from pathlib import Path
 import shutil
 
 from feedbax._atomic import sync_directory
-from feedbax.contracts.refusal import ObjectInTrash
+from feedbax.contracts.refusal import ObjectInTrash, StoreUnreadable
 
 TRASH = "trash"
 
@@ -30,6 +30,11 @@ class InTrash(FileNotFoundError):
 
     def refusal(self) -> ObjectInTrash:
         return ObjectInTrash(record=self.record)
+
+
+def unreadable(error: Exception) -> ObjectInTrash | StoreUnreadable:
+    """The refusal of a Store read that failed: the removal holding the object it missed, else the failure."""
+    return error.refusal() if isinstance(error, InTrash) else StoreUnreadable(detail=str(error))
 
 
 def folder(root: Path, record: str) -> Path:

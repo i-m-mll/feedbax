@@ -106,7 +106,7 @@ def test_ssh_collection_verifies_the_bytes_before_admitting_success(tmp_path):
     assert collect_success(
         connection.endpoint, local, newer.ref, attempt="second", request_id=request.id, expected_target=target,
     ) == newer
-    assert SuccessView(local).read_attempt("first") == original
+    assert SuccessView(local).read_attempt("first") is None
     assert SuccessView(local).authored(request.id) == newer
     assert collect_success(connection.endpoint, local, newer.ref, attempt="second", request_id=request.id) == newer
     assert len(connection.rsync_calls()) == 1
