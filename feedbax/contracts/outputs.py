@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import Enum
 from typing import Literal
 
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
@@ -58,19 +59,43 @@ def marked_entry(item: str, marked: Mapping[str, bool]) -> str | None:
 
 
 type Produces = Mapping[str, bool | None]
-"""What a run makes, as its launch names it: each output by name, or by a name prefix ending in ``/``, mapped to
-whether the Store keeps it (true), or the Host holds it (false). None, only below a prefix, is an output not made."""
+"""What a run makes, as its launch stores it: each output by name, or by a name prefix ending in ``/``, mapped to
+``true`` (kept), ``false`` (not kept) or ``null`` (not made, written only below a prefix that is made). Only `custody`
+reads it, and `Custody.stored` writes it."""
 
 
-def custody(produces: Produces, name: str) -> bool | None:
-    """Whether a run's output ``name`` is kept (true) or held (false), as the longest entry of ``produces`` that is
-    the name or a prefix of it ending in ``/``; None when the run does not make it."""
-    return None if (entry := marked_entry(name, produces)) is None else produces[entry]
+class Custody(Enum):
+    """What a run does with one output: keeps it in the Store, makes it into Host scratch and does not keep it, or
+    does not make it."""
+
+    KEPT = "kept"
+    NOT_KEPT = "not_kept"
+    NOT_MADE = "not_made"
+
+    @property
+    def stored(self) -> bool | None:
+        """This case as ``produces`` stores it."""
+        return _STORED[self]
+
+
+_STORED: Mapping[Custody, bool | None] = {Custody.KEPT: True, Custody.NOT_KEPT: False, Custody.NOT_MADE: None}
+_READ: Mapping[bool | None, Custody] = {stored: case for case, stored in _STORED.items()}
+
+
+def custody(produces: Produces, name: str) -> Custody:
+    """What a run does with output ``name``: as the longest entry of ``produces`` that is the name or a prefix of it
+    ending in ``/``; not made when there is none."""
+    return Custody.NOT_MADE if (entry := marked_entry(name, produces)) is None else _READ[produces[entry]]
+
+
+def makes_not_kept(produces: Produces) -> bool:
+    """Whether a run makes an output it does not keep."""
+    return any(custody(produces, name) is Custody.NOT_KEPT for name in produces)
 
 
 def produced(produces: Produces, name: str) -> bool:
     """Whether a run makes output ``name``."""
-    return custody(produces, name) is not None
+    return custody(produces, name) is not Custody.NOT_MADE
 
 
 @dataclass(frozen=True)

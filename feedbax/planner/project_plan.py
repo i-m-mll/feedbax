@@ -6661,7 +6661,7 @@ class _Compiler:
     ) -> tuple[RunProblem, ...]:
         """A Problem on each input role that reads an Analyze output or an Evaluate field not kept, which only a light
         job can read."""
-        from feedbax.contracts.outputs import custody
+        from feedbax.contracts.outputs import Custody, custody
 
         problems = {}
         for role, bindings in {**{role: (binding,) for role, binding in inputs.items()}, **repeated}.items():
@@ -6671,7 +6671,7 @@ class _Compiler:
                 if (element := binding.element) is None:
                     evaluate = self.rows.get(binding.producer) if binding.producer is not None else None
                     if isinstance(evaluate, PlannedRun) and evaluate.dataset_port is not None and (name := next((
-                        item for item in binding.items if not custody(evaluate.produces, item)
+                        item for item in binding.items if custody(evaluate.produces, item) is not Custody.KEPT
                     ), None)) is not None:
                         field = evaluate.dataset_port.variables.get(name)
                         problems[role] = RunProblem(refusal_codes.InputNotKept(

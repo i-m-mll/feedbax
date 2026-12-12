@@ -44,6 +44,7 @@ from feedbax.host.bindings import DISMISSED_PREFIX, bindings, may_run, reads
 from feedbax.host.held_outputs import HELD_DIRECTORY, HeldOutputs, held_state
 from feedbax.persistence.artifact_custody import content_object_relative_path
 from feedbax.host import memory
+from feedbax.contracts.outputs import makes_not_kept
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostCursor, MalformedCall, can_resume_attempt
 from feedbax.host.records import TerminalReuse
 from feedbax.persistence.store_damage import inspect_without_recording
@@ -434,6 +435,10 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("PRAGMA foreign_keys=ON")
+        self.db.create_function(
+            "makes_not_kept", 1, lambda produces: produces is not None and makes_not_kept(json.loads(produces)),
+            deterministic=True,
+        )
         ladder.prepare(self.db, SCHEMA)
         self.deferred = DeferredAdmissions(self)
         self.held = HeldOutputs(self.db, path.parent / HELD_DIRECTORY)
@@ -3383,9 +3388,7 @@ class Store:
                            SELECT 1 FROM held_outputs held
                            WHERE held.store_id=jobs.store_id AND {reads('jobs', 'held.request')}
                        ) THEN 0
-                       WHEN EXISTS (
-                           SELECT 1 FROM json_each(jobs.launch, '$.payload.produces') WHERE json_each.type = 'false'
-                       ) THEN 2
+                       WHEN makes_not_kept(json_extract(jobs.launch, '$.payload.produces')) THEN 2
                        ELSE 1
                    END AS preference
                    FROM free JOIN jobs INDEXED BY jobs_ready ON jobs.slot=free.slot

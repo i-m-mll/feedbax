@@ -45,7 +45,7 @@ from feedbax.contracts.request_specs import (
     ReportRequestSpec,
     SynthesisRequestSpec,
 )
-from feedbax.contracts.outputs import reads_as_dataset
+from feedbax.contracts.outputs import Custody, custody, reads_as_dataset
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.synthesis import SynthesisMethodExecution
 from feedbax.contracts.studio_figure import FigureNames
@@ -102,7 +102,7 @@ class LightDelivery(StrictModel):
     """For a series with updates its Train did not save, the evidence that its lineage will not publish them."""
     items: dict[str, dict[str, tuple[str, ...]]] = Field(default_factory=dict, exclude_if=lambda value: not value)
     """The items each input member reads of an output whose items its reader names, by role and member key."""
-    produces: dict[str, bool]
+    produces: dict[str, bool | None]
     """Each output the run makes, and whether the Store keeps it; one not kept the worker writes to its scratch and
     the Host holds."""
 
@@ -555,7 +555,10 @@ def publish_light_success(
         if result.keys() != set(order) or any(len(items) != 1 or items[0].name != name for name, items in result.items()):
             raise ValueError(f"Managed {request.kind} success requires one member for each product in {sorted(order)!r}.")
         ordered = tuple(result[name][0] for name in order)
-        if delivery.produces != {product.name: not isinstance(product, NotKeptProduct) for product in ordered}:
+        if delivery.produces.keys() != {product.name for product in ordered} or any(
+            custody(delivery.produces, product.name) is not (Custody.NOT_KEPT if isinstance(product, NotKeptProduct) else Custody.KEPT)
+            for product in ordered
+        ):
             raise ValueError("The products' custody differs from what the delivery produces.")
         checkpoints, closure = bound_checkpoints(delivery, checkpoint_bindings)
         _, bindings, excluded = bind_managed_inputs(

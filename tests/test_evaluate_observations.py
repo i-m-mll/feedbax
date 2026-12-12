@@ -10,7 +10,7 @@ from feedbax.contracts.model_input import InitialModelSource, encode_document_in
 from feedbax.contracts.objective_document import StoredObjectiveDocument
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.operation import chosen_axis, chosen_field, stacking_dimensions
-from feedbax.contracts.outputs import EVALUATE_STATES, custody
+from feedbax.contracts.outputs import EVALUATE_STATES, Custody, custody
 from feedbax.contracts.project import Project
 from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.semantic_values import semantic_key
@@ -60,7 +60,7 @@ def _recorded(run):
     of the outputs its step keeps."""
     return {
         name: field for name, field in run.dataset_port.variables.items()
-        if any(output == "summary" or custody(run.produces, output) for output in run.field_items.holders[name])
+        if any(output == "summary" or custody(run.produces, output) is Custody.KEPT for output in run.field_items.holders[name])
     }
 
 
@@ -152,7 +152,7 @@ def test_planned_observations_admit_a_figure_bound_to_a_state_not_kept():
     plan = incremental(Project.model_validate(raw), registry)
     rollout = next(run for run in plan.runs if run.kind == "evaluate")
     variables = rollout.dataset_port.variables
-    assert not custody(rollout.produces, _STATE)
+    assert custody(rollout.produces, _STATE) is not Custody.KEPT
     state = variables[_output("state")]
     assert (state.label, state.units, state.dims[2]) == ("State vector", "1", "state_time")
     velocity = variables[_output("velocity")]

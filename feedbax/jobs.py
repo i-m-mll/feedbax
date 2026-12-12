@@ -74,7 +74,7 @@ from feedbax.planner.project_plan import (
 from feedbax.contracts.project_resolution import ProjectDiagnostic
 from feedbax.contracts.request_identity import DecodedRequest, decode_request
 from feedbax.contracts.receipt_validity import InputDifference, ReceiptValidity, VersionNotice
-from feedbax.contracts.outputs import SUMMARY, Produces, custody
+from feedbax.contracts.outputs import SUMMARY, Custody, Produces, custody
 from feedbax.contracts.effective_success import (
     BoundMember, EvaluationClosure, EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion, NotKeptProduct,
     Product, TerminalTrainSubject,
@@ -1350,7 +1350,7 @@ class JobService(PlanJobReader):
             declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
             items=_read_items(node),
             produces={
-                name: candidate.keep or name != role
+                name: (Custody.KEPT if candidate.keep or name != role else Custody.NOT_KEPT).stored
                 for name in light_outputs(role, operation.value.definition if operation is not None else None)
             },
         )
@@ -2786,22 +2786,31 @@ def _reader_demand(nodes: Iterable[PlannedRun | PlannedElement]) -> dict[RunKey,
 
 def _demanded_outputs(produces: Produces, read: Iterable[str]) -> dict[str, bool | None]:
     """``produces`` with each output ``read`` names that it does not keep made for its readers and not kept."""
-    return dict(produces) | {name: False for name in sorted(read) if not custody(produces, name)}
+    return dict(produces) | {
+        name: Custody.NOT_KEPT.stored for name in sorted(read) if custody(produces, name) is not Custody.KEPT
+    }
 
 
 def _unmade(produces: Produces, made: Collection[str]) -> dict[str, bool | None]:
     """``produces`` less the outputs ``made`` holds, for a later attempt of a result: a name it holds, and a prefix
-    under which it holds an output; an output not made (None) stays only below a prefix still to be made. ``summary``
-    is made by every attempt."""
+    under which it holds an output; an output not made stays only below a prefix still to be made. ``summary`` is made
+    by every attempt."""
+    def unmade(name: str) -> bool:
+        return custody(produces, name) is Custody.NOT_MADE
+
     left = {
         name: value for name, value in produces.items()
-        if value is None or not (any(item.startswith(name) for item in made) if name.endswith("/") else name in made)
+        if unmade(name) or not (any(item.startswith(name) for item in made) if name.endswith("/") else name in made)
     }
     left = {
         name: value for name, value in left.items()
-        if value is not None or any(left[prefix] and name.startswith(prefix) for prefix in left if prefix.endswith("/"))
+        if not unmade(name) or any(
+            prefix.endswith("/") and name.startswith(prefix) and not unmade(prefix) for prefix in left
+        )
     }
-    return {SUMMARY: True, **left} if any(value is not None for value in left.values()) else {}
+    if all(unmade(name) for name in left):
+        return {}
+    return {SUMMARY: Custody.KEPT.stored, **left}
 
 
 def _later_attempt(produces: Produces, result: PublishedSuccess, view: ResultView) -> dict[str, bool | None] | None:
@@ -2817,7 +2826,9 @@ def _later_attempt(produces: Produces, result: PublishedSuccess, view: ResultVie
         for product in attempt.products.get("states", ()):
             (kept if isinstance(product, Product) else held).add(product.name)
         left = _unmade(produces, kept)
-        if all(value is None or name == SUMMARY or name in held for name, value in left.items()):
+        if all(
+            name == SUMMARY or name in held or custody(left, name) is Custody.NOT_MADE for name in left
+        ):
             return None
     return left
 

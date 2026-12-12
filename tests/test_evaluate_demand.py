@@ -77,11 +77,11 @@ def test_a_reader_whose_evaluate_ends_without_its_field_ends_with_that_problem(i
     """Caught: a reader whose Evaluate succeeded without a field it names stays queued, or fails as if its input were
     damaged."""
     from feedbax import jobs as job_service
-    from feedbax.contracts.outputs import SUMMARY
+    from feedbax.contracts.outputs import SUMMARY, Custody
 
     with _demand(tmp_path, inline_host, monkeypatch) as session:
         session.submit("first", steps=("baseline",))
-        monkeypatch.setattr(job_service, "_later_attempt", lambda *_: {SUMMARY: True})
+        monkeypatch.setattr(job_service, "_later_attempt", lambda *_: {SUMMARY: Custody.KEPT.stored})
         jobs = session.submit("readers")
         assert _evaluate(jobs)["state"] == "succeeded"
         reader = session.element(jobs, "align")

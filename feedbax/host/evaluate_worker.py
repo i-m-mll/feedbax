@@ -26,7 +26,7 @@ from feedbax.contracts.loaded_model import ImportedModelSource, decode_imported_
 from feedbax.contracts.model_input import CheckpointModelSource, InitialModelSource, SynthesizedModelSource, read_document_input
 from feedbax.contracts.model_origin import InitialModelOrigin, LoadedModelOrigin, SynthesizedModelOrigin
 from feedbax.contracts.objective_document import ObjectiveDocument
-from feedbax.contracts.outputs import custody, produced
+from feedbax.contracts.outputs import Custody, custody, produced
 from feedbax.contracts.project_sources import pointer as json_pointer
 from feedbax.contracts.request_refs import (
     BestRank, ContentRef, LastMember, ProductRef, UpdateSeriesMember, is_synthesized_model_product,
@@ -938,7 +938,7 @@ def main(argv: Sequence[str]) -> int:
             scratch = ImmutableArtifactBlobProvider(delivery.scratch)
             held = {
                 name: hold_dataset(store, scratch, output, job_id) for name, output in outputs.items()
-                if custody(request.produces, name) is False
+                if custody(request.produces, name) is Custody.NOT_KEPT
             }
             with store._exclusive_lock():
                 refs = {name: publish_dataset(store, output) for name, output in outputs.items() if name not in held}
