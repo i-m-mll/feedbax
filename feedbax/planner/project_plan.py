@@ -135,6 +135,7 @@ from feedbax.contracts.retained_state import RetainedStateField
 from feedbax.contracts.member_stack import shared_dataset_port
 from feedbax.contracts.rollout_dataset import UpdateAxis, rollout_update_axis
 from feedbax.contracts.project_sweep import (
+    STEP_IDENTITY_COORDINATES,
     SUBJECT_CHECKPOINT,
     CheckpointRuleAxis,
     DEFAULT_SWEEP_ROW,
@@ -7975,6 +7976,21 @@ class _Compiler:
                 )
         return coordinates
 
+    def carried_names(self, run: PlannedRow) -> dict[str, LabelName]:
+        """What the step-identity coordinates that the row's input axes carried into it name: what they name on the
+        members those axes chose."""
+        bindings = _planned_bindings(run)
+        expanded = self.expanded.get(run.key)
+        if bindings is None or expanded is None:
+            return {}
+        return {
+            label: name
+            for role, key in expanded.input_keys.items()
+            for binding in bindings.get(role, ()) if binding.member.key == key
+            for label, name in binding.named.items()
+            if label in STEP_IDENTITY_COORDINATES and label in binding.coordinates
+        }
+
     def member_labels(
         self, run: PlannedRow, coordinates: Mapping[str, SweepCoordinate], *, gathers_variants: bool,
     ) -> tuple[dict[str, MemberLabel], dict[str, LabelName]]:
@@ -7982,6 +7998,11 @@ class _Compiler:
         named = {"source": step_label_name(self.variants[run.key.variant].steps[run.key.step], run.key.step)}
         if (model := self.subject_model(run)) is not None:
             named["model"] = model[1]
+        else:
+            named |= {
+                label: name for label, name in self.carried_names(run).items()
+                if label in coordinates and label not in named
+            }
         labels = {"variant": MemberLabel(value_id=run.key.variant)} if gathers_variants else {}
         for label, coordinate in coordinates.items():
             if label not in named:
