@@ -165,8 +165,12 @@ def bind_train_inputs(
     datasets = train_dataset_inputs(decoded)
     if datasets.keys() and (origins or {}).keys() != {reference.request_id for reference in datasets.values()}:
         raise ValueError("Train result lacks the exact producers of its dataset inputs")
+    items = binding.get("dataset_items", {})
     read = {
-        role: view.resolve(decoded, decoded.inputs[role][0], origins[reference.request_id])
+        role: view.resolve(
+            decoded, decoded.inputs[role][0], origins[reference.request_id],
+            tuple(items[role]) if role in items else None,
+        )
         for role, reference in datasets.items()
     } if origins else {}
     return read | _bind_train_start(view, decoded, start, binding)

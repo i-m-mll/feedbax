@@ -229,7 +229,7 @@ from feedbax.planner.trial_names import (
 
 if TYPE_CHECKING:
     from feedbax.compiler.set_fields import TaskFieldLabels
-    from feedbax.execution.evaluation_fields import KeptSize
+    from feedbax.execution.evaluation_fields import FieldItems, KeptSize
     from feedbax.contracts.dataset_readers import DatasetInputNames
     from feedbax.execution.trial_resolution import TrialPair, TrialPairs
     from feedbax.objectives.document import ObjectiveExecutor
@@ -425,6 +425,9 @@ class PlannedInput:
     model_document: ModelDocument | None = field(default=None, repr=False, compare=False)
     best_path: str = field(default="inputs.subject.where.rule", compare=False)
     """Where a ranked member's Best is authored: its role's, or its list item's."""
+    items: tuple[str, ...] = ()
+    """The items the member reads of an Evaluate's ``states``: ``summary``, then each output that holds a field its
+    reader names, in the receipt's order. Empty for a member of any other output."""
 
     @property
     def sources(self) -> tuple[RunKey, ...]:
@@ -659,6 +662,8 @@ class PlannedRun(PlannedRow):
     inputs: Mapping[str, PlannedInput]
     omissions: Mapping[str, str]
     dataset_port: DatasetPort | None = None
+    field_items: FieldItems | None = None
+    """Which of an Evaluate's outputs hold each field of ``dataset_port``."""
     retainable: Mapping[str, str] = field(default_factory=dict)
     """The labels of the per-step fields an Evaluate's retention list may name, by key."""
     kept_size: KeptSize | None = None
@@ -2256,6 +2261,7 @@ class _LoweredRow:
     pinned_model: ModelDocument | None = None
     followed_documents: frozenset[str] = frozenset()
     dataset_port: DatasetPort | None = None
+    field_items: FieldItems | None = None
     retainable: Mapping[str, str] = field(default_factory=dict)
     kept_size: KeptSize | None = None
     metric_names: frozenset[str] = frozenset()
@@ -2343,6 +2349,7 @@ class _EvaluatePayload:
     evaluation_trials: tuple[str, ...] = ()
     retainable: Mapping[str, str] = field(default_factory=dict)
     kept_size: KeptSize | None = None
+    field_items: FieldItems | None = None
 
 
 def _task_variable_labels(
@@ -2380,9 +2387,9 @@ def _evaluation_field_port(
     compiled: ObjectiveExecutor | tuple[Problem, ...] | None, trials: tuple[str, ...], task: TaskSource,
     task_labels: TaskFieldLabels, variable_labels: Mapping[str, str],
     value_labels: Mapping[str, Mapping[str, str]], replicate: FieldDescriptor | None, copies: int,
-) -> tuple[DatasetPort, Mapping[str, str], KeptSize]:
-    """The Evaluate's planned dataset port, the labels of the per-step fields its retention list may name, and the
-    bytes the run stores for its ``copies`` Models (replicates times updates). Of the rollout settings it reads only
+) -> tuple[DatasetPort, Mapping[str, str], KeptSize, FieldItems]:
+    """The Evaluate's planned dataset port, the labels of the per-step fields its retention list may name, the bytes
+    the run stores for its ``copies`` Models (replicates times updates), and which of its outputs hold each field. Of the rollout settings it reads only
     ``retention``, so runs that differ in the rest share it. ``compiled`` is ``objective`` compiled in its trials."""
     from feedbax.compiler.model_ports import ModelRegistryPorts
     from feedbax.compiler.model_signals import model_measure_scope
@@ -2432,7 +2439,7 @@ def _evaluation_field_port(
         if (name := state_name(model, key, authority) or field.label) is not None
     }
     port = fields.port.with_replicate_axis(replicate, after=update_axis) if replicate is not None else fields.port
-    return port, names, KeptSize(offered.size.fields, fields.size.total).times(copies)
+    return port, names, KeptSize(offered.size.fields, fields.size.total).times(copies), fields.items()
 
 
 def _map_problem[T](
@@ -5055,13 +5062,13 @@ class _Compiler:
                     train=train,
                 )
             refusals: tuple[RunProblem, ...] = ()
-            dataset_port = None
+            dataset_port = field_items = None
             retainable: Mapping[str, str] = {}
             kept_size = None
             task_variable_labels = {}
             evaluation_trials = ()
             if isinstance(payload, _EvaluatePayload):
-                dataset_port = payload.dataset_port
+                dataset_port, field_items = payload.dataset_port, payload.field_items
                 retainable = payload.retainable
                 kept_size = payload.kept_size
                 task_variable_labels = payload.task_variable_labels
@@ -5104,8 +5111,8 @@ class _Compiler:
                 problems=self.locate_sweep_run_problems(
                     (*refusals, *_set_problems(lowered.problems, set_origins)), composition, key, row,
                 ),
-                dataset_port=dataset_port, retainable=retainable, kept_size=kept_size, trial_names=trial_names,
-                task_variable_labels=task_variable_labels,
+                dataset_port=dataset_port, field_items=field_items, retainable=retainable, kept_size=kept_size,
+                trial_names=trial_names, task_variable_labels=task_variable_labels,
                 document_inputs=document_inputs, input_objects=input_objects, evaluation_trials=evaluation_trials,
             )
 
@@ -5674,7 +5681,7 @@ class _Compiler:
             if not isinstance(paired, tuple) and not paired.problems:
                 labels = _task_variable_labels(paired.task.interface.variables, authored_task) | task_labels.variables
                 labels.update(axis_labels)
-            port, retainable, kept_size = _evaluation_field_port(
+            port, retainable, kept_size, items = _evaluation_field_port(
                 paired, effective_model, settings.retention, None, components=components,
                 objective=objective.lowered if objective is not None else None,
                 compiled=self.objective_in_trials(objective.lowered, effective_model, paired, documents.get)
@@ -5685,7 +5692,7 @@ class _Compiler:
                 value_labels=trial_coordinate_value_names(
                     value_names, dimension="trial", ids=trials, parts=trial_names,
                 ),
-            ) if not isinstance(paired, tuple) and not paired.problems and not refusals else (None, {}, None)
+            ) if not isinstance(paired, tuple) and not paired.problems and not refusals else (None, {}, None, None)
             return replace(
                 narrowed, document_ids=document_ids, document_uses=document_uses,
                 problems=self.locate_sweep_run_problems(problems, template, key, row),
@@ -5694,6 +5701,7 @@ class _Compiler:
                 evaluation_trials=trials,
                 trial_names=trial_names,
                 dataset_port=port,
+                field_items=items,
                 retainable=retainable,
                 kept_size=kept_size,
                 task_variable_labels=labels,
@@ -5759,6 +5767,7 @@ class _Compiler:
         retainable: set[tuple[str, str]] | None = None
         kept_size: KeptSize | None = None
         ports = []
+        items: FieldItems | None = None
         candidate_tasks = {}
         for producer, candidate in zip(subject.candidates, rank.candidates, strict=True):
             model = self.model_sources.get(producer)
@@ -5797,6 +5806,8 @@ class _Compiler:
                     return unpaired
                 if lowered.dataset_port is not None:
                     ports.append(lowered.dataset_port)
+                if lowered.field_items is not None:
+                    items = lowered.field_items if items is None else items.merged(lowered.field_items)
                 lowered = lowered.payload
             try:
                 parameters = RolloutParameters.model_validate(lowered["params"])
@@ -5830,6 +5841,7 @@ class _Compiler:
             evaluation_trials or (),
             dict(retainable or ()),
             kept_size,
+            items,
         )
 
     def lower_evaluate_trials(
@@ -5983,7 +5995,7 @@ class _Compiler:
                 compiled = self.objective_in_trials(
                     scored, documents.model, pairing, read, inherited=objective is None,
                 ) if scored is not None else None
-                _, (port, retainable, kept_size) = self.share(
+                _, (port, retainable, kept_size, items) = self.share(
                     ("evaluation port", id(pairing), content_key(documents.model), content_key(settings.retention),
                      update_axis,
                      content_key(scored), objective is None, content_key(trials), content_key(variant.task),
@@ -5998,7 +6010,7 @@ class _Compiler:
                     )),
                 )
             else:
-                port, retainable, kept_size = None, {}, None
+                port, retainable, kept_size, items = None, {}, None, None
             return _EvaluatePayload(
                 lowered, refusals,
                 port,
@@ -6007,6 +6019,7 @@ class _Compiler:
                 trials,
                 retainable,
                 kept_size,
+                items,
             )
         except ValueError as error:
             return ProjectDiagnostic(
@@ -6674,6 +6687,24 @@ class _Compiler:
                     ))
         return tuple(problems.values())
 
+    def method_reads(self, spec: RequestSpec | None, inputs: Mapping[str, PlannedInput]) -> Mapping[str, PlannedInput]:
+        """``inputs`` with each member of an Evaluate's ``states`` that a Train's or Synthesize's method reads reading
+        the items of the fields its port for that role declares."""
+        if isinstance(spec, SynthesisRequestSpec):
+            ports = self.registries.synthesis_methods.resolve(spec.method).declaration.inputs
+        elif isinstance(spec, DocumentTrainingRequestSpec):
+            ports = self.registries.training_methods.resolve(spec.method).inputs
+        else:
+            return inputs
+        read = dict(inputs)
+        for role, port in ports.items():
+            if (binding := inputs.get(role)) is None or binding.producer is None:
+                continue
+            producer = self.rows.get(binding.producer)
+            if isinstance(producer, PlannedRun) and producer.field_items is not None:
+                read[role] = replace(binding, items=producer.field_items.read((*port.variables, *port.coordinates)))
+        return read
+
     def record_run(
         self, key: RunKey, lowered: _LoweredRow, inputs: Mapping[str, PlannedInput],
         omissions: Mapping[str, str], repeated: Mapping[str, tuple[PlannedInput, ...]] = MappingProxyType({}),
@@ -6737,7 +6768,7 @@ class _Compiler:
         self.requests[encoded.id] = encoded.data
         self.documents.update(encoded.documents)
         self.documents.update(lowered.input_objects)
-        inputs = {**inputs, **lowered.document_inputs}
+        inputs = {**self.method_reads(lowered.encoded_spec, inputs), **lowered.document_inputs}
         if lowered.model_source is not None:
             self.model_sources[key] = (
                 lowered.model_source if lowered.model_source.trial is not None
@@ -6758,6 +6789,7 @@ class _Compiler:
             evaluated_model=evaluated,
             train=lowered.train,
             dataset_port=lowered.dataset_port,
+            field_items=lowered.field_items,
             retainable=lowered.retainable,
             kept_size=lowered.kept_size,
             metric_names=lowered.metric_names,
@@ -7465,7 +7497,7 @@ class _Compiler:
             name = LabelName(row.key.row, printed, kind="row", group=tuple(step.group))
         source = self.analyze_sources[producer] = DatasetStepSource(
             spec, name, ports, member_name(self.variants[row.key.variant].steps, row.key.step),
-            step_label_name(step, row.key.step),
+            step_label_name(step, row.key.step), row.field_items,
         )
         return source
 

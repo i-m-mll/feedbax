@@ -321,7 +321,10 @@ def bind_train_datasets(
     datasets = {}
     for role, reference in references.items():
         (member,) = decoded.inputs[role]
-        items = view.resolve(decoded, member, launch.dataset_inputs[reference.request_id])
+        items = view.resolve(
+            decoded, member, launch.dataset_inputs[reference.request_id],
+            launch.canonical_request.dataset_items.get(role),
+        )
         dataset = Dataset.join([views.enter_context(open_stored_dataset(store, dataset_member(item))) for item in items])
         try:
             verify_dataset(dataset, ports[role], check_dtypes=True)

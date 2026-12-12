@@ -16,9 +16,14 @@ from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
 from feedbax.contracts.request_refs import RequestId, RequestKind
 
+SUMMARY = "summary"
+"""The item of a ``by_field`` output that every reader reads: an Evaluate run's totals, index coordinates and
+attributes."""
+
 type ItemNaming = Literal["one", "by_update", "by_field"]
 """``one``: a single item. ``by_update``: one item per saved update; a receipt lists the last. ``by_field``: one
-dataset per recorded field, named by its key, and ``summary``; a reader that selects no item reads them joined."""
+dataset per recorded field, named by its key, and ``summary``; a reader reads ``summary`` and the items of the fields it
+names, joined."""
 
 @dataclass(frozen=True)
 class Output:
@@ -83,7 +88,7 @@ def reads_as_dataset(request: RequestId, role: str) -> bool:
 
 
 def joins_items(request: RequestId, role: str) -> bool:
-    """Whether a reader of output ``role`` of ``request`` that selects no item reads all its items joined."""
+    """Whether a reader of output ``role`` of ``request`` reads the items it names, joined."""
     output = declared_output(request, role)
     return output is not None and output.items == "by_field"
 

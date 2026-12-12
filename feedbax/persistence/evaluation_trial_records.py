@@ -163,6 +163,11 @@ def trial_dataset_fields(
     )
 
 
+def clock_fields(layout: RecordedTrialLayout) -> tuple[str, ...]:
+    """The fields a trial clock reads besides ``state_time``: the epoch boundaries and the discrete variables."""
+    return ("epoch_start", "epoch_end", "epoch_outcome", *map(trial_variable_key, layout.discrete_variables))
+
+
 def read_trial_timeline(
     dataset: Dataset, selection: tuple[int, ...], layout: RecordedTrialLayout,
 ) -> list[TaskTimelineCue]:

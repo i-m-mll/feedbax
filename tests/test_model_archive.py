@@ -351,7 +351,7 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
         _, retained = client.app.state.project_plan._evaluation_result(
             "replicated", StudioSavedEvaluationRead.model_validate(replay),
         )
-        with retained.open() as states:
+        with retained.open(retained.outputs) as states:
             position, *_ = states.descriptor.attrs["trial_record"]["positions"]
             trial = states.data("trial")[0].item()
             expected = states.data(position)[:, 0, 0]
