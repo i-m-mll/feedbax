@@ -283,10 +283,16 @@ def _show_collection(plan, output: CommandOutput) -> None:
     for item in plan.due:
         output.write(f"due\t{item.request or item.attempt}\t{item.why} since {item.since.date()}\t{_size(item.size)}")
     for item in plan.waiting:
-        when = "read by a result not yet due" if item.read_by_waiting else f"due {item.due_at.date() if item.due_at else '-'}"
+        if item.held_by:
+            when = f"held by {_jobs(item.held_by)}"
+        elif item.read_by_waiting:
+            when = "read by a result not yet due"
+        else:
+            when = f"due {item.due_at.date() if item.due_at else '-'}"
         output.write(f"waiting\t{item.request or item.attempt}\t{item.why} since {item.since.date()}\t{when}\t{_size(item.size)}")
     for item in plan.trains:
-        output.write(f"Train\t{item.request}\t{item.why} since {item.since.date()}\t{_size(item.size)}")
+        held = f"\theld by {_jobs(item.held_by)}" if item.held_by else ""
+        output.write(f"Train\t{item.request}\t{item.why} since {item.since.date()}{held}\t{_size(item.size)}")
     for entry in plan.train_entries:
         output.write(f"Train attempt\t{entry.request}\t{entry.attempt}\t{_size(entry.size)}")
     for removal in plan.emptied:
@@ -303,12 +309,19 @@ def _show_collection(plan, output: CommandOutput) -> None:
         output.write(f"gap\t{gap.subject}\t{gap.detail}\t{blocks}")
 
 
+def _jobs(jobs) -> str:
+    return ", ".join(f"job {job.label or job.job} ({job.state})" for job in jobs)
+
+
 def _plan_json(plan) -> dict:
     def past(item) -> dict:
         return {
             "attempt": item.attempt, "request": item.request, "why": item.why, "since": item.since.isoformat(),
             "due_at": None if item.due_at is None else item.due_at.isoformat(), "bytes": item.size,
             **({"read_by_waiting": True} if item.read_by_waiting else {}),
+            **({"held_by": [
+                {"job": job.job, "state": job.state, **({"label": job.label} if job.label else {})} for job in item.held_by
+            ]} if item.held_by else {}),
         }
 
     return {

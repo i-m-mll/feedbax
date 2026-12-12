@@ -39,7 +39,9 @@ from feedbax.persistence.canonical_train import train_attempt_path
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
 from feedbax.contracts.manifest import canonical_manifest_path, load_manifest_bytes, training_run_manifest_id
 from feedbax.result_accounts import EvaluationDetail, ResultView
-from feedbax.persistence.liveness import CollectionPlan, Days, DocumentRoot, list_objects, plan_collection, stated_requests
+from feedbax.persistence.liveness import (
+    CollectionPlan, Days, DocumentRoot, HoldingJob, list_objects, plan_collection, stated_requests,
+)
 from feedbax.persistence.store_check import check_store
 from feedbax.persistence.store_refs import read_ref_file, ref_files
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
@@ -253,6 +255,22 @@ def test_a_due_result_that_a_result_not_yet_due_reads_stays(written):
     held = {attempt for attempt, item in waiting.items() if item.read_by_waiting}
     assert _attempts(day15.due) | held == {attempts["first-evaluate"], *written.analyzed} - {written.reader}
     assert not _attempts(day15.due) & held
+
+
+def test_a_past_result_only_a_stopped_job_holds_waits_with_that_job(written):
+    """Caught: a result whose request is no longer stated, held only by a stopped job that reads it, left out of the
+    plan, so the owner sees neither what it holds nor which job to dismiss to release it."""
+    reader = CommittedResults(written.store).attempt_ref(written.reader)
+    assert reader is not None
+    bindings = (JobBinding(job="stopped", request="analyze:stopped", state="failed", receipts=(reader,)),)
+    summaries = ReceiptSummaries(None)
+    unheld = {item.attempt: item.size for item in _plan(written, summaries, 0).waiting}
+    plan = _plan(written, summaries, 15, bindings=bindings)
+    waiting = {item.attempt: item for item in plan.waiting}
+    assert written.reader not in _attempts(plan.due)
+    held = waiting[written.reader]
+    assert (held.why, held.held_by) == ("unstated", (HoldingJob("stopped", None, "failed"),))
+    assert held.size == unheld[written.reader] > 0
 
 
 def test_an_unknown_stated_set_finds_no_result_unstated(written):
