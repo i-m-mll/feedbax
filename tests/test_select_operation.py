@@ -14,7 +14,7 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort
 from feedbax.contracts.project import Project
-from feedbax.contracts.rollout import RAW_STATES_SCHEMA, STATES_SCHEMA
+from feedbax.contracts.rollout import STATES_SCHEMA
 from feedbax.contracts.rollout_dataset import rollout_coordinates
 from feedbax.dataset import Dataset, Variable
 from feedbax.host.light_jobs import dataset_member
@@ -84,7 +84,7 @@ def test_pca_of_the_selection_excludes_the_reset_sample(registry, tmp_path):
         "trial": Variable(np.asarray(["left", "right"]), ("trial",)),
         "state_time": Variable.from_field(np.asarray([0.0, 0.1, 0.2]), rollout_coordinates(None)["state_time"], ("state_time",)),
         "hidden": Variable(np.arange(2), ("hidden",)),
-    }, schema_id=RAW_STATES_SCHEMA)
+    }, schema_id=STATES_SCHEMA)
     subset = _execute(registry, tmp_path, dataset, dimension="state_time", selection={"kind": "position", "from": 1})
     result = hidden_state_pca(subset, HiddenStatePCAParameters(state=state, n_components=1))
     np.testing.assert_allclose(result.data("mean"), [2.5, 0])
@@ -175,18 +175,16 @@ def _fixture(operation):
     return raw
 
 
-@pytest.mark.parametrize(("schema", "retention"), [
-    (RAW_STATES_SCHEMA, "raw_states"), (STATES_SCHEMA, "observations"),
-])
-def test_planned_selection_keeps_schema_and_restricts_known_trial_labels(registry, schema, retention):
+@pytest.mark.parametrize("keep_outputs", [{}, {"/v1/model/state/": False, "/v1/model/output/": True}])
+def test_planned_selection_keeps_schema_and_restricts_known_trial_labels(registry, keep_outputs):
     raw = _fixture(_operation({"kind": "position", "from": 1}))
-    raw["steps"]["rollout"]["base"]["inline"]["params"]["retention"] = retention
+    raw["steps"]["rollout"]["keep_outputs"] = keep_outputs
     plan = compile_project(Project.model_validate(raw), registry)
     assert not plan.diagnostics, plan.diagnostics
     input_port = plan.row(RunKey("default", "rollout", "default")).dataset_port
     element = plan.elements[ElementKey(RunKey("default", "analyze", "default"), "slice")]
     selected = element.datasets["dataset"]
-    assert selected.schema_ids == input_port.schema_ids == (schema,)
+    assert selected.schema_ids == input_port.schema_ids == (STATES_SCHEMA,)
     assert selected.variables == input_port.variables
     assert selected.coordinates["trial"].inline_values == input_port.coordinates["trial"].inline_values[1:]
     remaining, = selected.coordinates["trial"].inline_values
@@ -302,5 +300,5 @@ def test_select_publishes_a_host_receipt_for_the_input_schema(inline_host, tmp_p
     receipt = SuccessView(store).read_attempt(item.job_id).receipt
     (product,) = receipt.products["dataset"]
     with open_stored_dataset(store, dataset_member(product)) as result:
-        assert result.descriptor.schema_id == RAW_STATES_SCHEMA
+        assert result.descriptor.schema_id == STATES_SCHEMA
         np.testing.assert_allclose(result.data("state_time"), [0.01, 0.02, 0.03])

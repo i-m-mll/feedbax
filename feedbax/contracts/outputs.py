@@ -28,6 +28,34 @@ class Output:
     items: ItemNaming = "one"
     item: str | None = None
     """The name a receipt gives the output's item, where the kind fixes it."""
+    always_kept: frozenset[str] = frozenset()
+    """The items the Store keeps whatever a step marks."""
+    not_kept_by_default: tuple[str, ...] = ()
+    """The name prefixes of the items a step that marks nothing does not keep."""
+
+    def kept(self, item: str, keep: bool | None, marked: Mapping[str, bool]) -> bool:
+        """Whether the Store keeps ``item``: always, else as the longest entry of ``marked`` that is ``item`` or a
+        prefix of it ending in ``/``, else as ``keep``, else as the kind's default."""
+        if item in self.always_kept:
+            return True
+        if (entry := marked_entry(item, marked)) is not None:
+            return marked[entry]
+        if keep is not None:
+            return keep
+        return not item.startswith(self.not_kept_by_default)
+
+
+def marked_entry(item: str, marked: Mapping[str, bool]) -> str | None:
+    """The longest key of ``marked`` that is ``item`` or a prefix of it ending in ``/``."""
+    return max(
+        (key for key in marked if key == item or (key.endswith("/") and item.startswith(key))), key=len, default=None,
+    )
+
+
+def produced(produces: Mapping[str, bool], name: str) -> bool:
+    """Whether a run records output ``name``: as the longest entry of ``produces`` that is the name or a prefix of it
+    ending in ``/``, and not where none is."""
+    return (entry := marked_entry(name, produces)) is not None and produces[entry]
 
 
 @dataclass(frozen=True)
@@ -47,12 +75,19 @@ OUTPUTS: Mapping[RequestKind, KindOutputs] = {
         Output("checkpoint", MODEL_TREE_MEDIA_TYPE, items="by_update", item="model"),
         Output("metrics", TRAIN_METRIC_HISTORY_MEDIA_TYPE),
     )),
-    "evaluate": KindOutputs((Output("states", DATASET_MEDIA_TYPE, items="by_field"),)),
+    "evaluate": KindOutputs((Output(
+        "states", DATASET_MEDIA_TYPE, items="by_field", always_kept=frozenset({"summary"}),
+        not_kept_by_default=("/v1/model/output/",),
+    ),)),
     "synthesize": KindOutputs((Output("model", MODEL_TREE_MEDIA_TYPE, item="model"),), "operation", True),
     "analyze": KindOutputs((), "operation", True),
     "render": KindOutputs((), "document", True),
     "report": KindOutputs((), "document", True),
 }
+
+
+EVALUATE_STATES = OUTPUTS["evaluate"].outputs[0]
+"""An Evaluate's one output: a dataset per recorded field, and ``summary``."""
 
 
 def kind_of(request: RequestId) -> RequestKind:

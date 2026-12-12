@@ -365,7 +365,7 @@ def planned_scene_pose(documents, graph_override, request: ScenePlannedRequest, 
     points = tuple(linear_state_points(model, bundle.components, {}))
     fields = {field.key for field in prepared.retained_state.fields if field.position or field.configuration}
     layout = bind_raw_state(
-        graph, prepared.executable.resolved.graph, selected=frozenset(fields | {point.vector for point in points}),
+        graph, prepared.executable.resolved.graph, kept=(fields | {point.vector for point in points}).__contains__,
     )
     values = layout.capture(state, None)
     return {

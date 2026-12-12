@@ -227,7 +227,7 @@ def test_method_driven_input_defaults_overrides_and_native_evaluate(driven_port_
         sha256=descriptor.sha256, size=descriptor.size_bytes, media_type=MODEL_TREE_MEDIA_TYPE, tree=True,
     ), descriptor=published.encoding.model_dump(mode="json"))
     params = RolloutParameters(seed=731, trial_set={"kind": "conditions", "ids": trials})
-    replay = _prepare_stored_rollout(store, product, spec, params, 1, registry=registry)
+    replay = _prepare_stored_rollout(store, product, spec, params, 1, kept=lambda _: True, registry=registry)
     assert "target_pos" not in replay.graph.input_ports
     np.testing.assert_array_equal(readout(replay.graph), readout(trained))
     np.testing.assert_array_equal(rollout(replay.paired, replay.graph)[0], expected)
@@ -328,13 +328,13 @@ def test_placed_evaluate_uses_its_tasks_binding_of_a_defaulted_input(driven_port
         refs = {role: members[0].reference for role, members in decoded.inputs.items()}
         for ref in refs.values():
             store.store_object(plan.documents[ref.sha256])
-        replay = _prepare_initial_rollout(refs, params, registry=registry, store=store)
+        replay = _prepare_initial_rollout(refs, params, kept=lambda _: True, registry=registry, store=store)
     else:
         descriptor = weights.tree.descriptor
         product = Product(name="model", content=ContentRef(
             sha256=descriptor.sha256, size=descriptor.size_bytes, media_type=MODEL_TREE_MEDIA_TYPE, tree=True,
         ), descriptor=weights.encoding.model_dump(mode="json"))
-        replay = _prepare_stored_rollout(store, product, spec, params, 1, registry=registry)
+        replay = _prepare_stored_rollout(store, product, spec, params, 1, kept=lambda _: True, registry=registry)
 
     expected_model, expected_task, _ = lower_trial_sets(
         source.model, StoredTaskDocument.model_validate(check_task).lower(),

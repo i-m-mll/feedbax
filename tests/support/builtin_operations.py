@@ -4,7 +4,7 @@ import numpy as np
 
 from feedbax.builtins.operations import AlignedVelocityParameters
 from feedbax.dataset import Dataset, Variable
-from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA, state_key
+from feedbax.persistence.canonical_evaluate import STATES_SCHEMA, state_key
 
 POSITION = state_key("plant", "effector/position")
 
@@ -44,7 +44,7 @@ def _states(*, changing_target=False, conditions=("control", "perturbed")):
             "transition_start": Variable(time[:-1], ("transition",), units="s"),
             "transition_end": Variable(time[1:], ("transition",), units="s"),
         },
-        schema_id=RAW_STATES_SCHEMA,
+        schema_id=STATES_SCHEMA,
     )
     parallel = np.einsum("...ti,...i->...t", velocities, directions)
     lateral = directions[..., 0, None] * velocities[..., 1] - directions[..., 1, None] * velocities[..., 0]

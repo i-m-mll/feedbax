@@ -77,7 +77,7 @@ from feedbax.contracts.request_specs import (
     RequestSpec,
     SynthesisRequestSpec,
 )
-from feedbax.contracts.rollout import ROLLOUT_TYPE, RolloutParameters
+from feedbax.contracts.rollout import ROLLOUT_TYPE, STATES_SCHEMA, RolloutParameters
 from feedbax.contracts.retained_state import STATE_FIELD, state_component_indices
 from feedbax.planner.trial_names import TrialValueNames
 from feedbax.contracts.table_document import TABLE_ROLE, TableBindingError, TableDocument, TablePort, validate_table_bindings
@@ -411,11 +411,7 @@ class _Lowerer:
                 raise _ElementIssue(
                     path, f"States member {binding.member.key!r} requires a saved rollout Evaluate request."
                 )
-            try:
-                schema = producer.rollout.states_schema
-            except ValidationError as error:
-                raise _ElementIssue(path, f"Invalid saved Evaluate parameters: {diagnostic_detail(error)}") from error
-            ports.append(producer.ports.get(reference.role) or DatasetPort(schema_ids=(schema,)))
+            ports.append(producer.ports.get(reference.role) or DatasetPort(schema_ids=(STATES_SCHEMA,)))
         return self._stacked_input(inputs, ports, path)
 
     def _stacked_input(

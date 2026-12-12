@@ -20,7 +20,7 @@ from feedbax.contracts.request_refs import (
     is_synthesized_model_product,
 )
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec, EvaluationRequestSpec
-from feedbax.contracts.rollout import ROLLOUT_TYPE, ResolvedRolloutMember, RolloutParameters
+from feedbax.contracts.rollout import ROLLOUT_TYPE, STATES_SCHEMA, ResolvedRolloutMember, RolloutParameters
 from feedbax.contracts.jobs import JobReceipt
 from feedbax.persistence.canonical_evaluate import (
     EvaluationManifestRead, SynthesizedSubjectBinding, evaluation_manifest_id, read_evaluation_manifest,
@@ -384,7 +384,7 @@ def verify_initial_evaluation_states(
         descriptor = DatasetDescriptor.from_json_value(reader.descriptor.metadata)
         descriptor.validate_tensor_shapes({name: value.shape for name, value in reader.descriptor.tensors.items()})
         if (
-            descriptor.schema_id != params.states_schema
+            descriptor.schema_id != STATES_SCHEMA
             or set(descriptor.dimensions).intersection(("checkpoint", "update"))
             or (
                 descriptor.coords["replicate"].inline_values if "replicate" in descriptor.coords else ()

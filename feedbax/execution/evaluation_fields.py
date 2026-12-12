@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from math import prod
 from types import MappingProxyType
@@ -13,12 +13,14 @@ from feedbax.contracts.dataset import REPLICATE_DIM, FieldDType, FieldDescriptor
 from feedbax.contracts.expression_units import canonical_unit
 from feedbax.contracts.expression_values import Level, ValueType
 from feedbax.contracts.model_attachment import is_trial_binding
+from feedbax.contracts.outputs import produced
+from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.operation import DatasetPort, with_coordinate_value_labels
 from feedbax.contracts.rollout_dataset import (
     XY, XY_NAMES, RolloutModelOutput, UpdateAxis, intervention_key, point_field, rollout_coordinates,
     rollout_leading, rollout_signal_field, task_field, term_field, trial_variable_key, value_dtype,
 )
-from feedbax.contracts.semantic_values import model_state_address, model_state_key_parts, semantic_key
+from feedbax.contracts.semantic_values import model_state_address, semantic_key
 from feedbax.contracts.task_document import TaskDocument
 from feedbax.execution.trial_places import TrialPlacePlan, bind_trial_places
 from feedbax.execution.trial_resolution import objective_observation_sources
@@ -51,20 +53,22 @@ _ITEM_BYTES: Mapping[FieldDType, int] = MappingProxyType({"bool": 1, "int": 4, "
 
 @dataclass(frozen=True)
 class KeptSize:
-    """The bytes an Evaluate run stores: of each field its retention list may name, and of the whole run."""
+    """The bytes an Evaluate run stores of each output it can record, were it kept."""
 
     fields: Mapping[str, int]
-    """Each per-step field a retention list may name, with the masks kept with it, by key."""
-    total: int
-    """Every field the run keeps."""
+    """Each output by name: ``summary``, and each field with the masks kept with it."""
 
     def times(self, copies: int) -> KeptSize:
-        return KeptSize(MappingProxyType({key: size * copies for key, size in self.fields.items()}), self.total * copies)
+        return KeptSize(MappingProxyType({key: size * copies for key, size in self.fields.items()}))
 
     def most(self, other: KeptSize) -> KeptSize:
-        """The larger of two runs' sizes, field by field, for a run that evaluates one of them."""
+        """The larger of two runs' sizes, output by output, for a run that evaluates one of them."""
         fields = {key: max(size, other.fields.get(key, 0)) for key, size in self.fields.items()}
-        return KeptSize(MappingProxyType({**other.fields, **fields}), max(self.total, other.total))
+        return KeptSize(MappingProxyType({**other.fields, **fields}))
+
+    def kept(self, produces: Mapping[str, bool]) -> int:
+        """The bytes of the outputs ``produces`` marks kept."""
+        return sum(size for name, size in self.fields.items() if produced(produces, name))
 
 
 @dataclass(frozen=True)
@@ -73,14 +77,52 @@ class EvaluationFields:
     stored_variables: Mapping[str, FieldDescriptor]
     clock: Mapping[str, FieldDescriptor]
     source: str
-    dropped: frozenset[str] = frozenset()
-    """Per-step fields the Evaluate computes but does not keep."""
-    retainable: Mapping[str, FieldDescriptor] = MappingProxyType({})
-    """The per-step fields a retention list may name, each without the masks kept with it."""
-    size: KeptSize = KeptSize(MappingProxyType({}), 0)
-    """The bytes the run stores for one Model: one replicate at one update."""
+    size: KeptSize = KeptSize(MappingProxyType({}))
+    """The bytes of each output the run can record, for one Model: one replicate at one update."""
     companions: Mapping[str, tuple[str, ...]] = MappingProxyType({})
-    """The masks stored with each per-step field that has any."""
+    """The masks stored with each field that has any."""
+    opaque: tuple[str, ...] = ()
+    """The key prefixes, ending in ``/``, of the states whose leaves are known only once the Model is realized."""
+    unrecorded: frozenset[str] = frozenset()
+    """Declared fields a run does not record (``narrowed``)."""
+
+    def produces(self, kept: Callable[[str], bool], marked: Mapping[str, bool]) -> dict[str, bool]:
+        """The outputs a run records, as its launch names them: each declared output ``kept`` accepts; and for each
+        opaque state, its prefix with what ``kept`` decides for it and the entries of ``marked`` below it, which
+        decide its leaves as they decide ``kept``."""
+        opaque = {prefix: kept(prefix) for prefix in self.opaque} | {
+            entry: value for entry, value in marked.items() if entry.startswith(self.opaque)
+        }
+        return {name: True for name in self.size.fields if kept(name)} | opaque
+
+    def outputs_of(self, key: str) -> tuple[str, ...]:
+        """The outputs variable ``key`` is stored in: ``summary``, each field a mask is stored with, or its own."""
+        if set(self.port.variables[key].dims) <= _TOTAL_DIMS:
+            return ("summary",)
+        return tuple(field for field, masks in self.companions.items() if key in masks) or (key,)
+
+    def narrowed(self, kept: Callable[[str], bool]) -> EvaluationFields:
+        """These fields less the outputs ``kept`` refuses; ``summary`` is always recorded. A coordinate only a dropped
+        field used goes with it."""
+        dropped = {
+            key for key in self.port.variables
+            if not any(output == "summary" or kept(output) for output in self.outputs_of(key))
+        }
+        if not dropped:
+            return self
+        variables = {key: field for key, field in self.port.variables.items() if key not in dropped}
+        used = {dim for field in variables.values() for dim in field.dims} | _TOTAL_DIMS | {"trial"}
+        coordinates = {
+            key: field for key, field in self.port.coordinates.items()
+            if key in self.clock or set(field.dims) <= used
+        }
+        return EvaluationFields(
+            self.port.model_copy(update={"variables": variables, "coordinates": coordinates}),
+            MappingProxyType({key: field for key, field in self.stored_variables.items() if key not in dropped}),
+            self.clock, self.source, self.size,
+            MappingProxyType({key: masks for key, masks in self.companions.items() if key not in dropped}),
+            self.opaque, self.unrecorded | dropped,
+        )
 
     def outputs(self, dataset: Dataset) -> dict[str, Dataset]:
         """A run's outputs: ``summary``, with the run's totals, its index coordinates and its attributes, then each
@@ -100,7 +142,8 @@ class EvaluationFields:
         return outputs
 
     def kept(self, key: str) -> bool:
-        return key not in self.dropped
+        """Whether a run records ``key``; a field never declared is, so that ``variable`` refuses it."""
+        return key not in self.unrecorded
 
     def variable(self, key: str, values: ArrayLike, leading: tuple[str, ...]) -> Variable:
         """Place one emitted field on its declared axes, preserving its existing stored metadata."""
@@ -131,20 +174,6 @@ class EvaluationFields:
                     raise ValueError(f"Evaluate of {self.source} field {key!r} has dtype {dtype}, declared {field.dtype}.")
 
 
-class UnkeepableFields(ValueError):
-    """A retention list names fields that are not per-step fields of the Evaluate."""
-
-    def __init__(self, index: int, key: str, always: bool):
-        self.index = index
-        super().__init__(
-            "This field is kept on every trial." if always else "This Evaluate does not record this field."
-        )
-
-
-def _per_step(field: FieldDescriptor) -> bool:
-    return "transition" in field.dims or "state_time" in field.dims
-
-
 def _axes(key: str, shape: tuple[int, ...], leading: tuple[str, ...]) -> tuple[str, ...]:
     return (*leading, *element_axes(key, shape))
 
@@ -156,7 +185,6 @@ def declare_evaluation_fields(
     objective: ObjectiveExecutor | None,
     places: TrialPlacePlan,
     scope: ModelMeasureScope,
-    raw_states: bool,
     model_states: tuple[RetainedStateField, ...] = (),
     model_outputs: tuple[RolloutModelOutput, ...] = (),
     signal_labels: Mapping[str, str | None] | None = None,
@@ -166,15 +194,10 @@ def declare_evaluation_fields(
     objective_units: Mapping[str, str | None] | None = None,
     output_labels: Mapping[str, str] | None = None,
     value_labels: Mapping[str, Mapping[str, str]] | None = None,
-    kept: tuple[str, ...] | None = None,
     opaque_owners: tuple[tuple[str, ...], ...] = (),
 ) -> EvaluationFields:
-    """Declare a saved Evaluate's fields: with ``kept``, the listed per-step fields and every per-trial one.
-
-    With ``kept``, ``model_states`` may be the whole layout or the kept leaves only, ``model_outputs`` are every root
-    output, the Objective's observed outputs are recorded when listed, and ``retainable`` lists what ``kept`` may name. A listed state of an ``opaque_owners`` member,
-    whose leaves are known only once the Model is realized, is accepted undeclared, as a raw layout leaves it. Raises
-    ``UnkeepableFields`` for a listed key that is per-trial or absent.
+    """Declare every field a saved Evaluate can record: ``model_states``, every root output in ``model_outputs``,
+    and each output the Objective observes that is neither. ``EvaluationFields.narrowed`` keeps those a run records.
     """
     leading = rollout_leading(update_axis)
     trial = (*leading, "trial")
@@ -285,24 +308,19 @@ def declare_evaluation_fields(
     for state in model_states:
         descriptor = state.descriptor(trial)
         add(state.key, descriptor.model_copy(update={"dtype": state.dtype}), descriptor, state.shape)
-    if not raw_states:
-        for output in model_outputs:
-            descriptor = output.descriptor(leading)
-            label = ".".join(((output_labels or {}).get(output.port, output.port), *map(str, output.path)))
-            add(output.key, descriptor.model_copy(update={"label": label}), descriptor, output.type.shape)
-    if objective is not None and (raw_states or kept is not None):
+    for output in model_outputs:
+        descriptor = output.descriptor(leading)
+        label = ".".join(((output_labels or {}).get(output.port, output.port), *map(str, output.path)))
+        add(output.key, descriptor.model_copy(update={"label": label}), descriptor, output.type.shape)
+    if objective is not None:
         state_addresses = {model_state_address(field.key).to_text() for field in model_states
-                           if field.key.startswith("/v1/model/state/") and (kept is None or field.key in kept)}
+                           if field.key.startswith("/v1/model/state/")}
         for operand, _, origin, _ in objective_observation_sources(objective, scope, model_outputs):
             key = semantic_key("model", "output", (), origin)
             if origin not in state_addresses and key not in variables:
                 typed(key, transition, operand.type, operand.name)
 
     masks = {mask for group in companions.values() for mask in group}
-    retainable = MappingProxyType({
-        key: field for key, field in variables.items()
-        if _per_step(field) and key not in masks
-    })
     extents = {"condition": 1, "trial": len(trials), "transition": task.n_steps, "state_time": task.n_steps + 1,
                "epoch": len(task.epochs)}
 
@@ -313,21 +331,11 @@ def declare_evaluation_fields(
         outer = field.dims[:len(field.dims) - len(shape)]
         return prod(extents.get(dim, 1) for dim in outer) * prod(shape) * _ITEM_BYTES[field.dtype]
 
-    field_sizes = MappingProxyType({
-        key: size(key) + sum(map(size, companions.get(key, ()))) for key in retainable
+    summary = [key for key, field in variables.items() if set(field.dims) <= _TOTAL_DIMS]
+    field_sizes = MappingProxyType({"summary": sum(map(size, summary))} | {
+        key: size(key) + sum(map(size, companions.get(key, ())))
+        for key in variables if key not in masks and key not in summary
     })
-    dropped: frozenset[str] = frozenset()
-    if kept is not None:
-        for index, key in enumerate(kept):
-            parts = model_state_key_parts(key)
-            if key not in variables and parts[:1] == ("state",) and parts[1:-1] in opaque_owners:
-                continue
-            if key not in retainable and key not in masks:
-                raise UnkeepableFields(index, key, key in variables and not _per_step(variables[key]))
-        keep = set(kept).union(*(companions.get(key, ()) for key in kept))
-        dropped = frozenset(key for key, field in variables.items() if _per_step(field) and key not in keep)
-        for key in dropped:
-            del variables[key], stored[key]
 
     clock = rollout_coordinates(update_axis)
     coordinates = clock | trial_coordinates | {
@@ -344,6 +352,6 @@ def declare_evaluation_fields(
                        singleton_dimensions=("condition",))
     source = documented_task.id if documented_task is not None else type(task).__name__
     return EvaluationFields(
-        with_coordinate_value_labels(port, names), stored, clock, source, dropped, retainable,
-        KeptSize(field_sizes, sum(map(size, variables))), MappingProxyType(companions),
+        with_coordinate_value_labels(port, names), stored, clock, source, KeptSize(field_sizes),
+        MappingProxyType(companions), tuple(pointer(("v1", "model", "state", *owner)) + "/" for owner in opaque_owners),
     )

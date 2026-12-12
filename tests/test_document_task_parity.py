@@ -406,7 +406,7 @@ def test_objective_family_reports_one_masked_sum_without_changing_the_loss(funct
 
     declaration = declare_evaluation_fields(
         task, "states", "update", documented_task=None, trials=("first", "second", "third"), objective=family,
-        places=places, scope=ModelMeasureScope((), {}, {}), raw_states=False,
+        places=places, scope=ModelMeasureScope((), {}, {}),
     )
     fields, coords, layout = trial_dataset_fields(
         task, TrialEvaluation(result, trials, retained, None, traces), RawStateLayout(()),

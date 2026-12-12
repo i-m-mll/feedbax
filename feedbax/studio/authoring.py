@@ -18,7 +18,6 @@ from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.compiler.model_templates import with_model_placement_reason
 from feedbax.contracts.base import validation_failures
 from feedbax.contracts.document_kinds import DocumentKind, document_kinds
-from feedbax.contracts.rollout import RolloutSettings
 from feedbax.contracts.train_settings import (
     authored_train_settings_model, is_train_sequence_schema, setting_schema_node, settings_error_path,
     validate_train_settings,
@@ -35,7 +34,7 @@ from feedbax.contracts.project import (
 )
 from feedbax.contracts.project_sweep import SweepCoordinate
 from feedbax.contracts.project_inputs import StepReference
-from feedbax.planner.project_plan import PlannedRun, ProjectPlan, RunKey, analyze_input_roles
+from feedbax.planner.project_plan import ProjectPlan, RunKey, analyze_input_roles
 from feedbax.contracts.step_kinds import STEP_KINDS
 from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.project_resolution import (
@@ -343,10 +342,6 @@ def _read[Model: BaseModel](model: type[Model], value: Any) -> Model | None:
         return None
 
 
-_CHOSEN_FIELDS = "fields"
-"""The retention choice that keeps a listed set of fields, and the anchor of the list's own field."""
-
-
 def _options(values: dict[str, str]) -> StudioAuthoringChoice:
     return StudioAuthoringChoice(
         kind="choice",
@@ -590,20 +585,6 @@ class _StepFields:
         else:
             self.training(read_plan)
 
-    def retainable(self, read_plan: _ReadPlan | None) -> list[StudioAuthoringOption]:
-        """The per-step fields the step's runs may keep, each with its label and the bytes keeping it stores across
-        those runs; none without a plan."""
-        if read_plan is None:
-            return []
-        labels: dict[str, str] = {}
-        sizes: dict[str, int] = {}
-        for run in read_plan(()).runs:
-            if run.key.step == self.step_id and isinstance(run, PlannedRun):
-                labels.update(run.retainable)
-                for key, size in (run.kept_size.fields.items() if run.kept_size is not None else ()):
-                    sizes[key] = sizes.get(key, 0) + size
-        return [StudioAuthoringOption(value=key, label=label, size_bytes=sizes.get(key)) for key, label in labels.items()]
-
     def evaluation(self, read_plan: _ReadPlan | None) -> None:
         params = self.payload.get("params")
         if not isinstance(params, dict):
@@ -613,35 +594,6 @@ class _StepFields:
             seed, "Seed", params.get("seed", 0), StudioAuthoringNumber(kind="number", min=0, max=2**32 - 1, step=1),
             lambda value: [self.set(seed, value)],
         )
-        retention = ("params", "retention")
-        declared = RolloutSettings.model_json_schema()["properties"]["retention"]
-
-        def retain(value: _Scalar) -> _Edit:
-            if value != declared["default"]:
-                return [self.set(retention, value)]
-            held = _get(self.current, retention[:-1])
-            return [OverridePatch(op="remove", path=".".join(retention))] if isinstance(held, dict) and "retention" in held else []
-
-        choices = declared["x-feedbax-choices"]
-        held = params.get("retention", declared["default"])
-        listed = isinstance(held, list)
-
-        def choose(value: _Scalar) -> _Edit:
-            if value != _CHOSEN_FIELDS:
-                return retain(value)
-            return [] if listed else [self.set(retention, [])]
-
-        self.field(
-            retention, declared["title"], _CHOSEN_FIELDS if listed else held,
-            _options({declared["default"]: choices[declared["default"]], **choices, _CHOSEN_FIELDS: "Chosen fields"}),
-            choose,
-        )
-        if listed:
-            self.field(
-                (*retention, _CHOSEN_FIELDS), "Kept fields", held,
-                StudioAuthoringChoices(kind="choices", options=self.retainable(read_plan)),
-                lambda value: [self.set(retention, value)],
-            )
         rule = params.get("trial_set")
         if isinstance(rule, dict) and rule.get("kind") == "sample":
             count = ("params", "trial_set", "count")

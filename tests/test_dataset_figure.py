@@ -28,7 +28,7 @@ from feedbax.contracts.report_document import ReportDocument
 from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_refs import ContentRef, InputMember, ProductRef
 from feedbax.contracts.request_specs import RenderRequestSpec
-from feedbax.contracts.rollout import RAW_STATES_SCHEMA
+from feedbax.contracts.rollout import STATES_SCHEMA
 from feedbax.contracts.studio_figure import FigureNames, FigureProduct
 from feedbax.dataset import Dataset, Variable
 from feedbax.dataset_replicates import stack_replicates
@@ -132,7 +132,7 @@ def test_published_speed_figure_keeps_trial_order_and_checkpoint_samples(tmp_pat
             "trial": Variable(np.array(trials), ("trial",)),
             "state_time": Variable(time, ("state_time",), units="s", trial_time=TrialFigureTime()),
         },
-        schema_id=RAW_STATES_SCHEMA,
+        schema_id=STATES_SCHEMA,
     )
     speed = operation.defining_object(states, operation.value.parameter_model.model_validate({"velocity": "velocity"}))
     names = {"condition": {condition: "plant.mass=2"}}

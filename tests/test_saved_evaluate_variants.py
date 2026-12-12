@@ -24,7 +24,7 @@ from feedbax.contracts.task_document import PythonTaskSelection, StoredTaskDocum
 from feedbax.host import HostClient
 from feedbax.jobs import JobService, PlanJobReader
 from feedbax.persistence.array_container import ArrayContainerReader
-from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA
+from feedbax.persistence.canonical_evaluate import STATES_SCHEMA
 from feedbax.contracts.rollout import CannotRun
 from feedbax.examples import load_shipped_projects
 from tests.support.plugins.reaching_task import REACHING_TASK
@@ -418,7 +418,7 @@ def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(inlin
         assert result._manifest().provenance.parents[0].id == checkpoint.pointer.transaction_id
         with result.open() as states:
             descriptors[name] = states.descriptor
-            assert states.descriptor.schema_id == RAW_STATES_SCHEMA
+            assert states.descriptor.schema_id == STATES_SCHEMA
             assert len(states.data("trial")) == 28
             assert states.data("objective/coverage/effort").item() == 28
             data[name] = {

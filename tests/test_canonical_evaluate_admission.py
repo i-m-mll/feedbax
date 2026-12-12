@@ -17,22 +17,19 @@ from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
-from feedbax.host.evaluate_success import publish_evaluate_success
 from feedbax.contracts.refusal import Refused
 from feedbax.jobs import JobConflict, JobService
 from feedbax.persistence.array_container import ArrayContainerError, ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.effective_success import SuccessView
 from feedbax import result_accounts
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from feedbax.runtime.raw_state import StateLayoutError, bind_raw_state
 from feedbax.persistence.canonical_evaluate import (
-    RAW_STATES_SCHEMA, STATES_SCHEMA, evaluation_manifest_id, state_key, states_refs,
+    STATES_SCHEMA, state_key, states_refs,
 )
 from feedbax.host import evaluate_worker
 from feedbax.host.method_checkpoint import read_method_checkpoint
 from feedbax.runtime._graph_key_schedule import model_initialization_key
-from feedbax.persistence.evidence import read_result_evidence, stage_evidence
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, read_settled_project_plan
 from tests.support.trial_replay import trial_rows
@@ -117,8 +114,17 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     project = "reaching"
     definition = managed_evaluation_definition()
     baseline_step = definition["steps"]["baseline"]
+    command_origin = ModelAddress.model_validate({
+        "composites": ["wrapper", "controller"],
+        "element": {"kind": "port", "end": {
+            "owner": "component", "component": "readout", "direction": "output", "port": "output",
+        }},
+    }).to_text()
+    command_variable = f"/v1/model/output/{command_origin}"
+    baseline_step["keep_outputs"] = {command_variable: True}
     observations = json.loads(json.dumps(baseline_step))
-    observations["base"]["inline"]["params"]["retention"] = "observations"
+    observations["base"]["inline"]["params"]["seed"] += 2
+    observations["keep_outputs"] = {"/v1/model/state/": False, "/v1/model/carry/": False, "/v1/model/output/": True}
     definition["steps"]["observations"] = observations
     stoppable = json.loads(json.dumps(baseline_step))
     stoppable["base"]["inline"]["params"]["seed"] += 1
@@ -257,13 +263,6 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
         assert attempt.detail is not None and attempt.detail.read().checkpoint_source.job_id == source.job_id
         assert attempt.output_size_bytes == outcomes[key].size_bytes
     position = "/v1/model/state/plant/effector~1position"
-    command_origin = ModelAddress.model_validate({
-        "composites": ["wrapper", "controller"],
-        "element": {"kind": "port", "end": {
-            "owner": "component", "component": "readout", "direction": "output", "port": "output",
-        }},
-    }).to_text()
-    command_variable = f"/v1/model/output/{command_origin}"
     (command_operand,) = [
         operand for operand, origin in fresh.execution.observation_origins if origin == command_origin
     ]
@@ -288,7 +287,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
         with outcomes[baseline].open() as dataset:
             assert not selected
             descriptor = dataset.descriptor
-            assert descriptor.schema_id == RAW_STATES_SCHEMA
+            assert descriptor.schema_id == STATES_SCHEMA
             assert {name: descriptor.dimensions[name] for name in (
                 "checkpoint", "condition", "trial", "state_time", "transition", "xy",
             )} == {"checkpoint": 1, "condition": 1, "trial": 28, "state_time": 81, "transition": 80, "xy": 2}
@@ -406,35 +405,9 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     assert observation_result.size_bytes > 0
     with observation_result.open() as dataset:
         assert dataset.descriptor.schema_id == STATES_SCHEMA
-        assert "source_graph_sha256" not in dataset.descriptor.attrs
         assert not any(name.startswith(("/v1/model/state/", "/v1/model/carry/")) for name in dataset.descriptor.variables)
         assert any(name.startswith("/v1/model/output/") for name in dataset.descriptor.variables)
 
-    (raw_attempt,) = host.jobs(job_id=submitted_items[0].job_id, include_launch=True)
-    view = SuccessView(store)
-    raw_success = view.read_attempt(raw_attempt["id"])
-    observation_success = view.read_attempt(observation_attempt.job_id)
-    assert raw_success.receipt.inputs == observation_success.receipt.inputs
-    assert raw_success.receipt.effective != observation_success.receipt.effective
-    binding = next(edge["binding"] for edge in raw_attempt["edges"] if edge["authenticated_completion"])
-    attempt = "incompatible-states-layout"
-    wrong_manifest = outcomes[baseline]._manifest().model_copy(update={
-        "id": evaluation_manifest_id(attempt),
-        "artifacts": observation_result._manifest().artifacts,
-    })
-    wrong_ref = store.bind_manifest(wrong_manifest.kind, wrong_manifest.id, wrong_manifest.model_dump_json().encode())
-    source_evidence = read_result_evidence(store, raw_success.receipt)
-    evidence = stage_evidence(store, source_evidence.model_copy(update={"attempt": attempt}))
-    before = SuccessView(store).attempt_refs()
-    with pytest.raises(ValueError, match="states differ from accepted checkpoint coverage or trials"):
-        publish_evaluate_success(
-            attempt=attempt, request_id=raw_attempt["request"], project=plan.project_id,
-            payload=raw_attempt["launch"]["payload"], binding=binding,
-            receipt={"manifest_id": wrong_manifest.id, "manifest_sha256": wrong_ref.object.sha256},
-            execution_evidence=evidence,
-        )
-    assert SuccessView(store).attempt_refs() == before
-    assert SuccessView(store).attempt_ref(attempt) is None
 
     restart(host)
     assert launch(jobs, (*keys, copy), "evaluate") == together

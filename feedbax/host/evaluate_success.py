@@ -12,6 +12,7 @@ from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET
 from feedbax.contracts.jobs import JobReceipt
 from feedbax.contracts.live_evaluate import require_evaluation_coverage
 from feedbax.contracts.request_refs import ContentRef, ProductRef, UpdateSeriesMember, is_synthesized_model_product
+from feedbax.contracts.rollout import STATES_SCHEMA
 from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.array_container import open_array_container
@@ -167,7 +168,7 @@ def _publish(
         descriptor = DatasetDescriptor.from_json_value(reader.descriptor.metadata)
         descriptor.validate_tensor_shapes({name: value.shape for name, value in reader.descriptor.tensors.items()})
         if (
-            descriptor.schema_id != params.states_schema or reader.read_tensor(value.axis).tolist() != observed
+            descriptor.schema_id != STATES_SCHEMA or reader.read_tensor(value.axis).tolist() != observed
             or (observed and descriptor.coords["trial"].inline_values != trials)
             or (not observed and (descriptor.variables or len(products) != 1))
         ):

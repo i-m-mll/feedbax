@@ -26,7 +26,7 @@ from feedbax.contracts.live_evaluate import (
 from feedbax.contracts.model_input import InitialModelSource, encode_document_input
 from feedbax.contracts.project import Project
 from feedbax.contracts.request_identity import decode_request
-from feedbax.contracts.rollout import ResolvedRolloutMember, RolloutParameters
+from feedbax.contracts.rollout import STATES_SCHEMA, ResolvedRolloutMember, RolloutParameters
 from feedbax.dataset import Dataset, Variable
 from feedbax.host.source_roster import SourceRoster
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -49,6 +49,12 @@ from tests.support.document_train_pair import authored_documents
 from tests.support.trial_set_fields import conditioned_project
 from tests.support.saved_project import save_project
 from tests.support.application_registry import application_registries
+
+from functools import partial
+from feedbax.contracts.outputs import EVALUATE_STATES
+
+_KEPT = partial(EVALUATE_STATES.kept, keep=None, marked={})
+"""What an Evaluate that marks nothing keeps."""
 
 
 def test_evaluate_driver_transcript():
@@ -107,7 +113,7 @@ def initial_rollout(tmp_path):
             ref, raw = encode_document_input(objective_override)
             store.store_object(raw)
             selected = refs | {"objective": ref}
-        return _prepare_initial_rollout(selected, params, registry=application_registries(), store=store)
+        return _prepare_initial_rollout(selected, params, kept=lambda _: True, registry=application_registries(), store=store)
 
     return store, params, prepare
 
@@ -139,7 +145,7 @@ def placed_trial_rollout(tmp_path):
         trial_set={"kind": "every_condition"}, seed=29, trial_policy="paired", variation=(),
         input_bindings=dict(documents.input_bindings),
     )
-    prepared = _prepare_initial_rollout(refs, params, registry=application_registries(), store=store)
+    prepared = _prepare_initial_rollout(refs, params, kept=_KEPT, registry=application_registries(), store=store)
     assert len(prepared.member.trials) == 64
     return store, prepared
 
@@ -177,6 +183,7 @@ def test_recorded_trial_matches_preview_and_its_weighted_steps_reduce(initial_ro
         "terms": tuple(term.model_copy(update={"weight": ramp}) for term in objective.terms),
     })
     prepared = prepare(objective_override=objective)
+    (effort,) = {origin for _, origin in prepared.paired.execution.observation_origins}
     assert params.condition_id() == "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
     assert prepared.member.task == "d0bc2f7ab24dfb2abbf18eb272d1b4f32552f637daf0a326a5d2eb7c97c94f11"
     result = _rollouts(
@@ -227,7 +234,7 @@ def test_recorded_trial_matches_preview_and_its_weighted_steps_reduce(initial_ro
             terms = restored.terms["effort"]
             assert terms.covered and any(terms.steps) and not all(terms.steps)
             assert terms.values is not None
-            (source,) = layout.observations.values()
+            source = layout.observations[effort]
             samples = recorded.data(source, selection)
             if "state_time" in recorded.descriptor.variables[source].dims:
                 samples = samples[1:]
@@ -324,7 +331,7 @@ def test_measures_share_post_step_velocity_and_record_its_origin_once(tmp_path):
         input_bindings={"target_pos": "target_pos"},
     )
     bundle = application_registries()
-    prepared = _prepare_initial_rollout(refs, params, registry=bundle, store=store)
+    prepared = _prepare_initial_rollout(refs, params, kept=_KEPT, registry=bundle, store=store)
     scope = prepared.paired.signal_scope
     assert scope.paths[structured.to_text()] == ("effector", "vel")
     assert scope.paths[interior.to_text()][-2:] == ("effector", "vel")
@@ -584,7 +591,7 @@ def test_live_checkpoint_preserves_the_replica_coordinate_and_mean(tmp_path):
             "update": Variable(np.array([4]), ("update",)),
             "replicate": Variable(np.array(["A", "B"]), ("replicate",)),
             "trial": Variable(np.array(["0"]), ("trial",)),
-        }, schema_id=params.states_schema,
+        }, schema_id=STATES_SCHEMA,
     )
     states = publish_dataset(store, dataset)
     member = ResolvedRolloutMember(

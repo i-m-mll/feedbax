@@ -19,7 +19,7 @@ from feedbax.host.job_completion import verify_bound_training_completion
 from feedbax.jobs import JobService
 from feedbax.persistence.array_container import ArrayContainerReader
 from tests.support.application_registry import new_application_registry_bundle
-from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA, state_key
+from feedbax.persistence.canonical_evaluate import STATES_SCHEMA, state_key
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from feedbax.contracts.project_sweep import model_field_path
@@ -492,7 +492,7 @@ def observe(home: str, project: str, revision: str, trial_index: str):
         with result.open_states(verify=True) as dataset:
             coordinates = dataset.data("checkpoint").tolist()
             descriptor = dataset.descriptor
-            assert descriptor.schema_id == RAW_STATES_SCHEMA
+            assert descriptor.schema_id == STATES_SCHEMA
             assert descriptor.dimensions["state_time"] == 81
             assert descriptor.dimensions["checkpoint"] == len(coordinates)
             trials = list(view.settled.plan.row(key).evaluation_trials)

@@ -1866,11 +1866,6 @@
       "tolerance": "Relative width of the gain bracket at which bisection stops."
     }
   },
-  "feedbax.rollout": {
-    "params": {
-      "retention": "Choose what a rollout saves on each step: all Model state, its declared outputs, or chosen fields. Values that describe a whole trial are always saved."
-    }
-  },
   "feedbax.select": {
     "help": "Keeps part of a dataset along one dimension.",
     "inputs": {

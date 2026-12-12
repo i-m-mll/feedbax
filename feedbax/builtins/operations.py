@@ -14,7 +14,7 @@ from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.analysis.operation_inputs import verify_dataset
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, carried_coordinates
 from feedbax.dataset import Dataset, Variable
-from feedbax.contracts.rollout import RAW_STATES_SCHEMA, STATES_SCHEMA
+from feedbax.contracts.rollout import STATES_SCHEMA
 from feedbax.contracts.rollout_dataset import rollout_coordinates
 
 
@@ -32,7 +32,7 @@ _STATE_COORDS = {name: _ROLLOUT_COORDS[name] for name in (*_MEMBER_AXES, "state_
 _RECORDED_VELOCITY = FieldDescriptor(dims=(*_STATE_AXES, "xy"), dtype="float", units="m/s", frame="world")
 _STATES = DatasetInputPort(
     label="States",
-    schema_ids=(RAW_STATES_SCHEMA, STATES_SCHEMA),
+    schema_ids=(STATES_SCHEMA,),
     optional_dimensions=_OPTIONAL_AXES,
     selected_variables={
         "position": FieldDescriptor(dims=(*_STATE_AXES, "xy"), dtype="float", units="m", frame="world"),
