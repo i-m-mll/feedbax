@@ -20,7 +20,8 @@ from feedbax.contracts.job_bindings import JobBinding
 from feedbax.contracts.project import RootDocument
 from feedbax.contracts.request_identity import encode_request
 from feedbax.dataset import Dataset, Variable
-from feedbax.jobs import JobService
+from feedbax.jobs import JobService, held_activity
+from feedbax.contracts.jobs import JobStatus
 import feedbax.project_folder
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.trash import InTrash
@@ -47,11 +48,13 @@ from feedbax.persistence.retirement import (
 from feedbax.persistence.store_sync import collect_success
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.web.services.project_folder import ProjectFolderService
+from feedbax.web.services.project_plan import ProjectPlanService
+import feedbax.result_accounts as result_accounts
 from scripts.proofs.effective_binding_witness import report_request
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.commands import backend, command
-from tests.support.host import ended, resume, run_rows, token
-from feedbax.contracts.refusal import ObjectInTrash, Refused
+from tests.support.host import ended, job_row, resume, run_rows, token
+from feedbax.contracts.refusal import ObjectInTrash, Place, Refused
 from tests.support.project_analyze_plan import FIXTURES, _project
 from tests.support.saved_project import save_project
 
@@ -508,14 +511,14 @@ def test_with_no_trash_period_a_removal_keeps_nothing(tmp_path):
     assert not any((store.root / "trash").rglob("*"))
 
 
-def test_gc_applies_its_plan_and_empties_the_trash_from_the_command(written, module_inline_host, tmp_path):
+def test_gc_applies_its_plan_and_empties_the_trash_from_the_command(written, inline_host, tmp_path):
     """Caught: `feedbax store gc --apply` removing other than the plan `feedbax store gc` printed, `feedbax store
     restore` with no id (Studio's Restore) putting back other than the newest removal, or `gc --empty` leaving a
     removal's files in the trash."""
     store = shutil.copytree(written.store.root, tmp_path / "store", symlinks=True)
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / "p", written.project, store=str(store))
-    with backend(folders.root, host=module_inline_host) as state:
+    with backend(folders.root, host=inline_host) as state:
         code, out, err = command(state, "store", "gc", "--keep", "none", "--json", folders.root / "p")
         assert code == 0, err
         plan = json.loads(out)
@@ -689,3 +692,59 @@ def test_a_document_that_cannot_be_read_stops_a_collection_retiring_results(writ
     plan = json.loads(out)
     assert plan["due"] == [] and plan["unreferenced"] == [] and plan["waiting"]
     assert [(gap["subject"], gap["blocks"]) for gap in plan["gaps"] if "broken" in gap["detail"]] == [("project", "removal")]
+
+
+def test_an_object_in_the_trash_reads_as_its_removal_until_a_restore(written, module_inline_host, inline_host, tmp_path):
+    """Caught: an object a removal holds read as corrupt, as a failed read that names no removal, or recorded as damage:
+    of an Evaluate's detail, of a light result, and of a stopped Train attempt's collected checkpoint."""
+    store = ImmutableArtifactBlobProvider(shutil.copytree(written.store.root, tmp_path / "store", symlinks=True))
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    save_project(folders.root / "p", written.project, store=str(store.root))
+    service = ProjectPlanService(folders, JobService(inline_host, new_application_registry_bundle()))
+    view = SuccessView(store)
+    plan = folders.read_plan("p", revision=None).plan
+    evaluate = view.authored_ref(next(row.request_id for row in plan.rows if row.key.step == "baseline"))
+    (element,) = next(row for row in plan.rows if row.key.step == "analyze").requests("profile")
+    stopped = job_row(module_inline_host, written.attempts["stopped-train"])
+    (entry, *_) = read_store_closure_ref(store.read_ref(f"jobs/{stopped['id']}")).roots
+    integrity = sorted((store.root / "integrity").rglob("*"))
+
+    def removal(target: ContentObjectRef) -> ObjectInTrash:
+        with store._exclusive_lock(create=False):
+            record = commit(
+                store, RetirementPlan(objects=(target,)), source="test", reason="test", command=None,
+                act="collection", selectors=("test",), keep_removed=Days(14),
+            )
+        result_accounts._store_accounts.cache_clear()
+        return ObjectInTrash(record=record.id)
+
+    def statuses() -> tuple[dict[str, JobStatus], list[ObjectInTrash]]:
+        mounted = service.read("p", revision=None).window_map()
+        shown = {row.key.step: row.status for row in mounted.rows if row.status is not None}
+        shown |= {f"analyze/{item.name}": item.status for item in mounted.analysis_elements}
+        return shown, [problem.model_copy(update={"at": Place()}) for problem in mounted.problems if isinstance(problem, ObjectInTrash)]
+
+    try:
+        trashed = removal(view.read_receipt(evaluate).evaluation_manifest)
+        assert ResultView(store.root).detail(evaluate) == trashed
+        assert JobStatus.CORRUPT not in statuses()[0].values()
+        restore(store, trashed.record)
+
+        trashed = removal(view.read_receipt(view.authored_ref(element.request_id)).evidence)
+        shown, problems = statuses()
+        assert (shown["analyze/profile"], problems) == (JobStatus.REMOVED, [trashed])
+        assert JobStatus.CORRUPT not in shown.values()
+        restore(store, trashed.record)
+        result_accounts._store_accounts.cache_clear()
+        assert statuses()[0]["analyze/profile"] is JobStatus.SUCCEEDED
+
+        trashed = removal(entry)
+        held = held_activity(stopped, store.root)
+        assert (held.status, held.trash) == (JobStatus.REMOVED, trashed)
+        restore(store, trashed.record)
+        held = held_activity(stopped, store.root)
+        assert (held.status, held.trash, held.progress.completed) == (JobStatus.STOPPED, None, 1)
+
+        assert sorted((store.root / "integrity").rglob("*")) == integrity
+    finally:
+        service.close()

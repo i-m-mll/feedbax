@@ -2921,6 +2921,7 @@ def read_settled_project_plan(
                 running_since_ms=observed.running_since_ms, continues=observed.continues, collection_progress=observed.collection_progress,
                 target=observed.target,
                 guard=observed.outcome.error.guard if observed.outcome is not None and observed.outcome.error is not None else None,
+                trash=observed.trash,
             ), *local[at:])
         jobs = replace(jobs, by_request=MappingProxyType(by_request))
     if checked is not None:

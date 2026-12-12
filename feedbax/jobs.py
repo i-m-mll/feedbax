@@ -106,8 +106,9 @@ from feedbax.persistence.outputs import (
     launch_checkpoint, resolve, series_gaps,
 )
 from feedbax.persistence.store_damage import inspect_without_recording
-from feedbax.persistence.trash import InTrash
-from feedbax.result_accounts import UNREAD, EvaluationDetail, ResultRemoved, ResultView, Unread, project_best_subject
+from feedbax.result_accounts import (
+    UNREAD, EvaluationDetail, ResultRemoved, ResultView, Unread, project_best_subject, unread,
+)
 from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.validity.admission import LONG_RECEIPT_DURATION, QUICK_RECEIPT_DURATION, validity_reason
 from feedbax.validity.kept import KeptValidity
@@ -570,17 +571,14 @@ class PlanJobReader:
             evaluate = request_id.startswith("evaluate:")
             succeeded = job["state"] == "succeeded"
             checkpoint_source = _train_checkpoint_source(job)
-            standing = damage = receipt = validity = notice = provenance = removed = trash = None
+            standing = receipt = validity = notice = provenance = None
+            failure: ResultRemoved | Unread | None = None
             metric_names: tuple[str, ...] = ()
             if succeeded and reads_result:
                 with reading:
                     found = view.job_standing(job)
-                    if isinstance(found, ResultRemoved):
-                        removed = found
-                    elif isinstance(found, ObjectInTrash):
-                        trash = found
-                    elif isinstance(found, str):
-                        damage = found
+                    if isinstance(found, (ResultRemoved, *UNREAD)):
+                        failure = found
                     elif request_id.startswith("train:"):
                         verified_train = _verified_training_receipt(job, view)
                         if verified_train is not None:
@@ -597,10 +595,8 @@ class PlanJobReader:
                             )
                             notice = ResultNotice(observer, view, published)
                             provenance = standing.provenance
-                        except InTrash as error:
-                            trash, receipt = error.refusal(), None
                         except (KeyError, OSError, ValueError) as error:
-                            damage, receipt = f"Cannot assess the committed result: {error}", None
+                            failure, receipt = unread(error, f"Cannot assess the committed result: {error}"), None
             completion = (job.get("outcome") or {}).get("completion") or {}
             binding_sha256 = (
                 completion.get("binding_sha256")
@@ -614,10 +610,8 @@ class PlanJobReader:
                 receipt is not None if reads_result else view.attempt_ref(job["id"]) is not None
             )
             if not intact and not reads_result:
-                removed = view.removal(job["id"])
-            status, reason = _job_status(job, result=removed or trash or intact)
-            if damage is not None:
-                reason = damage
+                failure = view.removal(job["id"])
+            status, reason = _job_status(job, result=intact if failure is None else failure)
             evaluated = standing is not None and receipt is not None and standing.success.evaluation_manifest is not None
             return PlanJobAttempt(
                 job["id"], status, _job_phase(job),
@@ -635,7 +629,7 @@ class PlanJobReader:
                 request_id=request_id, revision=job["data"].get("revision"),
                 target=attempt_target(job["data"].get("target")),
                 guard=_guard_violation(job),
-                trash=trash,
+                trash=failure if isinstance(failure, ObjectInTrash) else None,
                 evidence=standing.evidence if light and standing is not None else None,
                 detail=ResultDetail(view, standing.ref) if evaluated else None,
                 shown=ShownResult(job["id"], partial(project, job, True, True)) if succeeded and intact and (
@@ -961,10 +955,8 @@ class JobService(PlanJobReader):
                             facts = train_facts(read.producer)
                             results = resolve(read, view, facts)
                             pin = checkpoint_pin(read, results, view, gaps=series_gaps(checkpoint), host=facts)
-                        except InTrash as error:
-                            raise Refused(error.refusal()) from None
                         except (ValueError, KeyError, OSError) as error:
-                            items[name] = _rejected(name, f"cannot_run /inputs/subject: {error}")
+                            items[name] = _rejected(name, f"cannot_run /inputs/subject: {_refuse_trash(error)}")
                             continue
                         match pin:
                             case TerminalTrainSubject():
@@ -1063,10 +1055,8 @@ class JobService(PlanJobReader):
                                 case _:
                                     items[name] = _rejected(name, f"cannot_run /inputs/checkpoint: {pin.text()}")
                                     continue
-                        except InTrash as error:
-                            raise Refused(error.refusal()) from None
                         except (ValueError, KeyError, OSError) as error:
-                            items[name] = _rejected(name, f"cannot_run /inputs/checkpoint: {error}")
+                            items[name] = _rejected(name, f"cannot_run /inputs/checkpoint: {_refuse_trash(error)}")
                             continue
                 runs[name] = data | {"request_id": run.request_id}
                 items[name] = candidate
@@ -1095,10 +1085,8 @@ class JobService(PlanJobReader):
                             facts = train_facts(request_id)
                             results = resolve(read, view, facts)
                             pin = checkpoint_pin(read, results, view)
-                        except InTrash as error:
-                            raise Refused(error.refusal()) from None
                         except (ValueError, KeyError, OSError) as error:
-                            refusal = refusal or str(error)
+                            refusal = refusal or _refuse_trash(error)
                             continue
                         match pin:
                             case TerminalTrainSubject():
@@ -1603,10 +1591,8 @@ class JobService(PlanJobReader):
             if success.attempt != job_id or not success.request.id.startswith("evaluate:"):
                 raise job_missing(job_id)
             standing = view.standing(success.request.id, ref)
-        except InTrash as error:
-            raise Refused(error.refusal()) from None
         except (OSError, TypeError, ValueError, KeyError) as error:
-            raise JobConflict(f"The completed Evaluate receipt cannot be authenticated: {error}") from error
+            raise JobConflict(f"The completed Evaluate receipt cannot be authenticated: {_refuse_trash(error)}") from error
         return _evaluation_result(view, standing, self._held_objects)
 
     def _retained_evaluation(self, job: dict[str, Any], view: ResultView) -> EvaluationResult:
@@ -1883,10 +1869,8 @@ class JobService(PlanJobReader):
                                 requests=(wanted.read.producer,),
                             )) if wanted.gaps else None,
                         )
-                    except InTrash as error:
-                        raise Refused(error.refusal()) from None
                     except (OSError, KeyError, ValueError) as error:
-                        decided.append(_rejected(candidate.run_key, f"cannot_run /inputs/{wanted.role}: {error}"))
+                        decided.append(_rejected(candidate.run_key, f"cannot_run /inputs/{wanted.role}: {_refuse_trash(error)}"))
                         continue
                     edges = tuple(edge for edge in candidate.edges if edge is not held_edge)
                     match pin:
@@ -1927,10 +1911,8 @@ class JobService(PlanJobReader):
                             assert not isinstance(pin, Pending)
                             raise ValueError(pin.text())
                         start = store_train_start(view, pin, candidate.checkpoint)
-                    except InTrash as error:
-                        raise Refused(error.refusal()) from None
                     except (OSError, KeyError, ValueError) as error:
-                        decided.append(_rejected(candidate.run_key, f"cannot_run /inputs/checkpoint: {error}"))
+                        decided.append(_rejected(candidate.run_key, f"cannot_run /inputs/checkpoint: {_refuse_trash(error)}"))
                         continue
                     candidate = replace(
                         candidate, start=start, edges=tuple(edge for edge in candidate.edges if edge is not start_edge),
@@ -2303,6 +2285,7 @@ class JobService(PlanJobReader):
         try:
             resumed = self._resumed_train(run.project, store, job_id, checkpoint, collected=row is None)
         except (OSError, KeyError, ValueError) as error:
+            _refuse_trash(error)
             raise JobConflict("This run's saved inputs are unreadable; run it again.") from error
         attempt = self._train_attempt(
             resumed.spec, guards, until, start=start,
@@ -2865,9 +2848,13 @@ def _unresolved_input(
     only of a result with an item not kept."""
     for read in candidate.reads:
         pin = {read.producer: candidate.retained[read.producer]}
-        found = resolve(read, view, at=pin)
-        if any(isinstance(item, OutputNotKept) for item in found):
-            found = resolve(read, view, host(read.producer), at=pin)
+        try:
+            found = resolve(read, view, at=pin)
+            if any(isinstance(item, OutputNotKept) for item in found):
+                found = resolve(read, view, host(read.producer), at=pin)
+        except OSError as error:
+            _refuse_trash(error)
+            raise
         missing = tuple(
             name for item in found if isinstance(item, (OutputNotKept, NoSuchOutput))
             for name in (item.outputs if isinstance(item, OutputNotKept) else (item.output,))
@@ -3542,20 +3529,19 @@ def _retained_plan_attempt(
     """Project the Store's current result, or None when its receipt is not valid for the request."""
     from feedbax.persistence.effective_success import PublishedSuccess
 
-    def corrupt(attempt: str, reason: str) -> PlanJobAttempt:
-        return PlanJobAttempt(attempt, JobStatus.CORRUPT, None, None, reason, None, request_id=request, host_job=False)
+    def unread_attempt(attempt: str, failure: Unread) -> PlanJobAttempt:
+        status, reason = _unread_status(failure)
+        return PlanJobAttempt(
+            attempt, status, None, None, reason, None, request_id=request, host_job=False,
+            trash=failure if isinstance(failure, ObjectInTrash) else None,
+        )
 
     try:
         standing = view.standing(request, ref)
     except (ValueError, KeyError):
         return None
-    if isinstance(standing, ObjectInTrash):
-        attempt = view.receipt_attempt(ref) or ref.sha256
-        return PlanJobAttempt(
-            attempt, JobStatus.REMOVED, None, None, None, None, request_id=request, host_job=False, trash=standing,
-        )
-    if isinstance(standing, str):
-        return corrupt(view.receipt_attempt(ref) or ref.sha256, standing)
+    if isinstance(standing, UNREAD):
+        return unread_attempt(view.receipt_attempt(ref) or ref.sha256, standing)
     success = standing.success
     clock = success.continuation.clock if success.continuation is not None else None
     progress = JobProgress(
@@ -3564,13 +3550,8 @@ def _retained_plan_attempt(
     published = PublishedSuccess(ref, success)
     try:
         validity = observer.inspect(view, published, exact=exact) if observer is not None else None
-    except InTrash as error:
-        return PlanJobAttempt(
-            success.attempt, JobStatus.REMOVED, None, None, None, None, request_id=request, host_job=False,
-            trash=error.refusal(),
-        )
     except (OSError, KeyError, ValueError) as error:
-        return corrupt(success.attempt, f"Cannot assess the committed result: {error}")
+        return unread_attempt(success.attempt, unread(error, f"Cannot assess the committed result: {error}"))
     evaluated = success.evaluation_manifest is not None
     return PlanJobAttempt(
         success.attempt, JobStatus.SUCCEEDED, None, progress, None, standing.receipt,
@@ -3660,21 +3641,35 @@ def _running_since_ms(job: dict[str, Any]) -> int | None:
     return phase.get("at_ms") if job["state"] in _LIVE_STATES and phase.get("phase") == "running" else None
 
 
+def _unread_status(failure: ResultRemoved | Unread) -> tuple[JobStatus, str | None]:
+    """The status and reason of an attempt whose result cannot be read: removed, when a retirement removed it or the
+    trash holds an object of it, which a restore puts back; else corrupt, for ``failure``'s reason."""
+    if isinstance(failure, str):
+        return JobStatus.CORRUPT, failure
+    return JobStatus.REMOVED, None
+
+
+def _refuse_trash(error: Exception) -> str:
+    """The text of a Store read that failed for one input of an admission; a read that met the trash refuses the
+    admission with its removal."""
+    if isinstance(failure := unread(error, str(error)), ObjectInTrash):
+        raise Refused(failure) from None
+    return failure
+
+
 def _job_status(
-    job: dict[str, Any], *, result: bool | ResultRemoved | ObjectInTrash,
+    job: dict[str, Any], *, result: bool | ResultRemoved | Unread,
 ) -> tuple[JobStatus, str | None]:
     """A job's status and reason; ``result`` says whether a succeeded job's result is intact, or how a retirement
-    removed it or which removal holds an object of it."""
+    removed it, which removal holds an object of it, or why it cannot be read."""
     state = job["state"]
     outcome = job.get("outcome") or {}
     reason = outcome.get("reason") or (outcome.get("error") or {}).get("message")
     kind = job["request"].partition(":")[0]
     evaluate = kind == "evaluate"
-    if state == "succeeded" and isinstance(result, (ResultRemoved, ObjectInTrash)):
-        return JobStatus.REMOVED, None
-    if state == "succeeded" and not result:
+    if state == "succeeded" and result is not True:
         label = {"train": "training", "evaluate": "evaluation"}.get(kind, kind)
-        return JobStatus.CORRUPT, f"The {label} receipt is missing or has changed."
+        return _unread_status(f"The {label} receipt is missing or has changed." if result is False else result)
     if state == "assigned" or (state == "running" and _job_phase(job) not in _RAN_PHASES):
         return JobStatus.STARTING, reason
     if state == "queued":
@@ -3754,11 +3749,13 @@ def held_activity(attempt: Mapping[str, Any], store: Path) -> StudioActivityJob:
     if job["request"].startswith("train:") and job["state"] != "succeeded":
         try:
             entry = read_named_train_job(ImmutableArtifactBlobProvider(store), job["id"])
-        except (OSError, ValueError):
-            activity = _project_activity(job, receipt_intact=True, seen=True, earlier_definition=False, actor=None)
+        except (OSError, ValueError) as error:
+            failure = unread(error, "The run's collected checkpoint is unreadable.")
+            status, reason = _unread_status(failure)
+            activity = _project_activity(job, result=True, seen=True, earlier_definition=False, actor=None)
             return activity.model_copy(update={
-                "status": JobStatus.CORRUPT, "reason": "The run's collected checkpoint is unreadable.",
-                "can_resume": False, "allowed_actions": [],
+                "status": status, "reason": reason, "can_resume": False, "allowed_actions": [],
+                "trash": failure if isinstance(failure, ObjectInTrash) else None,
             })
         completed = entry.recovery.pointer.completed_updates if entry is not None else 0
         total = max(int((job.get("progress") or {}).get("total") or 0), completed)
@@ -3770,7 +3767,7 @@ def held_activity(attempt: Mapping[str, Any], store: Path) -> StudioActivityJob:
 def _project_activity(
     job: dict[str, Any],
     *,
-    result: bool | ResultRemoved | ObjectInTrash,
+    result: bool | ResultRemoved | Unread,
     seen: bool,
     earlier_definition: bool,
     actor: StudioSubmissionActor | None,
@@ -3780,12 +3777,12 @@ def _project_activity(
     removal holds an object of it."""
     state = job["state"]
     outcome = job.get("outcome")
-    if state == "reused" and isinstance(result, (ResultRemoved, ObjectInTrash)):
-        status, reason, outcome = JobStatus.REMOVED, None, None
+    if state == "reused" and result is True:
+        status, reason = JobStatus.SUCCEEDED, "Reused the retained result."
+        outcome = {"outcome": "succeeded", "receipt": reused_receipt}
     elif state == "reused":
-        status = JobStatus.SUCCEEDED if result else JobStatus.CORRUPT
-        reason = "Reused the retained result." if result else "The retained result is unavailable."
-        outcome = {"outcome": "succeeded", "receipt": reused_receipt} if result else None
+        status, reason = _unread_status("The retained result is unavailable." if result is False else result)
+        outcome = None
     else:
         status, reason = _job_status(job, result=result)
     resumable = can_resume_job(job)
@@ -3819,6 +3816,7 @@ def _project_activity(
         if outcome is not None
         else None,
         result_removed_at_ms=int(result.at.timestamp() * 1000) if isinstance(result, ResultRemoved) else None,
+        trash=result if isinstance(result, ObjectInTrash) else None,
         **{
             key: value
             for key, value in job["data"].items()
