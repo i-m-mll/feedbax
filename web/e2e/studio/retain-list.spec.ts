@@ -20,10 +20,10 @@ const table = (page: Page, panel: 'inspector' | 'results') => panel === 'inspect
   : page.getByRole('tabpanel', { name: studioName('results'), exact: true }).getByRole('table', { name: studioName('outputs'), exact: true });
 const output = (shown: ReturnType<typeof table>, name: string) => shown.locator(`[data-output=${JSON.stringify(name)}]`);
 
-// Catches a Retain list that leaves out an output or its predicted size, misses or invents a reading step (the
+// Catches an outputs list that leaves out an output or its predicted size, misses or invents a reading step (the
 // result's own listing compiles the readers apart from the plan the window joins them from), or whose Stop Keeping Result saves no mark, leaves the row Kept, or makes the Evaluate or its reader out of date; and a
 // result view that does not list the result's outputs as the Store holds them.
-test('the Retain list shows each Evaluate output with its size, whether it is kept and the steps that read it; an edit there reruns nothing', { tag: '@jobs' }, async ({ page, request, studio }) => {
+test('the outputs list shows each Evaluate output with its size, whether it is kept and the steps that read it; an edit there reruns nothing', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const project: string = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.keep_result', 'seed', studio.home, 'retain-list'));
   const path = '/api/projects/' + project;
   const plan = async () => trainPlan(request, path);

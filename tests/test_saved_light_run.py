@@ -36,7 +36,6 @@ from feedbax.host.light_worker import replay_light
 from feedbax.host.light_jobs import dataset_member
 from feedbax.host.store import Store
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.canonical_evaluate import open_states
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.validity.project_admission import ProjectValidity
@@ -120,9 +119,10 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host
         store = ImmutableArtifactBlobProvider(tmp_path / project / "results")
         source, = before["layout"]["meta"]["runs"]["states"]
         rollout_success = SuccessView(store).read_attempt(source["job_id"]).receipt
-        with open_states(store, {
-            item.name: dataset_member(item) for item in rollout_success.products["states"]
-        }) as data:
+        result = JobService(inline_host, application_registries()).read_evaluation_result(
+            store=store.root, job_id=rollout_success.attempt,
+        )
+        with result.open(result.outputs) as data:
             descriptor = data.descriptor.json_value()
             layout = descriptor["attrs"]["trial_record"]
             assert "move" in layout["epochs"]
@@ -1482,8 +1482,10 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(inline_host, tmp_
         assert subject.terminal_checkpoint == trained.continuation.provenance
 
     conditions, source_attrs, times = [], [], []
+    reader = JobService(inline_host, application_registries())
     for _, receipt in evaluations:
-        with open_states(store, {item.name: dataset_member(item) for item in receipt.products["states"]}) as data:
+        result = reader.read_evaluation_result(store=store.root, job_id=receipt.attempt)
+        with result.open(result.outputs) as data:
             hand = "/v1/model/state/plant/effector~1position"
             producer = next(run for run in plan.runs if run.request_id == receipt.request.id)
             declared = producer.dataset_port.variables[hand]

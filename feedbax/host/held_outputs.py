@@ -20,7 +20,7 @@ import sqlite3
 import time
 
 from feedbax._atomic import sync_directory
-from feedbax.host.bindings import may_run, reads
+from feedbax.host.bindings import LIVE, may_run, reads
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
 
 HELD_DIRECTORY = "held"
@@ -32,8 +32,6 @@ HOLD_SECONDS = 600.0
 RELEASED = "released"
 """The kind of the event the Host appends on the producing job when it deletes a held output; its data is empty."""
 
-_LIVE = "('queued','assigned','running','stopping')"
-
 # A job that may still run and reads the held output of `held` needs it.
 _READ = f"""EXISTS (
     SELECT 1 FROM jobs reader
@@ -42,7 +40,7 @@ _READ = f"""EXISTS (
 # Of those, a reader that ended without success, which Dismiss would let go.
 _READ_FAILED = f"""EXISTS (
     SELECT 1 FROM jobs reader
-    WHERE reader.store_id = held.store_id AND {may_run('reader')} AND reader.state NOT IN {_LIVE}
+    WHERE reader.store_id = held.store_id AND {may_run('reader')} AND reader.state NOT IN {LIVE}
     AND {reads('reader', 'held.request')}
 )"""
 _VIEWED = "EXISTS (SELECT 1 FROM viewer_holds hold WHERE hold.store_id = held.store_id AND hold.request = held.request)"
@@ -165,7 +163,7 @@ class HeldOutputs:
         self.db.execute(
             f"""DELETE FROM viewer_holds WHERE renewed <= ? AND NOT EXISTS (
                 SELECT 1 FROM jobs WHERE jobs.store_id = viewer_holds.store_id AND jobs.request = viewer_holds.request
-                AND jobs.state IN {_LIVE}
+                AND jobs.state IN {LIVE}
             )""",
             (lapsed,),
         )

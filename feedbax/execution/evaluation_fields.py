@@ -99,10 +99,6 @@ class FieldItems:
                 chosen.add(holders[0])
         return (SUMMARY, *sorted(chosen - {SUMMARY}))
 
-    def merged(self, other: FieldItems) -> FieldItems:
-        """The holders of either run, this one's first, for a reader of a result that evaluates either."""
-        return FieldItems(MappingProxyType({**other.holders, **self.holders}))
-
 
 @dataclass(frozen=True)
 class EvaluationFields:

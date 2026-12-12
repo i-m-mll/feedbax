@@ -1,6 +1,7 @@
 """Condition metadata from an authored cohort stays usable by Analyze."""
 
 import re
+from contextlib import ExitStack
 from typing import Annotated
 
 import jax
@@ -27,7 +28,6 @@ from feedbax.host.light_jobs import dataset_member
 from feedbax.host.light_worker import replay_light
 from feedbax.host.operation_runtime import run_operation
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.canonical_evaluate import open_states
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evaluation_trial_records import read_trial_clock, read_trial_layout, read_trial_record
@@ -224,7 +224,8 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
         store = ImmutableArtifactBlobProvider(tmp_path / "trials" / "results")
         for request, role in ((source, "states"), (speed, "speed")):
             products = SuccessView(store).read_attempt(jobs[request]).receipt.products[role]
-            with open_states(store, {item.name: dataset_member(item) for item in products}) as data:
+            with ExitStack() as stack:
+                data = Dataset.join([stack.enter_context(open_stored_dataset(store, dataset_member(item))) for item in products])
                 assert "value_labels" not in data.descriptor.json_value()
                 assert _COHORT_VALUES.keys() <= data.descriptor.coords.keys()
                 assert not _COHORT_VALUES.keys() & data.descriptor.variables.keys()

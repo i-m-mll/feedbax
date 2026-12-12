@@ -703,8 +703,7 @@ def _readers(
     roots: _Roots, retired_receipts: Mapping[str, str], remaining: frozenset[str], labels: Mapping[str, str],
 ) -> list[Refusal]:
     """A refusal for each remaining result that reads a retired one, directly or through other results. A result reads a
-    receipt its inputs bound or its summary names, as an Evaluate names the Train receipt whose checkpoints it read; a
-    result that supersedes a retired one does not read it."""
+    receipt its inputs bound or its summary names, as an Evaluate names the Train receipt whose checkpoints it read."""
     summaries = roots.summaries
     attempts = {ref.sha256: attempt for attempt, ref in roots.results.attempt_refs().items()}
     reaches: dict[str, set[str]] = {receipt: {attempt} for receipt, attempt in retired_receipts.items()}
@@ -1120,8 +1119,7 @@ def commit(
 
 def _remove_roots(store: ImmutableArtifactBlobProvider, record: RetirementRecord) -> None:
     """Make each retired ref absent, or restore what it superseded, and drop the retired attempts' manifest rows; safe
-    to repeat. The index entries of a record made before results were refs were applied when the Store was
-    converted."""
+    to repeat."""
     plan = record.plan
     for item in (*plan.attempts, *plan.releases):
         for entry in item.refs:

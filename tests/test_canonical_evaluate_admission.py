@@ -261,7 +261,6 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
         (attempt,) = joined.attempts_by_run[key]
         assert attempt.job_id == item.job_id and attempt.successful_receipt == outcomes[key].receipt
         assert attempt.detail is not None and attempt.detail.read().checkpoint_source.job_id == source.job_id
-        assert attempt.output_size_bytes == outcomes[key].size_bytes
     position = "/v1/model/state/plant/effector~1position"
     (command_operand,) = [
         operand for operand, origin in fresh.execution.observation_origins if origin == command_origin
@@ -346,7 +345,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
             content={"sha256": artifact.sha256, "size": artifact.size_bytes},
             descriptor_sha256=artifact.metadata["descriptor_sha256"],
         ).object_ref) for artifact in manifest.artifacts]
-        assert result.size_bytes == sum(path.stat().st_size for path in paths) > 0
+        assert all(path.stat().st_size > 0 for path in paths)
         assert [sha256(path.read_bytes()).hexdigest() for path in paths] == [item.sha256 for item in manifest.artifacts]
         assert manifest.input_training_runs[0].id.endswith(source.job_id)
         assert manifest.provenance.parents[0].metadata["completed_updates"] == 2
@@ -402,7 +401,6 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     terminal = admitted["launch"]["payload"]["canonical_request"]["terminal"]
     assert terminal["receipt"] == trained["outcome"]["store_success"]
     observation_result = jobs.read_evaluation_result(store=root, job_id=observation_attempt.job_id)
-    assert observation_result.size_bytes > 0
     with observation_result.open(observation_result.outputs) as dataset:
         assert dataset.descriptor.schema_id == STATES_SCHEMA
         assert not any(name.startswith(("/v1/model/state/", "/v1/model/carry/")) for name in dataset.descriptor.variables)

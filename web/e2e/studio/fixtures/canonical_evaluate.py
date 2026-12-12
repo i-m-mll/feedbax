@@ -488,8 +488,7 @@ def observe(home: str, project: str, revision: str, trial_index: str):
             store=view.settled.store_path, job_id=row.result.job_id,
         )
         assert result.receipt == row.result.receipt
-        assert result.size_bytes == row.result.size_bytes
-        with result.open_states(verify=True) as dataset:
+        with result.open(result.outputs, verify=True) as dataset:
             coordinates = dataset.data("checkpoint").tolist()
             descriptor = dataset.descriptor
             assert descriptor.schema_id == STATES_SCHEMA
@@ -517,7 +516,6 @@ def observe(home: str, project: str, revision: str, trial_index: str):
             "key": [key.variant, key.step, key.row],
             "request_id": row.request_id,
             "receipt": result.receipt.model_dump(mode="json"),
-            "size_bytes": result.size_bytes,
             "trial_index": trial,
             "tensor_reads": [name for name in reads if name != "checkpoint"],
             "position_address": model_state_address(variable).to_text(),

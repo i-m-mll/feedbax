@@ -273,7 +273,7 @@ def _named(
     return Bound(name, product.content, product.descriptor, InStore(), evidence)
 
 
-type Custody = Literal["kept", "not_kept", "held"]
+type ListedState = Literal["kept", "not_kept", "held"]
 """Whether the Store keeps an output, or the Store does not and the Host holds it or does not."""
 
 
@@ -283,7 +283,7 @@ class ListedOutput:
     name: Name
     size: int
     """The bytes the receipt records."""
-    custody: Custody
+    custody: ListedState
 
 
 def listed_outputs(
@@ -297,7 +297,7 @@ def listed_outputs(
             for product in products:
                 if (role, product.name) in found:
                     continue
-                custody: Custody = "kept"
+                custody: ListedState = "kept"
                 if isinstance(product, NotKeptProduct):
                     custody = "held" if _held(product, host) else "not_kept"
                 found[role, product.name] = ListedOutput(role, product.name, product.recorded.size, custody)
