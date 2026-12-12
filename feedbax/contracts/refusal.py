@@ -31,7 +31,7 @@ type RefusalKind = Literal["refused", "conflict", "unavailable"]
 """``refused``: the request is wrong or cannot be done. ``conflict``: the project changed underneath it.
 ``unavailable``: something it needs did not answer, and retrying may work."""
 
-type SlotKind = Literal["number", "literal", "authored", "name", "key", "place", "run", "record", "server"]
+type SlotKind = Literal["number", "bytes", "literal", "authored", "name", "key", "place", "run", "record", "server"]
 
 
 class _Slot:
@@ -48,6 +48,8 @@ Key = Annotated[str, _Slot("key")]
 draws it only through its caller's label."""
 ServerText = Annotated[str, _Slot("server")]
 """A sentence still written where the refusal is raised: the mark of a code not yet converted."""
+Bytes = Annotated[int, _Slot("bytes")]
+"""A count of bytes, shown in the largest unit that keeps it at or above one."""
 
 
 def absent() -> Any:
@@ -118,7 +120,7 @@ def _slot_kind(annotation: Any, metadata: list[Any]) -> SlotKind | None:
         return _slot_kind(get_args(annotation)[0], [*annotation.__metadata__, *metadata])
     marks = [mark.kind for mark in metadata if isinstance(mark, _Slot)]
     if marks:
-        return marks[0] if annotation is str else None
+        return marks[0] if annotation is (int if marks[0] == "bytes" else str) else None
     if annotation in (int, float) or get_origin(annotation) in (Union, UnionType) and set(get_args(annotation)) == {int, float}:
         return "number"
     if get_origin(annotation) is Literal and all(isinstance(value, str) for value in get_args(annotation)):
@@ -241,8 +243,17 @@ def _printed(kind: SlotKind, value: Any) -> str:
             return Place(variant=value.variant, step=value.step, row=value.row).key()
         case "number":
             return str(int(value)) if isinstance(value, float) and value.is_integer() else str(value)
+        case "bytes":
+            return _byte_text(value)
         case _:
             return str(value)
+
+
+def _byte_text(count: int) -> str:
+    scale = 0
+    while scale < 4 and float(f"{count:.3g}") >= 1000 ** (scale + 1):
+        scale += 1
+    return f"{count / 1000 ** scale:.3g} {('B', 'kB', 'MB', 'GB', 'TB')[scale]}"
 
 
 def defect_ref(error: BaseException, during: str) -> str:
@@ -1089,6 +1100,39 @@ class ProducerEndedWithout(
     producer: Key
     job: Key
     outputs: tuple[Name, ...]
+
+
+class KeptOutput(StrictModel):
+    """An output a submission would keep that only runs of other steps read, so that it could be made for them and not
+    kept."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    run: str
+    """The run that makes it, as the submission's items name it."""
+    output: str
+    size: int = Field(ge=0)
+
+
+class NoSpace(
+    Refusal, code="no_space",
+    text="The step's runs would keep {kept}, and the disk that keeps results has {store} free. Outputs not kept would "
+    "take {held} while they are held, and the disk that holds them has {host} free; {failed} of it is held for runs "
+    "that failed.",
+):
+    """The volumes cannot take what a step's runs would write: what they keep to the Store's volume, and what the Host
+    holds, theirs not kept with what it holds already, to its own."""
+
+    kept: Bytes
+    store: Bytes
+    """The bytes the Store's volume has free for the step."""
+    held: Bytes
+    host: Bytes
+    """The bytes the Host's volume has free for what it would hold."""
+    failed: Bytes
+    """The bytes of ``held`` held for runs that failed."""
+    outputs: tuple[KeptOutput, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """When the Store's volume is short, what the submission keeps that only runs of other steps read."""
 
 
 class BackendUnavailable(Refusal, code="backend_unavailable", text="The project backend is unavailable.", kind="unavailable"):

@@ -5,7 +5,7 @@ import { editedRun, knownRun, namedRunOf, pendingRun, runOnceKnown } from './nam
 import { useStore } from 'zustand';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { approveSavedRun, fetchExecutionTargets, fetchStoppedCheckpoint, quoteSavedRun, runSavedTrain } from '@/api/jobs';
-import { ApiRequestError, answerKind, isUnanswered, concernsProject } from '@/api/request';
+import { ApiRequestError, answerKind, isUnanswered, concernsProject, refusalMessage } from '@/api/request';
 import { isStudioDefect, shownError } from '@/api/shownErrors';
 import {
   prepareCheckpointRuleEdit, prepareSubsetToRows, prepareTrainStart, useAuthoringCatalog,
@@ -1179,10 +1179,18 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     return (reason: string): Refusal | undefined => stepId ? { kind: 'field', step: stepId, field, reason } : undefined;
   };
 
+  /** A rejected run's refusal at its step goes on that step, once; any other reason, on its run. */
   function applySubmission(result: StudioJobSubmission) {
     const rejected = result.items.flatMap(({ disposition, run_key, reason }) =>
       disposition === 'rejected' && reason ? [[run_key, reason] as const] : []);
-    if (rejected.length) setRefusal({ kind: 'runs', reasons: Object.fromEntries(rejected) });
+    const stepRefusal = rejected.map(([, reason]) => reason).find((reason) =>
+      typeof reason !== 'string' && reason.at?.step != null && reason.at.row == null);
+    if (stepRefusal && typeof stepRefusal !== 'string') {
+      setRefusal({ kind: 'step', step: stepRefusal.at!.step!, reason: refusalMessage([stepRefusal]) });
+    } else if (rejected.length) {
+      setRefusal({ kind: 'runs', reasons: Object.fromEntries(rejected.map(([run, reason]) =>
+        [run, typeof reason === 'string' ? reason : refusalMessage([reason])])) });
+    }
     actions.refresh();
   }
 

@@ -445,5 +445,7 @@ def test_admission_refuses_an_evaluate_larger_than_the_store_s_free_space(tmp_pa
         assert launched.is_success, launched.text
         (item,) = launched.json()["items"]
         assert item["disposition"] == "rejected" and item["job_id"] is None, item
-        assert item["reason"].startswith("cannot_run /keep:"), item
+        refusal = item["reason"]
+        assert (refusal["code"], refusal["at"]["step"], refusal["store"]) == ("no_space", "rollout", 100), item
+        assert refusal["kept"] > 100, item
     assert not any((tmp_path / "full" / "results").rglob("*.safetensors"))
