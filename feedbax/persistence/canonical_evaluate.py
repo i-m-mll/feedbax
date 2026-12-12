@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from functools import cache, lru_cache
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from types import MappingProxyType
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -15,7 +15,7 @@ from pydantic import Field, TypeAdapter, model_validator
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.base import ArtifactRef, ParentRef, Provenance, StrictModel
 from feedbax.contracts.dataset import (
-    DATASET_MEDIA_TYPE as STATES_MEDIA_TYPE, REPLICATE_DIM, DatasetDescriptor, DatasetProductRef,
+    DATASET_MEDIA_TYPE as STATES_MEDIA_TYPE, REPLICATE_DIM, DatasetDescriptor, DatasetProductRef, OutputNotKept,
 )
 from feedbax.contracts.effective_success import CheckpointPublicationSource, HeldTrainSubject, TerminalTrainSubject
 from feedbax.contracts.jobs import (
@@ -39,6 +39,7 @@ from feedbax.contracts.model_origin import ModelProductKey, SynthesizedModelOrig
 from feedbax.contracts.objective_document import ObjectiveDocument, objective_term_labels
 from feedbax.contracts.outputs import SUMMARY
 from feedbax.contracts.project_sources import pointer
+from feedbax.contracts.refusal import Refused
 from feedbax.contracts.request_identity import DecodedRequest, decode_request
 from feedbax.contracts.request_refs import (
     BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, UpdateSeriesMember, is_synthesized_model_product,
@@ -60,13 +61,14 @@ from feedbax.contracts.rollout import (
     resolve_trial_ids,
     rollout_objective_sha256,
 )
+from feedbax.contracts.rollout_dataset import EPOCH_FIELDS
 from feedbax.contracts.semantic_values import retained_model_address, semantic_key
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.contracts.trial_clock import TrialMeanSelection
 from feedbax.contracts.trial_record import StudioTrialReplayResponse, TrialReplayMean
 from feedbax.contracts.task_document import TaskSource, PythonTaskSelection, TaskDocument
 from feedbax.persistence.evaluation_trial_records import (
-    clock_fields, read_linear_state_track, read_trial_layout, read_trial_record,
+    RecordedTrialLayout, clock_fields, read_linear_state_track, read_trial_layout, read_trial_record,
 )
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.project_subject import imported_model_provenance, read_imported_model
@@ -665,6 +667,15 @@ def _scene_points(
     )
 
 
+@dataclass(frozen=True)
+class HeldObjects:
+    """What the Host holds of one result's outputs for its Store: the Host's held objects, and the names of the
+    outputs it holds."""
+
+    provider: ImmutableArtifactBlobProvider
+    names: frozenset[str]
+
+
 class EvaluationResult:
     """Open the dataset through the exact receipt of one successful Jobs attempt.
 
@@ -675,7 +686,8 @@ class EvaluationResult:
     def __init__(
         self, root: Path, job_id: str, request_id: str, receipt: JobReceipt,
         *, manifest_object: ContentObjectRef, subject_input: BoundMember | None = None,
-        earlier: Callable[[], Mapping[str, DatasetProductRef]] = lambda: MappingProxyType({}),
+        earlier: Callable[[], Mapping[str, tuple[DatasetProductRef, bool]]] = lambda: MappingProxyType({}),
+        held: Callable[[], HeldObjects | None] = lambda: None,
     ):
         self._root = root
         self._job_id = job_id
@@ -684,7 +696,11 @@ class EvaluationResult:
         self._manifest_object = manifest_object
         self._subject_input = subject_input
         self._earlier = cache(earlier)
-        """The kept outputs that earlier attempts of this result made and this attempt did not, read when asked."""
+        """The outputs that earlier attempts of this result made and this attempt did not, each with whether the Store
+        keeps it, read when asked."""
+        self._held = cache(held)
+        """What the Host holds for this result's Store, asked only when an output the Store does not keep is opened;
+        None with no Host running."""
 
     def _verified_manifest(self, store: ImmutableArtifactBlobProvider) -> tuple[EvaluationRunManifest, RolloutParameters, EvaluationSubject]:
         return decode_evaluation_manifest(
@@ -699,13 +715,26 @@ class EvaluationResult:
     def size_bytes(self) -> int:
         return sum(ref.content.size for ref in states_refs(self._manifest()).values())
 
-    def _refs(self, manifest: EvaluationRunManifest, names: Collection[str] | None = None) -> dict[str, DatasetProductRef]:
-        """This attempt's outputs, and those of earlier attempts when ``names`` asks for one this attempt lacks or is
-        None."""
-        refs = states_refs(manifest)
+    def _refs(
+        self, manifest: EvaluationRunManifest, names: Collection[str] | None = None,
+    ) -> dict[str, tuple[DatasetProductRef, bool]]:
+        """This attempt's outputs, each with whether the Store keeps it, and those of earlier attempts when ``names``
+        asks for one this attempt lacks or is None."""
+        refs = {name: (ref, held is None) for name, (ref, held) in _states(manifest).items()}
         if names is not None and set(names) <= refs.keys():
             return refs
-        return refs | {name: ref for name, ref in self._earlier().items() if name not in refs}
+        return refs | {name: item for name, item in self._earlier().items() if name not in refs}
+
+    def _not_kept(self, refs: Mapping[str, tuple[DatasetProductRef, bool]]) -> list[str]:
+        """The outputs of ``refs`` the Store does not keep and the Host does not hold for it."""
+        held = self._held() if any(not kept for _, kept in refs.values()) else None
+        return [
+            name for name, (ref, kept) in refs.items()
+            if not kept and (held is None or name not in held.names)
+        ]
+
+    def _refused(self, names: Iterable[str]) -> Refused:
+        return Refused(OutputNotKept(producer=self._request_id, outputs=tuple(f"states/{name}" for name in names)))
 
     @property
     def outputs(self) -> tuple[str, ...]:
@@ -713,20 +742,59 @@ class EvaluationResult:
         earlier attempts; reading them opens no dataset."""
         return tuple(self._refs(self._manifest()))
 
+    def readable(self, names: Collection[str]) -> list[str]:
+        """Those of ``names`` that the result has and can open now: the Store keeps it, or the Host holds it."""
+        refs = self._refs(self._manifest(), names)
+        found = {name: refs[name] for name in names if name in refs}
+        return [name for name in found if name not in self._not_kept(found)]
+
     @contextmanager
     def open(self, names: Collection[str] = (), *, verify: bool = False) -> Iterator[Dataset]:
-        """``summary`` and the outputs ``names`` names, joined into one dataset. Reads Store-owned slices, or
-        authenticates selected tensors on request."""
+        """``summary`` and the outputs ``names`` names, joined into one dataset: from the Store, or from the Host for an
+        output the Store does not keep. Reads Store-owned slices, or authenticates selected tensors on request. Refused
+        as `output_not_kept` when the Host does not hold an output the Store does not keep."""
+        with self._open(names, verify=verify) as (dataset, _):
+            yield dataset
+
+    @contextmanager
+    def _open(self, names: Collection[str], *, verify: bool = False) -> Iterator[tuple[Dataset, bool]]:
+        """`open`, and whether it read an output the Host holds."""
+        from feedbax.dataset import Dataset
+        from feedbax.persistence.dataset import open_stored_dataset
+
         store = ImmutableArtifactBlobProvider(self._root)
         manifest, _, _ = self._verified_manifest(store)
         refs = self._refs(manifest, names)
         if missing := set(names) - refs.keys():
             raise ValueError(f"This Evaluate records no field {min(missing)!r}.")
-        refs = {name: ref for name, ref in refs.items() if name == SUMMARY or name in names}
-        with open_states(store, refs, verify=verify) as dataset:
+        refs = {name: item for name, item in refs.items() if name == SUMMARY or name in names}
+        if not_kept := self._not_kept(refs):
+            raise self._refused(not_kept)
+        held = self._held()
+        with ExitStack() as stack:
+            parts = []
+            for name, (ref, kept) in refs.items():
+                try:
+                    parts.append(stack.enter_context(
+                        open_stored_dataset(store if kept or held is None else held.provider, ref, verify=verify),
+                    ))
+                except FileNotFoundError as error:
+                    if kept:
+                        raise
+                    raise self._refused((name,)) from error
+            dataset = Dataset.join(parts)
             if dataset.descriptor.schema_id != STATES_SCHEMA:
                 raise ValueError("Evaluation receipt names an incompatible states schema.")
-            yield dataset
+            yield dataset, not all(kept for _, kept in refs.values())
+
+    def _layout(self) -> RecordedTrialLayout:
+        with self.open() as summary:
+            return read_trial_layout(summary.descriptor)
+
+    def viewed(self) -> frozenset[str]:
+        """The outputs Scene and trial replay cannot draw without that this result's trial layout, which ``summary``
+        holds, names: the epoch boundaries, and the positions and configurations it recorded."""
+        return _viewed(self._layout())
 
     def _recorded_scene_points(
         self, variables: Collection[str], member_index: int, components: ComponentRegistry,
@@ -741,7 +809,7 @@ class EvaluationResult:
         """Identify the retained state samples and their derived planar point addresses, opening only the outputs of
         the Model's states and outputs."""
         model = [name for name in self.outputs if name.startswith(("/v1/model/state/", "/v1/model/output/"))]
-        with self.open(model) as dataset:
+        with self.open(self.readable(model)) as dataset:
             variables = dataset.descriptor.variables
             return frozenset(
                 retained_model_address(name).to_text()
@@ -752,21 +820,29 @@ class EvaluationResult:
     def replay(
         self, show: ReplaySelection, *, checkpoint: int | None = None, replicate: int | None = None,
         components: ComponentRegistry | None = None, set_choices: Sequence[SetChoices] | None = None,
+        viewed: Collection[str] = (),
     ) -> StudioTrialReplayResponse:
-        """Read trial records for one retained replicate and checkpoint, each naming the Set entries it got."""
+        """Read trial records for one retained replicate and checkpoint, each naming the Set entries it got. Refused as
+        `output_not_kept` when an output the replay cannot draw without is neither kept nor held: one ``viewed`` names
+        (those its run's Plan declares) or one this result's trial layout names."""
         from feedbax.dataset_replicates import select_replicate
         from feedbax.execution.trial_clock import mean_trial_paths
         from feedbax.execution.trial_record import aggregate_trials, shared_trial_records
 
         trial = show.id if isinstance(show, ReplayTrial) else None
         outputs = self.outputs
-        with self.open() as summary:
-            layout = read_trial_layout(summary.descriptor)
-        read = {*clock_fields(layout), *layout.positions, *layout.configurations}
-        with self.open([
-            name for name in outputs if name in read or name.startswith(("/v1/task/", "objective/"))
-            or components is not None and _state_vector(name)
-        ]) as dataset:
+        layout = self._layout()
+        if unmade := (viewed := _viewed(layout) | set(viewed)) - set(outputs):
+            raise self._refused(sorted(unmade))
+        clock = set(clock_fields(layout))
+        with self._open([
+            *(name for name in outputs if name in viewed), *self.readable([
+                name for name in outputs if name not in viewed and (
+                    name in clock or name.startswith(("/v1/task/", "objective/"))
+                    or components is not None and _state_vector(name)
+                )
+            ]),
+        ]) as (dataset, held):
             replicates = dataset.descriptor.dimensions.get(REPLICATE_DIM)
             if replicates is not None:
                 if replicate is None:
@@ -828,6 +904,7 @@ class EvaluationResult:
                 receipt=self.receipt,
                 drawn=drawn,
                 mean_options=mean_options,
+                held=held,
             )
 
     def objective_series(self, requested: list[int], *, objective: ObjectiveDocument) -> StudioEvaluationObjectiveSeries:
@@ -898,6 +975,10 @@ def _held_objective_checkpoint(producer: str, source: CheckpointPublicationSourc
 
 _TERM_PREFIXES = ("objective/terms", "objective/coverage")
 """Where a run's ``summary`` holds each authored term's value and coverage, by the term's pointer."""
+
+
+def _viewed(layout: RecordedTrialLayout) -> frozenset[str]:
+    return frozenset((*EPOCH_FIELDS, *layout.positions, *layout.configurations))
 
 
 def _state_vector(name: str) -> bool:

@@ -11,8 +11,8 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.expression_registry import Evaluation
 from feedbax.contracts.expression_values import DrawValue, Level, ValueBase
 from feedbax.contracts.rollout_dataset import (
-    XY, RolloutModelOutput, point_field as _point_field, task_field as _task_field, term_field as _term_field,
-    trial_variable_key,
+    EPOCH_FIELDS, XY, RolloutModelOutput, point_field as _point_field, task_field as _task_field,
+    term_field as _term_field, trial_variable_key,
 )
 from feedbax.contracts.semantic_values import model_state_address, retained_model_address, semantic_key
 from feedbax.contracts.studio_place import path_parts
@@ -83,7 +83,7 @@ def trial_dataset_fields(
             coords["xy"] = Variable(np.asarray(XY.inline_values), XY.dims)
 
     for field, values in zip(
-        ("epoch_start", "epoch_end", "epoch_outcome"), trial.epochs, strict=True,
+        EPOCH_FIELDS, trial.epochs, strict=True,
     ):
         put(field, values)
     for key, value in trial.inits.items():
@@ -165,7 +165,7 @@ def trial_dataset_fields(
 
 def clock_fields(layout: RecordedTrialLayout) -> tuple[str, ...]:
     """The fields a trial clock reads besides ``state_time``: the epoch boundaries and the discrete variables."""
-    return ("epoch_start", "epoch_end", "epoch_outcome", *map(trial_variable_key, layout.discrete_variables))
+    return (*EPOCH_FIELDS, *map(trial_variable_key, layout.discrete_variables))
 
 
 def read_trial_timeline(

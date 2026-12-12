@@ -97,8 +97,9 @@ class StudioResultKeepSaved(StrictModel):
 
 
 class StudioResultRecomputeRequest(StrictModel):
-    """Make the outputs of ``request_ids``, nodes of the run ``key``, again and hold them for a viewer. A request
-    whose output is held or kept is not run."""
+    """Make the outputs of ``request_ids``, nodes of the run ``key`` or the Evaluate run ``key`` itself, again and hold
+    them for a viewer; for an Evaluate, the outputs its Scene and replay read. A request whose outputs are held or kept
+    is not run."""
 
     revision: Sha256
     token: Token

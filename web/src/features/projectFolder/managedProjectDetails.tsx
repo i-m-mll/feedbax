@@ -12,7 +12,7 @@ import { SceneAxesToggle, SceneCanvas, SceneDrawer, SceneElementInspector, Scene
 import { meanInitialPose, recordedStates, trialScene, type SceneReason, type SceneTrial, type StateValues } from '@/components/scene/trialScene';
 import { emptyScene, fittedCamera, sceneElements, zoomScene, type Scene, type SceneCamera, type SceneLayer, type SceneTool, type SceneView } from '@/components/scene/sceneView';
 import { atRest, useSceneGeometry, type SceneDraw } from '@/components/scene/useSceneGeometry';
-import { answerKind } from '@/api/request';
+import { ApiRequestError, answerKind } from '@/api/request';
 import { studioRegionIssue, type StudioRegionIssue } from '@/components/activity/StudioRegion';
 import type { PlanStepView, RunAddress } from '@/features/pipeline/planView';
 import type { PipelineSelection } from '@/features/pipeline/selection';
@@ -28,6 +28,7 @@ import { modelDocumentId, ownDefinition } from './authoredEdits';
 import { placeMember, type Reveal } from './projectWindowProblems';
 import { addressKey } from './model/modelGraph';
 import type { ProjectEditController } from './projectEditController';
+import { useResultHold } from './resultKeeping';
 import type { StepTrials } from './useStepTrials';
 import { useStoredModelView, type ModelEntryScope, type ModelReadOnly } from './model/ModelView';
 import { useSetProjectionOn } from './set/SetView';
@@ -81,6 +82,8 @@ interface DetailInputs {
   /** The plan's steps, among which the steps that edit a Model are found. */
   readonly planSteps: readonly PlanStepView[];
   readonly evaluation?: EvaluationRow;
+  /** Recompute Result on the outputs of `evaluation` that its Scene and replay read. */
+  readonly recomputeEvaluation?: (evaluation: EvaluationRow) => void;
   /** What the clock gives the Scene to draw. */
   readonly sceneTrial: SceneTrial;
   /** Writes an Objective term from the Scene's places, where the step's Objective can be edited. */
@@ -180,7 +183,9 @@ export type RecordedTrialRead =
   | { readonly kind: 'read'; readonly records: readonly TrialRecord[]; readonly picked: TrialRecord; readonly stateTime: readonly number[] }
   | { readonly kind: 'loading' }
   | { readonly kind: 'empty' }
-  | { readonly kind: 'failed'; readonly issue: StudioRegionIssue; readonly retry: () => void };
+  | { readonly kind: 'failed'; readonly issue: StudioRegionIssue; readonly retry: () => void }
+  /** The trials read an output the Store does not keep and the Host does not hold. */
+  | { readonly kind: 'notKept' };
 
 type ReplaySelection = StudioSavedEvaluationReplayRequest['show'];
 
@@ -226,7 +231,9 @@ export function useSavedEvaluationScene(projectId: string, revision: string, eva
   const records = replay.data?.drawn.kind === 'trials' ? replay.data.drawn.trials : undefined;
   const picked = records?.[showing && showing.kind !== 'one' ? showing.index : 0];
   const failed = (naming ? trials.error : null) ?? replay.error ?? (averaging ? averages.error : null);
-  const state: RecordedTrialRead = failed
+  useResultHold(projectId, evaluation && [replay, averages, aggregate].some(({ data }) => data?.held)
+    ? [evaluation.request_id] : []);
+  const state: RecordedTrialRead = notKept(failed) ? { kind: 'notKept' } : failed
     ? { kind: 'failed', issue: studioRegionIssue('scene', failed), retry: () => {
       if (naming) return void trials.refetch();
       void replay.refetch();
@@ -257,6 +264,11 @@ export function useSavedEvaluationScene(projectId: string, revision: string, eva
 }
 
 const aggregateShown: ReplaySelection = { kind: 'aggregate' };
+
+/** Whether a read was refused because an output it reads is not kept and not held. */
+function notKept(error: unknown) {
+  return error instanceof ApiRequestError && error.refusals.some(({ code }) => code === 'output_not_kept');
+}
 
 /** The query key of a saved evaluation's replays at `checkpoint` and `replicate`, before the trials they show. */
 function replayQueryKey(projectId: string, revision: string, evaluation: EvaluationRow | undefined,
@@ -307,7 +319,7 @@ function useSceneSelection(elements: ElementSelectionStore, scene: Scene | null)
   };
 }
 
-function useSceneDetail({ editor, activeView, sceneTrial, checkpoints, elements, drawerSections, relate, marking, sceneAxes, modelProblems }: DetailInputs,
+function useSceneDetail({ editor, activeView, sceneTrial, checkpoints, elements, drawerSections, relate, marking, sceneAxes, modelProblems, evaluation, step, recomputeEvaluation }: DetailInputs,
   model: StoredModel | undefined, scope: string, projectId: string, revision: string): ManagedProjectDetail {
   const visible = activeView === 'scene';
   const source = model && visible ? { document_id: model.id, revision } : null;
@@ -338,7 +350,9 @@ function useSceneDetail({ editor, activeView, sceneTrial, checkpoints, elements,
   const drawnLast = useRef<{ scope: string; scene: Scene }>(undefined);
   useEffect(() => { if (read) drawnLast.current = { scope: sceneScope, scene: read }; });
   const scene = read ?? (drawnLast.current?.scope === sceneScope ? drawnLast.current.scene : null);
-  const view: SceneView = failure ?? (!posed ? { kind: 'empty' }
+  const recompute = evaluation && recomputeEvaluation && bindStudioCommand('recomputeResult', () => recomputeEvaluation(evaluation),
+    { subject: step && stepName(step), instance: evaluation.request_id });
+  const view: SceneView = failure?.kind === 'notKept' ? { kind: 'notKept', recompute } : failure ?? (!posed ? { kind: 'empty' }
     : posed.kind === 'failed' ? {
       kind: 'failed', issue: studioRegionIssue('scene', posed.error),
       retry: answerKind(posed.error) === 'conflict' ? () => { void editor.readAgain().catch(() => {}); } : posed.retry,

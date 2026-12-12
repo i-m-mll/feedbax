@@ -1,4 +1,4 @@
-"""Keep and stop keeping the outputs of Analyze operations and Evaluates, recompute Analyze results, list the kept
+"""Keep and stop keeping the outputs of Analyze operations and Evaluates, recompute their results, list the kept
 outputs marked not kept, and list the outputs of results, in the project's backend."""
 
 from __future__ import annotations
@@ -88,7 +88,7 @@ def _keep(args: argparse.Namespace, output: CommandOutput, backend: CommandBacke
 
 def _recompute(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
     from feedbax.contracts.jobs import StudioSubmissionActor
-    from feedbax.contracts.refusal import NoAnalyzeOperation, Place, Refused
+    from feedbax.contracts.refusal import NothingToRecompute, Place, Refused
     from feedbax.contracts.result_keeping import StudioResultRecomputed
 
     from .project_plan import _addressed, _targets
@@ -102,8 +102,11 @@ def _recompute(args: argparse.Namespace, output: CommandOutput, backend: Command
     for node in plan.elements_of(named):
         if node.kind == "analyze" and _addressed(node.key, targets, plan):
             runs.setdefault(node.key.run, []).append(node.request_id)
+    for row in plan.runs_of(named):
+        if row.kind == "evaluate" and _addressed(row.key, targets, plan):
+            runs[row.key] = [row.request_id]
     if not runs:
-        raise Refused(NoAnalyzeOperation(at=Place(path="/results")))
+        raise Refused(NothingToRecompute(at=Place(path="/results")))
     actor = StudioSubmissionActor(client="cli", label=backend.environment.get("FEEDBAX_ACTOR_LABEL"))
     submissions = []
     for run, requests in runs.items():

@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from feedbax.contracts.effective_success import NotKeptProduct
 from feedbax.persistence.effective_success import SuccessView
 from tests.support.held_outputs import Session, _definition, _session
+from tests.support.host import wait_until
 
 pytest_plugins = ["tests.support.held_outputs"]
 
@@ -168,3 +169,56 @@ def test_admitting_readers_of_fields_an_evaluate_does_not_keep_calls_the_host_as
     assert calls("rest", kept=False, others=2) == base
     assert calls("history", kept=False, earlier=4) == base
 
+
+
+def test_replay_of_an_evaluate_whose_positions_are_not_kept_answers_not_kept_until_recompute_result_makes_them(
+    inline_host, tmp_path, monkeypatch,
+):
+    """Caught: replay of an Evaluate whose positions are not kept fails as damage instead of answering not kept;
+    Recompute Result on an Evaluate run starts nothing, keeps the positions in the Store, or makes outputs the replay
+    cannot read from the Host; it starts again while they are held; the hold outlives its lapse."""
+    from feedbax.host import held_outputs
+
+    key = {"variant": "default", "step": "baseline", "row": "default"}
+    with _demand(tmp_path, inline_host, monkeypatch) as session:
+        evaluate = _evaluate(session.submit("first", steps=("baseline",)))
+        api = f"/api/projects/{session.project}"
+        revision = session.client.get(api).json()["revision"]
+
+        def replay(job: dict):
+            return session.client.post(f"{api}/evaluate-replay", json={
+                "revision": revision, "key": key, "job_id": job["id"], "show": {"kind": "trials"},
+            })
+
+        def recompute(token: str):
+            response = session.client.post(f"{api}/result-keeping/recompute", json={
+                "revision": revision, "token": token, "key": key, "request_ids": [evaluate["request"]],
+            })
+            assert response.status_code == 202, response.text
+            return response.json()["submissions"]
+
+        refused = replay(evaluate)
+        (not_kept,) = refused.json()["refusals"]
+        assert refused.status_code == 422 and not_kept["code"] == "output_not_kept", refused.text
+
+        (submission,) = recompute("recompute-once")
+        made = _evaluate(session.settle(submission))
+        assert made["state"] == "succeeded" and made["id"] != evaluate["id"], made
+        _, receipt = _receipt(session, made)
+        viewed = {item.split("/", 1)[1] for item in not_kept["outputs"]}
+        assert {
+            product.name for product in receipt.products["states"] if isinstance(product, NotKeptProduct)
+        } >= viewed
+        positions = {name for name in viewed if name.startswith("/v1/model/")}
+        shown = replay(made)
+        assert shown.status_code == 200, shown.text
+        drawn = shown.json()["drawn"]
+        assert all(
+            len(trial.get("states", {}) | drawn["shared"].get("states", {})) == len(positions) for trial in drawn["trials"]
+        ) and positions, drawn
+        assert recompute("recompute-held") == []
+
+        monkeypatch.setattr(held_outputs, "HOLD_SECONDS", 0.0)
+        renewed = session.client.post(f"{api}/result-keeping/holds", json={"request_ids": [evaluate["request"]]})
+        assert renewed.status_code == 204, renewed.text
+        wait_until(lambda: replay(made).status_code == 422)

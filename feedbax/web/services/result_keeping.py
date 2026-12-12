@@ -5,7 +5,8 @@ output's in its step's ``keep_outputs``, a step's on the step. Each value is wri
 it would take. Keep Result then gives the Store each output now marked kept that the Host still holds, with a kept
 receipt; an output already released stays released, and the next run keeps it. Stop Keeping Result removes nothing; its
 edit names the kept outputs it marks, which Remove Kept Result releases from the Store, output by output, leaving the
-result's other outputs as they are. Recompute Result holds a released output for a viewer and makes it again.
+result's other outputs as they are. Recompute Result holds a released output for a viewer and makes it again: an
+Analyze node's, or the outputs an Evaluate run's Scene and replay read.
 """
 
 from __future__ import annotations
@@ -624,9 +625,18 @@ class ResultKeeping:
         self, project_id: str, revision: str, run: RunKey, requests: Collection[str], *, token: str,
         actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
     ) -> StudioJobSubmission | None:
-        """Hold the released outputs of ``requests``, of nodes of ``run``, for a viewer, and make them again; None
-        when every one is held or kept."""
+        """Hold the released outputs of ``requests``, of nodes of ``run`` or of the Evaluate run ``run``, for a viewer,
+        and make them again; None when every one is held or kept."""
         read = self.plans.read(project_id, revision=revision, steps={(run.variant, run.step)})
+        row = read.settled.plan.row(run)
+        if isinstance(row, PlannedRun) and row.kind == "evaluate":
+            if row.request_id not in requests or (viewed := self._viewed_away(read.settled.store_path, row)) is None:
+                return None
+            self.hold(project_id, [row.request_id], start_host=True)
+            return admit_run_selection(
+                read, (run,), self.folders, self.jobs, token=token, named=(run,), again=(run,), viewed={run: viewed},
+                actor=actor,
+            )
         released = [
             node for node in read.settled.plan.elements_of({(run.variant, run.step)})
             if node.key.run == run and node.request_id in requests
@@ -640,6 +650,16 @@ class ResultKeeping:
             read, (run,), self.folders, self.jobs, token=token, named=(run,), again=[node.key for node in released],
             actor=actor,
         )
+
+    def _viewed_away(self, store: Path, run: PlannedRun) -> frozenset[str] | None:
+        """The outputs Scene and trial replay read of Evaluate ``run``'s current result, when one of them is neither kept
+        nor held; None when there is no result or every one is readable."""
+        view = SuccessView(ImmutableArtifactBlobProvider(store))
+        if (ref := view.authored_ref(run.request_id)) is None:
+            return None
+        result = self.jobs.read_evaluation_result(store=store, job_id=view.read_receipt(ref).attempt)
+        viewed = run.viewed | result.viewed()
+        return viewed if set(result.readable(viewed)) < viewed else None
 
     def marked_not_kept(self, project_id: str) -> tuple[ProjectPlan, list[MarkedNotKept]]:
         """Each current result the Store keeps of an Analyze node or an Evaluate run with outputs the project now marks

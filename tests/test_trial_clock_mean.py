@@ -121,6 +121,8 @@ def _serving(result, dataset, monkeypatch):
     """Make ``result`` read its outputs from ``dataset``, each variable an output of its own."""
     monkeypatch.setattr(type(result), "outputs", property(lambda _: ("summary", *dataset.descriptor.variables)))
     monkeypatch.setattr(result, "open", lambda names=(): nullcontext(dataset))
+    monkeypatch.setattr(result, "_open", lambda names=(): nullcontext((dataset, False)))
+    monkeypatch.setattr(result, "readable", lambda names: list(names))
 
 
 @pytest.fixture

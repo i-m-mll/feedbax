@@ -677,6 +677,8 @@ class PlannedRun(PlannedRow):
     """The bytes an Evaluate run stores of each output it can record, were it kept."""
     output_labels: Mapping[str, str] = field(default_factory=dict)
     """An Evaluate run's outputs' labels, ``summary`` excepted."""
+    viewed: frozenset[str] = frozenset()
+    """The outputs of an Evaluate run that Scene and trial replay cannot draw without (`EvaluationFields.viewed`)."""
     metric_names: frozenset[str] = frozenset()
     task_variable_labels: Mapping[str, str] = field(default_factory=dict)
     evaluation_trials: tuple[str, ...] = ()
@@ -2474,6 +2476,7 @@ def _shared_evaluation(evaluations: Sequence[EvaluationFields]) -> EvaluationFie
         labels=MappingProxyType({
             name: label for evaluation in reversed(evaluations) for name, label in evaluation.labels.items()
         }),
+        viewed=frozenset().union(*(evaluation.viewed for evaluation in evaluations)),
     )
 
 
@@ -7505,7 +7508,7 @@ class _Compiler:
         return {
             "dataset_port": evaluation.port, "field_items": self.share(("field items", id(evaluation)), lambda _: None,
                                                                        lambda _: evaluation.items()),
-            "kept_size": evaluation.size, "output_labels": evaluation.labels,
+            "kept_size": evaluation.size, "output_labels": evaluation.labels, "viewed": evaluation.viewed,
             **self.share(("kept evaluation", id(evaluation), rule), lambda _: None, kept_outputs),
         }
 
