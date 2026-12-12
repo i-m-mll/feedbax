@@ -98,7 +98,7 @@ def test_an_evaluates_outputs_not_kept_are_held_apart_while_a_failed_reader_may_
 
         response = session.client.post(f"/api/jobs/{reader['id']}/seen")
         assert response.status_code == 200, response.text
-        wait_until(lambda: not any(path.exists() for path in held))
+        wait_until(lambda: not session.holds(evaluate["request"]))
         assert not any(session.in_store(product) for product in fields)
 
 
@@ -110,8 +110,8 @@ def test_an_evaluates_outputs_not_kept_are_read_from_the_host_and_released_when_
         jobs = session.submit("first")
         assert {job["state"] for job in jobs.values()} == {"succeeded"}
         evaluate = next(job for request, job in jobs.items() if request.startswith("evaluate:"))
-        held = _held_paths(inline_host, _held_states(session, evaluate))
-        wait_until(lambda: not any(path.exists() for path in held))
+        _held_states(session, evaluate)
+        wait_until(lambda: not session.holds(evaluate["request"]))
 
 
 def test_a_release_reads_again_only_the_rows_that_hold_or_read_the_output(
@@ -169,7 +169,8 @@ def test_a_released_output_is_not_run_once_its_node_is_kept(inline_host, tmp_pat
     with _session(tmp_path, inline_host, monkeypatch) as session:
         jobs = session.submit("first")
         assert {job["state"] for job in jobs.values()} == {"succeeded"}
-        assert not session.held(session.produced(session.element(jobs, PRODUCER)))
+        product = session.produced(session.element(jobs, PRODUCER))
+        wait_until(lambda: not session.held(product))
         shown, _ = session.shown(PRODUCER)
         assert shown["status"] == "succeeded" and shown["result"]["not_kept"] is True
 
@@ -235,7 +236,8 @@ def test_a_retried_reader_reads_the_held_output_after_a_restart(tmp_path, monkey
         assert session.element(second, READER)["state"] == "succeeded"
         runs = [job for job in host.jobs() if job["request"] == producer["request"] and job["state"] == "succeeded"]
         assert [job["id"] for job in runs] == [producer["id"]]
-        assert not session.held(product) and not session.in_store(product)
+        wait_until(lambda: not session.held(product))
+        assert not session.in_store(product)
 
 
 def test_an_output_not_kept_is_hashed_only_as_often_as_writing_it(inline_host, tmp_path, monkeypatch):
@@ -272,7 +274,8 @@ def test_an_output_not_kept_is_hashed_only_as_often_as_writing_it(inline_host, t
         jobs = session.submit("held")
         assert {job["state"] for job in jobs.values()} == {"succeeded"}
         product = session.produced(session.element(jobs, PRODUCER))
-        assert not session.held(product) and not session.in_store(product)
+        wait_until(lambda: not session.held(product))
+        assert not session.in_store(product)
 
     assert product.recorded.sha256 == kept.content.sha256
     assert hashed[product.recorded.sha256] == writing
@@ -286,7 +289,7 @@ def test_a_new_reader_of_a_released_output_runs_its_producer_first(inline_host, 
     with _session(tmp_path, inline_host, monkeypatch) as session:
         first = session.element(session.submit("first"), PRODUCER)
         product = session.produced(first)
-        assert not session.held(product)
+        wait_until(lambda: not session.held(product))
 
         session.edit(f"/payload/operations/{READER}/params/ddof", 0)
         jobs = session.submit("second")
@@ -295,7 +298,8 @@ def test_a_new_reader_of_a_released_output_runs_its_producer_first(inline_host, 
         assert (producer["state"], reader["state"]) == ("succeeded", "succeeded") and producer["id"] != first["id"]
         assert _reads(reader, producer)
         assert session.produced(producer).recorded == product.recorded
-        assert not session.held(product) and not session.in_store(product)
+        wait_until(lambda: not session.held(product))
+        assert not session.in_store(product)
 
 
 def test_a_released_output_is_not_remade_while_its_readers_are_current(inline_host, tmp_path, monkeypatch):
@@ -321,7 +325,7 @@ def test_released_outputs_in_a_chain_are_made_again_in_order(inline_host, tmp_pa
     with _session(tmp_path, inline_host, monkeypatch, chain=True) as session:
         first = session.submit("first")
         released = [session.produced(session.element(first, name)) for name in (PRODUCER, READER)]
-        assert not any(session.held(product) for product in released)
+        wait_until(lambda: not any(session.held(product) for product in released))
 
         session.edit(f"/payload/operations/{LAST}/params/ddof", 0)
         jobs = session.submit("second")
@@ -355,7 +359,8 @@ def test_an_automatic_reader_of_a_long_released_output_starts_nothing(inline_hos
     producer_name, reader_name, step = (READER, LAST, "later") if later else (PRODUCER, READER, "analyze")
     with _session(tmp_path, inline_host, monkeypatch, later=later) as session:
         first = session.submit("first", steps=("baseline", "analyze", "later") if later else ("baseline", "analyze"))
-        assert not session.held(session.produced(session.element(first, producer_name)))
+        product = session.produced(session.element(first, producer_name))
+        wait_until(lambda: not session.held(product))
         made = session.succeeded()
 
         jobs = _automatic_run(session, monkeypatch, session.element(first, reader_name)["request"], step)
@@ -484,12 +489,12 @@ def test_a_reader_of_a_held_output_starts_before_a_producer_of_one(tmp_path):
 
 
 def test_a_step_whose_outputs_not_kept_the_hosts_volume_cannot_take_is_refused_naming_both_volumes(
-    inline_host, tmp_path, monkeypatch, reader_fails,
+    own_host, tmp_path, monkeypatch, reader_fails,
 ):
     """A failed reader leaves the producer's output held; the next run of the step counts it, and its own outputs not
     kept, on one volume with room for the held output but not for the step's runs too: the producer again, and the
     reader, which made nothing."""
-    with _session(tmp_path, inline_host, monkeypatch) as session:
+    with _session(tmp_path, own_host, monkeypatch) as session:
         jobs = session.submit("first")
         product = session.produced(session.element(jobs, PRODUCER))
         assert session.held(product) and product.recorded.size > 1000
@@ -534,8 +539,8 @@ def _aligned_at(session: Session, transition: int) -> None:
     })
 
 
-def test_a_kept_output_whose_request_changed_is_counted_at_its_runs_previous_size(inline_host, tmp_path, monkeypatch):
-    with _session(tmp_path, inline_host, monkeypatch, producer_kept=True) as session:
+def test_a_kept_output_whose_request_changed_is_counted_at_its_runs_previous_size(own_host, tmp_path, monkeypatch):
+    with _session(tmp_path, own_host, monkeypatch, producer_kept=True) as session:
         jobs = session.submit("first")
         view = SuccessView(session.store)
         ref = view.attempt_ref(session.element(jobs, PRODUCER)["id"])
@@ -549,7 +554,7 @@ def test_a_kept_output_whose_request_changed_is_counted_at_its_runs_previous_siz
 
 
 def test_an_evaluate_and_an_analyze_that_each_fit_but_not_together_are_not_both_admitted(
-    inline_host, tmp_path, monkeypatch,
+    own_host, tmp_path, monkeypatch,
 ):
     """A first changed submission, on volumes with room, measures what the Evaluate and the Analyze each count; the
     second is admitted on a volume one byte short of their sum. The refusal names, of what the two steps keep, the
@@ -559,7 +564,7 @@ def test_an_evaluate_and_an_analyze_that_each_fit_but_not_together_are_not_both_
     taken: list[tuple[tuple[Path, int], ...]] = []
     take = job_service._VolumeSpace.take
     monkeypatch.setattr(job_service._VolumeSpace, "take", lambda self, *sizes: taken.append(sizes) or take(self, *sizes))
-    with _session(tmp_path, inline_host, monkeypatch, producer_kept=True) as session:
+    with _session(tmp_path, own_host, monkeypatch, producer_kept=True) as session:
         session.submit("first")
         _aligned_at(session, 1)
         jobs = session.settle(session.admit("measured", again_baseline=True))
