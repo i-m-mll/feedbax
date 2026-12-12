@@ -65,3 +65,9 @@ def array_metric_bundle(tmp_path, monkeypatch):
     """The application with `tests.support.array_metric_method`'s Train method, whose metric's coordinates are a
     lambda, which pickles by no name, as a method may build its metrics in a function."""
     yield from _install("array_metric_probe", _module("array_metric_method"), tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def trial_variable_bundle(tmp_path, monkeypatch):
+    """The application with `tests.support.trial_variable_probe`'s operations."""
+    yield from _install("trial_variable_probe", _module("trial_variable_probe"), tmp_path, monkeypatch)
