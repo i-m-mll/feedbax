@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import ExitStack
 from dataclasses import asdict
 from functools import cache
@@ -17,6 +17,7 @@ from feedbax.host.operation_runtime import OperationRefused, OperationStopped, r
 from feedbax.mapped_call import Admission
 from feedbax.analysis.operation_inputs import OperationParametersInvalid
 from feedbax.analysis.table_document import evaluate_table
+from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
 from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads
@@ -66,6 +67,7 @@ from feedbax.persistence.evidence import release_staged, stage_outputs
 from feedbax.persistence.dataset import encode_dataset, hold_dataset, open_stored_dataset, publish_dataset, publish_encoded
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
 from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.outputs import named_item
 from feedbax.persistence.evaluation_trial_records import clock_fields, read_trial_clock, read_trial_layout
 from feedbax.plot.dataset_figure import render as render_figure
 from feedbax.plot.figure_trial_clock import FigureRecordedDataset
@@ -150,13 +152,24 @@ def _figure_recorded_dataset(dataset: Dataset, member_keys: frozenset[str]) -> F
 
 def _recorded_figure_trials(
     success: SuccessView, roles: set[str], bindings: Bindings, stack: ExitStack,
+    held: ImmutableArtifactBlobProvider | None,
 ) -> dict[str, list[FigureRecordedDataset]]:
     """Find the exact source clocks, retaining the member keys of stacked Analyze inputs: the Evaluate items each
-    member reads, with its run's ``summary`` and the fields its clock reads."""
+    member reads, with its run's ``summary`` and the fields its clock reads, each from the attempt of the run's result
+    that made it, from the Store or, not kept, from `held`."""
     opened: dict[tuple[str, ...], Dataset] = {}
 
-    def open_item(product: BoundMember | ReceiptProduct) -> Dataset:
-        return stack.enter_context(open_stored_dataset(success.store, dataset_member(product)))
+    def open_made(holders: Iterable[ContentObjectRef], name: str) -> Dataset:
+        """Output ``name`` of the result whose attempts the figure bound items of, as the newest that made it holds
+        it."""
+        for holder in holders:
+            if (found := named_item(success, holder, success.read_receipt(holder), "states", name)) is not None:
+                _, product = found
+                provider = success.store if isinstance(product, Product) else held
+                if provider is None:
+                    raise ValueError(f"Output {name!r} is not kept, and this read has no held outputs to read it from.")
+                return stack.enter_context(open_stored_dataset(provider, dataset_member(product)))
+        raise CannotRun("/mean", f"The run this figure reads recorded no {name!r}.")
 
     def recorded(
         items: tuple[BoundMember, ...], keys: frozenset[str],
@@ -174,13 +187,15 @@ def _recorded_figure_trials(
             return
         digests = tuple(item.content.sha256 for item in items)
         if digests not in opened:
-            outputs = {product.name: product for product in producer.products["states"]}
-            summary = open_item(outputs[SUMMARY])
-            bound = {item.selection.member for item in items if item.selection is not None}
-            clock = [name for name in clock_fields(read_trial_layout(summary.descriptor)) if name in outputs]
+            bound = {item.selection.member: item for item in items if item.selection is not None}
+            holders = {item.selection.receipt.sha256: item.selection.receipt for item in items if item.selection is not None}
+            summary = _open_input(success.store, bound[SUMMARY], stack, held) if SUMMARY in bound else open_made(
+                holders.values(), SUMMARY,
+            )
+            clock = clock_fields(read_trial_layout(summary.descriptor))
             opened[digests] = Dataset.join([
-                summary, *(open_item(outputs[name]) for name in clock if name not in bound),
-                *(open_item(item) for item in items if item.selection is not None and item.selection.member != SUMMARY),
+                summary, *(open_made(holders.values(), name) for name in clock if name not in bound),
+                *(_open_input(success.store, item, stack, held) for name, item in bound.items() if name != SUMMARY),
             ])
         yield digests, keys
 
@@ -217,7 +232,7 @@ def render_saved_figure(
         recorded = None
         if mean is not None:
             roles = {layer.role for layer in spec.document.layers if "trial" in layer.group}
-            recorded = _recorded_figure_trials(success, roles, bindings, stack)
+            recorded = _recorded_figure_trials(success, roles, bindings, stack, held)
         figure = render_figure(
             spec.document, datasets, names=spec.names, mean=mean, recorded_trials=recorded,
             runs=figure_source_runs(success, bindings), task_names=task_names,

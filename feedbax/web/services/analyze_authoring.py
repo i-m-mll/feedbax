@@ -604,7 +604,9 @@ def _states_port(
         standing = view.evaluations.standings.get(member)
         if standing is None or (success := standing.success) is None or isinstance(success.evaluation_detail(), UNREAD):
             return None
-        result = service.jobs.read_evaluation_result(store=view.settled.store_path, job_id=success.job_id)
+        result = service.jobs.read_listed_evaluation_result(
+            project=view.settled.project_id, store=view.settled.store_path, job_id=success.job_id,
+        )
         if result.receipt != success.successful_receipt:
             raise ValueError("A selected Evaluate receipt changed.")
         items = cast(PlannedRun, view.settled.plan.row(member)).field_items

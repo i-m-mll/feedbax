@@ -977,7 +977,7 @@ class JobService(PlanJobReader):
                         partial(self._evaluation_job, project, current.plan, run, build),
                         terminal=terminal, held=held, sizes=run.kept_size.fields if run.kept_size is not None else {},
                         produces=_demanded_outputs(run.produces, {*demand.get(key, ()), *viewed.get(key, ())}),
-                        read=frozenset(demand.get(key, ())),
+                        read=frozenset(demand.get(key, ())), viewed=frozenset(viewed.get(key, ())),
                         last_checkpoint=checkpoint.request_id if isinstance(checkpoint, ProductRef)
                         and isinstance(checkpoint.select, LastMember) else None,
                         edges=(Edge(waits, authenticated_completion=True),) if waits is not None else (),
@@ -1508,8 +1508,15 @@ class JobService(PlanJobReader):
             raise JobConflict("The completed Train metric history is unreadable.") from exc
 
     def read_evaluation_result(self, *, store: Path, job_id: str) -> EvaluationResult:
-        """Locate an authenticated Evaluate result by exact Store and attempt."""
+        """Locate an authenticated Evaluate result by exact Store and attempt, for a window that shows its outputs: an
+        output the Store does not keep is read under the window's hold, which the read renews."""
         return self._retained_store_evaluation(job_id, ResultView(store))
+
+    def read_listed_evaluation_result(self, *, project: str, store: Path, job_id: str) -> EvaluationResult:
+        """`read_evaluation_result` for a read that lists what the outputs hold: it renews no hold."""
+        return self._retained_store_evaluation(
+            job_id, ResultView(store), lambda provider, request: self._held_facts(project, store, request),
+        )
 
     @inspect_without_recording()
     def read_saved_evaluation_result(
@@ -1582,7 +1589,10 @@ class JobService(PlanJobReader):
             raise job_missing(job_id)
         return LiveEvaluationObservation.model_validate(evidence)
 
-    def _retained_store_evaluation(self, job_id: str, view: ResultView) -> EvaluationResult:
+    def _retained_store_evaluation(
+        self, job_id: str, view: ResultView,
+        held: Callable[[ImmutableArtifactBlobProvider, RequestId], HeldObjects | None] | None = None,
+    ) -> EvaluationResult:
         ref = view.attempt_ref(job_id)
         if ref is None:
             raise job_missing(job_id)
@@ -1593,7 +1603,7 @@ class JobService(PlanJobReader):
             standing = view.standing(success.request.id, ref)
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict(f"The completed Evaluate receipt cannot be authenticated: {_refuse_trash(error)}") from error
-        return _evaluation_result(view, standing, self._held_objects)
+        return _evaluation_result(view, standing, held or self._held_objects)
 
     def _retained_evaluation(self, job: dict[str, Any], view: ResultView) -> EvaluationResult:
         standing = view.job_standing(job)
@@ -1613,7 +1623,26 @@ class JobService(PlanJobReader):
             if host_absent(error):
                 return None
             raise
-        return HeldObjects(ImmutableArtifactBlobProvider(self.host.root / HELD_DIRECTORY), frozenset(held.get("states", ())))
+        return HeldObjects(
+            ImmutableArtifactBlobProvider(self.host.root / HELD_DIRECTORY),
+            frozenset(Path(path).name for path in held.get("states", {}).values()),
+        )
+
+    def _held_facts(self, project: str, store: Path, request: RequestId) -> HeldObjects | None:
+        """What the Host holds of ``request``'s outputs in ``store``, for a read that renews no hold. None with no Host
+        running."""
+        from feedbax.host.held_outputs import HELD_DIRECTORY
+        from feedbax.persistence.canonical_evaluate import HeldObjects
+
+        try:
+            facts = HostFacts.from_json(self.host.output_facts(
+                project=project, manifest_root=str(store), requests=(request,), start_host=False,
+            ))
+        except Refused as error:
+            if host_absent(error):
+                return None
+            raise
+        return HeldObjects(ImmutableArtifactBlobProvider(self.host.root / HELD_DIRECTORY), facts.scratch)
 
     def _training_item(
         self,
@@ -1955,7 +1984,10 @@ class JobService(PlanJobReader):
                         requires_terminal=producer_request is not None,
                     )
                     if not automatic and isinstance(reusable, PublishedSuccess) and (
-                        later := _later_attempt(candidate.produces, reusable, view)
+                        later := _later_attempt(
+                            candidate.produces, reusable, view, candidate.viewed,
+                            scratch(candidate.request) if candidate.viewed else None,
+                        )
                     ) is not None:
                         candidate = replace(candidate, produces=later)
                         reusable = "it has not made an output its readers read"
@@ -2820,9 +2852,13 @@ def _unmade(produces: Produces, made: Collection[str]) -> dict[str, bool | None]
     return {SUMMARY: Custody.KEPT.stored, **left}
 
 
-def _later_attempt(produces: Produces, result: PublishedSuccess, view: ResultView) -> dict[str, bool | None] | None:
+def _later_attempt(
+    produces: Produces, result: PublishedSuccess, view: ResultView, viewed: Collection[str] = (),
+    host: HostFacts | None = None,
+) -> dict[str, bool | None] | None:
     """What a later attempt of an Evaluate's ``result`` makes when its attempts have not made every output ``produces``
-    names (`_unmade`); None when they have, an output the Host may hold included."""
+    names (`_unmade`); None when they have, an output the Host may hold included. An output a window shows, one of
+    ``viewed``, counts as made not kept only while ``host`` holds it: no reader waits on a reservation for it."""
     if not produces:
         return None
     from feedbax.persistence.outputs import attempts_of
@@ -2831,7 +2867,10 @@ def _later_attempt(produces: Produces, result: PublishedSuccess, view: ResultVie
     held: set[str] = set()
     for _, attempt in attempts_of(view, result.ref, result.receipt):
         for product in attempt.products.get("states", ()):
-            (kept if isinstance(product, Product) else held).add(product.name)
+            if isinstance(product, Product):
+                kept.add(product.name)
+            elif product.name not in viewed or host is not None and product.recorded.sha256 in host.scratch:
+                held.add(product.name)
         left = _unmade(produces, kept)
         if all(
             name == SUMMARY or name in held or custody(left, name) is Custody.NOT_MADE for name in left
@@ -3085,6 +3124,8 @@ class _Candidate:
     """What an Evaluate that starts makes: what its step marks kept and what its readers in the submission name."""
     read: frozenset[str] = frozenset()
     """The outputs of an Evaluate that light runs in the submission read."""
+    viewed: frozenset[str] = frozenset()
+    """The outputs of an Evaluate that a window shows: made again when the Host no longer holds them."""
 
     def job(self) -> Job:
         job = self.build(self)

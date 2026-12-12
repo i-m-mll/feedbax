@@ -657,11 +657,11 @@ def _scene_points(
 
 @dataclass(frozen=True)
 class HeldObjects:
-    """What the Host holds of one result's outputs for its Store: the Host's held objects, and the names of the
+    """What the Host holds of one result's outputs for its Store: the Host's held objects, and the digests of the
     outputs it holds."""
 
     provider: ImmutableArtifactBlobProvider
-    names: frozenset[str]
+    digests: frozenset[str]
 
 
 class EvaluationResult:
@@ -714,7 +714,7 @@ class EvaluationResult:
         held = self._held() if any(not kept for _, kept in refs.values()) else None
         return [
             name for name, (ref, kept) in refs.items()
-            if not kept and (held is None or name not in held.names)
+            if not kept and (held is None or ref.content.sha256 not in held.digests)
         ]
 
     def _refused(self, names: Iterable[str]) -> Refused:

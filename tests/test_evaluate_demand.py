@@ -1,7 +1,7 @@
 """An Evaluate makes, for a reader that will run, a field its step does not keep."""
 
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 from feedbax.contracts.effective_success import NotKeptProduct
 from feedbax.persistence.effective_success import SuccessView
@@ -175,8 +175,9 @@ def test_replay_of_an_evaluate_whose_positions_are_not_kept_answers_not_kept_unt
     inline_host, tmp_path, monkeypatch,
 ):
     """Caught: replay of an Evaluate whose positions are not kept fails as damage instead of answering not kept;
-    Recompute Result on an Evaluate run starts nothing, keeps the positions in the Store, or makes outputs the replay
-    cannot read from the Host; it starts again while they are held; the hold outlives its lapse."""
+    Recompute Result on an Evaluate run starts nothing, keeps the positions in the Store, writes the kept outputs again
+    or under another result, or makes outputs the replay cannot read from the Host; it starts again while they are
+    held; the hold outlives its lapse; once it has lapsed, Recompute Result starts nothing."""
     from feedbax.host import held_outputs
 
     key = {"variant": "default", "step": "baseline", "row": "default"}
@@ -201,10 +202,15 @@ def test_replay_of_an_evaluate_whose_positions_are_not_kept_answers_not_kept_unt
         (not_kept,) = refused.json()["refusals"]
         assert refused.status_code == 422 and not_kept["code"] == "output_not_kept", refused.text
 
+        first_ref, first = _receipt(session, evaluate)
         (submission,) = recompute("recompute-once")
         made = _evaluate(session.settle(submission))
         assert made["state"] == "succeeded" and made["id"] != evaluate["id"], made
-        _, receipt = _receipt(session, made)
+        made_ref, receipt = _receipt(session, made)
+        assert receipt.supersedes == first_ref and receipt.effective == first.effective
+        assert not {product.name for product in first.products["states"]} - {"summary"} & {
+            product.name for product in receipt.products["states"]
+        }
         viewed = {item.split("/", 1)[1] for item in not_kept["outputs"]}
         assert {
             product.name for product in receipt.products["states"] if isinstance(product, NotKeptProduct)
@@ -222,3 +228,39 @@ def test_replay_of_an_evaluate_whose_positions_are_not_kept_answers_not_kept_unt
         renewed = session.client.post(f"{api}/result-keeping/holds", json={"request_ids": [evaluate["request"]]})
         assert renewed.status_code == 204, renewed.text
         wait_until(lambda: replay(made).status_code == 422)
+
+        monkeypatch.setattr(held_outputs, "HOLD_SECONDS", 3600.0)
+        (submission,) = recompute("recompute-lapsed")
+        again = _evaluate(session.settle(submission))
+        _, remade = _receipt(session, again)
+        assert remade.supersedes == made_ref and remade.effective == first.effective
+        assert replay(again).status_code == 200
+
+
+def test_a_figure_on_its_trial_clock_reads_each_evaluate_output_from_the_attempt_that_made_it(
+    inline_host, tmp_path, monkeypatch,
+):
+    """Caught: a figure drawn on its trial clock reads ``summary`` and the clock's fields from the receipt of one bound
+    item, so an output an earlier attempt of the Evaluate's result made is missing and the clock cannot be read."""
+    from feedbax.contracts.project import Project
+    from feedbax.contracts.rollout_dataset import EPOCH_FIELDS
+    from feedbax.host import light_worker
+    from tests.support.saved_project import save_project
+
+    definition = _keeping_task_fields()
+    definition["steps"]["baseline"]["keep_outputs"] |= dict.fromkeys(EPOCH_FIELDS, True)
+    with _session(tmp_path, inline_host, monkeypatch, "figure", definition=definition) as session:
+        first_ref, _ = _receipt(session, _evaluate(session.submit("first", steps=("baseline",))))
+        definition["steps"]["baseline"]["keep_outputs"]["/v1/model/"] = True
+        save_project(tmp_path / session.project, Project.model_validate(definition))
+        jobs = session.submit("readers")
+        later_ref, _ = _receipt(session, _evaluate(jobs))
+        _, read = _receipt(session, session.element(jobs, "align"))
+        assert {item.selection.receipt.sha256 for item in read.inputs["states"] if item.selection is not None} == {first_ref.sha256, later_ref.sha256}
+
+        with ExitStack() as stack:
+            (recorded,) = light_worker._recorded_figure_trials(
+                SuccessView(session.store), {"states"}, read.inputs, stack, None,
+            )["states"]
+            clock, _ = recorded.read_trial("left", (0, 0))
+        assert clock.timeline
