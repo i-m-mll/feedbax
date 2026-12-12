@@ -771,9 +771,12 @@ class EvaluationResult:
                 raise ValueError("Evaluation receipt names an incompatible states schema.")
             yield dataset, not all(kept for _, kept in refs.values())
 
-    def _layout(self) -> RecordedTrialLayout:
+    def _summary(self) -> DatasetDescriptor:
         with self.open() as summary:
-            return read_trial_layout(summary.descriptor)
+            return summary.descriptor
+
+    def _layout(self) -> RecordedTrialLayout:
+        return read_trial_layout(self._summary())
 
     def viewed(self) -> frozenset[str]:
         """The outputs Scene and trial replay cannot draw without that this result's trial layout, which ``summary``
@@ -815,10 +818,11 @@ class EvaluationResult:
 
         trial = show.id if isinstance(show, ReplayTrial) else None
         outputs = self.outputs
-        layout = self._layout()
+        summary = self._summary()
+        layout = read_trial_layout(summary)
         if unmade := (viewed := _viewed(layout) | set(viewed)) - set(outputs):
             raise self._refused(sorted(unmade))
-        clock = set(clock_fields(layout))
+        clock = set(clock_fields(summary))
         with self._open([
             *(name for name in outputs if name in viewed), *self.readable([
                 name for name in outputs if name not in viewed and (

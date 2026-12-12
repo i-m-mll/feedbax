@@ -163,9 +163,13 @@ def trial_dataset_fields(
     )
 
 
-def clock_fields(layout: RecordedTrialLayout) -> tuple[str, ...]:
-    """The fields a trial clock reads besides ``state_time``: the epoch boundaries and the discrete variables."""
-    return (*EPOCH_FIELDS, *map(trial_variable_key, layout.discrete_variables))
+def clock_fields(summary: DatasetDescriptor) -> tuple[str, ...]:
+    """The outputs a trial clock reads besides ``summary``, whose descriptor is ``summary``: the epoch boundaries, and
+    each discrete variable its run records as an output of its own rather than as a coordinate of ``summary``."""
+    held = summary.variables.keys() | summary.coords.keys()
+    return (*EPOCH_FIELDS, *(
+        key for key in map(trial_variable_key, read_trial_layout(summary).discrete_variables) if key not in held
+    ))
 
 
 def read_trial_timeline(
