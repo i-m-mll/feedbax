@@ -87,6 +87,17 @@ _LIVE_POINTS = TypeAdapter(tuple[BoundLiveEvaluationPoint, ...])
 ROLLOUT_JAX_ENABLE_X64 = False
 
 
+class SynthesizedSubjectBinding(StrictModel):
+    receipt: ContentObjectRef
+    key: ModelProductKey
+
+    def provenance(self, origin: SynthesizedModelOrigin) -> Provenance:
+        return Provenance(parents=[ParentRef(
+            kind="Success", id=origin.job_id, role="subject",
+            metadata={"manifest_sha256": self.receipt.sha256, "request_id": origin.request_id},
+        )])
+
+
 class EvaluationRequestBinding(StrictModel):
     request: ContentObjectRef
     checkpoint: ConditionalProduct | ProductRef | BestRank | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -94,6 +105,9 @@ class EvaluationRequestBinding(StrictModel):
     model: ProductRef | None = Field(default=None, exclude_if=lambda value: value is None)
     terminal: TerminalTrainSubject | None = Field(default=None, exclude_if=lambda value: value is None)
     held: HeldTrainSubject | None = Field(default=None, exclude_if=lambda value: value is None)
+    synthesized: SynthesizedSubjectBinding | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The Store receipt of ``model``'s Synthesize, when that Synthesize is outside the submission and not a live or
+    reserved job on the Host; the Evaluate then has no edge to it."""
 
     @model_validator(mode="after")
     def _one_model_source(self) -> EvaluationRequestBinding:
@@ -107,6 +121,8 @@ class EvaluationRequestBinding(StrictModel):
             raise ValueError("Held Train checkpoints differ from the selected updates")
         if self.model is not None and not is_synthesized_model_product(self.model):
             raise ValueError("Synthesize supplies one model without a selector")
+        if self.synthesized is not None and self.model is None:
+            raise ValueError("A pinned Synthesize receipt requires its model subject")
         if self.initial_model is not None and (
             self.initial_model.media_type not in {INITIAL_MODEL_MEDIA_TYPE, IMPORTED_MODEL_MEDIA_TYPE} or self.initial_model.tree
         ):
@@ -131,17 +147,6 @@ class BoundEvaluationJobInput(StrictModel):
     produces: dict[str, bool | None]
     """The outputs the run makes and whether the Store keeps each (`feedbax.contracts.outputs.Produces`), by name, or
     by a name prefix ending in ``/`` where the Model's state is known only once realized."""
-
-
-class SynthesizedSubjectBinding(StrictModel):
-    receipt: ContentObjectRef
-    key: ModelProductKey
-
-    def provenance(self, origin: SynthesizedModelOrigin) -> Provenance:
-        return Provenance(parents=[ParentRef(
-            kind="Success", id=origin.job_id, role="subject",
-            metadata={"manifest_sha256": self.receipt.sha256, "request_id": origin.request_id},
-        )])
 
 
 def _unexpected_document(digest: str) -> bytes:

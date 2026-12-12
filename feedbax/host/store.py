@@ -1140,10 +1140,13 @@ class Store:
         return None
 
     def synthesized_subject(self, row: sqlite3.Row, payload: dict):
+        """The Synthesize result an Evaluate of a synthesized Model reads: its pinned receipt, or its parent's."""
         from feedbax.contracts.model_origin import ModelProductKey
         from feedbax.persistence.canonical_evaluate import SynthesizedSubjectBinding
 
         try:
+            if (pin := payload["canonical_request"].get("synthesized")) is not None:
+                return SynthesizedSubjectBinding.model_validate(pin)
             subject = ProductRef.model_validate(payload["canonical_request"]["model"])
             if not is_synthesized_model_product(subject):
                 raise ValueError("Evaluate requires an exact Synthesize model product.")
@@ -1348,13 +1351,17 @@ class Store:
                         try:
                             launch = BoundEvaluationJobInput.model_validate(payload)
                             subject = ProductRef.model_validate(synthesized)
+                            pin = launch.canonical_request.synthesized
                             if (
-                                job["continues"] is not None or len(job["edges"]) != 1
-                                or job["edges"][0].get("authenticated_completion") or job["edges"][0]["publication"] is not None
+                                job["continues"] is not None
                                 or job["launch"]["warm_entrypoint"] != EVALUATE_ENTRYPOINT
                                 or not is_synthesized_model_product(subject)
+                                or (job["edges"] if pin is not None else (
+                                    len(job["edges"]) != 1 or job["edges"][0].get("authenticated_completion")
+                                    or job["edges"][0]["publication"] is not None
+                                ))
                             ):
-                                raise ValueError("Evaluate requires one exact Synthesize model edge.")
+                                raise ValueError("Evaluate requires one exact Synthesize model edge or its pinned receipt.")
                             root = str(launch.manifest_root)
                             view = self._success_view(root)
                             _, _, decoded = decode_rollout_request(
@@ -1362,8 +1369,12 @@ class Store:
                             )
                             if decoded != subject:
                                 raise ValueError("Synthesize subject differs from the canonical Evaluate request.")
-                            parent = job["edges"][0]["job_id"]
-                            self._light_parents(job["project"], root, frozenset({subject.request_id}), (aliases.get(parent, parent),))
+                            if pin is not None:
+                                if view.read_receipt(pin.receipt).request.id != subject.request_id:
+                                    raise ValueError("The pinned Synthesize receipt names a different request.")
+                            else:
+                                parent = job["edges"][0]["job_id"]
+                                self._light_parents(job["project"], root, frozenset({subject.request_id}), (aliases.get(parent, parent),))
                         except (OSError, TypeError, ValueError, KeyError) as error:
                             results.append({
                                 "run_key": run_key, "job_id": None, "disposition": "rejected",
