@@ -58,9 +58,11 @@ class StoreCollection:
         `CollectionChanged` when the plan is no longer ``plan`` and `RetirementRefused` when its retirement is
         refused; nothing is removed then."""
         from feedbax.persistence.collection import apply_collection
+        from feedbax.project_environment import source_digest
+        from feedbax.validity.source import source_catalog
 
         roots = self._roots(text, keep)
-        return apply_collection(roots.pop("store"), plan, **roots)
+        return apply_collection(roots.pop("store"), plan, source=source_digest(source_catalog(None)), **roots)
 
     @staticmethod
     def empty(text: TextProject) -> tuple[Removal, ...]:

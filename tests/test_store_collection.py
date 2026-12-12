@@ -30,7 +30,12 @@ from feedbax.persistence.dataset import publish_dataset
 from feedbax.persistence.effective_success import SuccessView, store_request
 from feedbax.persistence.evidence import release_staged, stage_outputs
 from feedbax.persistence.outputs import _publication
-from feedbax.persistence.train_job import TrainJobEntry
+from feedbax.persistence.train_job import TrainJobEntry, read_named_train_job
+from feedbax.persistence.checkpoint_publication import read_retained_checkpoint
+from feedbax.persistence.canonical_train import train_attempt_path
+from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
+from feedbax.contracts.manifest import canonical_manifest_path, load_manifest_bytes, training_run_manifest_id
+from feedbax.result_accounts import EvaluationDetail, ResultView
 from feedbax.persistence.liveness import CollectionPlan, Days, DocumentRoot, list_objects, plan_collection, stated_requests
 from feedbax.persistence.store_check import check_store
 from feedbax.persistence.store_refs import read_ref_file, ref_files
@@ -394,7 +399,8 @@ def _sizes(store: ImmutableArtifactBlobProvider, digests) -> int:
 
 def test_an_applied_collection_removes_what_it_planned_and_a_restore_puts_it_back(written, tmp_path):
     """Caught: an apply that removes more or less than the plan it was given, removes a result a stated row shows or
-    an object a remaining result needs, or reads from the trash; a restore that leaves the Store other than it was."""
+    an object a remaining result needs, or reads from the trash; a restore that leaves the Store other than it was, or
+    puts back less than a reader reads: the restored Evaluate's detail, a restored Train's checkpoints."""
     store = ImmutableArtifactBlobProvider(shutil.copytree(written.store.root, tmp_path / "store", symlinks=True))
     copied = replace(written, store=store)
     summaries = ReceiptSummaries(None)
@@ -406,10 +412,10 @@ def test_an_applied_collection_removes_what_it_planned_and_a_restore_puts_it_bac
     stated = {request: run for request, run in stated.items() if run is not None}
 
     applied = apply_collection(
-        store, plan.id, stated=written.stated, documents=(_loaded(written),), bindings=_queued(written),
+        store, plan.id, source="test", stated=written.stated, documents=(_loaded(written),), bindings=_queued(written),
         keep=Days(14), keep_removed=Days(14), now=written.day0 + timedelta(days=15), summaries=summaries,
     )
-    assert applied.record is not None and applied.record.source == "gc"
+    assert applied.record is not None and applied.record.act == "collection"
     _, remaining = _snapshot(store)
     assert _sizes(written.store, objects - remaining) == plan.frees
     assert {request: CommittedResults(store).run(request) for request in stated} == stated
@@ -423,6 +429,22 @@ def test_an_applied_collection_removes_what_it_planned_and_a_restore_puts_it_bac
     assert restored.moved == ()
     after, back = _snapshot(store)
     assert after == refs and objects <= back
+    assert check_store(store).findings == ()
+    assert isinstance(ResultView(store.root).detail(gone), EvaluationDetail)
+
+    train = written.attempts["base-train"]
+    planned = plan_retirement(store, select_attempts(store, attempts=[train], selectors=("test",)))
+    retired = apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14))
+    assert {file.path.split("/", 1)[0] for item in retired.plan.attempts for file in item.files} >= {"checkpoints", "manifests"}
+    restore(store, retired.id)
+    entry = read_named_train_job(store, train)
+    producer = SuccessView(store).read_attempt(train).receipt.request
+    for checkpoint in entry.checkpoints:
+        read_retained_checkpoint(store, _publication(store, checkpoint, entry)[1], producer)
+        read_method_checkpoint_manifest(train_attempt_path(store.root, train), checkpoint.pointer)
+    load_manifest_bytes(canonical_manifest_path(
+        "TrainingRunManifest", training_run_manifest_id(train), root=store.root,
+    ).read_bytes())
     assert check_store(store).findings == ()
 
 
@@ -442,7 +464,7 @@ def _drop(store: ImmutableArtifactBlobProvider, *, keep_removed: Days, before=la
     assert _attempts(plan.due) == {"dropped-1"}
     before()
     return apply_collection(
-        store, plan.id, stated={kept}, keep=Days(0), keep_removed=keep_removed, summaries=summaries,
+        store, plan.id, source="test", stated={kept}, keep=Days(0), keep_removed=keep_removed, summaries=summaries,
     )
 
 
@@ -510,3 +532,4 @@ def test_gc_applies_its_plan_and_empties_the_trash_from_the_command(written, mod
         code, out, err = command(state, "store", "gc", "--empty", folders.root / "p")
         assert code == 0, err
     assert not any((store / "trash").iterdir())
+

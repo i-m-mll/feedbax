@@ -396,7 +396,7 @@ def _show_record(
     if output.json:
         print(json.dumps({
             "record": name or record.id, "retired_at": record.retired_at.isoformat(), "reason": record.why,
-            "source": record.source, "selectors": list(record.selectors),
+            "source": record.source, "act": record.act, "selectors": list(record.selectors),
             **plan_listing(store, plan, record.shared),
         }, indent=2), file=output.stdout)
         return
