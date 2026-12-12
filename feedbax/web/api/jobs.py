@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
-from typing import Annotated
+from collections.abc import AsyncIterator, Callable, Iterable
+from typing import TYPE_CHECKING, Annotated
 from uuid import UUID
 
 import orjson
@@ -76,7 +76,9 @@ from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.host import logs
-from feedbax.contracts.refusal import MachineApprovalUnavailable, MachineQuoteUnapproved, ReplayStartAfterBoundary, Refused
+from feedbax.contracts.refusal import (
+    MachineApprovalUnavailable, MachineQuoteUnapproved, ReplayStartAfterBoundary, Refused, StoreRefused,
+)
 from feedbax.jobs import JobService, stream_events
 from feedbax.web.api.projects import _project_response
 from feedbax.web.services.job_activity import HostEvent, JobActivity, studio_cursor
@@ -92,10 +94,20 @@ from feedbax.contracts.result_keeping import (
     StudioResultKeepHeldRequest, StudioResultKeepRequest,
     StudioResultRecomputed, StudioResultRecomputeRequest, StudioResultsKept,
 )
+from feedbax.contracts.store_collection import (
+    StudioCollectionApplied, StudioCollectionApply, StudioCollectionPlan, StudioRemovalRestored, StudioStoreFiles,
+    StudioTrashEmptied,
+)
 from feedbax.contracts.side_run import (
     StudioSideRunLaunch, StudioSideRunLaunched, StudioSideRunPromoted, StudioSideRunRerun,
     StudioSideRuns,
 )
+
+
+if TYPE_CHECKING:
+    from feedbax.contracts.project_io import TextProject
+    from feedbax.persistence.liveness import Removal
+    from feedbax.web.services.store_collection import StoreCollection
 
 
 router = APIRouter(prefix="/api", tags=["jobs"])
@@ -337,6 +349,72 @@ def result_recompute(
 def result_hold(project_id: ProjectName, body: StudioResultHoldRequest, request: Request, response: Response) -> None:
     """Renew a viewer's hold on outputs whose values a window shows."""
     _keeping_response(response, request, lambda keeping: keeping.hold(project_id, body.request_ids))
+
+
+def _collection[Result](
+    response: Response, request: Request, project_id: str,
+    operation: Callable[[StoreCollection, TextProject], Result],
+) -> Result:
+    """``operation`` on the project's Store as its files are now; what the Store refuses, as `feedbax store` words it."""
+    from feedbax.persistence.collection import CollectionChanged
+    from feedbax.persistence.retirement import RetirementRefused
+
+    def run() -> Result:
+        text = request.app.state.project_folders.read_authored_snapshot(project_id, revision=None, exact=True)
+        try:
+            return operation(request.app.state.store_collection, text)
+        except CollectionChanged:
+            raise Refused(StoreRefused(detail="The Store changed since its plan was shown; nothing was removed")) from None
+        except (RetirementRefused, ValueError) as refused:
+            raise Refused(StoreRefused(detail=str(refused))) from None
+
+    return _project_response(response, run)
+
+
+def _files(removals: Iterable[Removal]) -> StudioStoreFiles:
+    sizes = [removal.size for removal in removals]
+    return StudioStoreFiles(count=len(sizes), size_bytes=sum(sizes))
+
+
+@router.get("/projects/{project_id}/store/collection")
+def store_collection_plan(project_id: ProjectName, request: Request, response: Response) -> StudioCollectionPlan:
+    """What Remove Past Results removes: the collection plan of the project's Store at its own periods."""
+    plan = _collection(response, request, project_id, lambda collection, text: collection.plan(text))
+    return StudioCollectionPlan(
+        plan=plan.id,
+        results=StudioStoreFiles(count=len(plan.due), size_bytes=sum(item.size for item in plan.due)),
+        objects=StudioStoreFiles(
+            count=len(plan.unreferenced), size_bytes=sum(ref.size_bytes for ref in plan.unreferenced),
+        ),
+        leftovers=StudioStoreFiles(count=len(plan.leftovers), size_bytes=sum(item.size for item in plan.leftovers)),
+        emptied=_files(plan.emptied),
+    )
+
+
+@router.post("/projects/{project_id}/store/collection")
+def store_collection_apply(
+    project_id: ProjectName, body: StudioCollectionApply, request: Request, response: Response,
+) -> StudioCollectionApplied:
+    """Remove Past Results: remove what the plan ``body.plan`` lists into the trash, and empty the removals it lists;
+    refused when the Store changed since that plan."""
+    applied = _collection(response, request, project_id, lambda collection, text: collection.apply(text, body.plan))
+    return StudioCollectionApplied(
+        record=None if applied.record is None else applied.record.id, emptied=len(applied.emptied),
+    )
+
+
+@router.post("/projects/{project_id}/store/trash/restore")
+def store_restore(project_id: ProjectName, request: Request, response: Response) -> StudioRemovalRestored:
+    """Restore: put back the newest removal the trash holds."""
+    restored = _collection(response, request, project_id, lambda collection, text: collection.restore(text, None))
+    return StudioRemovalRestored(record=restored.record)
+
+
+@router.post("/projects/{project_id}/store/trash/empty")
+def store_empty_trash(project_id: ProjectName, request: Request, response: Response) -> StudioTrashEmptied:
+    """Empty Trash: delete everything the trash holds."""
+    emptied = _collection(response, request, project_id, lambda collection, text: collection.empty(text))
+    return StudioTrashEmptied(emptied=_files(emptied))
 
 
 def _remote_runs(request: Request) -> ProjectRemoteRuns:

@@ -478,8 +478,9 @@ def test_with_no_trash_period_a_removal_keeps_nothing(tmp_path):
 
 
 def test_gc_applies_its_plan_and_empties_the_trash_from_the_command(written, module_inline_host, tmp_path):
-    """Caught: `feedbax store gc --apply` removing other than the plan `feedbax store gc` printed, or `gc --empty`
-    leaving a removal's files in the trash."""
+    """Caught: `feedbax store gc --apply` removing other than the plan `feedbax store gc` printed, `feedbax store
+    restore` with no id (Studio's Restore) putting back other than the newest removal, or `gc --empty` leaving a
+    removal's files in the trash."""
     store = shutil.copytree(written.store.root, tmp_path / "store", symlinks=True)
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     save_project(folders.root / "p", written.project, store=str(store))
@@ -488,8 +489,11 @@ def test_gc_applies_its_plan_and_empties_the_trash_from_the_command(written, mod
         assert code == 0, err
         plan = json.loads(out)
         assert plan["due"]
-        code, out, err = command(state, "store", "gc", "--keep", "none", "--apply", plan["plan"], folders.root / "p")
+        code, out, err = command(
+            state, "store", "gc", "--keep", "none", "--json", "--apply", plan["plan"], folders.root / "p",
+        )
         assert code == 0, err
+        collected = json.loads(out)["record"]
         code, out, err = command(
             state, "store", "retire", "--attempt", written.attempts["stopped-train"], "--json", folders.root / "p",
         )
@@ -500,6 +504,9 @@ def test_gc_applies_its_plan_and_empties_the_trash_from_the_command(written, mod
         )
         assert code == 0, err
         assert len(list((store / "trash").iterdir())) == 2
+        code, out, err = command(state, "store", "restore", "--project-dir", folders.root / "p")
+        assert code == 0, err
+        assert [path.name for path in (store / "trash").iterdir()] == [collected]
         code, out, err = command(state, "store", "gc", "--empty", folders.root / "p")
         assert code == 0, err
     assert not any((store / "trash").iterdir())

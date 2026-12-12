@@ -4953,6 +4953,23 @@ export type StudioClassToValue = {
   "value_id": string;
 };
 
+export type StudioCollectionApplied = {
+  "record"?: string | null;
+  "emptied": number;
+};
+
+export type StudioCollectionApply = {
+  "plan": string;
+};
+
+export type StudioCollectionPlan = {
+  "plan": string;
+  "results": StudioStoreFiles;
+  "objects": StudioStoreFiles;
+  "leftovers": StudioStoreFiles;
+  "emptied": StudioStoreFiles;
+};
+
 export type StudioCoordinateChoice = {
   "value": Name;
   "label": string;
@@ -6116,6 +6133,10 @@ export type StudioRemoteSession = {
   "power_state"?: "starting" | "on" | "off" | null;
 };
 
+export type StudioRemovalRestored = {
+  "record": string;
+};
+
 export type StudioRemoveClassMember = {
   "kind": "remove_member";
   "value_id": string;
@@ -6750,6 +6771,11 @@ export type StudioStoreChoice = {
   "runs": Array<StudioSavedTrainKey>;
 };
 
+export type StudioStoreFiles = {
+  "count": number;
+  "size_bytes": number;
+};
+
 export type StudioStructuredValue = LiteralValue | NameValue | CallValue | StudioDrawValue | SequenceValue | UnresolvedValue | SweepList | SweepSample;
 
 export type StudioSubmissionActor = {
@@ -6978,6 +7004,10 @@ export type StudioTrajectoryTrack = {
   "frame"?: string | null;
   "label"?: string | null;
   "metadata"?: Record<string, JsonValue>;
+};
+
+export type StudioTrashEmptied = {
+  "emptied": StudioStoreFiles;
 };
 
 export type StudioTrialAuthoring = {
@@ -17012,6 +17042,29 @@ export const StudioClassToValueSchema: z.ZodType<StudioClassToValue> = z.lazy(()
   }).strict()
 );
 
+export const StudioCollectionAppliedSchema: z.ZodType<StudioCollectionApplied> = z.lazy(() =>
+  z.object({
+    "record": z.union([z.string().regex(new RegExp("^[0-9a-f]{64}$")), z.null()]).optional(),
+    "emptied": z.number().int().safe().min(0),
+  }).strict()
+);
+
+export const StudioCollectionApplySchema: z.ZodType<StudioCollectionApply> = z.lazy(() =>
+  z.object({
+    "plan": z.string().regex(new RegExp("^[0-9a-f]{16}$")),
+  }).strict()
+);
+
+export const StudioCollectionPlanSchema: z.ZodType<StudioCollectionPlan> = z.lazy(() =>
+  z.object({
+    "plan": z.string().regex(new RegExp("^[0-9a-f]{16}$")),
+    "results": StudioStoreFilesSchema,
+    "objects": StudioStoreFilesSchema,
+    "leftovers": StudioStoreFilesSchema,
+    "emptied": StudioStoreFilesSchema,
+  }).strict()
+);
+
 export const StudioCoordinateChoiceSchema: z.ZodType<StudioCoordinateChoice> = z.lazy(() =>
   z.object({
     "value": NameSchema,
@@ -18489,6 +18542,12 @@ export const StudioRemoteSessionSchema: z.ZodType<StudioRemoteSession> = z.lazy(
   }).strict()
 );
 
+export const StudioRemovalRestoredSchema: z.ZodType<StudioRemovalRestored> = z.lazy(() =>
+  z.object({
+    "record": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
+  }).strict()
+);
+
 export const StudioRemoveClassMemberSchema: z.ZodType<StudioRemoveClassMember> = z.lazy(() =>
   z.object({
     "kind": z.literal("remove_member"),
@@ -19301,6 +19360,13 @@ export const StudioStoreChoiceSchema: z.ZodType<StudioStoreChoice> = z.lazy(() =
   }).strict()
 );
 
+export const StudioStoreFilesSchema: z.ZodType<StudioStoreFiles> = z.lazy(() =>
+  z.object({
+    "count": z.number().int().safe().min(0),
+    "size_bytes": z.number().int().safe().min(0),
+  }).strict()
+);
+
 export const StudioStructuredValueSchema: z.ZodType<StudioStructuredValue> = z.lazy(() =>
   z.union([LiteralValueSchema, NameValueSchema, CallValueSchema, StudioDrawValueSchema, SequenceValueSchema, UnresolvedValueSchema, SweepListSchema, SweepSampleSchema])
 );
@@ -19589,6 +19655,12 @@ export const StudioTrajectoryTrackSchema: z.ZodType<StudioTrajectoryTrack> = z.l
     "label": z.union([z.string(), z.null()]).optional(),
     "metadata": z.record(z.string(), jsonValueSchema).optional(),
   }).strict().superRefine((input, ctx) => { const value = { ...{"dtype": "float32", "metadata": {}}, ...input }; if (value.samples.some((sample) => sample.length !== value.dim)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "track samples must match dim" }); })
+);
+
+export const StudioTrashEmptiedSchema: z.ZodType<StudioTrashEmptied> = z.lazy(() =>
+  z.object({
+    "emptied": StudioStoreFilesSchema,
+  }).strict()
 );
 
 export const StudioTrialAuthoringSchema: z.ZodType<StudioTrialAuthoring> = z.lazy(() =>
@@ -22055,6 +22127,9 @@ export interface ContractTypeMap {
   StudioClassSweepChange: StudioClassSweepChange;
   StudioClassToSweep: StudioClassToSweep;
   StudioClassToValue: StudioClassToValue;
+  StudioCollectionApplied: StudioCollectionApplied;
+  StudioCollectionApply: StudioCollectionApply;
+  StudioCollectionPlan: StudioCollectionPlan;
   StudioCoordinateChoice: StudioCoordinateChoice;
   StudioCursor: StudioCursor;
   StudioDefinitionChange: StudioDefinitionChange;
@@ -22212,6 +22287,7 @@ export interface ContractTypeMap {
   StudioRelatePoint: StudioRelatePoint;
   StudioRelatePort: StudioRelatePort;
   StudioRemoteSession: StudioRemoteSession;
+  StudioRemovalRestored: StudioRemovalRestored;
   StudioRemoveClassMember: StudioRemoveClassMember;
   StudioRemoveKeptRequest: StudioRemoveKeptRequest;
   StudioRemovedRuns: StudioRemovedRuns;
@@ -22301,6 +22377,7 @@ export interface ContractTypeMap {
   StudioStepTrials: StudioStepTrials;
   StudioStoppedCheckpoint: StudioStoppedCheckpoint;
   StudioStoreChoice: StudioStoreChoice;
+  StudioStoreFiles: StudioStoreFiles;
   StudioStructuredValue: StudioStructuredValue;
   StudioSubmissionActor: StudioSubmissionActor;
   StudioSubmissionItem: StudioSubmissionItem;
@@ -22331,6 +22408,7 @@ export interface ContractTypeMap {
   StudioTrainingPlace: StudioTrainingPlace;
   StudioTrajectorySampleAxis: StudioTrajectorySampleAxis;
   StudioTrajectoryTrack: StudioTrajectoryTrack;
+  StudioTrashEmptied: StudioTrashEmptied;
   StudioTrialAuthoring: StudioTrialAuthoring;
   StudioTrialAuthoringRequest: StudioTrialAuthoringRequest;
   StudioTrialBindingEdit: StudioTrialBindingEdit;
@@ -23353,6 +23431,9 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioClassSweepChange: StudioClassSweepChangeSchema,
   StudioClassToSweep: StudioClassToSweepSchema,
   StudioClassToValue: StudioClassToValueSchema,
+  StudioCollectionApplied: StudioCollectionAppliedSchema,
+  StudioCollectionApply: StudioCollectionApplySchema,
+  StudioCollectionPlan: StudioCollectionPlanSchema,
   StudioCoordinateChoice: StudioCoordinateChoiceSchema,
   StudioCursor: StudioCursorSchema,
   StudioDefinitionChange: StudioDefinitionChangeSchema,
@@ -23510,6 +23591,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioRelatePoint: StudioRelatePointSchema,
   StudioRelatePort: StudioRelatePortSchema,
   StudioRemoteSession: StudioRemoteSessionSchema,
+  StudioRemovalRestored: StudioRemovalRestoredSchema,
   StudioRemoveClassMember: StudioRemoveClassMemberSchema,
   StudioRemoveKeptRequest: StudioRemoveKeptRequestSchema,
   StudioRemovedRuns: StudioRemovedRunsSchema,
@@ -23599,6 +23681,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioStepTrials: StudioStepTrialsSchema,
   StudioStoppedCheckpoint: StudioStoppedCheckpointSchema,
   StudioStoreChoice: StudioStoreChoiceSchema,
+  StudioStoreFiles: StudioStoreFilesSchema,
   StudioStructuredValue: StudioStructuredValueSchema,
   StudioSubmissionActor: StudioSubmissionActorSchema,
   StudioSubmissionItem: StudioSubmissionItemSchema,
@@ -23629,6 +23712,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioTrainingPlace: StudioTrainingPlaceSchema,
   StudioTrajectorySampleAxis: StudioTrajectorySampleAxisSchema,
   StudioTrajectoryTrack: StudioTrajectoryTrackSchema,
+  StudioTrashEmptied: StudioTrashEmptiedSchema,
   StudioTrialAuthoring: StudioTrialAuthoringSchema,
   StudioTrialAuthoringRequest: StudioTrialAuthoringRequestSchema,
   StudioTrialBindingEdit: StudioTrialBindingEditSchema,

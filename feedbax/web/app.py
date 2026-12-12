@@ -47,6 +47,7 @@ from feedbax.web.services.job_activity import JobActivity
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from feedbax.web.services.result_keeping import ResultKeeping
+from feedbax.web.services.store_collection import StoreCollection
 from feedbax.web.services.side_runs import SideRuns
 from feedbax.web.services.remote_runs import ProjectRemoteRuns, RemoteRunsOwner
 
@@ -136,6 +137,7 @@ def create_app(
         )
         app.state.side_runs = SideRuns(app.state.project_folders, app.state.job_service)
         app.state.result_keeping = ResultKeeping(app.state.project_folders, app.state.project_plan, app.state.job_service)
+        app.state.store_collection = StoreCollection(app.state.project_folders, app.state.job_service)
         if desktop_release is not None:
             app.state.desktop_jobs = StudioJobLifecycle(app.state.job_service, desktop_release, remote_runs)
         maintenance = () if remote is None else (

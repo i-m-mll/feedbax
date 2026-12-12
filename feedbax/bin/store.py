@@ -236,58 +236,36 @@ def _labels(host, project: str, requests: set[str]) -> dict[str, str]:
 def _collect(text: TextProject, args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
     """Print the collection plan of the project's Store, apply the plan ``--apply`` names, or empty the trash;
     refused when the Host cannot say which jobs may still run."""
-    from feedbax.application.stored_regions import StoredRegionRegistries
-    from feedbax.contracts.refusal import Refused, StoreRefused
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-    from feedbax.persistence.collection import CollectionChanged, apply_collection, empty_trash, removals
-    from feedbax.persistence.liveness import (
-        Days, document_roots, job_bindings, keep_removed, keep_superseded, plan_collection, stated_requests,
-    )
-    from feedbax.persistence.receipt_summaries import ReceiptSummaries
+    from feedbax.persistence.collection import CollectionChanged
+    from feedbax.persistence.liveness import Days
     from feedbax.persistence.retirement import RetirementRefused
 
-    store = ImmutableArtifactBlobProvider(text.store_path)
+    collection = backend.state.store_collection
     if args.empty:
         if args.apply is not None:
             raise ValueError("--empty empties the trash; it applies no plan")
-        emptied = empty_trash(store)
+        emptied = collection.empty(text)
         output.write(f"Emptied {len(emptied)} removals ({_size(sum(item.size for item in emptied))}) from the trash")
         return 0
-    settings = text.configuration.settings
-    keep = keep_superseded(settings) if args.keep is None else Days.read(
-        args.keep if args.keep == "none" else int(args.keep)
-    )
-    bindings, errors = job_bindings(backend.state.job_service.host, store)
-    if errors:
-        raise Refused(StoreRefused(detail="; ".join(errors)))
-    folders = backend.state.project_folders
-    documents, document_errors = document_roots(text.project, StoredRegionRegistries(backend.state.bootstrap_state.bundle))
-    stated = stated_requests(folders.saved_plan(text, publish_models=False).plan)
-    summaries = ReceiptSummaries.studio()
+    keep = None if args.keep is None else Days.read(args.keep if args.keep == "none" else int(args.keep))
     if args.apply is not None:
         try:
-            applied = apply_collection(
-                store, args.apply, stated=stated, documents=documents, document_errors=document_errors,
-                bindings=bindings, keep=keep, keep_removed=keep_removed(settings), summaries=summaries,
-            )
+            applied = collection.apply(text, args.apply, keep)
         except CollectionChanged as changed:
             _show_collection(changed.plan, output)
             raise ValueError(f"The plan is now {changed.plan.id}, not {args.apply}; nothing was removed") from None
         except RetirementRefused as refused:
             raise ValueError(f"Nothing was removed: {refused}") from None
         if applied.record is not None:
-            _show_record(store, applied.record, output)
+            _show_record(ImmutableArtifactBlobProvider(text.store_path), applied.record, output)
         if applied.emptied:
             output.write(
                 f"Emptied {len(applied.emptied)} removals ({_size(sum(item.size for item in applied.emptied))}) "
                 "from the trash"
             )
         return 0
-    plan = plan_collection(
-        store, stated=stated, documents=documents, document_errors=document_errors, bindings=bindings, keep=keep,
-        trash=removals(store), keep_removed=keep_removed(settings), summaries=summaries,
-    )
-    _show_collection(plan, output)
+    _show_collection(collection.plan(text, keep), output)
     return 0
 
 
@@ -454,11 +432,8 @@ def _retired(text: TextProject, args: argparse.Namespace, output: CommandOutput)
     return 0
 
 
-def _restore(text: TextProject, args: argparse.Namespace, output: CommandOutput) -> int:
-    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-    from feedbax.persistence.collection import restore
-
-    restored = restore(ImmutableArtifactBlobProvider(text.store_path), args.record)
+def _restore(text: TextProject, args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
+    restored = backend.state.store_collection.restore(text, args.record)
     if output.json:
         print(json.dumps({
             "record": restored.record, "files": list(restored.files), "refs": list(restored.refs),
@@ -488,7 +463,7 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
         if args.store_command == "retired":
             return _retired(text, args, output)
         if args.store_command == "restore":
-            return _restore(text, args, output)
+            return _restore(text, args, output, backend)
         return _collect(text, args, output, backend)
     except ValueError as error:
         raise (family_refused(error) or Refused(StoreRefused(detail=str(error)))) from error

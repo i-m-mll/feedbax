@@ -97,6 +97,7 @@ import {
   type SelectionCheckpoint, type StoppedEvaluationSubject,
 } from './evaluateAuthoring';
 import { bindProjectEditor } from './openProjectEditor';
+import { useStoreCollection } from './storeCollection';
 import type { ProjectEditController } from './projectEditController';
 import { stepSelections } from './authoredInputs';
 import { followedReference, followedValue } from './followedBindings';
@@ -420,6 +421,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   }
   const runRemoval = useRunRemovalDialog(plans.read);
   const keptResults = useKeptResultsDialog();
+  const storeCollection = useStoreCollection({
+    project: saved.project_id, perform: (work) => void perform(work), changed: () => void refetchPlan(),
+  });
   const choiceMenu = useChoiceMenu();
   const sets = setAuthoring({
     editor, project: saved.project, applies: !outside && reachable && variantApplies,
@@ -2431,7 +2435,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     }),
     // Escape takes the focus off a run first, then leaves an isolated map.
     ...(state.focus ? [clearFocus, mapIsolation.leave] : [mapIsolation.leave, clearFocus]),
-    activity, problemCommand,
+    activity, problemCommand, ...storeCollection.commands,
     (failure && !isStudioDefect(failureCause) || plans.resultsError && !isStudioDefect(plans.resultsError)) && retryCommand,
   ].filter((command): command is StudioCommand => !!command);
 
@@ -2876,6 +2880,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       />
       {runRemoval.dialog}
       {keptResults.dialog}
+      {storeCollection.dialog}
       {choiceMenu.menu}
     </FigureClockContext.Provider></AskStoreContext.Provider></RunRemovalContext.Provider>
   );
