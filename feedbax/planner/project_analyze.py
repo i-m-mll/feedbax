@@ -427,10 +427,12 @@ class _Lowerer:
             ports.append(producer.ports.get(reference.role) or DatasetPort(schema_ids=(STATES_SCHEMA,)))
         return self._stacked_input(inputs, ports, path)
 
-    def _read(self, reader: DatasetReader | None, role: str, source: _DatasetInput) -> _DatasetInput:
+    def _read(
+        self, reader: DatasetReader | None, role: str, source: _DatasetInput, *, narrow: bool = True,
+    ) -> _DatasetInput:
         """``source`` with each member of an Evaluate's ``states`` reading the items of the fields ``reader`` names,
-        or of every field of the input when no reader declares them, and its port without the fields those items do
-        not hold, as the reader's job will open it."""
+        or of every field of the input when no reader declares them; with ``narrow``, its port without the fields
+        those items do not hold, as the reader's job will open it."""
         names: list[str] | None = None
         bindings = []
         hidden: set[str] = set()
@@ -447,7 +449,7 @@ class _Lowerer:
             hidden.update(producer.items.unopened(items))
             bindings.append(replace(binding, items=items))
         port = source.port
-        if hidden:
+        if hidden and narrow:
             port = port.model_copy(update={
                 "variables": {name: field for name, field in port.variables.items() if name not in hidden},
                 "coordinates": {name: field for name, field in port.coordinates.items() if name not in hidden},
@@ -982,15 +984,20 @@ class _Lowerer:
             self.objective_required |= requires_objective
             self._check_roles(element.inputs, set(definition.inputs))
             datasets = {}
+            restricted = {
+                port.carries for port in definition.outputs.values()
+                if isinstance(port, DatasetOutputPort) and port.schema_ids == "input"
+            }
             for role, expected in definition.inputs.items():
                 source = element.inputs[role]
                 wire_path = f"inputs.{role}"
                 if not isinstance(expected, DatasetPort):
                     continue
+                # A restriction's output port is this input's, so narrowing it would narrow what its readers may name.
                 datasets[role] = self._read(
                     OperationReads(expected, params, registered.value.setting_paths)
                     if isinstance(expected, DatasetInputPort) else None,
-                    role, self._input(source, wire_path),
+                    role, self._input(source, wire_path), narrow=role not in restricted,
                 )
                 inputs[role] = datasets[role].bindings
             if requires_objective:
