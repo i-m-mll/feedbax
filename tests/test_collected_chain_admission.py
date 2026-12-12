@@ -183,3 +183,31 @@ def test_a_defect_in_admission_reaches_the_client_as_a_ref_and_the_log_names_the
     assert "Defect" not in str(raised.value)
     (logged,) = [record for record in caplog.records if raised.value.ref in record.getMessage()]
     assert plan.plan.steps[train.key.variant, train.key.step].name in " ".join(logged.exc_info[1].__notes__)
+
+
+# Catches a read of a reader that leaves out the steps its producer inherits inputs from, so the selection reaches a
+# producer outside the read and raises KeyError (90f39a8).
+def test_a_reader_of_a_train_that_inherits_its_start_selects_the_train_it_starts_from(inline_host, tmp_path):
+    from feedbax.web.services.project_plan import ProjectPlanService, run_selection
+
+    raw = chain_project("last")
+    raw["steps"]["successor"] = {
+        "kind": "train", "label": "Successor", "base": {"step": "train"},
+        "inputs": {"checkpoint": {"step": "train", "checkpoint": "last"}},
+        "deltas": [{"layer_id": "initialize", "patches": [
+            {"path": "checkpoint_initialization", "op": "add", "value": "initialize_from"},
+        ]}],
+    }
+    raw["steps"]["inherits"] = {"kind": "train", "label": "Inherits", "base": {"step": "successor"}}
+    raw["steps"]["reader"] = raw["steps"]["baseline"] | {
+        "inputs": raw["steps"]["baseline"]["inputs"] | {"subject": {"step": "inherits", "checkpoint": "last"}},
+    }
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    plan = save_chain(folders, raw, tmp_path / "results")
+    jobs = JobService(inline_host, new_application_registry_bundle())
+    read = ProjectPlanService(folders, jobs).read(plan.project_id, revision=plan.revision, steps={("default", "reader")})
+    (reader,) = (row.key for row in read.settled.plan.rows if row.key.step == "reader")
+    selected = run_selection(read, (reader,))
+    assert [(row.key.step, row.action) for row in selected] == [
+        ("train", "submit"), ("inherits", "submit"), ("reader", "submit"),
+    ]
