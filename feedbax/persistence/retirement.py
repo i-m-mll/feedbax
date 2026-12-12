@@ -172,6 +172,11 @@ class RetirementRecord(StrictModel):
     schema_version: Literal["feedbax.store.retirement.v1"] = RECORD_SCHEMA
     retired_at: AwareDatetime
     source: str
+    """The digest of the first-party code that made it."""
+    act: Literal["retirement", "release", "collection"] = Field(
+        default="retirement", exclude_if=lambda value: value == "retirement",
+    )
+    """What made it: `feedbax store retire`, a release of kept outputs, or a collection."""
     reason: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     command: RetirementCommand | None = Field(default=None, exclude_if=lambda value: value is None)
     selectors: tuple[str, ...]
@@ -1068,13 +1073,15 @@ def apply_retirement(
             raise PlanChanged(current)
         return commit(
             store, current.plan, source=source, reason=reason, command=command,
+            act="retirement" if planned.selection.releases is None else "release",
             selectors=planned.selection.selectors, keep_removed=keep_removed,
         )
 
 
 def commit(
     store: ImmutableArtifactBlobProvider, plan: RetirementPlan, *, source: str, reason: str | None,
-    command: RetirementCommand | None, selectors: tuple[str, ...], keep_removed: Days,
+    command: RetirementCommand | None, act: Literal["retirement", "release", "collection"],
+    selectors: tuple[str, ...], keep_removed: Days,
 ) -> RetirementRecord:
     """Write the record of ``plan`` and remove what it lists, through the trash; the caller holds the Store lock and
     computed ``plan`` under it. The one place Store bytes are removed."""
@@ -1082,7 +1089,7 @@ def commit(
     for release in plan.releases:
         _write_release(store, closures, release)
     record = RetirementRecord(
-        retired_at=datetime.now(UTC), source=source, reason=reason, command=command,
+        retired_at=datetime.now(UTC), source=source, act=act, reason=reason, command=command,
         selectors=selectors, plan=plan, shared=plan.shared,
     )
     ref = store.store_object(canonical_json_v2_bytes(record.model_dump(mode="json")))

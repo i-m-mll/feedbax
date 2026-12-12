@@ -58,7 +58,7 @@ from feedbax.contracts.jobs import (
     StudioVenueStream,
 )
 from feedbax.contracts.model_origin import ModelProductKey
-from feedbax.contracts.refusal import AdmissionChanged, JobMissing, Place, Refused, RunsUnconfirmed
+from feedbax.contracts.refusal import AdmissionChanged, JobMissing, ObjectInTrash, Place, Refused, RunsUnconfirmed
 from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT, LiveEvaluationObservation
 from feedbax.contracts.manifest import (
     TrainingRunManifest,
@@ -101,7 +101,8 @@ from feedbax.persistence.outputs import (
     launch_checkpoint, resolve, series_gaps,
 )
 from feedbax.persistence.store_damage import inspect_without_recording
-from feedbax.result_accounts import EvaluationDetail, ResultRemoved, ResultView, project_best_subject
+from feedbax.persistence.trash import InTrash
+from feedbax.result_accounts import UNREAD, EvaluationDetail, ResultRemoved, ResultView, Unread, project_best_subject
 from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.validity.admission import LONG_RECEIPT_DURATION, QUICK_RECEIPT_DURATION, validity_reason
 from feedbax.validity.kept import KeptValidity
@@ -275,7 +276,7 @@ class ResultDetail:
     view: ResultView
     ref: ContentObjectRef
 
-    def read(self) -> EvaluationDetail | str | None:
+    def read(self) -> EvaluationDetail | Unread | None:
         with self.view.lock:
             return self.view.detail(self.ref)
 
@@ -363,6 +364,8 @@ class PlanJobAttempt:
     target: AttemptTarget = LOCAL_TARGET
     guard: GuardViolation | None = None
     """The guard a failed Train attempt did not meet."""
+    trash: ObjectInTrash | None = None
+    """The removal whose trash holds an object of the attempt's result, which is then not read."""
     evidence: EvidenceSegment | None = None
     """A light success's execution evidence, which says what code it ran."""
     detail: ResultDetail | None = None
@@ -375,7 +378,7 @@ class PlanJobAttempt:
         """The attempt with all of its result read."""
         return self.shown.read() if self.shown is not None else self
 
-    def evaluation_detail(self) -> EvaluationDetail | str | None:
+    def evaluation_detail(self) -> EvaluationDetail | Unread | None:
         return self.detail.read() if self.detail is not None else None
 
     def bound(self) -> StudioBoundBestSubject | None:
@@ -562,13 +565,15 @@ class PlanJobReader:
             evaluate = request_id.startswith("evaluate:")
             succeeded = job["state"] == "succeeded"
             checkpoint_source = _train_checkpoint_source(job)
-            standing = damage = receipt = validity = notice = provenance = removed = None
+            standing = damage = receipt = validity = notice = provenance = removed = trash = None
             metric_names: tuple[str, ...] = ()
             if succeeded and reads_result:
                 with reading:
                     found = view.job_standing(job)
                     if isinstance(found, ResultRemoved):
                         removed = found
+                    elif isinstance(found, ObjectInTrash):
+                        trash = found
                     elif isinstance(found, str):
                         damage = found
                     elif request_id.startswith("train:"):
@@ -587,6 +592,8 @@ class PlanJobReader:
                             )
                             notice = ResultNotice(observer, view, published)
                             provenance = standing.provenance
+                        except InTrash as error:
+                            trash, receipt = error.refusal(), None
                         except (KeyError, OSError, ValueError) as error:
                             damage, receipt = f"Cannot assess the committed result: {error}", None
             completion = (job.get("outcome") or {}).get("completion") or {}
@@ -603,7 +610,7 @@ class PlanJobReader:
             )
             if not intact and not reads_result:
                 removed = view.removal(job["id"])
-            status, reason = _job_status(job, result=removed or intact)
+            status, reason = _job_status(job, result=removed or trash or intact)
             if damage is not None:
                 reason = damage
             evaluated = standing is not None and receipt is not None and standing.success.evaluation_manifest is not None
@@ -623,6 +630,7 @@ class PlanJobReader:
                 request_id=request_id, revision=job["data"].get("revision"),
                 target=attempt_target(job["data"].get("target")),
                 guard=_guard_violation(job),
+                trash=trash,
                 evidence=standing.evidence if light and standing is not None else None,
                 detail=ResultDetail(view, standing.ref) if evaluated else None,
                 shown=ShownResult(job["id"], partial(project, job, True, True)) if succeeded and intact and (
@@ -1218,7 +1226,7 @@ class JobService(PlanJobReader):
                 store_id is not None and job.get("store_id") == store_id and job["state"] in _LIVE_STATES
             ))
             and (job["state"] in _LIVE_STATES | {"not_chosen"} or (
-                include_success and job["state"] == "succeeded" and _result_intact(view, job)
+                include_success and job["state"] == "succeeded" and _result_intact(view, job) is True
             ))
         )), None)
 
@@ -1364,6 +1372,8 @@ class JobService(PlanJobReader):
         if (ref := view.authored_ref(condition.request_id)) is None:
             return None
         held = view.standing(condition.request_id, ref)
+        if isinstance(held, ObjectInTrash):
+            raise Refused(held)
         if isinstance(held, str):
             raise ValueError(held)
         if metric_condition_holds(condition.conditions, view.final_train_metrics(ref, condition.request_id)):
@@ -1563,6 +1573,8 @@ class JobService(PlanJobReader):
             if success.attempt != job_id or not success.request.id.startswith("evaluate:"):
                 raise job_missing(job_id)
             standing = view.standing(success.request.id, ref)
+        except InTrash as error:
+            raise Refused(error.refusal()) from None
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict(f"The completed Evaluate receipt cannot be authenticated: {error}") from error
         return _evaluation_result(view, standing)
@@ -2462,7 +2474,7 @@ class JobService(PlanJobReader):
             standing = view.standing(candidate.request, ref)
         except (OSError, KeyError, ValueError):
             standing = "unreadable"
-        if isinstance(standing, str):
+        if isinstance(standing, UNREAD):
             return "its result cannot be read"
         retained = standing.success
         job = attempts.get(retained.attempt)
@@ -2756,7 +2768,7 @@ def _unreadable_producers(
     }
     return {
         job_id for job_id in read
-        if reused[job_id].receipt.evaluation_manifest is not None and isinstance(view.detail(reused[job_id].ref), str)
+        if reused[job_id].receipt.evaluation_manifest is not None and isinstance(view.detail(reused[job_id].ref), UNREAD)
     }
 
 
@@ -2785,7 +2797,7 @@ def _light_sizes(
             )
         except (KeyError, OSError, ValueError):
             return 0
-        if standing is None or isinstance(standing, (str, ResultRemoved)):
+        if standing is None or isinstance(standing, (*UNREAD, ResultRemoved)):
             return 0
         return sum(product.recorded.size for members in standing.success.products.values() for product in members)
 
@@ -3280,7 +3292,7 @@ def _best_subject(job: dict[str, Any], view: ResultView) -> StudioBoundBestSubje
 
 def _committed_receipt(view: ResultView, request: RequestId) -> ContentObjectRef | None:
     """The authored receipt of ``request`` in the Store, when it is intact."""
-    if (ref := view.authored_ref(request)) is None or isinstance(view.standing(request, ref), str):
+    if (ref := view.authored_ref(request)) is None or isinstance(view.standing(request, ref), UNREAD):
         return None
     return ref
 
@@ -3290,13 +3302,13 @@ def _retained_standing(view: ResultView, request: RequestId, attempt: str) -> Re
     if (ref := view.attempt_ref(attempt)) is None:
         return None
     standing = view.standing(request, ref)
-    return None if isinstance(standing, str) or standing.success.attempt != attempt else standing
+    return None if isinstance(standing, UNREAD) or standing.success.attempt != attempt else standing
 
 
-def _result_intact(view: ResultView, job: dict[str, Any]) -> bool | ResultRemoved:
-    """Whether a succeeded job's result is intact, or how a retirement removed it."""
+def _result_intact(view: ResultView, job: dict[str, Any]) -> bool | ResultRemoved | ObjectInTrash:
+    """Whether a succeeded job's result is intact, or how a removal took it or an object of it."""
     found = view.job_standing(job)
-    if isinstance(found, ResultRemoved):
+    if isinstance(found, (ResultRemoved, ObjectInTrash)):
         return found
     if isinstance(found, str):
         return False
@@ -3309,12 +3321,16 @@ def _evaluation_result(view: ResultView, standing: ResultStanding | str) -> Eval
     """The Evaluate result a reader opens, once its detail, which checks the objects the reader reads, is readable."""
     from feedbax.persistence.canonical_evaluate import EvaluationResult
 
+    if isinstance(standing, ObjectInTrash):
+        raise Refused(standing)
     if isinstance(standing, str):
         raise JobConflict(f"The completed Evaluate receipt cannot be authenticated: {standing}")
     success = standing.success
     if (manifest := success.evaluation_manifest) is None:
         raise JobConflict("The result is not an Evaluate result.")
-    if isinstance(detail := view.detail(standing.ref), str):
+    if isinstance(detail := view.detail(standing.ref), ObjectInTrash):
+        raise Refused(detail)
+    if isinstance(detail, str):
         raise JobConflict(f"The completed Evaluate receipt cannot be authenticated: {detail}")
     (subject,) = success.inputs["subject"]
     return EvaluationResult(
@@ -3336,6 +3352,11 @@ def _retained_plan_attempt(
         standing = view.standing(request, ref)
     except (ValueError, KeyError):
         return None
+    if isinstance(standing, ObjectInTrash):
+        attempt = view.receipt_attempt(ref) or ref.sha256
+        return PlanJobAttempt(
+            attempt, JobStatus.REMOVED, None, None, None, None, request_id=request, host_job=False, trash=standing,
+        )
     if isinstance(standing, str):
         return corrupt(view.receipt_attempt(ref) or ref.sha256, standing)
     success = standing.success
@@ -3346,6 +3367,11 @@ def _retained_plan_attempt(
     published = PublishedSuccess(ref, success)
     try:
         validity = observer.inspect(view, published, exact=exact) if observer is not None else None
+    except InTrash as error:
+        return PlanJobAttempt(
+            success.attempt, JobStatus.REMOVED, None, None, None, None, request_id=request, host_job=False,
+            trash=error.refusal(),
+        )
     except (OSError, KeyError, ValueError) as error:
         return corrupt(success.attempt, f"Cannot assess the committed result: {error}")
     evaluated = success.evaluation_manifest is not None
@@ -3437,15 +3463,17 @@ def _running_since_ms(job: dict[str, Any]) -> int | None:
     return phase.get("at_ms") if job["state"] in _LIVE_STATES and phase.get("phase") == "running" else None
 
 
-def _job_status(job: dict[str, Any], *, result: bool | ResultRemoved) -> tuple[JobStatus, str | None]:
+def _job_status(
+    job: dict[str, Any], *, result: bool | ResultRemoved | ObjectInTrash,
+) -> tuple[JobStatus, str | None]:
     """A job's status and reason; ``result`` says whether a succeeded job's result is intact, or how a retirement
-    removed it."""
+    removed it or which removal holds an object of it."""
     state = job["state"]
     outcome = job.get("outcome") or {}
     reason = outcome.get("reason") or (outcome.get("error") or {}).get("message")
     kind = job["request"].partition(":")[0]
     evaluate = kind == "evaluate"
-    if state == "succeeded" and isinstance(result, ResultRemoved):
+    if state == "succeeded" and isinstance(result, (ResultRemoved, ObjectInTrash)):
         return JobStatus.REMOVED, None
     if state == "succeeded" and not result:
         label = {"train": "training", "evaluate": "evaluation"}.get(kind, kind)
@@ -3489,14 +3517,14 @@ def saved_request_status(
 
     A refused request's problems and a changed definition's place travel as typed references, so
     their reason is ``None``. A request whose latest result a retirement removed, with no other result, reads as one
-    never run.
+    never run; one whose result has an object in the trash reads as removed, and its Problem names the removal.
     """
     if refused:
         return JobStatus.CANNOT_RUN, None
     live = active_plan_attempt(attempts)
     if live is not None:
         return live.status, live.reason
-    if attempts and attempts[-1].status is JobStatus.REMOVED and success is None:
+    if attempts and attempts[-1].status is JobStatus.REMOVED and attempts[-1].trash is None and success is None:
         attempts = ()
     if attempts:
         latest = attempts[-1]
@@ -3545,16 +3573,17 @@ def held_activity(attempt: Mapping[str, Any], store: Path) -> StudioActivityJob:
 def _project_activity(
     job: dict[str, Any],
     *,
-    result: bool | ResultRemoved,
+    result: bool | ResultRemoved | ObjectInTrash,
     seen: bool,
     earlier_definition: bool,
     actor: StudioSubmissionActor | None,
     reused_receipt: dict | None = None,
 ) -> StudioActivityJob:
-    """``result`` says whether a succeeded or reused job's result is intact, or how a retirement removed it."""
+    """``result`` says whether a succeeded or reused job's result is intact, or how a retirement removed it or which
+    removal holds an object of it."""
     state = job["state"]
     outcome = job.get("outcome")
-    if state == "reused" and isinstance(result, ResultRemoved):
+    if state == "reused" and isinstance(result, (ResultRemoved, ObjectInTrash)):
         status, reason, outcome = JobStatus.REMOVED, None, None
     elif state == "reused":
         status = JobStatus.SUCCEEDED if result else JobStatus.CORRUPT

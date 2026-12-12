@@ -65,6 +65,7 @@ def apply_collection(
     store: ImmutableArtifactBlobProvider,
     plan_id: str,
     *,
+    source: str,
     stated: Collection[str] | None,
     documents: Sequence[DocumentRoot] = (),
     document_errors: Sequence[str] = (),
@@ -76,8 +77,8 @@ def apply_collection(
 ) -> Applied:
     """Apply the collection plan ``plan_id`` of ``store``, computing it again under the Store lock from the same roots.
 
-    Raises `CollectionChanged` when the plan is no longer ``plan_id``, and `RetirementRefused` when retiring its due
-    results is refused; nothing is removed then."""
+    ``source`` is the digest of the code that applies it. Raises `CollectionChanged` when the plan is no longer
+    ``plan_id``, and `RetirementRefused` when retiring its due results is refused; nothing is removed then."""
     summaries = summaries if summaries is not None else ReceiptSummaries(None)
     with store._exclusive_lock(create=False), inspect_without_recording():
         plan = plan_collection(
@@ -102,7 +103,7 @@ def apply_collection(
                     "unreferenced": tuple(ref for ref in plan.unreferenced if ref.sha256 not in retired),
                     "leftovers": tuple(StoreFile(path=item.path, size=item.size) for item in plan.leftovers),
                 }),
-                source="gc", command=None, selectors=selectors, keep_removed=keep_removed,
+                source=source, act="collection", command=None, selectors=selectors, keep_removed=keep_removed,
                 reason=(
                     f"Results past for {keep.days} days, objects no root holds and crash leftovers older than a day"
                 ),

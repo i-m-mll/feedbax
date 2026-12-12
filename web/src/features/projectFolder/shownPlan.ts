@@ -50,7 +50,7 @@ export function resultsRead<T extends { status?: unknown }>(planned: T): planned
 }
 
 /** The codes of the Problems a run's results raise. A run that makes a request has no planned Problem with either. */
-const resultProblems: ReadonlySet<string> = new Set(['undeclared_metric', 'cannot_run', 'not_reproducible']);
+const resultProblems: ReadonlySet<string> = new Set(['undeclared_metric', 'cannot_run', 'not_reproducible', 'object_in_trash']);
 
 const keyId = ({ variant, step, row }: StudioSavedTrainKey) => JSON.stringify([variant, step, row]);
 
