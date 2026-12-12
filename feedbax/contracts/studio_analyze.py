@@ -117,11 +117,12 @@ class StudioChoice(StrictModel):
 
 
 class StudioNameChoices(StrictModel):
-    """The variables, dimensions or coordinates of the bound dataset, or the states of the bound Model, a setting may
+    """The variables, dimensions, coordinates or Task variables of the bound dataset, or the states of the bound Model, a setting may
     name."""
 
     kind: Literal[
-        "variable", "dimension", "dimensions", "coordinate", "coordinates", "model_states", "model_signals", "model_wires",
+        "variable", "dimension", "dimensions", "coordinate", "coordinates", "task_variable", "task_variables",
+        "model_states", "model_signals", "model_wires",
     ]
     choices: list[StudioChoice]
 

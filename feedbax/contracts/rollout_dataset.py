@@ -145,6 +145,15 @@ def trial_variable_key(variable_id: str) -> str:
     return task_field("variable", variable_id)
 
 
+def trial_variable_id(key: str) -> str | None:
+    """The Task variable whose field is ``key``, the inverse of `trial_variable_key`; None for any other field, a
+    listed Set's entry and family fields included."""
+    prefix = trial_variable_key("")
+    if not key.startswith(prefix) or "/" in (escaped := key.removeprefix(prefix)) or not escaped:
+        return None
+    return escaped.replace("~1", "/").replace("~0", "~")
+
+
 def trial_clock_reads(variables: Mapping[str, FieldDescriptor]) -> tuple[str, ...]:
     """The fields of `variables` a trial clock may read: the epoch fields, and each Task variable with one value per
     trial, of which the clock reads the discrete ones."""

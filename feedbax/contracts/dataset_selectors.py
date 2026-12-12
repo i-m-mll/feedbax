@@ -4,6 +4,10 @@ from collections.abc import Iterator, Mapping
 from typing import Any
 
 from feedbax.contracts.operation import CoordinateValues, DatasetInputPort, DependentDatasetSelector
+from feedbax.contracts.rollout_dataset import trial_variable_key
+
+TASK_VARIABLE_SELECTORS = frozenset({"task_variable", "task_variables"})
+"""The selectors whose setting names Task variables by id rather than fields by key."""
 
 
 type SettingPath = tuple[str | tuple[str, str], ...]
@@ -61,5 +65,7 @@ def selector_field_reads(
         kind = selector.selector if isinstance(selector, DependentDatasetSelector) else selector
         if isinstance(kind, CoordinateValues):
             yield setting, kind.coordinate
+        elif kind in TASK_VARIABLE_SELECTORS:
+            yield from ((setting, trial_variable_key(id)) for id in setting_members(value) if isinstance(id, str))
         else:
             yield from ((setting, field) for field in setting_members(value) if isinstance(field, str))

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from math import prod
 from types import MappingProxyType
@@ -98,6 +98,10 @@ class FieldItems:
             if chosen.isdisjoint(holders):
                 chosen.add(holders[0])
         return (SUMMARY, *sorted(chosen - {SUMMARY}))
+
+    def unopened(self, outputs: Collection[str]) -> frozenset[str]:
+        """The fields the run records that none of ``outputs`` holds: what a reader opening only those cannot see."""
+        return frozenset(name for name, holders in self.holders.items() if not any(item in outputs for item in holders))
 
 
 @dataclass(frozen=True)

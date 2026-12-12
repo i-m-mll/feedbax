@@ -68,7 +68,8 @@ from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import EncodedRequest, encode_request
 from feedbax.contracts.project_sweep import SweepInputMember, differing_labels, sweep_value_name
 from feedbax.contracts.request_refs import InputMember, MemberLabel, ProductRef, UpdateSeriesMember
-from feedbax.contracts.rollout_dataset import UPDATE, UPDATE_COORDINATE
+from feedbax.contracts.dataset_selectors import TASK_VARIABLE_SELECTORS, setting_members
+from feedbax.contracts.rollout_dataset import UPDATE, UPDATE_COORDINATE, trial_variable_key
 from feedbax.contracts.request_specs import (
     AnalysisRequestSpec,
     DocumentTrainingRequestSpec,
@@ -155,6 +156,15 @@ class _DatasetInput:
     omitted: Mapping[str, OmittedField]
     labels: Mapping[str, str]
     """Each field's one label, for Plan's Problems and the run's."""
+
+
+def _check_task_variables(setting: str, value: object, port: DatasetPort) -> None:
+    """Refuse a Task variable a setting names that ``port`` holds as neither a coordinate nor a variable."""
+    if value is None:
+        return
+    for id in setting_members(value):
+        if not isinstance(id, str) or (key := trial_variable_key(id)) not in port.coordinates and key not in port.variables:
+            raise _ElementIssue(f"params.{setting}", f"The input has no Task variable {id!r}.")
 
 
 def _fields(entries: _Entries, path: str) -> dict[str, FieldDescriptor]:
@@ -419,9 +429,11 @@ class _Lowerer:
 
     def _read(self, reader: DatasetReader | None, role: str, source: _DatasetInput) -> _DatasetInput:
         """``source`` with each member of an Evaluate's ``states`` reading the items of the fields ``reader`` names,
-        or of every field of the input when no reader declares them."""
+        or of every field of the input when no reader declares them, and its port without the fields those items do
+        not hold, as the reader's job will open it."""
         names: list[str] | None = None
         bindings = []
+        hidden: set[str] = set()
         for binding in source.bindings:
             producer = self.datasets.get(binding.producer) if binding.producer is not None else None
             if producer is None or producer.items is None or binding.producer_element is not None:
@@ -431,8 +443,17 @@ class _Lowerer:
                 names = [name for _, name in reader_fields(reader, role, source.port.dimensions, source.port.variables)] if (
                     reader is not None
                 ) else [*source.port.variables, *source.port.coordinates]
-            bindings.append(replace(binding, items=producer.items.read(names)))
-        return replace(source, bindings=tuple(bindings))
+            items = producer.items.read(names)
+            hidden.update(producer.items.unopened(items))
+            bindings.append(replace(binding, items=items))
+        port = source.port
+        if hidden:
+            port = port.model_copy(update={
+                "variables": {name: field for name, field in port.variables.items() if name not in hidden},
+                "coordinates": {name: field for name, field in port.coordinates.items() if name not in hidden},
+                "value_labels": {name: labels for name, labels in port.value_labels.items() if name not in hidden},
+            })
+        return replace(source, bindings=tuple(bindings), port=port)
 
     def _stacked_input(
         self, inputs: tuple[PlannedInput, ...], ports: Sequence[DatasetPort], path: str,
@@ -874,6 +895,9 @@ class _Lowerer:
             except ValueError as error:
                 raise _ElementIssue(path, diagnostic_detail(error)) from error
             for setting, selector in expected.selectors.items():
+                if isinstance(selector, str) and selector in TASK_VARIABLE_SELECTORS:
+                    _check_task_variables(setting, getattr(params, setting), fitted)
+                    continue
                 if not isinstance(selector, CoordinateValues) or not (selected := getattr(params, setting)):
                     continue
                 field = fitted.coordinates.get(selector.coordinate)

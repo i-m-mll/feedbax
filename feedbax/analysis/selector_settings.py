@@ -6,15 +6,17 @@ from typing import Any
 from feedbax.contracts.base import ValidationFailure
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.dataset_selectors import (
-    SettingPath, selector_field_reads, setting_members, setting_path, setting_value,
+    TASK_VARIABLE_SELECTORS, SettingPath, selector_field_reads, setting_members, setting_path, setting_value,
 )
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, DependentDatasetSelector
+from feedbax.contracts.rollout_dataset import trial_variable_id
 
 
 type ChoicePredicate = Callable[[str, FieldDescriptor], bool]
 
 
 def named_fields(port: DatasetPort, kind: str) -> dict[str, FieldDescriptor]:
+    """The fields a setting of selector ``kind`` may name in ``port``, by the name the setting gives each."""
     if kind in {"dimension", "dimensions"}:
         dimensions = dict.fromkeys(
             dim for fields in (port.variables, port.coordinates) for field in fields.values() for dim in field.dims
@@ -22,6 +24,11 @@ def named_fields(port: DatasetPort, kind: str) -> dict[str, FieldDescriptor]:
         return {dim: port.coordinates[dim] for dim in dimensions if dim in port.coordinates}
     if kind == "variable":
         return port.variables
+    if kind in TASK_VARIABLE_SELECTORS:
+        return {
+            id: field for key, field in (*port.coordinates.items(), *port.variables.items())
+            if (id := trial_variable_id(key)) is not None
+        }
     return port.coordinates
 
 
