@@ -120,16 +120,17 @@ def _show_plan(planned: Planned, output: CommandOutput) -> None:
         return
     items = plan.attempts
     output.write(f"Plan {plan.id}")
-    if planned.selection.releases is not None:
+    if (releases := planned.selection.releases) is not None:
         removed = {ref.sha256 for ref in plan.objects}
         output.write(
-            f"Releases the kept output of {len(plan.releases)} results: removes {len(plan.objects)} objects "
+            f"Releases kept outputs of {len(plan.releases)} results: removes {len(plan.objects)} objects "
             f"({_size(sum(ref.size_bytes for ref in plan.objects))}); keeps {len(plan.shared)} shared objects "
             f"({_size(sum(ref.size_bytes for ref in plan.shared))})"
         )
         for release in plan.releases:
             size = sum(ref.size_bytes for ref in release.output if ref.sha256 in removed)
-            output.write(f"{release.request}\t{release.label or '-'}\t{_size(size)}")
+            outputs = ",".join(sorted(releases[release.request].outputs))
+            output.write(f"{release.request}\t{release.label or '-'}\t{outputs}\t{_size(size)}")
         for refusal in planned.refusals:
             output.refused(RetirementRefused(detail=refusal.detail, at=Place(path=refusal.subject)))
         return
@@ -357,12 +358,12 @@ def _decide(planned: Planned, args: argparse.Namespace, output: CommandOutput, k
 
 
 def _not_kept(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> Selection | int:
-    """The current kept results whose nodes are now marked not kept, by the function `feedbax result list
-    --marked-not-kept` lists them with, narrowed to ``--not-kept``'s address when it names one; 2 after refusing an
-    address of a node marked kept."""
+    """The current kept outputs that are now marked not kept, by the function `feedbax result list --marked-not-kept`
+    lists them with, narrowed to ``--not-kept``'s address when it names one; 2 after refusing an address of a node or
+    step marked kept."""
     from feedbax.contracts.refusal import Place, Refused, RetirementOfKept
     from feedbax.persistence.retirement import Selection
-    from feedbax.web.services.result_keeping import marks_kept
+    from feedbax.web.services.result_keeping import KeptResults, marks_kept, released
 
     from .project_plan import _addressed, _targets
 
@@ -373,8 +374,7 @@ def _not_kept(args: argparse.Namespace, output: CommandOutput, backend: CommandB
         marked = [item for item in marked if _addressed(item.key, targets, plan)]
         kept = [
             target for variant, found in (targets or {}).items() for target in found
-            if plan.variant_projects[variant].steps.get(target.card) is not None
-            and plan.variant_projects[variant].steps[target.card].kind == "analyze"
+            if target.card in plan.variant_projects[variant].steps
             and marks_kept(
                 plan.variant_projects[variant], backend.state.project_folders.regions, target.card, target.element,
             )
@@ -382,8 +382,7 @@ def _not_kept(args: argparse.Namespace, output: CommandOutput, backend: CommandB
         if kept and not marked:
             raise Refused(RetirementOfKept(address=address, at=Place(path=address)))
     return Selection(
-        selectors=(f"--not-kept {address}".rstrip(),), attempts=(),
-        releases={item.request: item.label for item in marked},
+        selectors=(f"--not-kept {address}".rstrip(),), attempts=(), releases=released(KeptResults(tuple(marked))),
     )
 
 

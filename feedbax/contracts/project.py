@@ -607,6 +607,41 @@ def step_kept_outputs(steps: Mapping[str, Step], name: str) -> tuple[bool | None
     return _chain_keep(steps, chain), marked
 
 
+def restated_keep(steps: Mapping[str, Step]) -> dict[str, Step]:
+    """Each step of ``steps`` that restates its ``keep`` or a ``keep_outputs`` entry, as it would be with neither
+    restated: a value equal to the one it would take from its base chain, or the kind's default, is not held."""
+    from feedbax.contracts.outputs import EVALUATE_STATES
+
+    changed = {}
+    for name, step in steps.items():
+        if step.keep is None and not step.keep_outputs:
+            continue
+        base = step.base
+        if not isinstance(base, StepBase):
+            keep, marked = (True if step.kind == "analyze" else None), {}
+        elif base.unresolved or base.step not in steps:
+            continue
+        elif step.kind == "analyze":
+            keep, marked = step_keep(steps, base.step), {}
+        else:
+            keep, marked = step_kept_outputs(steps, base.step)
+        update: dict[str, Any] = {}
+        if step.keep == keep:
+            update["keep"] = None
+        keep = keep if step.keep is None else step.keep
+        own = dict(step.keep_outputs)
+        for entry, value in step.keep_outputs.items():
+            others = marked | {key: kept for key, kept in own.items() if key != entry}
+            inherited = marked[entry] if entry in marked else EVALUATE_STATES.kept(entry, keep, others)
+            if value == inherited:
+                del own[entry]
+        if own != step.keep_outputs:
+            update["keep_outputs"] = own
+        if update:
+            changed[name] = step.model_copy(update=update)
+    return changed
+
+
 def set_field_changes(
     steps: Mapping[str, Step], name: str, fields: Mapping[str, TrialSetField],
 ) -> dict[str, TrialSetField | None]:
@@ -634,34 +669,5 @@ class Project(StrictModel):
     def _inherited_keep(self) -> Project:
         """A step's ``keep`` or ``keep_outputs`` entry equal to the value it would take otherwise is not held, as a
         restated default is not."""
-        from feedbax.contracts.outputs import EVALUATE_STATES
-
-        changed = {}
-        for name, step in self.steps.items():
-            if step.keep is None and not step.keep_outputs:
-                continue
-            base = step.base
-            if not isinstance(base, StepBase):
-                keep, marked = (True if step.kind == "analyze" else None), {}
-            elif base.unresolved or base.step not in self.steps:
-                continue
-            elif step.kind == "analyze":
-                keep, marked = step_keep(self.steps, base.step), {}
-            else:
-                keep, marked = step_kept_outputs(self.steps, base.step)
-            update: dict[str, Any] = {}
-            if step.keep == keep:
-                update["keep"] = None
-            keep = keep if step.keep is None else step.keep
-            own = dict(step.keep_outputs)
-            for entry, value in step.keep_outputs.items():
-                others = marked | {key: kept for key, kept in own.items() if key != entry}
-                inherited = marked[entry] if entry in marked else EVALUATE_STATES.kept(entry, keep, others)
-                if value == inherited:
-                    del own[entry]
-            if own != step.keep_outputs:
-                update["keep_outputs"] = own
-            if update:
-                changed[name] = step.model_copy(update=update)
-        self.steps.update(changed)
+        self.steps.update(restated_keep(self.steps))
         return self

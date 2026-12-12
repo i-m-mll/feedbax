@@ -113,6 +113,22 @@ def reader_fails(monkeypatch):
     return failing
 
 
+@pytest.fixture
+def evaluate_reader_fails(monkeypatch):
+    """While the returned set holds ``True``, the Evaluate's reader fails after reading its input."""
+    failing = {True}
+    original = light_worker.run_operation
+
+    def run_operation(operation, *args, **kwargs):
+        result = original(operation, *args, **kwargs)
+        if failing and operation.key != "feedbax.summarize":
+            raise CannotRun("/inputs/states", "Failing on purpose.")
+        return result
+
+    monkeypatch.setattr(light_worker, "run_operation", run_operation)
+    return failing
+
+
 @dataclass
 class Session:
     host: HostClient

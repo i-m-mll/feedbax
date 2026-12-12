@@ -8,7 +8,8 @@ from feedbax.contracts.dataset import DatasetDescriptor
 from feedbax.contracts.effective_success import (
     EVALUATION_SUBJECT_MEDIA_TYPE, BoundMember, CheckpointPublicationSource,
     EvaluationSubjectValue, Success, TerminalTrainSubject,
-    read_effective_request, read_success_object, read_success_request, select_success_product, success_content_ref,
+    kept_form, read_effective_request, read_success_object, read_success_request, select_success_product,
+    success_content_ref,
 )
 from feedbax.contracts.base import ParentRef, Provenance
 from feedbax.contracts.manifest import EvaluationRunManifest, TrainingRunManifest, load_manifest_bytes, training_run_manifest_id
@@ -423,7 +424,11 @@ def verify_evaluation_success_evidence(
     if read is None:
         read = read_success_evaluation(store, success)
     manifest, params, subject = read.manifest, read.params, read.subject
-    if success.products != {"states": states_products(manifest)} or manifest.request != success.request.object:
+    recorded = {"states": states_products(manifest)}
+    if manifest.request != success.request.object or success.products != recorded and (
+        success.supersedes is None or kept_form(success.products) != kept_form(recorded)
+    ):
+        # A custody successor (a release or Keep Result) states some outputs in the other form than the manifest.
         raise ValueError("Accepted Evaluate manifest differs from the typed Store success")
     manifest_objects = (ref,)
     if manifest.resolved_binding is not None:
