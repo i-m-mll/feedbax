@@ -19,6 +19,9 @@ binding is held, and the plan states the absence once, on that job, as a gap tha
 bindings only: a ref, a document or a result that cannot be walked, and any other failure to walk a binding, refuses
 what it bears on.
 
+A result that only jobs reach is past as any other is, superseded or unstated, and waits with the jobs that hold it,
+whatever its keep period, until no job that may still run holds it.
+
 The plan is computed without the Store lock, at the journal cursor the record was brought up to, which its id carries.
 It opens no receipt the record has, lists the object directories once, and `stat`s only the objects nothing holds.
 """
@@ -461,6 +464,15 @@ class Gap:
 
 
 @dataclass(frozen=True)
+class HoldingJob:
+    """A job that may still run, and holds a past result no other root holds; Dismiss on the job releases it."""
+
+    job: str
+    label: str | None
+    state: str
+
+
+@dataclass(frozen=True)
 class PastResult:
     attempt: str
     request: str | None
@@ -472,6 +484,8 @@ class PastResult:
     """What removing it frees, less what another due result also holds; for one that is not due, what it holds alone."""
     read_by_waiting: bool = False
     """It would be due, but a past result not yet due, or a past Train result, reads it."""
+    held_by: tuple[HoldingJob, ...] = ()
+    """The jobs that may still run and hold it, when no other root does."""
 
 
 @dataclass(frozen=True)
@@ -508,8 +522,9 @@ class CollectionPlan:
     due: tuple[PastResult, ...]
     """Past results the collection removes."""
     waiting: tuple[PastResult, ...]
-    """Past results the collection leaves, each with when it is due: not yet due, read by one that is not, or due
-    while a refusal (a gap that blocks removal) stops every removal."""
+    """Past results the collection leaves, each with when it is due: not yet due, read by one that is not, held by
+    jobs that may still run and by no other root, or due while a refusal (a gap that blocks removal) stops every
+    removal."""
     trains: tuple[PastResult, ...]
     """Past Train results: listed, and removed only by `feedbax store retire`."""
     train_entries: tuple[TrainEntry, ...]
@@ -745,6 +760,8 @@ def plan_collection(
             hold(f"ref {name}", lambda name=name: holds.ref(name))
     for document in documents:
         hold(document.name, lambda document=document: roots.targets(document.targets))
+    rooted = frozenset(live)
+    jobs: list[tuple[HoldingJob, frozenset[str]]] = []
     for binding in bindings:
         try:
             found = holds.binding(binding)
@@ -752,6 +769,7 @@ def plan_collection(
             gaps.append(Gap(f"job {binding.name}", f"cannot be walked: {error}", "unreferenced"))
             continue
         live.update(found.held)
+        jobs.append((HoldingJob(binding.job, binding.label, binding.state), found.held))
         if found.absent:
             gaps.append(Gap(f"job {binding.name}", "; ".join(found.absent), "nothing"))
 
@@ -762,7 +780,7 @@ def plan_collection(
     trains: list[PastResult] = []
     waiting: list[PastResult] = []
     for attempt, newest in sorted(committed.items()):
-        if newest.sha256 in live or newest.sha256 in unreadable:
+        if newest.sha256 in rooted or newest.sha256 in unreadable:
             continue
         summary = roots.summary(newest)
         times: list[tuple[datetime, Literal["superseded", "unstated"]]] = []
@@ -772,6 +790,9 @@ def plan_collection(
                 times.append((time, "superseded"))
         if summary.request is not None and (time := unstated.get(summary.request)) is not None:
             times.append((time, "unstated"))
+        held_by = tuple(job for job, held in jobs if newest.sha256 in held) if newest.sha256 in live else ()
+        if held_by and not times:
+            continue
         if not times:
             gaps.append(Gap(f"result of attempt {attempt}", "no root reaches it and it is neither superseded nor unstated", "nothing"))
             hold(f"result of attempt {attempt}", lambda newest=newest: holds.receipt(newest))
@@ -779,7 +800,9 @@ def plan_collection(
         since, why = min(times)
         past = PastResult(attempt, summary.request, why, since, None, 0)
         if summary.request is None or summary.request.startswith("train:"):
-            trains.append(past)
+            trains.append(replace(past, held_by=held_by))
+        elif held_by:
+            waiting.append(replace(past, due_at=since + timedelta(days=keep.days), held_by=held_by))
         elif due(since, keep, now):
             candidates.append(replace(past, due_at=since + timedelta(days=keep.days)))
         else:
