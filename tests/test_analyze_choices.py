@@ -104,9 +104,9 @@ def test_saved_states_add_what_plan_does_not_declare_without_renaming_what_it_do
         job_id="saved", receipt="receipt", outputs=("summary", position, "extra"),
         open=lambda names: nullcontext(SimpleNamespace(descriptor=descriptor)),
     )
-    service = SimpleNamespace(jobs=SimpleNamespace(read_evaluation_result=lambda **_: result))
+    service = SimpleNamespace(jobs=SimpleNamespace(read_listed_evaluation_result=lambda **_: result))
     view = SimpleNamespace(
-        settled=SimpleNamespace(store_path=None, plan=plan),
+        settled=SimpleNamespace(project_id="p", store_path=None, plan=plan),
         evaluations=SimpleNamespace(standings={binding.producer: SimpleNamespace(success=SimpleNamespace(
             job_id=result.job_id, successful_receipt=result.receipt, evaluation_detail=lambda: None,
         )) for binding in row.inputs["states"]}),
