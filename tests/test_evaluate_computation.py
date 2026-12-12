@@ -615,7 +615,7 @@ BLOCKED_REPLICATES = 4
 def _replicas(graph):
     """Replicates that differ in every floating-point array."""
     return tuple(
-        jax.tree.map(lambda x: x * (1 + 0.03 * index) if eqx.is_inexact_array(x) else x, graph)
+        jax.tree.map(lambda x, index=index: x * (1 + 0.03 * index) if eqx.is_inexact_array(x) else x, graph)
         for index in range(BLOCKED_REPLICATES)
     )
 
@@ -661,7 +661,7 @@ def test_an_evaluate_is_byte_identical_whole_and_in_trial_blocks_replicate_block
         whole = [_bytes(evaluation) for evaluation in kernel.evaluations(_ran(call), BLOCKED_REPLICATES)]
         for blocking, block in blocks.items():
             programs = []
-            ran = _ran(replace(call, blocking=blocking), _least, observe=lambda planned: programs.append(planned.lowered))
+            ran = _ran(replace(call, blocking=blocking), _least, observe=lambda planned, programs=programs: programs.append(planned.lowered))
             assert ran.block == block, blocking
             assert len(programs) > 1 and len({id(lowered) for lowered in programs}) == 1, blocking
             assert [_bytes(evaluation) for evaluation in kernel.evaluations(ran, BLOCKED_REPLICATES)] == whole, blocking

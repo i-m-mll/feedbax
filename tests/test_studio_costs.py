@@ -1743,11 +1743,11 @@ def test_a_save_that_changes_no_request_reads_no_status_and_an_event_reads_only_
                 node.request_id for node in plan.light_requests_of(closure).values()
             }
             _host_event(client, project, request, "progress")
-            wait_until(lambda: request in read and _drained(client))
+            wait_until(lambda request=request: request in read and _drained(client))
             assert set(read) == {request}, steps
             read.clear()
             _host_event(client, project, request, "terminal")
-            wait_until(lambda: expected <= set(read) and _drained(client))
+            wait_until(lambda expected=expected: expected <= set(read) and _drained(client))
             assert set(read) == expected, steps
 
 
@@ -1859,7 +1859,9 @@ def test_a_machines_change_reads_only_the_statuses_of_the_request_it_changed_wha
                 node.request_id for node in plan.light_requests_of(closure).values()
             }
 
-            def opening(step: str | None) -> RemoteOpening:
+            session = uuid4()
+
+            def opening(step: str | None, session=session, project=project, settled=settled, run=run) -> RemoteOpening:
                 return RemoteOpening(
                     session_id=session, profile="machine", project=project, store=str(settled.store_path), rows=[
                         RemoteOpeningRow(
@@ -1869,14 +1871,15 @@ def test_a_machines_change_reads_only_the_statuses_of_the_request_it_changed_wha
                     ],
                 )
 
-            session = uuid4()
             remote.refresh()
             reads.clear()
             machines.move(catalog_version=1)
             remote.refresh()
             machines.move(openings=[opening(None)])
             remote.refresh()
-            wait_until(lambda: expected <= {request for requests, _ in reads for request in requests} and _drained(client))
+            wait_until(
+                lambda expected=expected: expected <= {request for requests, _ in reads for request in requests} and _drained(client),
+            )
             assert {request for requests, _ in reads for request in requests} == expected, name
             reads.clear()
             machines.move(openings=[opening("connecting")])
@@ -1919,7 +1922,9 @@ def test_a_venue_event_reads_the_statuses_of_its_requests_holders_and_readers_an
             reads.clear()
             machines.move(cursors=[StudioVenueCursor(session_id=uuid4(), stream_id="stream", cursor=1)])
             remote.refresh()
-            wait_until(lambda: expected <= {request for requests, _ in reads for request in requests} and _drained(client))
+            wait_until(
+                lambda expected=expected: expected <= {request for requests, _ in reads for request in requests} and _drained(client),
+            )
             assert {request for requests, _ in reads for request in requests} == expected, name
 
 
@@ -2009,9 +2014,9 @@ def test_a_changed_data_file_checks_again_only_the_rows_that_read_it_and_a_warm_
             stats: Counter[str] = Counter()
             with monkeypatch.context() as patch:
                 for call in ("stat", "lstat"):
-                    def counted(path, *args, _original=getattr(os, call), **kwargs):
+                    def counted(path, *args, _original=getattr(os, call), _stats=stats, **kwargs):
                         # The file source's own scan of a folder it begins to watch is not the check's.
-                        stats[os.fspath(path)] += "/data/" in os.fspath(path) and threading.current_thread().name != "file-feed"
+                        _stats[os.fspath(path)] += "/data/" in os.fspath(path) and threading.current_thread().name != "file-feed"
                         return _original(path, *args, **kwargs)
                     patch.setattr(os, call, counted)
                 assert _evaluate_state(client, project, revision) == "current"
@@ -2021,7 +2026,9 @@ def test_a_changed_data_file_checks_again_only_the_rows_that_read_it_and_a_warm_
             recorded.write_bytes(b"changed")
             client.app.state.job_service.kept_validity.files.read([str(recorded)])
             rechecked: set[tuple[str, str]] = set()
-            wait_until(lambda: (rechecked.update(checked()), ("default", "evaluate-0") in rechecked and _drained(client))[1])
+            wait_until(lambda rechecked=rechecked: (
+                rechecked.update(checked()), ("default", "evaluate-0") in rechecked and _drained(client),
+            )[1])
             rechecked |= checked()
             assert rechecked == {at for at in plan.steps if ("default", "evaluate-0") in plan.closure(at)}, name
             assert _evaluate_state(client, project, revision) == "stale", name
@@ -2734,7 +2741,7 @@ def test_kept_work_is_not_used_once_a_store_object_it_read_reads_differently(kep
         group = _StepWork()
         _work(
             kept.read().groups.get(at), group, "compositions", at, (), _AuthoredInputs(project),
-            _PlanReads(BaseReaders(terminal_train=lambda _name, stored=stored: stored)), lambda _read, _previous: stored,
+            _PlanReads(BaseReaders(terminal_train=lambda _name, stored=stored: stored)), lambda _read, _previous, stored=stored: stored,
         )
         assert (group.computed == 0) == reused
 
@@ -3276,7 +3283,7 @@ def test_a_repeated_admission_of_current_rows_reads_no_host_job_and_decides_no_v
                 name for name, step in client.get(URL).json()["project"]["steps"].items() if step["kind"] != "train"
             })
 
-            def run() -> tuple[int, Counter[str]]:
+            def run(selectors=selectors, steps=steps) -> tuple[int, Counter[str]]:
                 calls: Counter[str] = Counter()
                 call, decide = HostClient._call, project_admission.observe_files
                 with monkeypatch.context() as patch:
@@ -3808,9 +3815,9 @@ def _shown_detail_decodes(
                     ("binding", canonical_evaluate, "read_resolved_evaluation", lambda _, manifest: manifest.id),
                     ("descriptor", result_accounts, "_states_descriptor", lambda _, states: states.descriptor_sha256),
                 ):
-                    def counted(*args, _kind=kind, _digest=digest, _original=getattr(module, name), **kwargs):
+                    def counted(*args, _kind=kind, _digest=digest, _original=getattr(module, name), _decoded=decoded, **kwargs):
                         if not in_host_process():
-                            decoded[_kind][_digest(*args)] += 1
+                            _decoded[_kind][_digest(*args)] += 1
                         return _original(*args, **kwargs)
                     patch.setattr(module, name, counted)
                 answered = read()

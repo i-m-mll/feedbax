@@ -33,7 +33,7 @@ from feedbax.persistence.store_damage import record_damage
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.device_number import _stat_path
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import ended, job_row, token
 from tests.support.hang import HANG_SECONDS
 from tests.support.silent_files import silent_backend_files
 from tests.support.object_memo import forget_read_objects, in_host_process
@@ -483,7 +483,10 @@ def test_a_restarted_backend_walks_no_evidence_for_files_and_hashes_no_unchanged
         forget_read_objects(monkeypatch)
         hashed = []
         digest = occurrence.file_digest
-        monkeypatch.setattr(occurrence, "file_digest", lambda stream, name: (hashed.append(stream.name), digest(stream, name))[1])
+        monkeypatch.setattr(
+            occurrence, "file_digest",
+            lambda stream, name, hashed=hashed, digest=digest: (hashed.append(stream.name), digest(stream, name))[1],
+        )
         with opened_objects(reports.store) as opens:
             assert reports.read() == first
         assert earlier_evidence not in opens and all(opens[name] == 1 for name in own), (asked, opens)
@@ -555,9 +558,7 @@ def test_a_figure_read_and_a_run_read_only_the_results_they_need(inline_host, tm
             }), 202).json()["items"]
             for item in items:
                 if item["disposition"] == "admitted":
-                    job = wait_until(lambda: (
-                        row if (row := job_row(inline_host, item["job_id"])) and row["outcome"] is not None else None
-                    ))
+                    job = ended(inline_host, item["job_id"])
                     assert job["state"] == "succeeded", job["outcome"]
             return items
 

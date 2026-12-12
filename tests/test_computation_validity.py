@@ -317,7 +317,7 @@ def test_environment_prefix_applies_loss_and_parameter_tolerances_separately():
     for count in range(1, 5):
         segment = trace.model_copy(update={"completed_steps": count})
 
-        def shorter(**changes):
+        def shorter(segment=segment, count=count, **changes):
             return segment.model_copy(update={"prefix": with_prefix(count=count, **changes).prefix})
 
         assert isinstance(compare_environment_prefix(shorter(), shorter(), read_blob=objects.read), PrefixConfirmed)

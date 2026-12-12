@@ -7,6 +7,7 @@ diagnostic. The default Warp CUDA run is the hardware qualification.
 from __future__ import annotations
 
 import argparse
+from functools import partial
 import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -369,6 +370,28 @@ def check_restart(node, run, final, fresh, commands, keys, path):
     exact_tree(run(restored, commands, keys), continued)
 
 
+def fresh_state(graph, key):
+    return graph.init_state(key=key)
+
+
+def initialize(graph, node, key, position):
+    state = graph.init_state(key=key)
+    return node.replace_state_value(state, ("plant", "skeleton", "qpos"), position)
+
+
+def rollout(graph, node, state, command, key):
+    outputs, final, history = graph(
+        {"excitation": command},
+        state,
+        key=key,
+        n_steps=command.shape[0],
+        return_state_history=True,
+    )
+    skeleton = node.plant.skeleton
+    stage = skeleton.continuous_stage(node.state_view(final).plant.skeleton)
+    return outputs, final, history, skeleton.muscle_path_kinematics(stage)
+
+
 def qualify(name, factory, poses, excitation, provider, path, *, warp, device):
     keys = jax.random.split(jax.random.PRNGKey(33), 2)
     poses, excitation = (jnp.asarray(value, dtype=jnp.float32) for value in (poses, excitation))
@@ -395,28 +418,12 @@ def qualify(name, factory, poses, excitation, provider, path, *, warp, device):
                     else:
                         raise AssertionError(f"Warp accepted unsupported solver {solver}")
 
-        def initialize(key, position):
-            state = graph.init_state(key=key)
-            return node.replace_state_value(state, ("plant", "skeleton", "qpos"), position)
-
-        def rollout(state, command, key):
-            outputs, final, history = graph(
-                {"excitation": command},
-                state,
-                key=key,
-                n_steps=command.shape[0],
-                return_state_history=True,
-            )
-            skeleton = node.plant.skeleton
-            stage = skeleton.continuous_stage(node.state_view(final).plant.skeleton)
-            return outputs, final, history, skeleton.muscle_path_kinematics(stage)
-
-        initial = jax.jit(jax.vmap(initialize))(keys, poses)
+        initial = jax.jit(jax.vmap(partial(initialize, graph, node)))(keys, poses)
         qpos = node.state_view(initial).plant.skeleton.qpos
         np.testing.assert_allclose(qpos, poses, rtol=0, atol=5e-7)
         count = round(HORIZON / dt)
         commands = jnp.broadcast_to(excitation[:, None, :], (len(keys), count, excitation.shape[1]))
-        lowered = jax.jit(jax.vmap(rollout)).lower(initial, commands, keys)
+        lowered = jax.jit(jax.vmap(partial(rollout, graph, node))).lower(initial, commands, keys)
         run = lowered.compile()
         targets = assert_warp_ffi(lowered, run, device) if warp else []
         step_receipts.append({"dt_seconds": dt, "warp_ffi_targets": targets})
@@ -436,7 +443,7 @@ def qualify(name, factory, poses, excitation, provider, path, *, warp, device):
         results.append(endpoints(node, result[1]))
         if index == 1:
             native_errors = check_native(node, initial, result, dt)
-            fresh = jax.jit(jax.vmap(lambda key: graph.init_state(key=key)))(keys)
+            fresh = jax.jit(jax.vmap(partial(fresh_state, graph)))(keys)
             check_restart(node, run, result[1], fresh, commands, keys, path)
     refinement = check_refinement(results)
     print(

@@ -164,7 +164,7 @@ def test_stateful_dtype_survives_scan_and_serialization(component_type, nested) 
             x.dtype == jnp.float16 for x in jax.tree.leaves(stateful_state) if hasattr(x, "dtype")
         )
 
-        def step(carry, value):
+        def step(carry, value, graph=graph):
             outputs, carry, _ = graph.step({"input": value}, carry, key=jax.random.PRNGKey(0))
             return carry, outputs["output"]
 
@@ -648,7 +648,7 @@ def test_parameter_determined_prototypes_are_equivalent_across_subgraph_boundari
         assert compiled.resolved.graph.nodes["delay"].params["input_shape"] == [3]
         graph = compiled.graph
 
-        def step(state, value):
+        def step(state, value, graph=graph):
             outputs, state, _ = graph.step({"input": value}, state, key=jax.random.PRNGKey(0))
             return state, outputs["output"]
 

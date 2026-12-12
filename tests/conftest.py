@@ -1,6 +1,7 @@
 # The Python version must be checked before imports that another version may fail.
 # Native pool budgets must be set before importing JAX or NumPy.
 # ruff: noqa: E402
+from functools import partial
 from scripts.bundled_python import require_bundled_python
 
 require_bundled_python()
@@ -39,6 +40,10 @@ REAL_PROCESS_COST = {"mem_per_worker": "4.5GiB", "min": 1}
 _MARKER_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
+def _marked(marks: dict[str, bool], name: str, **_) -> bool:
+    return marks.get(name, False)
+
+
 def runs_process_tests_only(config: pytest.Config) -> bool:
     """Whether the session's `-m` selects only tests marked `real_process` or `timed`, whatever other markers they
     carry.
@@ -54,7 +59,7 @@ def runs_process_tests_only(config: pytest.Config) -> bool:
     def selects(process_marks: tuple[bool, ...]) -> bool:
         return any(
             expression.evaluate(
-                lambda name, **_: {**dict(zip(others, values)), **dict(zip(PROCESS_MARKS, process_marks))}.get(name, False)
+                partial(_marked, {**dict(zip(others, values)), **dict(zip(PROCESS_MARKS, process_marks))})
             )
             for values in itertools.product((False, True), repeat=len(others))
         )

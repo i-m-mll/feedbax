@@ -1,5 +1,6 @@
 """Sampled ODE integration preserves physical storage and responds to changed inputs."""
 
+from functools import partial
 import diffrax as dfx
 import equinox as eqx
 import jax
@@ -56,7 +57,7 @@ def test_filter_sampled_response_and_reset(solver_type, mixed):
     step = eqx.filter_jit(model)
     for target, tau in [(0.0, 0.3), (4.0, 0.2)]:
         previous = state.get(model.state_index).output
-        inputs = jt.map(lambda x: jnp.full_like(x, target), prototype)
+        inputs = jt.map(partial(jnp.full_like, fill_value=target), prototype)
         output, state = step({"input": inputs}, state, key=jax.random.PRNGKey(0))
         for name, value in output["output"].items():
             expected = target + (previous[name] - target) * np.exp(-model.dt / tau)

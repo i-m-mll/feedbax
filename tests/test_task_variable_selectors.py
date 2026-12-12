@@ -13,7 +13,7 @@ from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.evaluate_condition_coordinates import DISTANCE, _project
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import ended, token
 from tests.support.saved_project import save_project
 
 FAR = "/v1/task/variable/far"
@@ -72,9 +72,7 @@ def test_a_declared_task_variable_is_opened_and_read_whether_coordinate_or_field
         assert response.status_code == 202, response.text
         jobs = {}
         for item in response.json()["items"]:
-            job = wait_until(lambda: (
-                row if (row := job_row(inline_host, item["job_id"])) and row["outcome"] is not None else None
-            ))
+            job = ended(inline_host, item["job_id"])
             assert job["state"] == "succeeded", job["outcome"]
             jobs[job["request"].partition(":")[0]] = job
 

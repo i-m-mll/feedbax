@@ -196,7 +196,7 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
         reads = []
         read_slice = ArrayContainerReader.read_unverified_slice
 
-        def observed(reader, field, selection):
+        def observed(reader, field, selection, reads=reads, read_slice=read_slice):
             reads.append((field, selection))
             return read_slice(reader, field, selection)
 

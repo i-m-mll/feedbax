@@ -181,7 +181,7 @@ def test_each_named_operation_has_core_and_http_file_parity(tmp_path, monkeypatc
             "document": _DOCUMENTS.get(operation, "reach-model"), "command": {"operation": {"op": operation, **fields}},
         })
         ids = count()
-        monkeypatch.setattr(model_edit, "uuid4", lambda: UUID(int=next(ids)))
+        monkeypatch.setattr(model_edit, "uuid4", lambda ids=ids: UUID(int=next(ids)))
         result = core.apply_model_command(
             operation, body, partial(model_document_store, core, operation),
         )

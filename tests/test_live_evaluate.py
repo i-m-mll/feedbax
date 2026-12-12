@@ -148,7 +148,7 @@ _Events.append = append
             "result": point.result.model_copy(update={"member": wrong_member}),
         })})
         with monkeypatch.context() as probe:
-            probe.setattr(jobs, "read_evaluation_objective_attempt", lambda **_: evidence.model_copy(update={
+            probe.setattr(jobs, "read_evaluation_objective_attempt", lambda wrong_point=wrong_point, **_: evidence.model_copy(update={
                 "points": (wrong_point, *evidence.points[1:]),
             }))
             with pytest.raises(JobConflict):

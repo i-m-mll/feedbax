@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
+from functools import partial
 from itertools import count
 import json
 import re
@@ -287,7 +288,7 @@ def _reads(steps: dict[str, _Json], name: str, documents: frozenset[str]) -> boo
 def fresh_element_keys(payload: dict[str, JsonValue], taken: set[str]) -> dict[str, JsonValue]:
     """An Analysis payload whose operations and figures are given keys outside ``taken``, `<key>-2` first."""
     for old in sorted(payload_elements(payload)):
-        new = generated_name(old, lambda name: name == old or name in taken)
+        new = generated_name(old, lambda name, old=old: name == old or name in taken)
         taken.add(new)
         payload = _analysis_value_renamed((), payload, old, new)
     return payload
@@ -378,6 +379,10 @@ def _references_retargeted(
         name: {**step, "inputs": rewrite(step["inputs"])} if "inputs" in step else step
         for name, step in project["steps"].items()
     }
+
+
+def _renamed_input(renamed: dict[str, _Json], _role: str, source: _Json) -> _Json:
+    return renamed[source["input"]] if "input" in source else source
 
 
 def _wired(element: dict[str, _Json], wire: Callable[[str, _Json], _Json]) -> dict[str, _Json]:
@@ -571,9 +576,7 @@ def merge_cards(
                     bound[same] = deepcopy(binding)
             renamed[role] = {"input": same}
 
-        def wire(_: str, source: _Json) -> _Json:
-            return renamed[source["input"]] if "input" in source else source
-
+        wire = partial(_renamed_input, renamed)
         for family in ELEMENT_FAMILIES:
             for element, value in own.get(family, {}).items():
                 if any(element in members for members in sections.values()):

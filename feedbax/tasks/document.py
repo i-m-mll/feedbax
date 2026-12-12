@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from functools import partial
 from itertools import groupby
 from math import isfinite
 from typing import Any, NamedTuple, Protocol
@@ -303,48 +304,53 @@ class DocumentTask:
 
     def _advance(self, parameters, trial, timeline, values, defined, k):
         """Take every transition due at this boundary, including level tests on entry."""
-        lengths = trial.lengths
-        for index, (condition, repeat, length_field) in enumerate(zip(
-            self.conditions, self.epoch_repeats, self.length_fields, strict=True,
-        )):
-            def test(current):
-                record = current.record
-                start = record.starts[index]
-                duration = lengths[index]
-                if condition is None and length_field is None:
-                    duration = self.n_steps - start - jnp.sum(lengths[index + 1:])
-                met = False
-                states = current.conditions
-                if condition is not None:
-                    t = (k - start) * self.period
-                    T = duration * self.period
-                    environment = values | {"t": t, "T": T, "u": t / jnp.where(T > 0, T, 1), "i": repeat}
-                    inputs = condition.inputs(
-                        parameters, trial, environment, k, epoch_entry=k == start, repeat=repeat,
-                    )._replace(defined=defined)
-                    result, state = condition.step(inputs, states[index])
-                    states = (*states[:index], state, *states[index + 1:])
-                    met = result.value & result.defined
-                done = met | (k - start >= duration)
-                outcome = jnp.where(
-                    met, int(EpochEnd.CONDITION),
-                    int(EpochEnd.LIMIT if condition is not None else EpochEnd.LENGTH),
-                )
-                starts = record.starts
-                if index + 1 < len(self.epochs):
-                    starts = starts.at[index + 1].set(jnp.where(done, k, starts[index + 1]))
-                return _Timeline(
-                    current.index + done.astype(int),
-                    EpochRecord(
-                        starts,
-                        record.ends.at[index].set(jnp.where(done, k, -1)),
-                        record.outcomes.at[index].set(jnp.where(done, outcome, int(EpochEnd.UNREACHED))),
-                    ),
-                    states,
-                )
-
-            timeline = jax.lax.cond(timeline.index == index, test, lambda current: current, timeline)
+        for index in range(len(self.epochs)):
+            timeline = jax.lax.cond(
+                timeline.index == index,
+                partial(self._transition, index, parameters, trial, values, defined, k),
+                lambda current: current,
+                timeline,
+            )
         return timeline
+
+    def _transition(self, index, parameters, trial, values, defined, k, current):
+        """Epoch ``index``'s timeline after boundary ``k``."""
+        condition, repeat, length_field = self.conditions[index], self.epoch_repeats[index], self.length_fields[index]
+        lengths = trial.lengths
+        record = current.record
+        start = record.starts[index]
+        duration = lengths[index]
+        if condition is None and length_field is None:
+            duration = self.n_steps - start - jnp.sum(lengths[index + 1:])
+        met = False
+        states = current.conditions
+        if condition is not None:
+            t = (k - start) * self.period
+            T = duration * self.period
+            environment = values | {"t": t, "T": T, "u": t / jnp.where(T > 0, T, 1), "i": repeat}
+            inputs = condition.inputs(
+                parameters, trial, environment, k, epoch_entry=k == start, repeat=repeat,
+            )._replace(defined=defined)
+            result, state = condition.step(inputs, states[index])
+            states = (*states[:index], state, *states[index + 1:])
+            met = result.value & result.defined
+        done = met | (k - start >= duration)
+        outcome = jnp.where(
+            met, int(EpochEnd.CONDITION),
+            int(EpochEnd.LIMIT if condition is not None else EpochEnd.LENGTH),
+        )
+        starts = record.starts
+        if index + 1 < len(self.epochs):
+            starts = starts.at[index + 1].set(jnp.where(done, k, starts[index + 1]))
+        return _Timeline(
+            current.index + done.astype(int),
+            EpochRecord(
+                starts,
+                record.ends.at[index].set(jnp.where(done, k, -1)),
+                record.outcomes.at[index].set(jnp.where(done, outcome, int(EpochEnd.UNREACHED))),
+            ),
+            states,
+        )
 
     def step(self, parameters, variables, state, k, model_outputs):
         """Emit the sample for step k using the same transition as ahead()."""
@@ -1121,7 +1127,7 @@ def compile_task(
             expected = variable.type if variable.list_count is None else variable.type.model_copy(
                 update={"shape": (variable.list_count, *variable.type.shape)},
             )
-            column = validation_column(members, value, at, lambda value: evaluate_constant(value, expected, at))
+            column = validation_column(members, value, at, partial(evaluate_constant, expected=expected, path=at))
             if column is not None:
                 variable_columns.setdefault(name, []).append(column)
         for name, value in (rule.epoch_steps | rule.epoch_rules).items():
@@ -1135,7 +1141,7 @@ def compile_task(
             if epoch_index is None or lengths[epoch_index] is None:
                 problem(ProblemCode.LENGTH_BUDGET, "Validation epoch step count must fit a bounded length.", at)
                 continue
-            column = validation_column(members, value, at, lambda value: evaluate_steps(value, bounds[epoch_index], at))
+            column = validation_column(members, value, at, partial(evaluate_steps, bound=bounds[epoch_index], path=at))
             if column is not None:
                 epoch_columns.setdefault(name, []).append(column)
     if problems:

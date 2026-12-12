@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Literal
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
@@ -63,7 +64,7 @@ def observe_notice(
         for source in trace.sources:
             difference = catalog.compare_source(
                 source.path, source.content.sha256,
-                lambda: read_object(source.content), source.entered,
+                partial(read_object, source.content), source.entered,
             )
             if source.path in indeterminate:
                 indeterminate.discard(source.path)

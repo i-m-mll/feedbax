@@ -148,7 +148,7 @@ def test_noncontiguous_group_preserves_rollout_and_gradient(delay, initial_value
         np.testing.assert_array_equal(trace["result"], output)
         if graph is second.graph:
             np.testing.assert_array_equal(trace["first scale"], np.asarray(expected) / 4)
-        derivative = jax.grad(lambda data: run(graph, data)[0].sum())(signal)
+        derivative = jax.grad(lambda data, graph=graph: run(graph, data)[0].sum())(signal)
         np.testing.assert_array_equal(derivative, gradient)
 
     command = ModelEditCommand.model_validate({"operation": {

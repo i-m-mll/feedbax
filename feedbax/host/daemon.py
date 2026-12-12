@@ -1093,7 +1093,7 @@ class Host:
             async with self.logs_changed:
                 try:
                     await asyncio.wait_for(
-                        self.logs_changed.wait_for(lambda: self.log_sizes.get(job_id) != seen),
+                        self.logs_changed.wait_for(lambda seen=seen: self.log_sizes.get(job_id) != seen),
                         max(0, deadline - self.loop.time()),
                     )
                 except TimeoutError:
@@ -1111,7 +1111,7 @@ class Host:
             async with self.changed:
                 try:
                     await asyncio.wait_for(
-                        self.changed.wait_for(lambda: self.head > seen), max(0, deadline - self.loop.time()),
+                        self.changed.wait_for(lambda seen=seen: self.head > seen), max(0, deadline - self.loop.time()),
                     )
                 except TimeoutError:
                     return await self._read(lambda store: store.events(after, projects, limit))

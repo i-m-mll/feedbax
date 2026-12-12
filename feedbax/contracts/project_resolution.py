@@ -1237,17 +1237,14 @@ class _Resolver:
             expressions: list[ExpressionNodePatch | None] = []
             expression_site, keyed_collection = self.patch_sites(parent, step.kind)
 
-            def apply(owned: dict, patch: OverridePatch) -> None:
-                expressions.append(apply_stored_patch_in_place(
-                    owned, patch, expression_site=expression_site, keyed_collection=keyed_collection,
-                ))
-
             try:
                 payload, _, written = apply_composition_deltas(
                     payload,
                     [layer.model_copy(update={"patches": patches})],
                     ancestor_written_paths=written,
-                    apply_patch=apply,
+                    apply_patch=partial(
+                        _apply_recording, expressions, expression_site=expression_site, keyed_collection=keyed_collection,
+                    ),
                 )
             except CompositionDeltaError as error:
                 raise _Problem(
@@ -1675,6 +1672,16 @@ class _Resolver:
             input_documents,
             state.set_fields,
         )
+
+
+def _apply_recording(
+    expressions: list[ExpressionNodePatch | None], owned: dict, patch: OverridePatch, *,
+    expression_site: ExpressionSite, keyed_collection: KeyedPatchCollection,
+) -> None:
+    """Apply ``patch`` to ``owned`` and record the expression node it wrote."""
+    expressions.append(apply_stored_patch_in_place(
+        owned, patch, expression_site=expression_site, keyed_collection=keyed_collection,
+    ))
 
 
 def _member_writes(inputs: dict[str, InputBinding], row: ExpandedRow, step: str) -> dict[str, InputBinding]:

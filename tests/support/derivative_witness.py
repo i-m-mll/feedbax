@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 from typing import Annotated, ClassVar, NamedTuple
 
 from equinox.nn import StateIndex
@@ -147,6 +148,10 @@ def _spectrum(values, accepted, period):
     return {name: jnp.where(accepted[:, None], value, 0) for name, value in metrics.items()}
 
 
+def _output(step, name, feedback, hidden):
+    return step(feedback, hidden)[name]
+
+
 def _fixed_point_products(model: Graph, levels: tuple[float, ...], params: FixedPointSettings):
     key = jax.random.PRNGKey(0)
 
@@ -161,15 +166,13 @@ def _fixed_point_products(model: Graph, levels: tuple[float, ...], params: Fixed
     roots = []
     spectra = []
     for condition in feedback:
-        def advance(hidden):
-            return step(condition, hidden)["hidden"]
-
+        advance = partial(_output, step, "hidden", condition)
         fixed = finder.find_and_filter(
             advance, candidates, loss_tol=jnp.asarray(params.loss_tol, dtype=jnp.result_type(float)),
             unique_tol=params.unique_tol, outlier_tol=params.outlier_tol, key=key,
         )
         accepted = fixed.masks["meets_all_criteria"]
-        commands = jax.vmap(lambda hidden: step(condition, hidden)["command"])(fixed.fps)
+        commands = jax.vmap(partial(_output, step, "command", condition))(fixed.fps)
         roots.append({
             "fixed_points": jnp.where(accepted[:, None], fixed.fps, 0),
             "losses": jnp.where(accepted, fixed.losses, 0),

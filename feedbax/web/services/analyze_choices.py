@@ -1,6 +1,7 @@
 """The choices an Analyze operation's settings offer, from the element's planned input ports."""
 
 from collections.abc import Callable, Iterable, Mapping
+from functools import partial
 
 from feedbax.analysis.operations import OperationRegistry, RegisteredOperation
 from feedbax.analysis.selector_settings import named_fields
@@ -68,7 +69,7 @@ def setting_choices(
                     names = tuple(named_fields(bound[role][1], kind)) if role in bound else ()
                 predicate = registered.choice_predicates[setting]
                 choices[setting] = StudioDependentChoices(kind="by_setting", setting=selector.setting, by_value={
-                    value: _selector_choices(selector.selector, port, lambda field: predicate(value, field))
+                    value: _selector_choices(selector.selector, port, partial(predicate, value))
                     for value in names
                 })
         if choices:

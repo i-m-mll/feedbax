@@ -39,7 +39,7 @@ from feedbax.dataset import Dataset, Variable
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.app import create_app
 from tests.support.checked_runs import whole_train_runs
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import ended, job_row, token, wait_until
 from tests.support.inline_host import inline_host_at
 from tests.support.saved_project import save_project
 from tests.support.synthesis_runtime import synthesis_project
@@ -272,9 +272,7 @@ def test_a_host_without_job_history_reuses_a_synthesize_and_its_evaluate(inline_
     for key in (synthesize, evaluate):
         (admitted,) = jobs.admit_plan(folders, plan, run_keys=(key,), token=token(key.step)).items
         assert admitted.disposition == "admitted", admitted
-        job = wait_until(lambda: (
-            job if (job := job_row(inline_host, admitted.job_id)) and job["outcome"] is not None else None
-        ))
+        job = ended(inline_host, admitted.job_id)
         assert job["state"] == "succeeded", job["outcome"]
 
     with inline_host_at(tmp_path / "empty") as empty:

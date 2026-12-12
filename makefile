@@ -17,7 +17,7 @@ lint:
 	uv run ruff check feedbax tests scripts
 
 lint-fatal:
-	uv run ruff check feedbax tests scripts --select E9,F63,F7,F82 --ignore F722,F821
+	uv run ruff check feedbax tests scripts --select E9,F63,F7,F82,B023 --ignore F722,F821
 
 typecheck:
 	scripts/pyright.sh

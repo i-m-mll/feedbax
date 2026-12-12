@@ -1000,12 +1000,11 @@ def resolve_authored_evaluation_task(
                 content = stored_project_value(task, keep_explicit=True)
                 assert isinstance(content, dict)
                 edited = {"task": content}
+                stored = isinstance(task, StoredTaskDocument)
                 apply_stored_patch_in_place(
                     edited, edit,
-                    expression_site=lambda path: stored_expression_site(STORED_TASK_DOCUMENT_SCHEMA_ID, path[1:])
-                    if isinstance(task, StoredTaskDocument) else None,
-                    keyed_collection=lambda path: isinstance(task, StoredTaskDocument)
-                    and bool(path) and stored_keyed_collection(STORED_TASK_DOCUMENT_SCHEMA_ID, path[1:]),
+                    expression_site=_task_expression_site if stored else None,
+                    keyed_collection=_task_keyed_collection if stored else None,
                 )
                 task = type(task).model_validate(edited["task"])
             else:
@@ -1013,6 +1012,14 @@ def resolve_authored_evaluation_task(
         except (ValueError, KeyError, OverflowError) as error:
             raise CannotRun(origin, diagnostic_detail(error)) from error
     return task
+
+
+def _task_expression_site(path: tuple[str, ...]):
+    return stored_expression_site(STORED_TASK_DOCUMENT_SCHEMA_ID, path[1:])
+
+
+def _task_keyed_collection(path: tuple[str, ...]) -> bool:
+    return bool(path) and stored_keyed_collection(STORED_TASK_DOCUMENT_SCHEMA_ID, path[1:])
 
 
 def _lower_evaluation_task_edits(

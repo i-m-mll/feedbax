@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from math import prod
+from operator import itemgetter
 from typing import Annotated
 
 import jax
@@ -155,7 +156,7 @@ def _trajectories(
 ) -> Trajectories:
     if isinstance(task.trials, PendingTrial):
         raise ValueError("Linearization needs materialized, model-independent Task members.")
-    trials = (jax.tree.map(lambda value: value[index], task.trials) for index in range(len(task.ids)))
+    trials = (jax.tree.map(itemgetter(index), task.trials) for index in range(len(task.ids)))
     return linearize_trajectories(
         task.prepared, trials, map(trial_model_key, task.keys),
         inputs=params.inputs, outputs=params.outputs, openings=params.openings, about=about,

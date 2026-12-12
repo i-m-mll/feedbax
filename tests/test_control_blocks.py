@@ -358,7 +358,7 @@ def test_fixed_filter_step_and_impulse_responses():
         (HighPassFilter(n_dims=2), highpass_step),
         (BandPassFilter(n_dims=2), bandpass_step),
     ):
-        def step(state, sample):
+        def step(state, sample, component=component):
             output, state = component({"input": sample}, state, key=KEY)
             return state, output["output"]
 

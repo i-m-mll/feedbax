@@ -160,6 +160,19 @@ def restated_default_advice(
     """
     protected = protected_project_fields(project.project, registries=regions)
     written = dump_text_project(project.project, project.configuration, registries=regions)
+    def meaning_of(source: Path, content):
+        model = parse_text_project_file(source, content)
+        if isinstance(model, BasedDocument) and model.schema_id == STORED_MODEL_DOCUMENT_SCHEMA_ID:
+            composed = compose_document(
+                lambda document: model if document == source.stem else project.project.documents.get(document),
+                source.stem, regions=regions,
+            )
+            if not isinstance(composed, RootDocument):
+                raise ValueError(composed.detail)
+            order = tuple((path, keys) for path, keys in model_member_order(composed.payload) if keys)
+            return project_file_meaning(composed, regions), order
+        return project_file_meaning(model, regions)
+
     advice = []
     for name, data in project.files.items():
         if written.get(name) == data:
@@ -175,21 +188,8 @@ def restated_default_advice(
             for path in protected.get((source.parent.name, source.stem), ())
             for length in range(1, len(path) + 1)
         }
-        def meaning_of(content):
-            model = parse_text_project_file(source, content)
-            if isinstance(model, BasedDocument) and model.schema_id == STORED_MODEL_DOCUMENT_SCHEMA_ID:
-                composed = compose_document(
-                    lambda name: model if name == source.stem else project.project.documents.get(name),
-                    source.stem, regions=regions,
-                )
-                if not isinstance(composed, RootDocument):
-                    raise ValueError(composed.detail)
-                order = tuple((path, keys) for path, keys in model_member_order(composed.payload) if keys)
-                return project_file_meaning(composed, regions), order
-            return project_file_meaning(model, regions)
-
         try:
-            meaning = meaning_of(raw)
+            meaning = meaning_of(source, raw)
         except ValueError:
             continue
         removable = set()
@@ -198,7 +198,7 @@ def restated_default_advice(
             if parts in protected_paths or any(path[:length] in removable for length in range(1, len(path))):
                 continue
             try:
-                if meaning_of(without_authored_key(raw, path)) != meaning:
+                if meaning_of(source, without_authored_key(raw, path)) != meaning:
                     continue
             except ValueError:
                 continue

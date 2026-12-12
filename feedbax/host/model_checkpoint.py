@@ -371,7 +371,7 @@ def _restore_model(
             if learned:
                 paths, replacements = zip(*learned, strict=True)
                 component = eqx.tree_at(
-                    lambda owner: tuple(attrgetter(path)(owner) for path in paths),
+                    lambda owner, paths=paths: tuple(attrgetter(path)(owner) for path in paths),
                     component, replacements,
                 )
             nodes[name] = component

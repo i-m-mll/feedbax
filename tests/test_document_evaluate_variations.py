@@ -37,7 +37,7 @@ from feedbax.web.services.project_plan import read_settled_project_plan
 from tests.support.saved_project import save_project
 from tests.support.document_train_pair import document_project
 from tests.support.model_documents import read_changed_model
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import ended, token
 from tests.support.model_document_plan import add_attachment, attachment_address, attachment_owner, _end, model_controller, scale_attachment, _wire
 
 pytest_plugins = ["tests.support.document_train_pair"]
@@ -133,9 +133,7 @@ def test_saved_model_differences_evaluate_the_document_train_model(inline_host, 
 
     completions = {}
     for run, job_id in jobs_by_run.items():
-        terminal = wait_until(
-            lambda: (job_row(inline_host, job_id, "succeeded") or job_row(inline_host, job_id, "failed")),
-        )
+        terminal = ended(inline_host, job_id)
         assert terminal["state"] == "succeeded", terminal.get("outcome")
         completions[run] = terminal
     for run in (baseline, condition, curl):
@@ -300,9 +298,7 @@ def test_saved_source_field_rebuilds_derived_owner(inline_host, tmp_path, author
     completions = {}
     for step, admission in admissions.items():
         assert admission.disposition == "admitted", admission
-        done = wait_until(
-            lambda: job_row(inline_host, admission.job_id, "succeeded") or job_row(inline_host, admission.job_id, "failed"),
-        )
+        done = ended(inline_host, admission.job_id)
         assert done["state"] == "succeeded", done["outcome"]
         completions[step] = done
     published = PublishedTrainingCheckpoint.model_validate(completions["train"]["checkpoint"])

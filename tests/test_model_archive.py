@@ -256,7 +256,7 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
     from feedbax.web.app import create_app
     from feedbax.web.services.project_folder import ProjectFolderService
     from tests.support.trial_replay import trial_rows
-    from tests.support.host import job_row, token, wait_until
+    from tests.support.host import ended, token
     from tests.support.project_report_plan import report_project
 
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
@@ -337,9 +337,7 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
         }), 202)["items"]
         assert len(started) == 4 and all(item["disposition"] == "admitted" for item in started), started
         for item in started:
-            terminal = wait_until(lambda: (
-                job if (job := job_row(inline_host, item["job_id"])) and job["outcome"] is not None else None
-            ))
+            terminal = ended(inline_host, item["job_id"])
             assert terminal["state"] == "succeeded", terminal["outcome"]
 
         window = with_run_details(client, "replicated", whole_train_runs(client, "replicated", revision))["window_map"]

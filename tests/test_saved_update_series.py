@@ -1,5 +1,6 @@
 """Saved update rules retain request identity and account for missing checkpoints."""
 
+from functools import partial
 from copy import deepcopy
 import pytest
 
@@ -21,7 +22,7 @@ from feedbax.jobs import JobService
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.saved_project import save_project
-from tests.support.host import admit, held_until_released, inline_job, job_row, restart, token, wait_until
+from tests.support.host import ended, admit, held_until_released, inline_job, job_row, restart, token, wait_until
 from tests.support.finite_train import install_inline_finite_gate
 from tests.support.host import no_guards, resume
 from tests.support.saved_update_series import definition
@@ -176,9 +177,7 @@ def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trai
     submission = jobs.admit_plan(folders, plan, run_keys=run_keys, token=token("evaluation"))
     for item, expected, observed in zip(submission.items, ([1, 2, 3, 4], [2, 4]), ([1, 3], []), strict=True):
         assert item.disposition == "admitted"
-        row = wait_until(lambda: (
-            row if (row := job_row(inline_host, item.job_id))["outcome"] is not None else None
-        ))
+        row = ended(inline_host, item.job_id)
         assert row["state"] == "succeeded", row["outcome"]
         held = launched_held(inline_host, item.job_id)
         assert [source.pointer.completed_updates for source in held.checkpoints] == observed
@@ -447,13 +446,13 @@ def test_each_train_saves_its_starting_state_as_update_zero(inline_host, tmp_pat
     assert not plan.plan.diagnostics, plan.plan.diagnostics
     trains = tuple(run.key for run in plan.plan.runs if run.kind == "train")
     for item in jobs.admit_plan(folders, plan, run_keys=trains, token=token("train")).items:
-        wait_until(lambda: job_row(inline_host, item.job_id, "succeeded"))
+        wait_until(partial(job_row, inline_host, item.job_id, "succeeded"))
     evaluations = {run.key: run for run in plan.plan.runs if run.kind == "evaluate"}
     states = {}
     for item, key in zip(
         jobs.admit_plan(folders, plan, run_keys=tuple(evaluations), token=token("read")).items, evaluations, strict=True,
     ):
-        row = wait_until(lambda: row if (row := job_row(inline_host, item.job_id))["outcome"] is not None else None)
+        row = ended(inline_host, item.job_id)
         assert row["state"] == "succeeded", row["outcome"]
         producer = evaluations[key].inputs["subject"].producer
         result = jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id)

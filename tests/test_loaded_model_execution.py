@@ -19,7 +19,7 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.application_registry import application_registries
 from tests.support.checked_runs import whole_train_runs, with_run_details
-from tests.support.host import token, wait_until
+from tests.support.host import ended, token
 from tests.support.saved_project import save_project
 from tests.support.saved_light_run import saved_light_definition
 from tests.support.refusals import placed
@@ -83,11 +83,7 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(inline_ho
         assert all(item["disposition"] == "admitted" for item in started), started
         jobs = []
         for item in started:
-            def finished():
-                (job,) = inline_host.jobs(job_id=item["job_id"])
-                return job if job["outcome"] is not None else None
-
-            job = wait_until(finished)
+            job = ended(inline_host, item["job_id"])
             assert job["state"] == "succeeded", job["outcome"]
             jobs.append(job)
         return jobs

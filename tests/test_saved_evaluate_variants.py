@@ -33,7 +33,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.saved_project import save_project
 from tests.support.canonical_evaluate_admission import managed_evaluation_definition
 from tests.support.model_documents import read_changed_model
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import ended, job_row, token, wait_until
 from tests.support.model_document_plan import add_attachment, attachment_owner
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.rollout_evaluation import evaluate_trials
@@ -285,16 +285,13 @@ def test_saved_task_field_and_timed_intervention_use_each_selected_train(inline_
     ).items
     assert all(item.disposition == "admitted" for item in started)
     trains = {
-        key: wait_until(lambda: job_row(inline_host, item.job_id, "succeeded") or job_row(inline_host, item.job_id, "failed"))
+        key: ended(inline_host, item.job_id)
         for key, item in zip(producers, started, strict=False)
     }
     assert all(row["state"] == "succeeded" for row in trains.values()), trains
     settled = {}
     for run, item in zip((*selected, *pulsed), started[len(producers):], strict=True):
-        row = wait_until(lambda: (
-            job_row(inline_host, item.job_id, "succeeded") or job_row(inline_host, item.job_id, "failed")
-            or job_row(inline_host, item.job_id, "blocked")
-        ))
+        row = ended(inline_host, item.job_id)
         assert row["state"] == "succeeded", row["outcome"]
         producer = run.inputs["subject"].producer
         assert row["edges"][0]["binding"]["terminal"]["receipt"] == trains[producer]["outcome"]["store_success"]

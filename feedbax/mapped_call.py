@@ -34,6 +34,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 import math
+from operator import itemgetter
 from typing import TYPE_CHECKING, Any
 
 from feedbax.host import memory, progress
@@ -201,7 +202,7 @@ def stack_calls(calls: Sequence[MappedCall], dim: str) -> MappedCall:
             rest = {name: elements for name, elements in elements.items() if name != dim}
             start = elements[dim].start
             for element in elements[dim]:
-                streams[element].consume(rest, jax.tree.map(lambda value: value[element - start], values))
+                streams[element].consume(rest, jax.tree.map(itemgetter(element - start), values))
 
         stream = Stream(first.stream.outputs, consume)
     return MappedCall(

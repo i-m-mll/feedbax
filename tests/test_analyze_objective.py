@@ -27,7 +27,7 @@ from feedbax.runtime.graph import Graph
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.checked_runs import whole_train_runs
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import ended, token
 from tests.support.saved_project import save_project
 from tests.support.linearize import _port
 from tests.support.managed_dynamics_operations import dynamics_project
@@ -106,9 +106,7 @@ def test_loaded_analyze_reads_and_tracks_only_the_objective_its_operation_reques
             jobs = {}
             for item in items:
                 assert item["disposition"] in ("admitted", "reused"), item
-                job = wait_until(lambda: (
-                    row if (row := job_row(inline_host, item["job_id"])) and row["outcome"] is not None else None
-                ))
+                job = ended(inline_host, item["job_id"])
                 assert job["state"] == "succeeded", job["outcome"]
                 jobs[item["job_id"]] = job
             return jobs

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, partial
 from operator import attrgetter
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -232,6 +232,24 @@ def resolve_model_reset(
     schedule = resolve_signal_schedule(resolution.graph)
     driven = {port for _, port in schedule.inputs} | {route.target for route in schedule.routes}
 
+    def add_binding(
+        scope: tuple[str, ...], name: str, node, owner_class, address: ModelAddress, dtype, shape: tuple[int, ...],
+        unit: str, path: tuple[str, ...], aliases: tuple[tuple[str, ...], ...] = (),
+        override_port: str | None = None, required: bool = False,
+        space: SignalSpace | None = None,
+    ) -> None:
+        if override_port is not None and ScopedPort((*scope, name), override_port) in driven:
+            return
+        base = _base(dtype)
+        if base is None:
+            raise ModelResetError(address.to_text(), "Reset storage needs a real, integer or boolean dtype")
+        field = ModelResetField(address, ValueType(
+            base=base, shape=shape, dimensions=UNITS[unit].dimensions, space=space,
+        ), dtype.name, required=required)
+        bindings.append(_ResetBinding(
+            field, node.type, node.revision, owner_class, path, aliases, override_port,
+        ))
+
     def project(scope: tuple[str, ...], resolved: GraphParameterResolution) -> None:
         for name, node in resolved.graph.nodes.items():
             if name in resolved.subgraphs:
@@ -244,24 +262,7 @@ def resolve_model_reset(
             if owner is None:
                 continue
 
-            def add(
-                address: ModelAddress, dtype, shape: tuple[int, ...], unit: str,
-                path: tuple[str, ...], aliases: tuple[tuple[str, ...], ...] = (),
-                override_port: str | None = None, required: bool = False,
-                space: SignalSpace | None = None,
-            ) -> None:
-                if override_port is not None and ScopedPort((*scope, name), override_port) in driven:
-                    return
-                base = _base(dtype)
-                if base is None:
-                    raise ModelResetError(address.to_text(), "Reset storage needs a real, integer or boolean dtype")
-                field = ModelResetField(address, ValueType(
-                    base=base, shape=shape, dimensions=UNITS[unit].dimensions, space=space,
-                ), dtype.name, required=required)
-                bindings.append(_ResetBinding(
-                    field, node.type, node.revision, owner_class, path, aliases, override_port,
-                ))
-
+            add = partial(add_binding, scope, name, node, owner_class)
             states = (owner.states or ()) if owner.has_state(node) else ()
             for state in states:
                 if state.subtree and state.reset is None:

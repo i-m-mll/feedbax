@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterator
-from functools import cache
+from functools import cache, partial
 
 from pydantic import JsonValue, ValidationError
 
@@ -138,6 +138,14 @@ def protected_project_fields(
         if path.startswith(("steps.", "documents.")):
             explicit(path)
 
+    def observe_base_of(
+        owner: str | None, selection: StoredPath, base: object, step: str, parts: StoredPath,
+    ) -> None:
+        if owner is not None:
+            document(owner, (*selection, *parts))
+        elif isinstance(base, InlineBase):
+            observe("steps", step, ("base", "inline", *parts))
+
     for name, step in project.steps.items():
         ancestors = lineage(name)
         if not ancestors:
@@ -151,11 +159,7 @@ def protected_project_fields(
                 key = resolve_segment(payload, part, path="/".join(selection), by_id=False)
                 payload = payload[key] if key is not None else None
 
-        def observe_base(parts: StoredPath) -> None:
-            if owner is not None:
-                document(owner, (*selection, *parts))
-            elif isinstance(base, InlineBase):
-                observe("steps", ancestors[-1], ("base", "inline", *parts))
+        observe_base = partial(observe_base_of, owner, selection, base, ancestors[-1])
 
         if owner is not None and any(project.steps[ancestor].deltas for ancestor in ancestors):
             for path, value in _walk(payload):
