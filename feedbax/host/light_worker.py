@@ -177,9 +177,9 @@ def _recorded_figure_trials(
     that made it, from the Store or, not kept, from `held`."""
     opened: dict[tuple[str, ...], Dataset] = {}
 
-    def open_made(holders: Iterable[ContentObjectRef], name: str) -> Dataset:
-        """Output ``name`` of the result whose attempts the figure bound items of, as the newest that made it holds
-        it."""
+    def open_made(producer: str, holders: Iterable[ContentObjectRef], name: str) -> Dataset:
+        """Output ``name`` of ``producer``'s result whose attempts the figure bound items of, as the newest that made
+        it holds it; refused as `output_not_kept` when none made it."""
         for holder in holders:
             if (found := named_item(success, holder, success.read_receipt(holder), "states", name)) is not None:
                 found_in, product = found
@@ -188,7 +188,7 @@ def _recorded_figure_trials(
                 if held is None:
                     raise ValueError(f"Output {name!r} is not kept, and this read has no held outputs to read it from.")
                 return _open_held(success.store, held, Selection(receipt=found_in, member=name), dataset_member(product), stack)
-        raise CannotRun("/mean", f"The run this figure reads recorded no {name!r}.")
+        raise Refused(OutputNotKept(producer=producer, outputs=(f"states/{name}",)))
 
     def recorded(
         items: tuple[BoundMember, ...], keys: frozenset[str],
@@ -209,11 +209,13 @@ def _recorded_figure_trials(
             bound = {item.selection.member: item for item in items if item.selection is not None}
             holders = {item.selection.receipt.sha256: item.selection.receipt for item in items if item.selection is not None}
             summary = _open_input(success.store, bound[SUMMARY], stack, held) if SUMMARY in bound else open_made(
-                holders.values(), SUMMARY,
+                producer.request.id, holders.values(), SUMMARY,
             )
-            clock = clock_fields(read_trial_layout(summary.descriptor))
             opened[digests] = Dataset.join([
-                summary, *(open_made(holders.values(), name) for name in clock if name not in bound),
+                summary, *(
+                    open_made(producer.request.id, holders.values(), name)
+                    for name in clock_fields(summary.descriptor) if name not in bound
+                ),
                 *(_open_input(success.store, item, stack, held) for name, item in bound.items() if name != SUMMARY),
             ])
         yield digests, keys

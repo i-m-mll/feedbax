@@ -3,7 +3,10 @@
 from collections import Counter
 from contextlib import ExitStack, contextmanager
 
+import pytest
+
 from feedbax.contracts.effective_success import NotKeptProduct
+from feedbax.contracts.rollout_dataset import EPOCH_FIELDS
 from feedbax.persistence.effective_success import SuccessView
 from tests.support.held_outputs import Session, _definition, _session
 from tests.support.host import wait_until
@@ -267,22 +270,33 @@ def test_a_figure_on_its_trial_clock_reads_each_evaluate_output_from_the_attempt
         assert clock.timeline
 
 
-def test_a_figures_mean_over_positions_not_kept_answers_not_kept_until_recompute_result_makes_them_held(
-    inline_host, tmp_path, monkeypatch,
-):
-    """Caught: a figure's Mean read after its job released the Evaluate's positions fails as a conflict instead of
-    answering not kept; Recompute Result on the figure starts nothing, or leaves the positions released once the figure
-    has run again; the Mean does not name the Evaluate as a request whose outputs the window holds."""
-    from feedbax.contracts.rollout_dataset import EPOCH_FIELDS
+POSITION = "/v1/model/state/plant/effector~1position"
 
+
+@pytest.mark.parametrize("kept, released", [
+    (EPOCH_FIELDS, (POSITION,)),
+    ((POSITION,), EPOCH_FIELDS),
+], ids=["positions", "clock"])
+def test_a_figures_mean_over_outputs_not_kept_answers_not_kept_until_recompute_result_makes_them_held(
+    inline_host, tmp_path, monkeypatch, kept, released,
+):
+    """Caught: a figure's Mean read after its job released an Evaluate output it reads (a bound position, or a field of
+    its trial clock) fails as a conflict or with the worker's text instead of answering not kept; Recompute Result on
+    the figure starts nothing, or leaves the output released once the figure has run again; the Mean does not name the
+    Evaluate as a request whose outputs the window holds; or the clock reads a per-trial Task variable that ``summary``
+    holds as a coordinate as an output of its own, which no attempt makes, so Mean is refused."""
     definition = _keeping_task_fields()
-    definition["steps"]["baseline"]["keep_outputs"] |= dict.fromkeys(EPOCH_FIELDS, True)
+    definition["steps"]["baseline"]["keep_outputs"] |= dict.fromkeys(kept, True)
+    task = definition["documents"]["task"]["payload"]
+    task["variables"]["catch"] = {"label": "Catch", "type": {"base": "boolean"}, "value": "B(0.5)"}
+    task["validation_trials"]["left"]["variables"]["catch"] = False
+    task["validation_trials"]["right"]["variables"]["catch"] = True
     definition["documents"]["velocity-analysis"]["payload"]["views"] = {"path": {
         "label": "Path", "inputs": {"states": {"input": "states"}}, "figure": {
             "data": ["states"], "layout": {"path": {"row": 1, "col": 1}},
             "layers": {"path": {"role": "states", "panel": "path", "mark": "line", "group": ["condition", "trial"], "encode": {
                 "x": "state_time",
-                "y": {"variable": "/v1/model/state/plant/effector~1position", "select": {"xy": {"index": 0}}},
+                "y": {"variable": POSITION, "select": {"xy": {"index": 0}}},
             }}},
         },
     }}
@@ -303,9 +317,10 @@ def test_a_figures_mean_over_positions_not_kept_answers_not_kept_until_recompute
         assert refused.status_code == 422, refused.text
         (not_kept,) = refused.json()["refusals"]
         assert (not_kept["code"], not_kept["producer"]) == ("output_not_kept", evaluate), not_kept
+        assert {output.removeprefix("states/") for output in not_kept["outputs"]} <= set(released), not_kept
 
         response = session.client.post(f"{api}/result-keeping/recompute", json={
-            "revision": revision, "token": "recompute-figure",
+            "revision": revision, "token": f"recompute-{tmp_path.name}",
             "key": {"variant": "default", "step": "analyze", "row": "default"}, "request_ids": [figure["request"]],
         })
         assert response.status_code == 202, response.text
