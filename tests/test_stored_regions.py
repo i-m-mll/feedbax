@@ -42,13 +42,13 @@ def _document(schema, payload):
 def test_rewritten_evaluate_defaults_keep_its_request_identity(tmp_path):
     project = managed_train_project()
     step = Step.model_validate(managed_evaluation_step("train"))
-    step.base.inline["params"].update(retention="raw_states", input_bindings={})
+    step.base.inline["params"].update(input_bindings={})
     project.steps["check"] = step
     configuration = ProjectConfiguration(project="fixture", store="results")
     written = dump_text_project(project, configuration, registries=_regions())
     reopened = parse_text_project_files(tmp_path, written).project
     params = reopened.steps["check"].base.inline["params"]
-    assert not params.keys() & {"retention", "trial_policy", "variation", "input_bindings"}
+    assert not params.keys() & {"trial_policy", "variation", "input_bindings"}
     key = RunKey("default", "check", "default")
     original, canonical = (compile_project(source, application_registries()).row(key) for source in (project, reopened))
     assert original.request_id is not None and canonical.request_id == original.request_id

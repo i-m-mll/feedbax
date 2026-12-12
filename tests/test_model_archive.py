@@ -24,7 +24,7 @@ from feedbax.contracts.model_checkpoint import ModelReplicaManifest
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.model_input import InitialModelSource, document_input_object, encode_document_input
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort
-from feedbax.contracts.rollout import RAW_STATES_SCHEMA, STATES_SCHEMA
+from feedbax.contracts.rollout import STATES_SCHEMA
 from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.contracts.task_document import StoredTaskDocument
 from feedbax.dataset import Dataset, Variable
@@ -240,7 +240,7 @@ def test_archive_fits_changed_noise_without_changing_learned_weights(tmp_path):
 
 
 def _read_replicates(
-    states: Annotated[Dataset, DatasetInputPort(label="States", schema_ids=(RAW_STATES_SCHEMA, STATES_SCHEMA), replicates="all", variables={
+    states: Annotated[Dataset, DatasetInputPort(label="States", schema_ids=(STATES_SCHEMA,), replicates="all", variables={
         "/v1/model/state/plant/effector~1velocity": FieldDescriptor(dims=("condition", "trial", "state_time", "xy")),
     })],
     params: _ReadoutSettings,

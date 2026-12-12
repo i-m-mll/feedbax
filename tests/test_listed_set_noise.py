@@ -1,11 +1,9 @@
 """Listed Set outcomes compare interventions applied to the same random trial."""
 
 import numpy as np
-import pytest
 
 from feedbax.compiler.model_signals import boundary_signal_port
 from feedbax.contracts.jobs import ReplayTrial
-from feedbax.contracts.rollout import CannotRun
 from feedbax.contracts.semantic_values import semantic_key
 from feedbax.contracts.project import Project
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
@@ -18,12 +16,13 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.application_registry import new_application_registry_bundle
 from tests.support.host import run_rows
 from tests.support.saved_project import save_project
+from feedbax.persistence.canonical_evaluate import states_refs
 
 
 _RESULT = semantic_key("model", "output", (), boundary_signal_port((), "outputs", "result").to_text())
 
 
-def _project(*, sampling="listed", random=True, retention=None):
+def _project(*, sampling="listed", random=True, kept=None):
     real = {"base": "real"}
     drive = {"owner": "inputs", "port": "drive"}
     result = {"owner": "outputs", "port": "result"}
@@ -81,12 +80,12 @@ def _project(*, sampling="listed", random=True, retention=None):
         "kind": "evaluate", "label": "Pulse",
         "base": {"inline": {"evaluation_type": "feedbax.rollout", "params": {
             "seed": 17, "trial_set": {"kind": "every_condition"},
-        } | ({} if retention is None else {"retention": retention})}},
+        }}},
         "inputs": {
             "subject": {"kind": "initial_model", "source": {"document": "model"}},
             "task": {"kind": "task", "source": {"document": "task"}},
         },
-    }
+    } | ({} if kept is None else {"keep": False, "keep_outputs": dict.fromkeys(kept, True)})
     if sampling is not None:
         evaluate["set_fields"] = {"pulse": {"axis": {"set": "bank"}, "sampling": {"kind": sampling}}}
     return Project.model_validate({
@@ -110,8 +109,11 @@ def _run(jobs, inline_host, folders, project_id, authored):
     with result.open(result.outputs) as states:
         fields = states.descriptor.coords | states.descriptor.variables
         arrays = {name: np.asarray(states.data(name)).copy() for name in fields}
-        per_step = {name for name, field in states.descriptor.variables.items() if {"transition", "state_time"} & set(field.dims)}
-    return result, arrays, per_step
+        per_trial = {
+            name for name, field in states.descriptor.variables.items()
+            if {"trial", "transition", "state_time"} & set(field.dims)
+        }
+    return result, arrays, per_trial
 
 
 def test_listed_evaluate_reuses_member_noise_but_not_entry_draws(inline_host, tmp_path):
@@ -120,18 +122,17 @@ def test_listed_evaluate_reuses_member_noise_but_not_entry_draws(inline_host, tm
     folders = ProjectFolderService(tmp_path, registry)
     jobs = JobService(inline_host, registry)
     project = _project()
-    full, data, per_step = _run(jobs, inline_host, folders, "first", project)
+    full, data, _ = _run(jobs, inline_host, folders, "first", project)
     kept = ["/v1/model/state/noise/noise", _RESULT]
-    result, narrowed, _ = _run(jobs, inline_host, folders, "second", _project(retention=kept))
-    assert narrowed.keys() == (data.keys() - per_step) | set(kept)
+    result, narrowed, recorded = _run(jobs, inline_host, folders, "second", _project(kept=kept))
+    assert recorded == set(kept)
+    nothing, _, _ = _run(jobs, inline_host, folders, "third", _project(kept=()))
+    assert list(states_refs(nothing._manifest())) == ["summary"]
     for name in narrowed.keys() - {_RESULT}:
         np.testing.assert_array_equal(narrowed[name], data[name], err_msg=name)
     np.testing.assert_allclose(narrowed[_RESULT], data["/v1/model/state/result/output"][..., 1:])
     trial = ReplayTrial(kind="trial", id=data["trial"][0])
     assert full.replay(trial).position is None
-    with pytest.raises(CannotRun) as refused:
-        result.replay(trial)
-    assert refused.value.path == "/params/retention"
 
     trials = data["trial"].tolist()
     pairs = [(trials.index(id), trials.index(id.removesuffix("nominal") + "plus"))

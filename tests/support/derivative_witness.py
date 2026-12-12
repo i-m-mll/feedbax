@@ -21,7 +21,7 @@ from feedbax.contracts.expression_values import CallValue, LiteralValue, ValueTy
 from feedbax.contracts.model_values import ModelFacts, StateValue
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort, TaskPort
 from feedbax.contracts.portable import ComponentOptions, Ports
-from feedbax.contracts.rollout import RAW_STATES_SCHEMA
+from feedbax.contracts.rollout import STATES_SCHEMA
 from feedbax.contracts.semantic_values import semantic_key
 from feedbax.contracts.task_document import Cell, Epoch, Rest, Signal, TaskDocument
 from feedbax.dataset import Dataset, Variable
@@ -238,7 +238,7 @@ _DRIVE = semantic_key("task", "output", (), "drive")
 @operation(settings=NoSettings, numerical=JaxOperation(backend="cpu", floating_point_bits=32))
 def linearise(
     model: Annotated[Graph, ModelPort(label="Model")],
-    states: Annotated[Dataset, DatasetInputPort(label="States", schema_ids=(RAW_STATES_SCHEMA,), variables={
+    states: Annotated[Dataset, DatasetInputPort(label="States", schema_ids=(STATES_SCHEMA,), variables={
         _FEEDBACK: FieldDescriptor(dims=("condition", "trial", "state_time", "feedback:unit")),
         _DRIVE: FieldDescriptor(dims=("condition", "trial", "transition", f"{_DRIVE}:axis0")),
     })],

@@ -882,7 +882,7 @@
     "scene": "The trial drawn in space.",
     "seed": "The random seed; the same seed gives the same draws.",
     "textSize": "How large Studio draws its text.",
-    "expectedSize": "The size the run's kept fields will take, before it runs.",
+    "expectedSize": "The size the run's kept outputs will take, before it runs.",
     "recordSize": "The size of the run's recorded trials.",
     "status": "Where each run stands: not run, running, done, failed or out of date.",
     "step": "One part of the project's pipeline: Train, Synthesize, Evaluate, Analyze or Report.",

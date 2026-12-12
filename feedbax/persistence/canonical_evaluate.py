@@ -48,7 +48,6 @@ from feedbax.contracts.rollout_request import (
     initial_evaluation_references,
 )
 from feedbax.contracts.rollout import (
-    RAW_STATES_SCHEMA as RAW_STATES_SCHEMA,
     CannotRun,
     ResolvedInitialRollout,
     ResolvedSynthesizedRollout,
@@ -126,6 +125,9 @@ class BoundEvaluationJobInput(StrictModel):
     request_id: str
     manifest_root: Path
     canonical_request: EvaluationRequestBinding
+    produces: dict[str, bool]
+    """The outputs the run records, by name, or by a name prefix ending in ``/`` where the Model's state is known
+    only once realized: the outputs its step marks kept, and ``summary``."""
 
 
 class SynthesizedSubjectBinding(StrictModel):
@@ -659,9 +661,6 @@ class EvaluationResult:
             self._job_id, self._request_id, self.receipt,
         )
 
-    def _manifest_params(self) -> RolloutParameters:
-        return self._verified_manifest(ImmutableArtifactBlobProvider(self._root))[1]
-
     def _manifest(self) -> EvaluationRunManifest:
         return self._verified_manifest(ImmutableArtifactBlobProvider(self._root))[0]
 
@@ -679,13 +678,13 @@ class EvaluationResult:
         """``summary`` and the outputs ``names`` names, joined into one dataset. Reads Store-owned slices, or
         authenticates selected tensors on request."""
         store = ImmutableArtifactBlobProvider(self._root)
-        manifest, params, _ = self._verified_manifest(store)
+        manifest, _, _ = self._verified_manifest(store)
         refs = states_refs(manifest)
         if missing := set(names) - refs.keys():
             raise ValueError(f"This Evaluate records no field {min(missing)!r}.")
         refs = {name: ref for name, ref in refs.items() if name == SUMMARY or name in names}
         with open_states(store, refs, verify=verify) as dataset:
-            if dataset.descriptor.schema_id != params.states_schema:
+            if dataset.descriptor.schema_id != STATES_SCHEMA:
                 raise ValueError("Evaluation receipt names an incompatible states schema.")
             yield dataset
 
@@ -772,8 +771,6 @@ class EvaluationResult:
                 records.append(record)
             if position is None and points:
                 position = points[0][0]
-            if position is None and self._manifest_params().kept_fields is not None:
-                raise CannotRun("/params/retention", "This Evaluate keeps no position to replay.")
             mean_options = layout.mean_options()
             if isinstance(show, ReplayMean):
                 mean_selection = TrialMeanSelection(by=show.by, align=show.align)

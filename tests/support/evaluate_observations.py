@@ -74,7 +74,7 @@ def _output(name):
     return semantic_key("model", "output", (), boundary_signal_port((), "outputs", name).to_text())
 
 
-def evaluation_project(retention):
+def evaluation_project(keep_outputs=None):
     authored = rollout_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     authored["documents"]["point-mass"]["payload"] = _model()
     task = _task()
@@ -90,5 +90,7 @@ def evaluation_project(retention):
     }
     step = authored["steps"]["rollout"]
     step["inputs"]["objective"] = {"kind": "objective", "source": {"document": "velocity-cost"}}
-    step["base"]["inline"]["params"].update(retention=retention, trial_set={"kind": "sample", "count": 1})
+    step["base"]["inline"]["params"].update(trial_set={"kind": "sample", "count": 1})
+    if keep_outputs:
+        step["keep_outputs"] = keep_outputs
     return authored

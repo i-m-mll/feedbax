@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -12,6 +13,7 @@ from feedbax.host.delivery import current_delivery
 from feedbax.contracts.live_evaluate import (
     LIVE_EVALUATE_POINT, FailedEvaluationPoint, LiveEvaluationPoint, ScoredEvaluationPoint, live_point_scope,
 )
+from feedbax.contracts.outputs import produced
 from feedbax.contracts.request_refs import ProductRef
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
@@ -100,7 +102,8 @@ def live_evaluation_callback(
             with numerical_work():
                 initial = _prepare_model_rollout(
                     launch.spec.trial_documents, params, slot, checkpoint.completed_updates,
-                    seed=seed, registry=registry, source_driver=source_driver,
+                    seed=seed, kept=partial(produced, request.produces), registry=registry,
+                    source_driver=source_driver,
                     objective_override=objective_override,
                 )
                 scoring_kernel = initial.scorer.kernel(capture_state=initial.layout.capture)

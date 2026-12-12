@@ -19,14 +19,14 @@ from feedbax.host.operation_runtime import run_operation
 from feedbax.dataset import Dataset, Variable
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_dataset, publish_dataset
-from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA
+from feedbax.persistence.canonical_evaluate import STATES_SCHEMA
 from feedbax.plugins.declarations import DistributionSource
 from tests.support.builtin_operations import PARAMETERS, POSITION, TARGET, VELOCITY, _states
 from tests.support.application_registry import application_registries
 
 
 def test_registering_an_operation_refuses_an_unlabelled_dataset_input():
-    port = DatasetPort(schema_ids=(RAW_STATES_SCHEMA,))
+    port = DatasetPort(schema_ids=(STATES_SCHEMA,))
 
     def operation(
         states: Annotated[Dataset, port], params: AlignedVelocityParameters,

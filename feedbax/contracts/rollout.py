@@ -26,7 +26,6 @@ if TYPE_CHECKING:
 STUDIO_DEFAULT_EVALUATION_TYPE = "feedbax.studio.default_eval"
 ROLLOUT_TYPE = "feedbax.rollout"
 STATES_SCHEMA = "feedbax.candidate.evaluate.states.v1"
-RAW_STATES_SCHEMA = "feedbax.candidate.evaluate.raw_states.v1"
 _MAX_TRIALS = 10_000
 
 type VariationEdits = tuple[OverridePatch, ...] | dict[str, OverridePatch]
@@ -137,31 +136,11 @@ def _shared_edit(edit: object) -> object:
         return edit  # Validation of the settings refuses it, at its own place.
 
 
-type Retention = Literal["raw_states", "observations"] | tuple[str, ...]
-"""What a rollout keeps per step: every Model state, every Model output, or the listed fields."""
-
-
-def retained_states_schema(retention: Retention) -> str:
-    return RAW_STATES_SCHEMA if retention == "raw_states" else STATES_SCHEMA
-
-
 class RolloutSettings(SharedModel):
     seed: int = Field(strict=True, ge=0, lt=2**32)
     trial_policy: Literal["paired"] = "paired"
-    retention: Literal["raw_states", "observations"] | tuple[Annotated[str, Field(min_length=1)], ...] = Field(
-        default="raw_states", title="Retain",
-        json_schema_extra={"x-feedbax-choices": {"raw_states": "States", "observations": "Outputs"}},
-    )
-    """Every Model state, every Model output, or the listed per-step fields; per-trial fields are always kept."""
     variation: VariationEdits = ()
     input_bindings: dict[str, str | None] = Field(default_factory=dict, exclude_if=lambda value: not value)
-
-    @field_validator("retention")
-    @classmethod
-    def _distinct_fields(cls, value):
-        if not isinstance(value, str) and len(set(value)) != len(value):
-            raise ValueError("Each kept field is listed once.")
-        return value
 
     @field_validator("variation", mode="before")
     @classmethod
@@ -189,15 +168,6 @@ class RolloutSettings(SharedModel):
                 if path in paths:
                     raise ValueError(f"named edits overlap at {path!r}")
         return value
-
-    @property
-    def kept_fields(self) -> frozenset[str] | None:
-        """The listed per-step fields an Evaluate keeps, or none when it keeps a whole class of them."""
-        return None if isinstance(self.retention, str) else frozenset(self.retention)
-
-    @property
-    def states_schema(self) -> str:
-        return retained_states_schema(self.retention)
 
 
 class RolloutParameters(RolloutSettings):

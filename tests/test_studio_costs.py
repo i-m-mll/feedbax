@@ -4397,7 +4397,8 @@ def _evaluate_reader(field: str, kept: list[str]) -> Project:
     """A rollout that keeps the fields ``kept``, and a figure of ``field`` over time that reads it."""
     from tests.support.evaluate_observations import evaluation_project
 
-    authored = evaluation_project(kept)
+    authored = evaluation_project(dict.fromkeys(kept, True))
+    authored["steps"]["rollout"]["keep"] = False
     authored["documents"]["reader"] = {"schema": "feedbax.analysis_document.v2", "label": "Reader", "payload": {
         "inputs": {"states": {"kind": "dataset"}}, "views": {"trace": {
             "label": "Trace", "inputs": {"states": {"input": "states"}}, "figure": {

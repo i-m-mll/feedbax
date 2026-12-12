@@ -12,7 +12,7 @@ from feedbax.persistence.completion import CompletionFileError
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.jobs import JobReceipt, StudioEvaluationCheckpoint, StudioEvaluationObjectiveSeries
 from feedbax.contracts.objective_document import ObjectiveDocument
-from feedbax.contracts.rollout import RolloutParameters, resolve_trial_ids, rollout_objective_sha256, rollout_semantics
+from feedbax.contracts.rollout import STATES_SCHEMA, RolloutParameters, resolve_trial_ids, rollout_objective_sha256, rollout_semantics
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.canonical_evaluate import _objective_points
 from feedbax.persistence.canonical_train import ResolvedTrainBinding, train_attempt_path
@@ -203,7 +203,7 @@ def live_objective_series(
         )
         with open_stored_dataset(store, result.states, verify=True) as dataset:
             if (
-                dataset.descriptor.schema_id != params.states_schema
+                dataset.descriptor.schema_id != STATES_SCHEMA
                 or dataset.data("update").tolist() != [update]
                 or dataset.data("condition").tolist() != [condition]
                 or dataset.data("trial").tolist() != list(trials)
