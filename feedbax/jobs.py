@@ -840,13 +840,12 @@ class JobService(PlanJobReader):
                 name: before[key].request_id if key in before else None
                 for name, key in selected.items() if key not in light_rows and key not in light
             } | {plan_attempt_key(key): node.request_id for key, node in light.items()},
+            until,
         )
         if again:
             command["again"] = sorted(plan_attempt_key(key) for key in again)
         if viewed:
             command["viewed"] = {plan_attempt_key(key): sorted(names) for key, names in viewed.items()}
-        if until is not None:
-            command["until"] = until
         if automatic:
             command["automatic"] = True
         if expanded is not None and (tuple(targets) != tuple(run_keys) or expanded.confirmed):
@@ -2152,19 +2151,22 @@ class JobService(PlanJobReader):
     def recover_saved_submission(
         host: HostClient, *, token: str, project: str, revision: str, semantic_root: str,
         store: str, run_keys: Sequence[RunKey], request_ids: Sequence[str], placement: AttemptTarget,
-        continues: str | None = None,
+        continues: str | None = None, until: int | None = None,
     ) -> StudioJobSubmission | None:
-        """Read the receipt for this exact saved Train/Evaluate admission token, or for the Resume of ``continues``."""
+        """Read the receipt for this exact saved Train/Evaluate admission token, or for the Resume of ``continues``,
+        each Train attempt stopping at ``until``."""
         rows = host.submissions(token=token)
         if not rows:
             return None
         (record,) = rows
         if continues is not None:
-            return JobService._submission_for_action(dict(record), project=project, continues=continues, placement=placement)
+            return JobService._submission_for_action(
+                dict(record), project=project, continues=continues, command=_resume_command(until), placement=placement,
+            )
         command = _saved_plan_command(
             "canonical_train" if any(item.startswith("train:") for item in request_ids) else "canonical_evaluate",
             revision, semantic_root, store,
-            {plan_attempt_key(key): request for key, request in zip(run_keys, request_ids, strict=True)},
+            {plan_attempt_key(key): request for key, request in zip(run_keys, request_ids, strict=True)}, until,
         )
         return JobService._submission_for_action(
             dict(record), project=project, continues=None, command=command, placement=placement,
@@ -2314,7 +2316,7 @@ class JobService(PlanJobReader):
         The attempt is this Host's job, or else an entry in the run's Store of an attempt collected from another Host,
         which resumes from that entry. It stops at update ``until``, and checks ``guards``.
         """
-        command = {"until": until} if until is not None else None
+        command = _resume_command(until)
         previous = self._retry(token, continues=job_id, command=command, placement=placement)
         if previous is not None:
             return previous
@@ -2678,9 +2680,16 @@ def plan_attempt_key(key: RunKey | ElementKey) -> str:
 
 def _saved_plan_command(
     kind: str, revision: str, semantic_root: str, store: str, requests: Mapping[str, str | None],
+    until: int | None = None,
 ) -> dict[str, Any]:
+    """The recorded command of a saved-plan admission of ``requests``, each Train attempt stopping at ``until``."""
     return {"kind": kind, "reviewed_revision": revision, "semantic_root": semantic_root,
-            "store": store, "requests": dict(requests)}
+            "store": store, "requests": dict(requests)} | ({"until": until} if until is not None else {})
+
+
+def _resume_command(until: int | None) -> dict[str, Any] | None:
+    """The recorded command of a Resume that stops at ``until``."""
+    return {"until": until} if until is not None else None
 
 
 def _is_light_request(request: str) -> bool:

@@ -9,7 +9,8 @@ from feedbax.contracts.receipt_validity import ResultReplay
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.contracts.train_guard import Guard
 from feedbax.host.train_validity import recheck_train
-from feedbax.jobs import JobConflict, JobService
+from feedbax.contracts.execution_target import LOCAL_TARGET
+from feedbax.jobs import JobConflict, JobService, resumed_run
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
@@ -212,3 +213,29 @@ def test_a_real_worker_runs_until_an_update_and_leaves_its_checkpoint(private_ho
     assert stopped["state"] == "stopped", stopped["outcome"]
     assert stopped["checkpoint"]["completed_updates"] == 5
     assert _state(stopped)
+
+
+def test_a_lost_admission_reply_of_a_run_until_is_recovered_by_its_token(inline_host, tmp_path, monkeypatch):
+    """Mistake: a machine admits a Run Until or its Resume and the reply is lost, and the recovery, reading the token's
+    record, refuses it as another action's, so the approved runs never leave "starting"."""
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    jobs = JobService(inline_host, application_registries())
+    folders = _folders(tmp_path, "recovered")
+    reviewed = _saved(folders)
+    request_id = reviewed.plan.row(_TRAIN).request_id
+
+    def recovered(token_, **resumed):
+        return JobService.recover_saved_submission(
+            inline_host, token=token_, project=reviewed.project_id, revision=reviewed.revision,
+            semantic_root=reviewed.semantic_root, store=str(reviewed.store_path), run_keys=(_TRAIN,),
+            request_ids=(request_id,), placement=LOCAL_TARGET, **resumed,
+        )
+
+    admitted = jobs.admit_plan(folders, reviewed, run_keys=(_TRAIN,), token=token("until"), until=6)
+    assert recovered(token("until"), until=6) == admitted
+    _finished(inline_host, admitted.items[0].job_id)
+
+    resumed = jobs.resume_submission(
+        resumed_run(reviewed, _TRAIN), admitted.items[0].job_id, token("resume"), guards=(), until=9,
+    )
+    assert recovered(token("resume"), continues=admitted.items[0].job_id, until=9) == resumed
