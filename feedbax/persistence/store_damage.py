@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -122,25 +122,45 @@ def damaged_digests(store: ImmutableArtifactBlobProvider) -> tuple[str, ...]:
     )
 
 
-def outstanding_digests(store: ImmutableArtifactBlobProvider) -> frozenset[str]:
-    """The digests of the objects with an outstanding observation, but those a retirement removed whose observation
-    found them missing: a read of a removed result made that observation, and the object's absence is not damage."""
-    digests = frozenset(damaged_digests(store))
+def removed_missing(store: ImmutableArtifactBlobProvider, digests: Collection[str]) -> frozenset[str]:
+    """Those of ``digests``, each of an object a read found missing, that a retirement record lists as removed. Such an
+    object's absence is not damage: no observation of it is written, and none already written is outstanding."""
     if not digests:
-        return digests
+        return frozenset()
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.receipt_summaries import ReceiptSummaries
 
     summaries = ReceiptSummaries.studio()
-    removed = summaries.removed_objects(summaries.sync(ImmutableArtifactBlobProvider(store.root)), digests)
-    return digests - {
-        digest for digest in removed
-        if (observation := read_damage(store, digest)) is not None and observation.occurrence is None
-    }
+    return summaries.removed_objects(summaries.sync(ImmutableArtifactBlobProvider(store.root)), digests)
+
+
+def _outstanding(
+    store: ImmutableArtifactBlobProvider, observations: Collection[DamageObservation],
+) -> tuple[DamageObservation, ...]:
+    removed = removed_missing(store, {item.expected.sha256 for item in observations if item.occurrence is None})
+    return tuple(
+        item for item in observations if not (item.occurrence is None and item.expected.sha256 in removed)
+    )
+
+
+def outstanding_digests(store: ImmutableArtifactBlobProvider) -> frozenset[str]:
+    """The digests of the objects with an outstanding observation."""
+    return frozenset(item.expected.sha256 for item in damage_records(store))
 
 
 def damage_records(store: ImmutableArtifactBlobProvider) -> tuple[DamageObservation, ...]:
     """Every outstanding observation, by object address, without reading the objects."""
+    return _outstanding(store, _observations(store))
+
+
+def stale_records(store: ImmutableArtifactBlobProvider) -> tuple[str, ...]:
+    """The digests of the observations written that are not outstanding, which a verifying check clears."""
+    observations = _observations(store)
+    outstanding = {item.expected.sha256 for item in _outstanding(store, observations)}
+    return tuple(item.expected.sha256 for item in observations if item.expected.sha256 not in outstanding)
+
+
+def _observations(store: ImmutableArtifactBlobProvider) -> tuple[DamageObservation, ...]:
     return tuple(
         observation for digest in damaged_digests(store) if (observation := read_damage(store, digest)) is not None
     )
@@ -202,7 +222,7 @@ def checking_explicitly(store: ImmutableArtifactBlobProvider) -> bool:
 def require_sound(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> None:
     if checking_explicitly(store):
         return
-    if observation := read_damage(store, ref.sha256):
+    if (observation := read_damage(store, ref.sha256)) and _outstanding(store, (observation,)):
         raise KnownDamage(observation)
 
 
@@ -220,6 +240,8 @@ def observe_failure(
     error: Exception, *, verifier: str, descriptor_sha256: str | None = None,
 ) -> None:
     if _quiet_reads.get():
+        return
+    if before is None and removed_missing(store, (ref.sha256,)):
         return
     with store._exclusive_lock(create=False):
         if occurrence(store, ref) == before:

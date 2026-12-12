@@ -262,8 +262,8 @@ def _activity(reports: _SavedReports, job: dict):
 
 def test_a_retired_result_reads_as_removed_until_it_is_restored_and_a_lost_one_as_damaged(reports):
     """Caught: a succeeded job whose result a retirement removed reads as damaged, or reading it records damage in the
-    Store, or its Activity row does not say when it was removed; a record an earlier read made of a removed object
-    missing is reported as damage; a restored result is not that job's result again; or a result lost with no
+    Store, or its Activity row does not say when it was removed; a read of a removed object records it missing; a
+    restored result is not that job's result again; or a result lost with no
     retirement record reads as removed and hides the loss."""
     from feedbax.persistence.collection import restore
 
@@ -299,7 +299,7 @@ def test_a_retired_result_reads_as_removed_until_it_is_restored_and_a_lost_one_a
     assert damage() == before
     with pytest.raises(FileNotFoundError):
         reports.store.get_object(reports.other.ref)
-    assert damage() != before
+    assert damage() == before
     assert recorded_damage(reports.store) == () and not SuccessView(reports.store).damaged()
 
     name = f"retired/{record.id}"

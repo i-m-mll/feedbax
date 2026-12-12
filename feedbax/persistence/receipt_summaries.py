@@ -43,6 +43,7 @@ from feedbax.persistence.artifact_custody import (
 )
 from feedbax.persistence.evidence import RecordedFile, recorded_files
 from feedbax.persistence.store_refs import ref_files, ref_names
+from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.persistence.store_snapshot import RETIRED_REFS
 from feedbax.persistence.receipt_closure import ReceiptClosure, selection_roots
 
@@ -454,9 +455,10 @@ class ReceiptSummaries:
     def sync(self, store: ImmutableArtifactBlobProvider, closure: ReceiptClosure | None = None) -> str:
         """Bring the summaries of ``store``'s refs up to date: read the refs its journal names after the cursor kept,
         or every ref when the journal cannot say, and summarise each receipt they newly name, reading through
-        ``closure``; the key the ref summaries are kept under."""
+        ``closure``; the key the ref summaries are kept under. Its reads record no damage: whether a missing object
+        is damage is decided from these summaries."""
         key = str(store.root)
-        with self._syncing:
+        with self._syncing, inspect_without_recording():
             while True:
                 kept = self.cursor(key)
                 answer = store.changes(kept)
