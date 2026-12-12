@@ -3,11 +3,12 @@
 A not-kept output is written by its worker into the delivery's scratch. When the job succeeds, the Host links the
 object into ``<host root>/held/`` (a provider with the Store's object layout) and records it here, in the transaction
 that ends the job; the delivery's scratch is deleted once the job is terminal. The record is keyed by the producer's
-request in its Store, and the file is named by its digest, so the file is removed when no record names it.
+request in its Store and the output's role and name, and the file is named by its digest, so the file is removed when no
+record names it.
 
 A held output is released when nothing needs it (`HeldOutputs.release`). It is needed while a job that may still run
-reads it (`feedbax.host.bindings`), or while a viewer holds it. A viewer hold lasts `HOLD_SECONDS` from its last
-renewal, and does not expire while a job of its request is live.
+reads its request (`feedbax.host.bindings`), or while a viewer holds the request. A viewer hold lasts `HOLD_SECONDS`
+from its last renewal, and does not expire while a job of its request is live.
 """
 
 from __future__ import annotations
@@ -49,7 +50,7 @@ _NEEDED = f"({_READ} OR {_VIEWED})"
 
 
 def held_state(db: sqlite3.Connection, store_id: str) -> dict:
-    """What the Host holds, as a plan read and an admission see it: the size of each output it holds for the Store
+    """What the Host holds, as a plan read and an admission see it: the size of the outputs it holds for the Store
     `store_id`, by producer request; the bytes of every held object; and of those, the bytes of the objects a run that
     ended without success needs, which Dismiss would free. Bytes a viewer holds count only among the held."""
     requests: dict[str, int] = {}
@@ -59,7 +60,7 @@ def held_state(db: sqlite3.Connection, store_id: str) -> dict:
         f"SELECT store_id, request, sha256, size, {_READ_FAILED} FROM held_outputs held"
     ):
         if held_store == store_id:
-            requests[request] = size
+            requests[request] = requests.get(request, 0) + size
         sizes[digest] = size
         if read_failed:
             failed.add(digest)
@@ -82,6 +83,9 @@ class HeldOutputs:
         `release`."""
         self.deadline: float | None = None
         """When the next viewer hold that no live job keeps lapses; None when it is not known."""
+        self.replaced: set[str] = set()
+        """The digests of held objects a later install replaced, removed by the next `release` if no record names
+        them."""
 
     def provider(self) -> ImmutableArtifactBlobProvider:
         return ImmutableArtifactBlobProvider(self.root)
@@ -89,12 +93,18 @@ class HeldOutputs:
     def _path(self, sha256: str) -> Path:
         return self.root / content_object_relative_path(sha256)
 
-    def install(self, store_id: str, request: str, job: str, source: Path, sha256: str, size: int) -> None:
-        """Link the verified object at `source` into held custody and record it for `request`.
+    def install(
+        self, store_id: str, request: str, role: str, name: str, job: str, source: Path, sha256: str, size: int,
+    ) -> None:
+        """Link the verified object at `source` into held custody and record it as output (`role`, `name`) of
+        `request`, in place of an earlier object recorded for that output.
 
         The record is written in the caller's transaction. `source` keeps its link until the job's scratch is deleted,
         so a crash before that transaction commits leaves the bytes where the job's terminal event finds them again.
+        The object it replaces is removed by the next `release`, after that transaction.
         """
+        if source.stat().st_size != size:
+            raise ValueError(f"The output {name!r} in the job's scratch differs from its recorded size.")
         target = self._path(sha256)
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -104,15 +114,23 @@ class HeldOutputs:
                 raise ValueError(f"A held object named {sha256} has a different size.") from None
         else:
             sync_directory(target.parent)
+        key = (store_id, request, role, name)
+        earlier = self.db.execute(
+            "SELECT sha256 FROM held_outputs WHERE store_id=? AND request=? AND role=? AND name=?", key,
+        ).fetchone()
         self.db.execute(
-            """INSERT INTO held_outputs VALUES (?,?,?,?,?)
-               ON CONFLICT(store_id, request) DO UPDATE SET job=excluded.job, sha256=excluded.sha256, size=excluded.size""",
-            (store_id, request, job, sha256, size),
+            """INSERT INTO held_outputs VALUES (?,?,?,?,?,?,?)
+               ON CONFLICT(store_id, request, role, name)
+               DO UPDATE SET job=excluded.job, sha256=excluded.sha256, size=excluded.size""",
+            (*key, job, sha256, size),
         )
+        if earlier is not None and earlier[0] != sha256:
+            self.replaced.add(earlier[0])
+            self.changed = True
 
-    def hold(self, store_id: str, request: str) -> str | None:
-        """Place or renew a viewer's hold on the output of `request` in the Store `store_id`, held or still to be
-        made; the held object's path, or None when none is held."""
+    def hold(self, store_id: str, request: str) -> dict[str, dict[str, str]]:
+        """Place or renew a viewer's hold on the outputs of `request` in the Store `store_id`, held or still to be
+        made; the path of each held object, by role and name."""
         now = self.clock()
         with self.db:
             self.db.execute(
@@ -120,12 +138,15 @@ class HeldOutputs:
                    ON CONFLICT(store_id, request) DO UPDATE SET renewed=excluded.renewed""",
                 (store_id, request, now),
             )
-            row = self.db.execute(
-                "SELECT sha256 FROM held_outputs WHERE store_id=? AND request=?", (store_id, request),
-            ).fetchone()
+            rows = self.db.execute(
+                "SELECT role, name, sha256 FROM held_outputs WHERE store_id=? AND request=?", (store_id, request),
+            ).fetchall()
         if self.deadline is not None:
             self.deadline = min(self.deadline, now + HOLD_SECONDS)
-        return None if row is None else str(self._path(row[0]))
+        paths: dict[str, dict[str, str]] = {}
+        for role, name, digest in rows:
+            paths.setdefault(role, {})[name] = str(self._path(digest))
+        return paths
 
     def end_hold(self, store_id: str, request: str) -> None:
         """End the viewer hold on the output of `request`, so that the release rule alone decides whether it is
@@ -151,30 +172,30 @@ class HeldOutputs:
         (earliest,) = self.db.execute("SELECT min(renewed) FROM viewer_holds WHERE renewed > ?", (lapsed,)).fetchone()
         self.deadline = earliest + HOLD_SECONDS if earliest is not None else float("inf")
 
-    def release(self) -> list[tuple[str, str]]:
+    def release(self) -> list[tuple[str, str, str, str]]:
         """Delete every lapsed viewer hold and every held output that nothing needs, appending a `RELEASED` event on
-        its producing job in the same transaction, and return the (Store id, request) of each output deleted."""
+        its producing job in the same transaction, then each object no record names any longer, replaced ones
+        included; return the (Store id, request, role, name) of each output deleted."""
         with self.db:
             self._expire()
-            released = [
-                (row[0], row[1], row[2], row[3]) for row in self.db.execute(
-                    f"SELECT store_id, request, sha256, job FROM held_outputs held WHERE NOT {_NEEDED}"
-                )
-            ]
+            released = self.db.execute(
+                f"SELECT store_id, request, role, name, sha256, job FROM held_outputs held WHERE NOT {_NEEDED}"
+            ).fetchall()
             now = self.clock()
             self.db.executemany(
                 "INSERT INTO events(job, project, kind, data, time) SELECT id, project, ?, '{}', ? FROM jobs WHERE id=?",
-                [(RELEASED, now, job) for *_, job in released],
+                [(RELEASED, now, job) for job in dict.fromkeys(row[5] for row in released)],
             )
             self.db.executemany(
-                "DELETE FROM held_outputs WHERE store_id=? AND request=?",
-                [(store_id, request) for store_id, request, *_ in released],
+                "DELETE FROM held_outputs WHERE store_id=? AND request=? AND role=? AND name=?",
+                [row[:4] for row in released],
             )
-        for digest in {digest for _, _, digest, _ in released}:
+        for digest in {row[4] for row in released} | self.replaced:
             if self.db.execute("SELECT 1 FROM held_outputs WHERE sha256=?", (digest,)).fetchone() is None:
                 self._path(digest).unlink(missing_ok=True)
+        self.replaced.clear()
         self.changed = False
-        return [(store_id, request) for store_id, request, *_ in released]
+        return [tuple(row[:4]) for row in released]
 
     def reconcile(self) -> None:
         """Make the held objects equal to the records: delete each file no record names, and each record whose file
@@ -198,10 +219,3 @@ class HeldOutputs:
             return
         for prefix in objects.iterdir():
             yield from prefix.iterdir()
-
-    def held(self) -> dict[tuple[str, str], tuple[str, int]]:
-        """Each held output's digest and size, by (Store id, producer request)."""
-        return {
-            (row[0], row[1]): (row[2], row[3])
-            for row in self.db.execute("SELECT store_id, request, sha256, size FROM held_outputs")
-        }

@@ -1321,12 +1321,12 @@ class JobService(PlanJobReader):
         self, project: str, plan: ProjectPlan, build: SharedBuild, node: PlannedRun | PlannedElement,
         candidate: _Candidate,
     ) -> Job:
-        from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery, validate_light_request
+        from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery, light_outputs, validate_light_request
 
         raw = plan.requests[node.request_id]
         try:
             decoded, _ = build.request(node.request_id, raw)
-            _, operation = validate_light_request(
+            role, operation = validate_light_request(
                 decoded, registry=self.registries, read_document=build.document_input,
             )
         except (ValueError, KeyError) as error:
@@ -1342,7 +1342,11 @@ class JobService(PlanJobReader):
             excluded=dict(candidate.excluded), retained=dict(candidate.retained), checkpoints=candidate.checkpoints,
             closure=candidate.closure,
             declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
-            items=_read_items(node), keep=candidate.keep,
+            items=_read_items(node),
+            produces={
+                name: candidate.keep or name != role
+                for name in light_outputs(role, operation.value.definition if operation is not None else None)
+            },
         )
         profile = self._light_worker
         slot = "light"

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from pydantic import Field, TypeAdapter, model_validator
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.base import ParentRef, Provenance, StrictModel
+from feedbax.contracts.base import ArtifactRef, ParentRef, Provenance, StrictModel
 from feedbax.contracts.dataset import (
     DATASET_MEDIA_TYPE as STATES_MEDIA_TYPE, REPLICATE_DIM, DatasetDescriptor, DatasetProductRef,
 )
@@ -125,9 +125,9 @@ class BoundEvaluationJobInput(StrictModel):
     request_id: str
     manifest_root: Path
     canonical_request: EvaluationRequestBinding
-    produces: dict[str, bool]
-    """The outputs the run records, by name, or by a name prefix ending in ``/`` where the Model's state is known
-    only once realized: the outputs its step marks kept, and ``summary``."""
+    produces: dict[str, bool | None]
+    """The outputs the run makes and whether the Store keeps each (`feedbax.contracts.outputs.Produces`), by name, or
+    by a name prefix ending in ``/`` where the Model's state is known only once realized."""
 
 
 class SynthesizedSubjectBinding(StrictModel):
@@ -554,22 +554,46 @@ def verify_evaluation_receipt(
     raise ValueError("Evaluate binding names no Train subject")
 
 
-def states_refs(manifest: EvaluationRunManifest) -> dict[str, DatasetProductRef]:
-    """The run's outputs by name: ``summary`` first, then one per recorded field."""
-    refs = {}
+HELD_BACKEND = "feedbax-host-held"
+"""The storage of an output the Store does not keep: the Host holds its bytes, and the Store its descriptor object."""
+
+
+def states_artifact(name: str, ref: DatasetProductRef, descriptor: ContentObjectRef | None = None) -> ArtifactRef:
+    """The manifest's record of output ``name``: kept in the Store, or held by the Host with ``descriptor``, its
+    descriptor object in the Store."""
+    return ArtifactRef(
+        role="states", logical_name=name, sha256=ref.content.sha256, size_bytes=ref.content.size,
+        media_type=STATES_MEDIA_TYPE, storage_backend="feedbax-cas" if descriptor is None else HELD_BACKEND,
+        metadata={"descriptor_sha256": ref.descriptor_sha256} | (
+            {} if descriptor is None else {"descriptor_size": descriptor.size_bytes}
+        ),
+    )
+
+
+def _states(manifest: EvaluationRunManifest) -> dict[str, tuple[DatasetProductRef, ContentObjectRef | None]]:
+    """The run's outputs by name, ``summary`` first, each with its descriptor object when the Host holds it."""
+    found: dict[str, tuple[DatasetProductRef, ContentObjectRef | None]] = {}
     for artifact in manifest.artifacts:
         if artifact.role != "states":
             continue
-        if artifact.media_type != STATES_MEDIA_TYPE or artifact.storage_backend != "feedbax-cas":
+        if artifact.media_type != STATES_MEDIA_TYPE or artifact.storage_backend not in ("feedbax-cas", HELD_BACKEND):
             raise ValueError("Evaluation states do not name a safetensors object in custody.")
-        if refs.setdefault(artifact.logical_name, DatasetProductRef(
-            content=ContentRef(sha256=artifact.sha256, size=artifact.size_bytes),
-            descriptor_sha256=artifact.metadata["descriptor_sha256"],
-        )).content.sha256 != artifact.sha256:
+        digest = artifact.metadata["descriptor_sha256"]
+        ref = DatasetProductRef(content=ContentRef(sha256=artifact.sha256, size=artifact.size_bytes), descriptor_sha256=digest)
+        held = (
+            ContentObjectRef((digest, artifact.metadata["descriptor_size"]))
+            if artifact.storage_backend == HELD_BACKEND else None
+        )
+        if found.setdefault(artifact.logical_name, (ref, held))[0].content.sha256 != artifact.sha256:
             raise ValueError("Evaluation states name an output twice.")
-    if next(iter(refs), None) != SUMMARY:
-        raise ValueError("Evaluation states do not begin with their summary.")
-    return refs
+    if next(iter(found), None) != SUMMARY or found[SUMMARY][1] is not None:
+        raise ValueError("Evaluation states do not begin with their summary, kept.")
+    return found
+
+
+def states_refs(manifest: EvaluationRunManifest) -> dict[str, DatasetProductRef]:
+    """The run's outputs by name: ``summary`` first, then one per recorded field."""
+    return {name: ref for name, (ref, _) in _states(manifest).items()}
 
 
 def summary_ref(manifest: EvaluationRunManifest) -> DatasetProductRef:
@@ -578,15 +602,18 @@ def summary_ref(manifest: EvaluationRunManifest) -> DatasetProductRef:
 
 
 def states_products(manifest: EvaluationRunManifest):
-    """Project the manifest's outputs to the shared typed Store products."""
-    from feedbax.contracts.effective_success import Product
+    """Project the manifest's outputs to the shared typed Store products, held ones as not kept."""
+    from feedbax.contracts.effective_success import NotKeptProduct, Product
 
     return tuple(
         Product(
             name=name, content=ref.content.model_copy(update={"media_type": STATES_MEDIA_TYPE}),
             descriptor={"descriptor_sha256": ref.descriptor_sha256},
+        ) if held is None else NotKeptProduct(
+            name=name, content=ref.content.model_copy(update={"media_type": STATES_MEDIA_TYPE}),
+            descriptor={"descriptor_sha256": ref.descriptor_sha256}, descriptor_object=held, kept=False,
         )
-        for name, ref in states_refs(manifest).items()
+        for name, (ref, held) in _states(manifest).items()
     )
 
 

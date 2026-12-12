@@ -59,6 +59,21 @@ def publish_encoded(store: ImmutableArtifactBlobProvider, encoded: EncodedArrayC
     )
 
 
+def hold_dataset(
+    store: ImmutableArtifactBlobProvider, scratch: ImmutableArtifactBlobProvider, dataset: Dataset, scope: str,
+) -> tuple[DatasetProductRef, ContentObjectRef]:
+    """Write a dataset the Store does not keep to the job's `scratch`, without the Store's lock, and to the Store only
+    its descriptor object, staged for the job `scope`; its reference and the descriptor object."""
+    from feedbax.persistence.evidence import stage_outputs
+
+    encoded = encode_dataset(dataset)
+    ref = publish_encoded(scratch, encoded)
+    with store._exclusive_lock():
+        descriptor = store.store_object(encoded.descriptor)
+        stage_outputs(store, scope, descriptor)
+    return ref, descriptor
+
+
 def _tensor_shapes(container: ArrayContainerDescriptor) -> dict[str, tuple[int, ...]]:
     return {name: tensor.shape for name, tensor in container.tensors.items()}
 

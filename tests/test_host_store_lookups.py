@@ -114,7 +114,7 @@ def with_bindings(path, *, may_run: int, terminal: int, others: int) -> Store:
             "INSERT INTO edges(job, parent, publication, satisfied) VALUES (?, 'producer', '', 1)",
             [(f"job-{n}",) for n in range(1, may_run + 1)],
         )
-        host.db.execute("INSERT INTO held_outputs VALUES ('s', 'analyze:unread', 'producer', ?, 3)", (f"{9:064x}",))
+        host.db.execute("INSERT INTO held_outputs VALUES ('s', 'analyze:unread', 'out', 'out', 'producer', ?, 3)", (f"{9:064x}",))
     return host
 
 
@@ -130,7 +130,7 @@ def test_bindings_and_the_held_release_follow_the_jobs_that_may_run_not_the_rest
             steps, found = vm_steps(host.db, lambda: bindings(host.db, "s"))
             assert {binding.job for binding in found} == {f"job-{n}" for n in range(1, size["may_run"] + 1)}
             held, released = vm_steps(host.db, host.held.release)
-            assert released == [("s", "analyze:unread")]
+            assert released == [("s", "analyze:unread", "out", "out")]
         return steps, held
 
     base = counted(may_run=3, terminal=0, others=0)

@@ -54,12 +54,12 @@ def _install(store: Store, tmp_path: Path, request: str, data: bytes, digest: st
     source.write_bytes(data)
     with store.db:
         _job(store, f"made-{request}", request, "succeeded")
-        store.held.install("store", request, f"made-{request}", source, digest, len(data))
+        store.held.install("store", request, "out", "out", f"made-{request}", source, digest, len(data))
     source.unlink()
     return store.held.root / artifact_custody.content_object_relative_path(digest)
 
 
-def _released(store: Store) -> list[tuple[str, str]]:
+def _released(store: Store) -> list[tuple[str, str, str, str]]:
     return store.held.release() if store.held.due() else []
 
 
@@ -81,7 +81,7 @@ def test_a_viewer_hold_keeps_an_output_ten_minutes_from_its_last_renewal_and_whi
 
     store.db.execute("UPDATE jobs SET state='succeeded' WHERE id='again'")
     store.held.changed = True
-    assert _released(store) == [("store", "analyze:p")] and not path.exists()
+    assert _released(store) == [("store", "analyze:p", "out", "out")] and not path.exists()
 
 
 def test_bytes_a_viewer_holds_are_held_now_but_not_held_for_failed_runs(tmp_path):
@@ -95,12 +95,12 @@ def test_bytes_a_viewer_holds_are_held_now_but_not_held_for_failed_runs(tmp_path
     assert (held["bytes"], held["failed_bytes"]) == (len(b"viewed") + len(b"failed reader"), len(b"failed reader"))
 
 
-def test_a_hold_names_the_held_object_and_none_once_released(tmp_path):
+def test_a_hold_names_the_held_objects_and_none_once_released(tmp_path):
     store, _ = _host_store(tmp_path)
     path = _install(store, tmp_path, "analyze:p", b"held", "ab" * 32)
-    assert store.hold_output("store", "analyze:p") == str(path)
+    assert store.hold_output("store", "analyze:p") == {"out": {"out": str(path)}}
     assert store.db.execute("SELECT 1 FROM viewer_holds WHERE request='analyze:p'").fetchone() is not None
-    assert store.hold_output("store", "analyze:unmade") is None
+    assert store.hold_output("store", "analyze:unmade") == {}
 
 
 def _authored(session) -> Project:

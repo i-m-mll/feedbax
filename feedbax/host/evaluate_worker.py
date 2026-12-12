@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 from feedbax._secure_fs import directory_operation
 from feedbax.host.delivery import current_delivery
 from feedbax.contracts.artifact_custody import ContentTreeRef
-from feedbax.contracts.base import ArtifactRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import ComputationUnavailable
 from feedbax.contracts.effective_success import (
@@ -27,7 +26,7 @@ from feedbax.contracts.loaded_model import ImportedModelSource, decode_imported_
 from feedbax.contracts.model_input import CheckpointModelSource, InitialModelSource, SynthesizedModelSource, read_document_input
 from feedbax.contracts.model_origin import InitialModelOrigin, LoadedModelOrigin, SynthesizedModelOrigin
 from feedbax.contracts.objective_document import ObjectiveDocument
-from feedbax.contracts.outputs import produced
+from feedbax.contracts.outputs import custody, produced
 from feedbax.contracts.project_sources import pointer as json_pointer
 from feedbax.contracts.request_refs import (
     BestRank, ContentRef, LastMember, ProductRef, UpdateSeriesMember, is_synthesized_model_product,
@@ -42,7 +41,7 @@ from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.persistence.completion import read_completion_bindings
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.dataset import open_stored_dataset, publish_dataset
+from feedbax.persistence.dataset import hold_dataset, open_stored_dataset, publish_dataset
 from feedbax.persistence.evidence import stage_outputs
 from feedbax.persistence.evaluation_subject import read_terminal_train_subject, terminal_train_provenance
 from feedbax.application.composition import load_application
@@ -50,7 +49,6 @@ from feedbax.host.model_input import ImportedModelWeights, prepare_model_task, r
 from feedbax.persistence.canonical_evaluate import (
     ROLLOUT_JAX_BACKEND,
     ROLLOUT_JAX_ENABLE_X64,
-    STATES_MEDIA_TYPE,
     BoundEvaluationJobInput,
     RolloutParameters,
     SynthesizedSubjectBinding,
@@ -63,6 +61,7 @@ from feedbax.persistence.canonical_evaluate import (
     live_points_metadata,
     initial_evaluation_provenance,
     read_evaluation_objective,
+    states_artifact,
     verified_imported_subject,
 )
 from feedbax.contracts.rollout_request import evaluation_checkpoint_coordinates, initial_evaluation_references
@@ -936,8 +935,13 @@ def main(argv: Sequence[str]) -> int:
             if is_series:
                 effective_metadata["placement"] = "live" if "live_evaluation_points" in binding else "ordinary"
             events.phase("finalizing")
+            scratch = ImmutableArtifactBlobProvider(delivery.scratch)
+            held = {
+                name: hold_dataset(store, scratch, output, job_id) for name, output in outputs.items()
+                if custody(request.produces, name) is False
+            }
             with store._exclusive_lock():
-                refs = {name: publish_dataset(store, output) for name, output in outputs.items()}
+                refs = {name: publish_dataset(store, output) for name, output in outputs.items() if name not in held}
                 resolved = (
                     store.store_object(canonical_json_v2_bytes(effective.model_dump(mode="json")))
                     if effective is not None else None
@@ -952,13 +956,8 @@ def main(argv: Sequence[str]) -> int:
                     model_origin=model_origin,
                     provenance=provenance,
                     artifacts=[
-                        ArtifactRef(
-                            role="states", logical_name=name, sha256=ref.content.sha256,
-                            size_bytes=ref.content.size, media_type=STATES_MEDIA_TYPE,
-                            storage_backend="feedbax-cas",
-                            metadata={"descriptor_sha256": ref.descriptor_sha256},
-                        )
-                        for name, ref in refs.items()
+                        states_artifact(name, refs[name]) if name in refs else states_artifact(name, *held[name])
+                        for name in outputs
                     ],
                     summary_metrics=summary,
                     metadata=effective_metadata,

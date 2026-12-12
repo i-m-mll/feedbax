@@ -16,8 +16,8 @@ from pydantic import TypeAdapter
 from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import (
-    EmptyInputExclusion, ExcludedProduct, HeldTrainSubject, LightOrigins, MetricExclusion, RequestObject,
-    TerminalTrainSubject, excluded_inputs,
+    EmptyInputExclusion, ExcludedProduct, HeldTrainSubject, LightOrigins, MetricExclusion, NotKeptProduct, Products,
+    RequestObject, TerminalTrainSubject, excluded_inputs,
 )
 from feedbax.contracts.refusal import (
     AdmissionChanged, AttemptAlreadyRunning, CheckpointUnavailable, CheckpointUnreadable, CollectedAttemptUnreadable,
@@ -219,10 +219,12 @@ CREATE TABLE deferred_reuses (
 CREATE TABLE held_outputs (
     store_id TEXT NOT NULL,
     request TEXT NOT NULL,
+    role TEXT NOT NULL,
+    name TEXT NOT NULL,
     job TEXT NOT NULL,
     sha256 TEXT NOT NULL,
     size INTEGER NOT NULL,
-    PRIMARY KEY (store_id, request)
+    PRIMARY KEY (store_id, request, role, name)
 );
 CREATE INDEX held_outputs_by_digest ON held_outputs(sha256);
 CREATE TABLE viewer_holds (
@@ -915,10 +917,23 @@ class Store:
             target=attempt_target(json.loads(row["data"]).get("target")),
             execution_evidence=self._execution_evidence(outcome),
         )
+        self._hold_not_kept(row, self._success_view(payload["manifest_root"]).read_receipt(ref).products)
         return outcome | {"store_success": ref.model_dump(mode="json")}
 
+    def _hold_not_kept(self, row: sqlite3.Row, products: Products) -> None:
+        """Hold each output of `row`'s success that the Store does not keep, from the job's scratch."""
+        for role, items in products.items():
+            for product in items:
+                if isinstance(product, NotKeptProduct):
+                    assert self.scratch is not None
+                    content = product.recorded
+                    self.held.install(
+                        row["store_id"], row["request"], role, product.name, row["id"],
+                        self.scratch(row) / content_object_relative_path(content.sha256), content.sha256, content.size,
+                    )
+
     def _publish_light_result(self, row: sqlite3.Row, outcome: dict) -> dict:
-        from feedbax.host.light_jobs import not_kept_contents, publish_light_success
+        from feedbax.host.light_jobs import draft_products, publish_light_success
 
         if not {"outcome", "products"} <= outcome.keys() <= {"outcome", "products", "provider", "execution_evidence"}:
             raise ValueError("Managed success must supply draft products and optional provider provenance.")
@@ -932,12 +947,7 @@ class Store:
             execution_evidence=self._execution_evidence(outcome),
             scratch=scratch, held=self.held.provider(),
         )
-        for content in not_kept_contents(outcome["products"]):
-            assert scratch is not None
-            self.held.install(
-                row["store_id"], row["request"], row["id"],
-                scratch / content_object_relative_path(content.sha256), content.sha256, content.size,
-            )
+        self._hold_not_kept(row, draft_products(outcome["products"]))
         return {
             "outcome": "succeeded",
             "receipt": {
@@ -2480,8 +2490,8 @@ class Store:
     def record_get(self, key: str) -> dict | None:
         return self.record_get_many([key]).get(key)
 
-    def hold_output(self, store_id: str, request: str) -> str | None:
-        """Place or renew a viewer's hold on the output of `request`; the held object's path (`HeldOutputs.hold`)."""
+    def hold_output(self, store_id: str, request: str) -> dict[str, dict[str, str]]:
+        """Place or renew a viewer's hold on the outputs of `request`; the held objects' paths (`HeldOutputs.hold`)."""
         return self.held.hold(store_id, request)
 
     def keep_success(self, job: str, receipt: dict) -> None:
@@ -3340,7 +3350,9 @@ class Store:
                            SELECT 1 FROM held_outputs held
                            WHERE held.store_id=jobs.store_id AND {reads('jobs', 'held.request')}
                        ) THEN 0
-                       WHEN json_extract(jobs.launch, '$.payload.keep') = 0 THEN 2
+                       WHEN EXISTS (
+                           SELECT 1 FROM json_each(jobs.launch, '$.payload.produces') WHERE json_each.type = 'false'
+                       ) THEN 2
                        ELSE 1
                    END AS preference
                    FROM free JOIN jobs INDEXED BY jobs_ready ON jobs.slot=free.slot

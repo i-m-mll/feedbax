@@ -132,7 +132,10 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
         "source": (InputMember(key="source", reference=ProductRef(request_id=producer.id, role="source")),),
     }))
     declaration = declaration or AdmittedDeclaration.of(load_application().bundle.operations.resolve(_ANALYSIS))
-    delivery = LightDelivery(project_id="fixture", manifest_root=store.root, request=request, declaration=declaration)
+    delivery = LightDelivery(
+        project_id="fixture", manifest_root=store.root, request=request, declaration=declaration,
+        produces=dict.fromkeys(declaration.definition.outputs, True),
+    )
     payload = tmp_path / "delivery.json"
     payload.write_text(delivery.model_dump_json())
     origins = {producer.id: published.ref.model_dump(mode="json")}

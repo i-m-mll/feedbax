@@ -596,11 +596,13 @@ class HostClient:
     def record_put(self, key: str, value: JsonObject) -> None:
         self._call("record_put", key=key, value=value)
 
-    def hold_output(self, store_id: str, request: str, *, start_host: bool = True) -> str | None:
-        """Place or renew a viewer's hold on the output of ``request`` in the Store ``store_id``, which the Host then
-        keeps for ten minutes, and while a job of the request is live, whether or not it is made yet. Returns the
-        held object's path, or None when the Host holds none."""
-        return cast(str | None, self._call("hold_output", start_host=start_host, store_id=store_id, request=request))
+    def hold_output(self, store_id: str, request: str, *, start_host: bool = True) -> dict[str, dict[str, str]]:
+        """Place or renew a viewer's hold on the outputs of ``request`` in the Store ``store_id``, which the Host then
+        keeps for ten minutes, and while a job of the request is live, whether or not they are made yet. Returns the
+        path of each output the Host holds, by role and name."""
+        return cast(
+            dict[str, dict[str, str]], self._call("hold_output", start_host=start_host, store_id=store_id, request=request),
+        )
 
     def keep_success(self, job: str, receipt: Json) -> None:
         """Name ``receipt``, the kept receipt superseding the success job ``job`` published, as that job's success,

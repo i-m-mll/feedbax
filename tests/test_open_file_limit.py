@@ -51,6 +51,7 @@ def _table_over_members(tmp_path: Path) -> tuple[Path, Path]:
     delivery = LightDelivery(
         project_id="fixture", manifest_root=store.root,
         request=store_request(store, encode_request(RenderRequestSpec(document=table), {"data": tuple(members)})),
+        produces={"table": True},
     )
     payload, bindings = tmp_path / "delivery.json", tmp_path / "bindings.json"
     payload.write_text(delivery.model_dump_json())

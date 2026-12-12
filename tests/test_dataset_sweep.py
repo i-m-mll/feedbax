@@ -273,6 +273,7 @@ def test_worker_names_a_field_omitted_because_its_size_differs(tmp_path):
         input_names={"data": DatasetInputNames(
             members={"short": "Short test row", "long": "Long test row"}, fields={"response": "Test response"},
         )},
+        produces={"table": True},
     )
     payload, bindings, log = (tmp_path / name for name in ("delivery.json", "bindings.json", "events.jsonl"))
     payload.write_text(delivery.model_dump_json())

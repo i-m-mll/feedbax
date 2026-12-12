@@ -236,3 +236,19 @@ def test_a_train_continued_from_a_completion_keeps_its_predecessor(tmp_path):
         assert job["data"]["checkpoint_source"] == {
             "job_id": PRODUCER, "request_id": "train:predecessor", "completed_updates": 8,
         }
+
+
+def test_held_outputs_are_emptied_and_an_evaluate_queued_under_the_earlier_launch_ends_to_be_run_again(tmp_path):
+    database = _restored(tmp_path)
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute(
+            """INSERT INTO jobs(id, project, request, launch, slot, data, state)
+               SELECT 'queued-evaluate', project, request, launch, slot, data, 'queued' FROM jobs WHERE id=?""",
+            (ORDINARY_EVALUATE,),
+        )
+        db.execute("INSERT INTO held_outputs VALUES ('store', 'analyze:held', ?, ?, 4)", (FAILING, "ab" * 32))
+    host = Store(database)
+    with closing(host.db):
+        (job,) = host.jobs(project=None, request=None, job_id="queued-evaluate", include_launch=False)
+        assert (job["state"], job["outcome"]["error"]["code"]) == ("failed", "admitted_by_earlier_release")
+        assert host.db.execute("SELECT count(*) FROM held_outputs").fetchone()[0] == 0

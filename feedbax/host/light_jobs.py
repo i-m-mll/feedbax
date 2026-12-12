@@ -102,8 +102,9 @@ class LightDelivery(StrictModel):
     """For a series with updates its Train did not save, the evidence that its lineage will not publish them."""
     items: dict[str, dict[str, tuple[str, ...]]] = Field(default_factory=dict, exclude_if=lambda value: not value)
     """The items each input member reads of an output whose items its reader names, by role and member key."""
-    keep: bool = Field(default=True, exclude_if=lambda keep: keep)
-    """False when the Analyze output is not kept: the worker writes it to its scratch and the Host holds it."""
+    produces: dict[str, bool]
+    """Each output the run makes, and whether the Store keeps it; one not kept the worker writes to its scratch and
+    the Host holds."""
 
     @field_validator("manifest_root")
     @classmethod
@@ -207,6 +208,13 @@ def validate_light_request(
             if not definition.requires_objective(params):
                 raise ValueError("This operation does not read an Objective with these settings.")
     return output, operation
+
+
+def light_outputs(role: str, definition: LightDefinition | None) -> tuple[str, ...]:
+    """The outputs a light run makes, its request's own ``role`` first."""
+    if isinstance(definition, SynthesisMethodExecution):
+        return (role, *sorted(set(definition.outputs) - {role}))
+    return (role,)
 
 
 def validate_light_requirements(request: DecodedRequest, definition: LightDefinition | None) -> str:
@@ -389,12 +397,9 @@ def staged_product(product: ReceiptProduct) -> ContentObjectRef | ContentTreeRef
     return success_content_ref(product.content)
 
 
-def not_kept_contents(products: object) -> tuple[ContentRef, ...]:
-    """The content of each product of a worker's result that the Store does not keep."""
-    return tuple(
-        product.recorded for items in _PRODUCTS.validate_python(products).values()
-        for product in items if isinstance(product, NotKeptProduct)
-    )
+def draft_products(products: object) -> Products:
+    """The products of a light worker's result, as its event carries them."""
+    return _PRODUCTS.validate_python(products)
 
 
 def _verify_dataset_output(
@@ -546,13 +551,12 @@ def publish_light_success(
         provider_trace = _PROVIDER.validate_python(provider) if provider is not None else None
         if declaration is not None and provider_trace != declaration.provider:
             raise ValueError("The provider that computed this result differs from the admitted declaration.")
-        expected = {role, *definition.outputs} if isinstance(definition, SynthesisMethodExecution) else {role}
-        if result.keys() != expected or any(len(items) != 1 or items[0].name != name for name, items in result.items()):
-            raise ValueError(f"Managed {request.kind} success requires one member for each product in {sorted(expected)!r}.")
-        order = (role, *sorted(expected - {role}))
+        order = light_outputs(role, definition)
+        if result.keys() != set(order) or any(len(items) != 1 or items[0].name != name for name, items in result.items()):
+            raise ValueError(f"Managed {request.kind} success requires one member for each product in {sorted(order)!r}.")
         ordered = tuple(result[name][0] for name in order)
-        if any(isinstance(product, NotKeptProduct) for product in ordered) == delivery.keep:
-            raise ValueError("The products' custody differs from the delivery's keep setting.")
+        if delivery.produces != {product.name: not isinstance(product, NotKeptProduct) for product in ordered}:
+            raise ValueError("The products' custody differs from what the delivery produces.")
         checkpoints, closure = bound_checkpoints(delivery, checkpoint_bindings)
         _, bindings, excluded = bind_managed_inputs(
             view, delivery.request, origins=exact_origins, checkpoints=checkpoints, closure=closure,
