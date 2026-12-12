@@ -1,5 +1,6 @@
 """Builders shared by the tests of held outputs."""
 
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -129,6 +130,16 @@ def evaluate_reader_fails(monkeypatch):
     return failing
 
 
+@pytest.fixture
+def own_host(tmp_path) -> Iterator[HostClient]:
+    """An inline Host of the test's own, for a test whose admission counts every byte its Host holds: the shared Host
+    also holds what other tests' failed readers left."""
+    from tests.support.inline_host import inline_host_at
+
+    with inline_host_at((tmp_path / "host").resolve()) as host:
+        yield host
+
+
 @dataclass
 class Session:
     host: HostClient
@@ -229,8 +240,15 @@ class Session:
         """Whether the Host holds ``product`` for this session's Store: the shared Host may hold equal bytes for
         another test's."""
         path = self.host.root / "held" / artifact_custody.content_object_relative_path(product.recorded.sha256)
-        held = self.host.jobs_snapshot(job_ids=["none"], held_store=self.store.store_id)["held"]
-        return path.exists() and product.recorded.size in held["requests"].values()
+        return path.exists() and product.recorded.size in self._held_requests().values()
+
+    def holds(self, request: str) -> bool:
+        """Whether the Host holds an output of ``request`` for this session's Store. A held object's path is no
+        witness: the shared Host may hold equal bytes for another test's Store."""
+        return request in self._held_requests()
+
+    def _held_requests(self) -> dict[str, int]:
+        return self.host.jobs_snapshot(job_ids=["none"], held_store=self.store.store_id)["held"]["requests"]
 
     def in_store(self, product: NotKeptProduct) -> bool:
         return self.store.object_path(ContentObjectRef((product.recorded.sha256, product.recorded.size))).exists()
