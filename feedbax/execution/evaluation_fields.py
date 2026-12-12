@@ -118,6 +118,8 @@ class EvaluationFields:
     """The key prefixes, ending in ``/``, of the states whose leaves are known only once the Model is realized."""
     unrecorded: frozenset[str] = frozenset()
     """Declared fields a run does not record (``narrowed``)."""
+    labels: Mapping[str, str] = MappingProxyType({})
+    """Each output's label as Plan names it, ``summary`` excepted."""
 
     def produces(self, kept: Callable[[str], bool], marked: Mapping[str, bool]) -> dict[str, bool | None]:
         """The outputs a run makes, all kept, as its launch names them: each declared output ``kept`` accepts; and for
@@ -155,7 +157,7 @@ class EvaluationFields:
             MappingProxyType({key: field for key, field in self.stored_variables.items() if key not in dropped}),
             self.clock, self.source, self.size,
             MappingProxyType({key: masks for key, masks in self.companions.items() if key not in dropped}),
-            self.opaque, self.unrecorded | dropped,
+            self.opaque, self.unrecorded | dropped, self.labels,
         )
 
     def _groups(

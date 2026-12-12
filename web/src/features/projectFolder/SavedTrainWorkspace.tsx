@@ -64,7 +64,7 @@ import {
   type FigureLayoutMeta, type StudioActivityJob, type StudioJobSubmission, type StudioMachineQuote, type StudioProjectOpened, type Refusal as StudioProblem,
   type LoadedModelReference, type StudioSavedTrainKey, type StepReference, type SubsetTerms,
   type StudioCheckpointRuleRequest, type JsonValue, type SweepExceptionTerms, type StudioPlanReviewSource, type StudioProjectWindowMapException, type ModelAddress, type PatchValue,
-  type StudioClassField, type StudioProjectSnapshot, type StudioProjectFilePatch, type InputBinding, type Step,
+  type StudioClassField, type StudioProjectSnapshot, type StudioProjectFilePatch, type InputBinding, type Step, type StudioPlannedOutput,
   stepKinds,
 } from '@/generated/studioContracts';
 import { useConnection } from '@/api/connection';
@@ -114,6 +114,7 @@ import { documentChoice } from './referenceChoices';
 import { documentsOfRole } from './useProjectDocuments';
 import { StudioEvaluationAttemptDetails } from './StudioEvaluationResults';
 import { holdsProducts } from './OperationProducts';
+import { outputName, RetainList, usePlannedOutputs, type OutputCommands } from './EvaluateOutputs';
 import { focusedResult, SavedResults } from './SavedResults';
 import { exportLoadedModel } from '@/api/projectFolders';
 import { saveFile } from '@/components/ui/chooseFile';
@@ -453,6 +454,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     };
   };
   const step = plan.steps.find(({ id }) => id === selection.stepId);
+  const selectedOutputs = usePlannedOutputs(saved.project_id, shown?.revision, variant,
+    step && saved.project.steps?.[step.id]?.kind === 'evaluate' ? step.id : undefined);
   const state = shown ? settledWindowSelection(plan, selection.pipeline) : selection.pipeline;
   const latestState = useRef(state);
   latestState.current = state;
@@ -581,7 +584,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     scenePlaces: restGeometry?.kind === 'ready' ? restGeometry.geometry.elements.length > 0 : undefined,
     runProblems: (drawnRun && step.runs.find(({ id }) => id === savedRunId(drawnRun))?.problems) ?? [],
     results: !!plans.error || shownResult.unread || operationsUnread || !!shownResult.row || !!shownResult.evaluation?.checkpoint_series ||
-      !!shownResult.evaluation?.result?.origin || operationProducts,
+      !!shownResult.evaluation?.result || operationProducts,
     report: !!stepReport(snapshot, step?.id).report,
     sets: stepSetUses(step).length > 0,
   });
@@ -2254,6 +2257,42 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       perform: () => void perform(() => removeKept(editor, { step: target.id, released: () => void refetchPlan() }), refuseStep(target.id)),
     });
   }
+  /**
+   * Keep Result or Stop Keeping Result on `output` of Evaluate step `target`, and Remove Kept Result on it when it is
+   * not kept and a run of the step has a result. The runs' totals are always kept.
+   */
+  function outputCommands(target: PlanStepView, output: StudioPlannedOutput): OutputCommands {
+    const subject = outputName(output);
+    const instance = JSON.stringify([target.id, output.name]);
+    const keep = keepCommand({
+      keeps: output.kept, applies: applies && output.label !== undefined, subject, instance,
+      perform: (keeping) => void perform(() => storeKeep(editor, {
+        step: target.id, element: output.name, keep: keeping, stepLabel, ask: keptResults.ask,
+        released: () => void refetchPlan(),
+        name: studioAccessibleName(keeping ? 'keepResult' : 'stopKeepingResult', subject),
+      }), refuseStep(target.id)),
+    });
+    if (output.kept) return { keep };
+    const made = shown?.window_map?.evaluations?.some((row) => row.key.step === target.id && !!row.result);
+    return {
+      keep,
+      removeKept: removeKeptCommand({
+        applies: applies && !!made, subject, instance,
+        perform: () => void perform(() => removeKept(editor, {
+          step: target.id, element: output.name, released: () => void refetchPlan(),
+        }), refuseStep(target.id)),
+      }),
+    };
+  }
+  /** The steps whose shown rows read `output` of Evaluate step `target`. */
+  function outputReaders(target: PlanStepView, output: string) {
+    const steps = new Set((shown?.window_map?.edges ?? [])
+      .filter(({ from_key, outputs }) => from_key.step === target.id && from_key.variant === variant && outputs?.includes(output))
+      .map(({ to_key }) => to_key.step));
+    return [...steps].map(stepLabel);
+  }
+  /** The outputs of Evaluate step `target`, as Plan expects them, when it is the selected step. */
+  const plannedOutputs = (target: PlanStepView) => target.id === step?.id ? selectedOutputs : [];
   /** The commands on a step: its context menu, and the palette's for the selected step. */
   const stepCommands: StepMenu = (target, rename = {
     start: () => setRenamingStep({ stepId: target.id, surface: mapSurface }), surface: mapSurface,
@@ -2426,6 +2465,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     ...(focusedDetail?.commands ?? []),
     // After the focused view's commands, so its own F2 (a Model component's rename) comes first.
     ...(step ? stepCommands(step) : []),
+    ...(step && saved.project.steps?.[step.id]?.kind === 'evaluate' ? plannedOutputs(step).flatMap((output) => {
+      const { keep, removeKept } = outputCommands(step, output);
+      return removeKept ? [keep, removeKept] : [keep];
+    }) : []),
     ...selectedGroups.flatMap((group) => groupCommands(groupEditing, group)),
     ...(state.wire ? wireCommands(state.wire) : []),
     step && selectedRuns(step, state.selection).length > 0 && sets.duplicateRun(step),
@@ -2839,6 +2882,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                       onSave={(rule) => onCurrentPlan('editEvaluation')('trials', studioName('trials'),
                         { op: 'replace', path: '/base/inline/params/trial_set', value: rule })} />}
                     {authored?.kind === 'evaluate' && ownFields}
+                    {authored?.kind === 'evaluate' && plannedOutputs(step).length > 0 && <RetainList outputs={plannedOutputs(step)}
+                      readers={(output) => outputReaders(step, output)} commands={(output) => outputCommands(step, output)} />}
                   </FocusedFields>}
                 attachments={(exceptions.length > 0 || listedInputs.length > 0 || followedInputs.length > 0) && <>
                   {exceptions.length > 0 && <SweepExceptions exceptions={exceptions} revealed={revealedException}
@@ -2883,6 +2928,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                   disabled={!stoppedNewStep.enabled} onClick={stoppedNewStep.run}><StudioName id="newStep" /></Button>
               </section>}
               onReplay={(update) => onCurrentPlan('replay')(update, slot)}
+              outputs={step ? plannedOutputs(step) : []}
               stepLabel={stepLabel} onShowStep={(id) => selection.select(selectStep(state, id))} />,
           };
           return { body: null };

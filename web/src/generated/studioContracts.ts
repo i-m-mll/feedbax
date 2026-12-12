@@ -5636,6 +5636,7 @@ export type StudioPlanCheckFailed = {
 export type StudioPlanEdge = {
   "from_key": StudioSavedTrainKey;
   "to_key": StudioSavedTrainKey;
+  "outputs"?: Array<string>;
 };
 
 export type StudioPlanElement = {
@@ -5821,6 +5822,23 @@ export type StudioPlanTrainRow = {
   "name": string;
   "label": string | null;
   "request_id": string;
+};
+
+export type StudioPlannedOutput = {
+  "name": string;
+  "label"?: string | null;
+  "size_bytes": number;
+  "kept": boolean;
+};
+
+export type StudioPlannedOutputs = {
+  "outputs": Array<StudioPlannedOutput>;
+};
+
+export type StudioPlannedOutputsRequest = {
+  "revision": Sha256;
+  "variant": string;
+  "step": string;
 };
 
 export type StudioPresentationWrite = {
@@ -6009,6 +6027,7 @@ export type StudioProjectWindowMapCoordinate = {
 export type StudioProjectWindowMapEdge = {
   "from_key": StudioSavedTrainKey;
   "to_key": StudioSavedTrainKey;
+  "outputs"?: Array<string>;
   "settled"?: boolean;
 };
 
@@ -6240,6 +6259,14 @@ export type StudioResultNotice = {
   "notice": VersionNotice;
 };
 
+export type StudioResultOutput = {
+  "role": string;
+  "name": string;
+  "size_bytes": number;
+  "custody": "kept" | "not_kept" | "held";
+  "read_by": Array<string>;
+};
+
 export type StudioResultRecomputeRequest = {
   "revision": Sha256;
   "token": string;
@@ -6292,6 +6319,15 @@ export type StudioRunFollowedMember = {
 
 export type StudioRunFrame = {
   "frame": StudioJobFrame | null;
+};
+
+export type StudioRunOutputs = {
+  "request_id": string;
+  "outputs": Array<StudioResultOutput>;
+};
+
+export type StudioRunOutputsRequest = {
+  "key": StudioSavedTrainKey;
 };
 
 export type StudioRunRuleCheck = {
@@ -17967,6 +18003,7 @@ export const StudioPlanEdgeSchema: z.ZodType<StudioPlanEdge> = z.lazy(() =>
   z.object({
     "from_key": StudioSavedTrainKeySchema,
     "to_key": StudioSavedTrainKeySchema,
+    "outputs": z.array(z.string().min(1)).optional(),
   }).strict()
 );
 
@@ -18192,6 +18229,29 @@ export const StudioPlanTrainRowSchema: z.ZodType<StudioPlanTrainRow> = z.lazy(()
     "name": z.string(),
     "label": z.union([z.string(), z.null()]),
     "request_id": z.string(),
+  }).strict()
+);
+
+export const StudioPlannedOutputSchema: z.ZodType<StudioPlannedOutput> = z.lazy(() =>
+  z.object({
+    "name": z.string().min(1),
+    "label": z.union([z.string().min(1), z.null()]).optional(),
+    "size_bytes": z.number().int().safe().min(0),
+    "kept": z.boolean(),
+  }).strict()
+);
+
+export const StudioPlannedOutputsSchema: z.ZodType<StudioPlannedOutputs> = z.lazy(() =>
+  z.object({
+    "outputs": z.array(StudioPlannedOutputSchema),
+  }).strict()
+);
+
+export const StudioPlannedOutputsRequestSchema: z.ZodType<StudioPlannedOutputsRequest> = z.lazy(() =>
+  z.object({
+    "revision": Sha256Schema,
+    "variant": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 );
 
@@ -18432,6 +18492,7 @@ export const StudioProjectWindowMapEdgeSchema: z.ZodType<StudioProjectWindowMapE
   z.object({
     "from_key": StudioSavedTrainKeySchema,
     "to_key": StudioSavedTrainKeySchema,
+    "outputs": z.array(z.string().min(1)).optional(),
     "settled": z.boolean().optional(),
   }).strict()
 );
@@ -18718,6 +18779,16 @@ export const StudioResultNoticeSchema: z.ZodType<StudioResultNotice> = z.lazy(()
   }).strict()
 );
 
+export const StudioResultOutputSchema: z.ZodType<StudioResultOutput> = z.lazy(() =>
+  z.object({
+    "role": z.string().min(1),
+    "name": z.string().min(1),
+    "size_bytes": z.number().int().safe().min(0),
+    "custody": z.union([z.literal("kept"), z.literal("not_kept"), z.literal("held")]),
+    "read_by": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))),
+  }).strict()
+);
+
 export const StudioResultRecomputeRequestSchema: z.ZodType<StudioResultRecomputeRequest> = z.lazy(() =>
   z.object({
     "revision": Sha256Schema,
@@ -18789,6 +18860,19 @@ export const StudioRunFollowedMemberSchema: z.ZodType<StudioRunFollowedMember> =
 export const StudioRunFrameSchema: z.ZodType<StudioRunFrame> = z.lazy(() =>
   z.object({
     "frame": z.union([StudioJobFrameSchema, z.null()]),
+  }).strict()
+);
+
+export const StudioRunOutputsSchema: z.ZodType<StudioRunOutputs> = z.lazy(() =>
+  z.object({
+    "request_id": z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$")),
+    "outputs": z.array(StudioResultOutputSchema),
+  }).strict()
+);
+
+export const StudioRunOutputsRequestSchema: z.ZodType<StudioRunOutputsRequest> = z.lazy(() =>
+  z.object({
+    "key": StudioSavedTrainKeySchema,
   }).strict()
 );
 
@@ -22315,6 +22399,9 @@ export interface ContractTypeMap {
   StudioPlanStructure: StudioPlanStructure;
   StudioPlanSubset: StudioPlanSubset;
   StudioPlanTrainRow: StudioPlanTrainRow;
+  StudioPlannedOutput: StudioPlannedOutput;
+  StudioPlannedOutputs: StudioPlannedOutputs;
+  StudioPlannedOutputsRequest: StudioPlannedOutputsRequest;
   StudioPresentationWrite: StudioPresentationWrite;
   StudioProjectCreateFiles: StudioProjectCreateFiles;
   StudioProjectDocument: StudioProjectDocument;
@@ -22368,6 +22455,7 @@ export interface ContractTypeMap {
   StudioResultKeepHeldRequest: StudioResultKeepHeldRequest;
   StudioResultKeepRequest: StudioResultKeepRequest;
   StudioResultNotice: StudioResultNotice;
+  StudioResultOutput: StudioResultOutput;
   StudioResultRecomputeRequest: StudioResultRecomputeRequest;
   StudioResultRecomputed: StudioResultRecomputed;
   StudioResultsKept: StudioResultsKept;
@@ -22378,6 +22466,8 @@ export interface ContractTypeMap {
   StudioRunFollowed: StudioRunFollowed;
   StudioRunFollowedMember: StudioRunFollowedMember;
   StudioRunFrame: StudioRunFrame;
+  StudioRunOutputs: StudioRunOutputs;
+  StudioRunOutputsRequest: StudioRunOutputsRequest;
   StudioRunRuleCheck: StudioRunRuleCheck;
   StudioRunRuleChosen: StudioRunRuleChosen;
   StudioRunRuleRefused: StudioRunRuleRefused;
@@ -23621,6 +23711,9 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioPlanStructure: StudioPlanStructureSchema,
   StudioPlanSubset: StudioPlanSubsetSchema,
   StudioPlanTrainRow: StudioPlanTrainRowSchema,
+  StudioPlannedOutput: StudioPlannedOutputSchema,
+  StudioPlannedOutputs: StudioPlannedOutputsSchema,
+  StudioPlannedOutputsRequest: StudioPlannedOutputsRequestSchema,
   StudioPresentationWrite: StudioPresentationWriteSchema,
   StudioProjectCreateFiles: StudioProjectCreateFilesSchema,
   StudioProjectDocument: StudioProjectDocumentSchema,
@@ -23674,6 +23767,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioResultKeepHeldRequest: StudioResultKeepHeldRequestSchema,
   StudioResultKeepRequest: StudioResultKeepRequestSchema,
   StudioResultNotice: StudioResultNoticeSchema,
+  StudioResultOutput: StudioResultOutputSchema,
   StudioResultRecomputeRequest: StudioResultRecomputeRequestSchema,
   StudioResultRecomputed: StudioResultRecomputedSchema,
   StudioResultsKept: StudioResultsKeptSchema,
@@ -23684,6 +23778,8 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioRunFollowed: StudioRunFollowedSchema,
   StudioRunFollowedMember: StudioRunFollowedMemberSchema,
   StudioRunFrame: StudioRunFrameSchema,
+  StudioRunOutputs: StudioRunOutputsSchema,
+  StudioRunOutputsRequest: StudioRunOutputsRequestSchema,
   StudioRunRuleCheck: StudioRunRuleCheckSchema,
   StudioRunRuleChosen: StudioRunRuleChosenSchema,
   StudioRunRuleRefused: StudioRunRuleRefusedSchema,

@@ -10,7 +10,7 @@ from pydantic import Field
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.jobs import StudioJobSubmission, StudioSavedTrainKey, Token
 from feedbax.contracts.project import Sha256
-from feedbax.contracts.project_inputs import ProjectName
+from feedbax.contracts.project_inputs import NonemptyText, ProjectName
 from feedbax.contracts.request_refs import Name, RequestId
 from feedbax.contracts.studio_project import CreateNamedDocument, StudioProjectFilePatch
 
@@ -153,12 +153,46 @@ class StudioResultOutput(StrictModel):
     """The steps that read it."""
 
 
-class StudioResultOutputs(StrictModel):
+class StudioPlannedOutputsRequest(StrictModel):
+    """The outputs an Evaluate step's runs can make, at ``revision``."""
+
+    revision: Sha256
+    variant: ProjectName
+    step: ProjectName
+
+
+class StudioPlannedOutput(StrictModel):
+    """One output an Evaluate step's runs can make, as Plan expects it before they run."""
+
+    name: Name
+    label: NonemptyText | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Plan's label for the output; none for ``summary``, the runs' totals, which is always kept."""
+    size_bytes: int = Field(ge=0)
+    """The bytes the step's runs make of it together."""
+    kept: bool
+    """Whether the Store keeps it, under the step's ``keep`` and ``keep_outputs``."""
+
+
+class StudioPlannedOutputs(StrictModel):
+    outputs: list[StudioPlannedOutput]
+    """``summary`` first, then each output in the order a run records them."""
+
+
+class StudioRunOutputsRequest(StrictModel):
+    """The outputs of the current result of run ``key``."""
+
+    key: StudioSavedTrainKey
+
+
+class StudioRunOutputs(StrictModel):
     """The outputs of one result; none when the result has not been made."""
 
-    address: str
     request_id: RequestId
     outputs: list[StudioResultOutput]
+
+
+class StudioResultOutputs(StudioRunOutputs):
+    address: str
 
 
 class StudioResultOutputList(StrictModel):

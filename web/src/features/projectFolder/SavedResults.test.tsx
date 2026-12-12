@@ -25,7 +25,7 @@ const shown = { revision: 'before', rows: [], window_map: { evaluations: [evalua
 
 it('keeps the Results of the plan on screen while the current plan is read, pending and with Replay available', () => {
   const runIds = new Set([savedRunId(key)]);
-  render(<SavedResults shown={shown} current={false} project="project" onReplay={vi.fn()}
+  render(<SavedResults shown={shown} current={false} project="project" onReplay={vi.fn()} outputs={[]}
     stepLabel={(step) => step} onShowStep={vi.fn()}
     result={focusedResult(shown, 'validation', null, runIds, undefined)} />);
   const replay = screen.getByRole('button', { name: 'Replay update 7' });
@@ -47,7 +47,7 @@ it('heads an evaluation of a synthesized model with its origin and the step that
   };
   const plan = { revision: 'current', rows: [], window_map: { evaluations: [synthesized] } } as unknown as Parameters<typeof focusedResult>[0];
   const onShowStep = vi.fn();
-  render(<SavedResults shown={plan} current project="project" onReplay={vi.fn()}
+  render(<SavedResults shown={plan} current project="project" onReplay={vi.fn()} outputs={[]}
     stepLabel={(step) => step === 'synthesize' ? 'Controller' : step} onShowStep={onShowStep}
     result={focusedResult(plan, 'validation', null, new Set([savedRunId(key)]), undefined)} />);
   expect(screen.getByText(studioName('synthesized'))).toBeTruthy();

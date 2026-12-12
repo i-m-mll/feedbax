@@ -77,7 +77,8 @@ from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.host import logs
 from feedbax.contracts.refusal import (
-    MachineApprovalUnavailable, MachineQuoteUnapproved, ReplayStartAfterBoundary, Refused, StoreRefused,
+    MachineApprovalUnavailable, MachineQuoteUnapproved, Place, PlanHasNoRun, ReplayStartAfterBoundary, Refused,
+    StoreRefused,
 )
 from feedbax.jobs import JobService, stream_events
 from feedbax.web.api.projects import _project_response
@@ -92,7 +93,8 @@ from feedbax.web.services.side_runs import SideRuns
 from feedbax.contracts.result_keeping import (
     StudioKeptRemoved, StudioRemoveKeptRequest, StudioResultHoldRequest, StudioResultKeepEdit,
     StudioResultKeepHeldRequest, StudioResultKeepRequest,
-    StudioResultRecomputed, StudioResultRecomputeRequest, StudioResultsKept,
+    StudioResultRecomputed, StudioResultRecomputeRequest, StudioResultsKept, StudioRunOutputs, StudioRunOutputsRequest,
+    StudioPlannedOutputs, StudioPlannedOutputsRequest,
 )
 from feedbax.contracts.store_collection import (
     StudioCollectionApplied, StudioCollectionApply, StudioCollectionPlan, StudioRemovalRestored, StudioStoreFiles,
@@ -343,6 +345,34 @@ def result_recompute(
     _activity(request).advance()
     background.add_task(_jobs(request).warm)
     return StudioResultRecomputed(submissions=[submission])
+
+
+@router.post("/projects/{project_id}/result-keeping/planned-outputs")
+def result_planned_outputs(
+    project_id: ProjectName, body: StudioPlannedOutputsRequest, request: Request, response: Response,
+) -> StudioPlannedOutputs:
+    """The outputs an Evaluate step's runs can make: each one's expected size and whether it is kept."""
+    return StudioPlannedOutputs(outputs=_keeping_response(response, request, lambda keeping: keeping.planned_outputs(
+        project_id, body.revision, body.variant, body.step,
+    )))
+
+
+@router.post("/projects/{project_id}/result-keeping/outputs")
+def result_outputs(
+    project_id: ProjectName, body: StudioRunOutputsRequest, request: Request, response: Response,
+) -> StudioRunOutputs:
+    """The outputs of a run's current result: each one's recorded size, whether the Store keeps it or the Host holds
+    it, and the steps that read it."""
+    run = RunKey(body.key.variant, body.key.step, body.key.row)
+
+    def read(keeping: ResultKeeping) -> StudioRunOutputs:
+        _, found = keeping.outputs(project_id, (run,))
+        if not found:
+            raise Refused(PlanHasNoRun(at=Place(variant=run.variant, step=run.step, row=run.row)))
+        (result,) = found
+        return StudioRunOutputs(request_id=result.request, outputs=list(result.outputs))
+
+    return _keeping_response(response, request, read)
 
 
 @router.post("/projects/{project_id}/result-keeping/holds", status_code=204)
