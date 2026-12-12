@@ -19,6 +19,8 @@ from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
 from feedbax.contracts.job_bindings import JobBinding
 from feedbax.contracts.project import RootDocument
 from feedbax.contracts.request_identity import encode_request
+from feedbax.contracts.request_refs import ContentRef
+from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE
 from feedbax.dataset import Dataset, Variable
 from feedbax.jobs import JobService, held_activity
 from feedbax.contracts.jobs import JobStatus
@@ -41,6 +43,7 @@ from feedbax.persistence.liveness import CollectionPlan, Days, DocumentRoot, lis
 from feedbax.persistence.store_check import check_store
 from feedbax.persistence.store_refs import read_ref_file, ref_files
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
+from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence import retirement
 from feedbax.persistence.retirement import (
     Released, RetirementPlan, Selection, apply_retirement, commit, plan_release, plan_retirement, select_attempts,
@@ -749,3 +752,76 @@ def test_an_object_in_the_trash_reads_as_its_removal_until_a_restore(written, mo
         assert sorted((store.root / "integrity").rglob("*")) == integrity
     finally:
         service.close()
+
+
+def test_a_job_reading_a_train_request_holds_its_settings_document(written):
+    """Caught: a job whose request factors a settings document, as every Train's does, failing its walk, so that every
+    collection and retirement is refused; or its document left unheld."""
+    store = written.store
+    request = SuccessView(store).read_attempt(written.attempts["base-train"]).receipt.request
+    assert request.documents
+    bindings = (JobBinding(job="train", request=request.id, state="stopped", requests=(request,)),)
+    plan = _plan(written, ReceiptSummaries(None), 15, bindings=bindings)
+    assert plan.gaps == (), plan.gaps
+    held = {request.object.sha256, *(ref.sha256 for ref in request.documents)}
+    assert not held & {ref.sha256 for ref in (*plan.unreferenced, *plan.young)}
+    selection = select_attempts(store, attempts=[written.attempts["stopped-train"]], selectors=("test",))
+    assert not plan_retirement(store, selection, bindings=bindings).refusals
+
+
+def test_an_object_a_job_names_that_the_store_does_not_hold_blocks_nothing(written, tmp_path):
+    """Caught: a stopped job naming an object a removal took refusing every collection and retirement; or the rest of
+    what it names left unheld."""
+    store = ImmutableArtifactBlobProvider(shutil.copytree(written.store.root, tmp_path / "store", symlinks=True))
+    gone = store_request(store, encode_request(report_request("gone"), {}))
+    store.object_path(gone.object).unlink()
+    bindings = (JobBinding(job="lost", request=gone.id, state="stopped", requests=(gone, written.request)),)
+    plan = plan_collection(
+        store, stated=written.stated, documents=(_loaded(written),), bindings=bindings,
+        now=written.day0 + timedelta(days=15), summaries=ReceiptSummaries(None),
+    )
+    assert [(gap.subject, gap.blocks) for gap in plan.gaps] == [("job lost", "nothing")], plan.gaps
+    assert gone.object.sha256 in plan.gaps[0].detail
+    unreferenced = {ref.sha256 for ref in plan.unreferenced}
+    assert written.staged in unreferenced and written.request.object.sha256 not in unreferenced
+    selection = select_attempts(store, attempts=[written.attempts["stopped-train"]], selectors=("test",))
+    assert not plan_retirement(store, selection, bindings=bindings).refusals
+
+
+def _old_form(store: ImmutableArtifactBlobProvider, attempt: str, monkeypatch) -> str:
+    """Publish a result of the request "old" whose receipt reads but whose output fails the current format, as a writer
+    of an earlier format did; its request."""
+    import feedbax.persistence.effective_success as writer
+
+    source = store.store_object(json.dumps({"earlier": "form", "attempt": attempt}).encode())
+    product = Product(name="output", content=ContentRef(
+        sha256=source.sha256, size=source.size_bytes, media_type=IMPORTED_MODEL_MEDIA_TYPE,
+    ))
+    request = store_request(store, encode_request(report_request("old"), {}))
+    with monkeypatch.context() as patch:
+        patch.setattr(writer, "verify_success_content", lambda *args: None)
+        SuccessView(store).publish(request, attempt=attempt, products={"output": (product,)})
+    return request.id
+
+
+def test_a_result_whose_parts_fail_the_current_format_becomes_past(tmp_path, monkeypatch):
+    """Caught: a result whose outputs are in an earlier form never found unstated or superseded, so no collection
+    removes it."""
+    store = _small(tmp_path / "store")
+    _old_form(store, "old-1", monkeypatch)
+    request = _old_form(store, "old-2", monkeypatch)
+    kept = SuccessView(store).read_attempt("kept-1").receipt.request.id
+    summaries = ReceiptSummaries(None)
+    day0 = datetime.now(UTC)
+    stated = plan_collection(store, stated={kept, request}, summaries=summaries, now=day0)
+    assert all(summaries.get(ReceiptClosure(store), CommittedResults(store).attempt_ref(a)).scanned for a in ("old-1", "old-2"))
+    assert "old-2" not in _attempts((*stated.waiting, *stated.due, *stated.trains))
+    first = plan_collection(store, stated={kept}, summaries=summaries, now=day0 + timedelta(days=1))
+    expected = {("old-1", "superseded"), ("old-2", "unstated"), ("dropped-1", "unstated")}
+    assert {(item.attempt, item.why) for item in first.waiting} == expected and first.due == ()
+    later = plan_collection(store, stated={kept}, summaries=summaries, now=day0 + timedelta(days=14.5))
+    assert _attempts(later.due) == {"dropped-1"}
+    assert {item.attempt for item in later.waiting if item.read_by_waiting} == {"old-1"}
+    due = plan_collection(store, stated={kept}, summaries=summaries, now=day0 + timedelta(days=15))
+    assert {(item.attempt, item.why) for item in due.due} == expected
+    assert due.trains == () and due.gaps == (), due.gaps

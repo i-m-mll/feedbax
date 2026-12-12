@@ -5,8 +5,17 @@ ref of every request the saved project states, every ref outside the attempt and
 entry and checkpoints, a staged ref, a retirement record, a packet), what the project's documents name, and what each
 job that may still run names (`JobBinding`). A committed attempt that no root reaches is a past result: since the
 successor that superseded it was accepted, or since the backend first saw its request unstated, the earlier of the two.
-A past result is due once the keep period has passed; a Train's never is. Past results not yet due, and past Train
-results, are roots when choosing what to remove, so a due result one of them reads stays.
+A past result's request is what its receipt says, also when its parts fail the current format and it is summarised by
+scanning. A past result is due once the keep period has passed; a Train's never is, nor is one whose receipt states no
+request, since its kind is unknown. Past results not yet due, and those never due, are roots when choosing what to
+remove, so a due result one of them reads stays.
+
+A job's binding holds each request it names with that request's documents and content inputs, read as every reader
+reads a request. An object a binding names that the Store does not hold (missing, in the trash, or damaged) holds
+nothing: the job fails the same read when it runs, so nothing reachable only through it is lost. The rest of the
+binding is held, and the plan states the absence once, on that job, as a gap that blocks nothing. This is for
+bindings only: a ref, a document or a result that cannot be walked, and any other failure to walk a binding, refuses
+what it bears on.
 
 The plan is computed without the Store lock, at the journal cursor the record was brought up to, which its id carries.
 It opens no receipt the record has, lists the object directories once, and `stat`s only the objects nothing holds.
@@ -25,15 +34,14 @@ from pathlib import Path
 import sqlite3
 from typing import TYPE_CHECKING, Literal, Protocol
 
-from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionTarget
+from feedbax.contracts.artifact_custody import CONTENT_OBJECT_REF_PREFIX, ContentObjectRef, ContentRetentionTarget
 from feedbax.contracts.document_kinds import NAMES_NOTHING, document_kinds
-from feedbax.contracts.effective_success import CheckpointPublicationSource, RequestObject
+from feedbax.contracts.effective_success import CheckpointPublicationSource, RequestObject, read_success_request
 from feedbax.contracts.job_bindings import JobBinding
 from feedbax.contracts.manifest import canonical_manifest_path, training_run_manifest_id
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document
 from feedbax.contracts.refusal import Refused
-from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import ContentRef
 from feedbax.contracts.side_run import SIDE_RUN_REFS, SideRunRecord
 from feedbax.contracts.store_closure import StoreClosureRef, read_store_closure_ref
@@ -45,6 +53,7 @@ from feedbax.persistence.store_refs import store_files
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.receipt_content import success_content_objects
 from feedbax.persistence.receipt_summaries import ReceiptSummaries, ReceiptSummary
+from feedbax.persistence.store_damage import KnownDamage, ObjectVerificationError
 
 if TYPE_CHECKING:
     from feedbax.planner.project_plan import PlanPart, ProjectPlan
@@ -177,6 +186,28 @@ class Roots:
         return found
 
 
+_ABSENT = (FileNotFoundError, KnownDamage, ObjectVerificationError)
+"""How a read finds that the Store does not hold an object: missing (or in the trash), or recorded or found damaged."""
+
+
+class _Absent(Exception):
+    """A read of an object a job's binding names, which the Store does not hold."""
+
+
+def _absent(subject: str, error: Exception) -> str:
+    return f"names {subject}, which the Store does not hold ({error})"
+
+
+@dataclass(frozen=True)
+class BindingHolds:
+    """What a job's binding, or one request it names, holds; and each object it names that the Store does not hold,
+    which holds nothing. A job fails the same read when it runs, so nothing reachable only through such an object is
+    lost to it."""
+
+    held: frozenset[str]
+    absent: tuple[str, ...] = ()
+
+
 class Holds:
     """What each root holds, for one reading. ``after`` gives the products of attempts a retirement gives a new newest
     receipt, in its form."""
@@ -185,7 +216,7 @@ class Holds:
         self.roots = roots
         self.after = after
         self._receipts: dict[str, frozenset[str]] = {}
-        self._requests: dict[str, frozenset[str]] = {}
+        self._requests: dict[str, BindingHolds] = {}
         self._entries: dict[str, str] | None = None
 
     def receipt(self, ref: ContentObjectRef) -> frozenset[str]:
@@ -218,18 +249,27 @@ class Holds:
             raise ValueError(summary.error)
         return frozenset(summary.objects.keys()).union(*(self.receipt(receipt) for receipt in summary.receipts))
 
-    def binding(self, binding: JobBinding) -> frozenset[str]:
+    def binding(self, binding: JobBinding) -> BindingHolds:
         """What a job that may still run holds: the objects its launch names, what the ref naming each checkpoint
         publication it reads holds, each request object with the documents and content inputs it reads, and what each
-        receipt it binds holds. Raises when no ref of the Store names a publication it reads."""
+        receipt it binds holds. An object it names that the Store does not hold holds nothing, and the rest is walked;
+        raises when no ref of the Store names a publication it reads, or on any other failure to walk."""
         held = {ref.sha256 for ref in binding.objects}
+        absent: list[str] = []
         for source in binding.publications:
             held |= self.ref(self.publisher(source))
         for request in binding.requests:
-            held |= self.request(request)
+            found = self.request(request)
+            held |= found.held
+            absent.extend(found.absent)
         for receipt in binding.receipts:
+            try:
+                self.roots.store.get_object(receipt)
+            except _ABSENT as error:
+                absent.append(_absent(f"receipt {CONTENT_OBJECT_REF_PREFIX}{receipt.sha256}", error))
+                continue
             held |= self.receipt(receipt)
-        return frozenset(held)
+        return BindingHolds(frozenset(held), tuple(absent))
 
     def publisher(self, source: CheckpointPublicationSource) -> str:
         """The ref that names a checkpoint publication: its checkpoint ref, else the entry of the Train that published
@@ -249,24 +289,34 @@ class Holds:
             )
         return entry
 
-    def request(self, request: RequestObject) -> frozenset[str]:
-        """A request object, its documents, the documents its decoding reads, and the objects of its content
-        inputs."""
+    def request(self, request: RequestObject) -> BindingHolds:
+        """A request object, its documents, and the objects of its content inputs; with each of these the Store does
+        not hold, through which nothing further is held."""
         if (found := self._requests.get(request.object.sha256)) is not None:
             return found
         store = self.roots.store
         held = {request.object.sha256, *(ref.sha256 for ref in request.documents)}
+        absent: list[str] = []
 
-        def document(digest: str) -> bytes:
-            held.add(digest)
-            return store.get_object(digest)
+        def read(ref: ContentObjectRef) -> bytes:
+            try:
+                return store.get_object(ref)
+            except _ABSENT as error:
+                raise _Absent(_absent(f"{CONTENT_OBJECT_REF_PREFIX}{ref.sha256}", error)) from error
 
-        decoded = decode_request(store.get_object(request.object), document)
-        for members in decoded.inputs.values():
-            for member in members:
-                if isinstance(member.reference, ContentRef):
-                    held.update(ref.sha256 for ref in success_content_objects(store, member.reference))
-        found = self._requests[request.object.sha256] = frozenset(held)
+        try:
+            decoded = read_success_request(request, read)
+        except _Absent as error:
+            absent.append(str(error))
+        else:
+            for members in decoded.inputs.values():
+                for member in members:
+                    if isinstance(member.reference, ContentRef):
+                        try:
+                            held.update(ref.sha256 for ref in success_content_objects(store, member.reference))
+                        except _ABSENT as error:
+                            absent.append(_absent(f"content input {CONTENT_OBJECT_REF_PREFIX}{member.reference.sha256}", error))
+        found = self._requests[request.object.sha256] = BindingHolds(frozenset(held), tuple(absent))
         return found
 
     def side_run(self, value: dict) -> frozenset[str]:
@@ -327,9 +377,10 @@ class StatedRequests:
             if found is None or found[0] is not part:
                 found = (part, None if part.diagnostics else frozenset(part.requests))
             self._parts[id(part)] = found
-        if plan.uncompiled or plan.project_diagnostics or any(found is None for _, found in self._parts.values()):
+        requests = [found for _, found in self._parts.values() if found is not None]
+        if plan.uncompiled or plan.project_diagnostics or len(requests) < len(self._parts):
             return None
-        return frozenset().union(*(found for _, found in self._parts.values()))
+        return frozenset().union(*requests)
 
 
 def stated_requests(plan: ProjectPlan) -> frozenset[str] | None:
@@ -621,7 +672,8 @@ def plan_collection(
     for digest, error in sorted(summaries.ensure(roots.closures, unsummarised.values()).items()):
         attempt = next(attempt for attempt, ref in unsummarised.items() if ref.sha256 == digest)
         gaps.append(Gap(f"result of attempt {attempt}", f"cannot be read: {error}", "unreferenced"))
-    unreadable = {ref.sha256 for ref in unsummarised.values()} - summaries.known(ref.sha256 for ref in unsummarised.values())
+    receipts = {ref.sha256 for ref in unsummarised.values()}
+    unreadable = receipts - summaries.known(receipts)
     for name, error in sorted(summaries.ref_errors(key).items()):
         gaps.append(Gap(f"ref {name}", f"cannot be walked: {error}", "unreferenced"))
     for name, detail in sorted(summaries.ref_gaps(key).items()):
@@ -656,7 +708,14 @@ def plan_collection(
     for document in documents:
         hold(document.name, lambda document=document: roots.targets(document.targets))
     for binding in bindings:
-        hold(f"job {binding.name}", lambda binding=binding: holds.binding(binding))
+        try:
+            found = holds.binding(binding)
+        except (ValueError, OSError) as error:
+            gaps.append(Gap(f"job {binding.name}", f"cannot be walked: {error}", "unreferenced"))
+            continue
+        live.update(found.held)
+        if found.absent:
+            gaps.append(Gap(f"job {binding.name}", "; ".join(found.absent), "nothing"))
 
     successors = summaries.successors({ref.sha256 for ref in committed.values()})
     attempts_of = summaries.attempts({receipt for found in successors.values() for receipt in found})
@@ -681,7 +740,7 @@ def plan_collection(
             continue
         since, why = min(times)
         past = PastResult(attempt, summary.request, why, since, None, 0)
-        if summary.request is not None and summary.request.startswith("train:"):
+        if summary.request is None or summary.request.startswith("train:"):
             trains.append(past)
         elif due(since, keep, now):
             candidates.append(replace(past, due_at=since + timedelta(days=keep.days)))
@@ -719,7 +778,7 @@ def plan_collection(
     trains = [replace(item, size=sum(owns[item.attempt].values())) for item in trains]
     waiting = [replace(item, size=sum(owns[item.attempt].values())) for item in waiting]
 
-    entries = _train_entries(roots, holds, committed, live)
+    entries = _train_entries(roots, holds, committed)
     unreferenced, young = [], []
     cutoff = (now - GRACE).timestamp()
     for digest in sorted(listing.objects - live - removed.keys()):
@@ -750,7 +809,7 @@ def plan_collection(
 
 
 def _train_entries(
-    roots: Roots, holds: Holds, committed: Mapping[str, ContentObjectRef], live: set[str],
+    roots: Roots, holds: Holds, committed: Mapping[str, ContentObjectRef],
 ) -> list[TrainEntry]:
     """The entry of each Train attempt with no result whose request has a current result that neither holds it nor
     resumed from it."""

@@ -46,7 +46,7 @@ from feedbax.persistence.store_refs import ref_files, ref_names
 from feedbax.persistence.store_snapshot import RETIRED_REFS
 from feedbax.persistence.receipt_closure import ReceiptClosure, selection_roots
 
-SCHEMA = 6
+SCHEMA = 7
 _DIGEST = re.compile(rb"[0-9a-f]{64}")
 _OWN, _PRODUCT, _INPUT, _RELEASABLE = 0, 1, 2, 3
 
@@ -104,12 +104,13 @@ CREATE TABLE IF NOT EXISTS trees (
 class ReceiptSummary:
     receipt: ContentObjectRef
     attempt: str | None
-    """None when the receipt fails the current format."""
+    """None when the receipt itself fails the current format."""
     request: str | None
     effective: str | None
     supersedes: ContentObjectRef | None
     scanned: bool
-    """The receipt fails the current format, so ``own`` is every stored object its bytes reach by digest."""
+    """The receipt, its parts or its files fail the current format, so ``own`` is every stored object its bytes reach
+    by digest, and it names no products, inputs or producers."""
     own: tuple[ContentObjectRef, ...]
     """The receipt itself and what only its custody holds: its request and documents, evidence, continuation,
     exclusion proofs and content inputs."""
@@ -186,6 +187,10 @@ def scan_references(store: ImmutableArtifactBlobProvider, roots: Iterable[Conten
 def _summarise(
     closure: ReceiptClosure, ref: ContentObjectRef, made: frozenset[RecordedFile] | None = None,
 ) -> ReceiptSummary:
+    """The summary of the receipt at ``ref``. When the receipt reads but its parts or files fail the current format, it
+    keeps what the receipt says (attempt, request, effective id, ``supersedes``, recovery) and is scanned; only a
+    receipt that itself fails the format says none of these."""
+    receipt = None
     try:
         receipt = read_success_object(ref, closure.read)
         parts = closure.parts(ref)
@@ -194,7 +199,12 @@ def _summarise(
         if not format_error(error):
             raise
         own = tuple(ContentObjectRef(item) for item in scan_references(closure.store, (ref,)).items())
-        return ReceiptSummary(ref, None, None, None, None, True, own, (), (), (), ())
+        if receipt is None:
+            return ReceiptSummary(ref, None, None, None, None, True, own, (), (), (), ())
+        return ReceiptSummary(
+            ref, receipt.attempt, receipt.request.id, receipt.effective, receipt.supersedes, True, own, (), (), (), (),
+            recovery=None if receipt.recovery is None else receipt.recovery.run_id,
+        )
     return ReceiptSummary(
         ref, receipt.attempt, receipt.request.id, receipt.effective, receipt.supersedes, False,
         parts.own, parts.products, parts.inputs, parts.producers, parts.releasable, files,
