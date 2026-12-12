@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import hashlib
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from pydantic import JsonValue
 
@@ -202,21 +202,49 @@ def resolve(
     return tuple(_named(read.role, name, store, current, receipt, host) for name in names)
 
 
-def attempts_of(store: SuccessView, ref: ContentObjectRef, receipt: Success) -> Iterator[tuple[ContentObjectRef, Success]]:
-    """``receipt`` and then each receipt it supersedes in turn while they have its effective id: the attempts of one
-    result (the same request on the same inputs), newest first, each of which made some of its outputs. Another attempt
-    is entered at its newest receipt, which states where its outputs are now: a later attempt names the receipt it
+class AttemptLink(Protocol):
+    """What a receipt, or its summary, says of where its attempt stands among a result's attempts."""
+
+    @property
+    def attempt(self) -> str | None: ...
+
+    @property
+    def effective(self) -> str | None: ...
+
+    @property
+    def supersedes(self) -> ContentObjectRef | None: ...
+
+
+def result_chain[L: AttemptLink](
+    ref: ContentObjectRef, link: L, read: Callable[[ContentObjectRef], L | None],
+    newest: Callable[[str], ContentObjectRef | None],
+) -> Iterator[tuple[ContentObjectRef, L]]:
+    """``link`` and then each receipt it supersedes in turn while they have its effective id: the attempts of one
+    result (the same request on the same inputs), newest first, each of which made some of its outputs. ``read`` gives
+    a receipt's link, None when the Store does not hold it; ``newest`` an attempt's newest receipt. Another attempt is
+    entered at its newest receipt, which states where its outputs are now: a later attempt names the receipt it
     replaced, which a release or Keep Result may since have superseded."""
-    yield ref, receipt
-    current = receipt
-    while (older := current.supersedes) is not None and store.store.holds(older):
-        attempt = current.attempt
-        current = store.read_receipt(older)
-        if current.effective != receipt.effective:
+    yield ref, link
+    current = link
+    while (older := current.supersedes) is not None and (found := read(older)) is not None:
+        attempt, current = current.attempt, found
+        if current.effective != link.effective:
             return
-        if current.attempt != attempt and (newest := store.attempt_ref(current.attempt)) not in (None, older):
-            older, current = newest, store.read_receipt(newest)
+        if current.attempt is not None and current.attempt != attempt and (latest := newest(current.attempt)) not in (
+            None, older,
+        ):
+            assert latest is not None
+            if (found := read(latest)) is None:
+                raise ValueError(f"the Store does not hold {latest.sha256}, the newest receipt of attempt {current.attempt}")
+            older, current = latest, found
         yield older, current
+
+
+def attempts_of(store: SuccessView, ref: ContentObjectRef, receipt: Success) -> Iterator[tuple[ContentObjectRef, Success]]:
+    """The attempts of ``receipt``'s result, newest first, each at its newest receipt (`result_chain`)."""
+    return result_chain(
+        ref, receipt, lambda older: store.read_receipt(older) if store.store.holds(older) else None, store.attempt_ref,
+    )
 
 
 def named_item(

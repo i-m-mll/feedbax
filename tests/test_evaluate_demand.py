@@ -2,12 +2,18 @@
 
 from collections import Counter
 from contextlib import ExitStack, contextmanager
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from feedbax.contracts.effective_success import NotKeptProduct
 from feedbax.contracts.rollout_dataset import EPOCH_FIELDS
+from feedbax.persistence.collection import apply_collection
 from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.liveness import Days, plan_collection
+from feedbax.persistence.outputs import Bound, InStore, Names, Read, listed_outputs, resolve
+from feedbax.persistence.receipt_content import success_content_objects
+from feedbax.persistence.receipt_summaries import ReceiptSummaries
 from tests.support.held_outputs import Session, _definition, _session
 from tests.support.host import wait_until
 
@@ -76,6 +82,47 @@ def test_a_reader_of_fields_its_evaluate_does_not_keep_runs_it_again_for_them_al
             "summary", *(product.name for product in made)
         }
         assert {item["disposition"] for item in session.admit("again")["items"]} == {"reused"}
+
+
+def test_a_results_kept_outputs_stay_held_when_the_readers_that_caused_a_later_attempt_are_no_longer_stated(
+    inline_host, tmp_path, monkeypatch,
+):
+    """Caught: an earlier attempt of a current result collected because a later attempt made other outputs; status
+    listing as kept an output collection has removed."""
+    with _demand(tmp_path, inline_host, monkeypatch) as session:
+        evaluate = _evaluate(session.submit("first", steps=("baseline",)))
+        readers = session.submit("readers")
+        request = evaluate["request"]
+        later = _evaluate(readers)
+        assert later["id"] != evaluate["id"]
+        reader_attempts = {job["id"] for key, job in readers.items() if key != request}
+        store, later_on = session.store, datetime.now(UTC) + timedelta(days=30)
+        view = SuccessView(store)
+        current = view.authored_ref(request)
+        assert current is not None
+        listed = listed_outputs(view, current)
+
+        summaries = ReceiptSummaries(None)
+        plan = plan_collection(store, stated={request}, keep=Days(0), now=later_on, summaries=summaries)
+        due = {item.attempt for item in plan.due}
+        assert reader_attempts <= due and evaluate["id"] not in due, plan.due
+        assert evaluate["id"] not in {item.attempt for item in plan.waiting}, plan.waiting
+        apply_collection(
+            store, plan.id, source="test", stated={request}, keep=Days(0), keep_removed=Days(14), now=later_on,
+            summaries=summaries,
+        )
+
+        view = SuccessView(store)
+        assert listed_outputs(view, current) == listed
+        kept = [output for output in listed if output.custody == "kept"]
+        assert any(output.name.startswith(TASK) for output in kept), listed
+        for output in kept:
+            (bound,) = resolve(Read(request, output.role, Names((output.name,))), view)
+            assert isinstance(bound, Bound) and isinstance(bound.where, InStore), (output, bound)
+            assert all(store.object_path(ref).exists() for ref in success_content_objects(store, bound.content)), output
+
+        unstated = plan_collection(store, stated=set(), keep=Days(0), now=later_on, summaries=summaries)
+        assert {evaluate["id"], later["id"]} <= {item.attempt for item in unstated.due}, unstated
 
 
 def test_a_later_attempt_is_charged_to_the_volumes_only_what_it_makes(inline_host, tmp_path, monkeypatch):
