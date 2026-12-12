@@ -221,8 +221,6 @@ class Selection:
     """Attempts the selecting Host database still has queued or running."""
     releases: Mapping[str, str | None] | None = None
     """For a release, the requests whose current results' kept outputs are released, each with its step and node."""
-    past: bool = False
-    """The attempts are past results a collection removes, which a remaining result of their request may supersede."""
 
 
 @dataclass(frozen=True)
@@ -691,12 +689,11 @@ def _summarise_committed(roots: _Roots, refusals: list[Refusal]) -> None:
 
 
 def _readers(
-    roots: _Roots, retired_receipts: Mapping[str, str], remaining: frozenset[str], labels: Mapping[str, str], *,
-    past: bool,
+    roots: _Roots, retired_receipts: Mapping[str, str], remaining: frozenset[str], labels: Mapping[str, str],
 ) -> list[Refusal]:
-    """A refusal for each remaining result that reads a retired one, directly or through other results, and, unless
-    the retired results are ``past``, for each that supersedes one. A result reads a receipt its inputs bound or its
-    summary names, as an Evaluate names the Train receipt whose checkpoints it read."""
+    """A refusal for each remaining result that reads a retired one, directly or through other results. A result reads a
+    receipt its inputs bound or its summary names, as an Evaluate names the Train receipt whose checkpoints it read; a
+    result that supersedes a retired one does not read it."""
     summaries = roots.summaries
     attempts = {ref.sha256: attempt for attempt, ref in roots.results.attempt_refs().items()}
     reaches: dict[str, set[str]] = {receipt: {attempt} for receipt, attempt in retired_receipts.items()}
@@ -720,10 +717,6 @@ def _readers(
             f"The result of {_result(roots, attempt, labels)} reaches the retired result of "
             f"{', '.join(_result(roots, item, labels) for item in sorted(reaches[receipt]))}"
         )))
-    if not past:
-        for superseded, successors in summaries.successors(retired_receipts).items():
-            for receipt in sorted(successors & remaining):
-                refusals.append(Refusal(f"success:{attempts[receipt]}", "supersedes a retired result"))
     return refusals
 
 
@@ -797,7 +790,7 @@ def _plan(
     phases.mark("retire candidates", objects=len(removed))
 
     remaining = frozenset(ref.sha256 for attempt, ref in index.attempt_refs().items() if attempt not in retired)
-    refusals.extend(_readers(roots, retired_receipts, remaining, labels, past=selection.past))
+    refusals.extend(_readers(roots, retired_receipts, remaining, labels))
     refusals.extend(_lineage(roots, owned, remaining, labels))
     held = _held(
         roots, removed, retired=retired, retired_receipts=retired_receipts, labels=labels, remaining=remaining,
@@ -951,10 +944,12 @@ def _earlier_attempts(roots: _Roots, attempt: str, previous: ContentObjectRef | 
     nearest first: the earlier results of the request that a release of ``attempt``'s result also covers."""
     seen = {attempt}
     while previous is not None:
+        if not roots.store.holds(previous):
+            return  # An earlier result no longer in the Store.
         try:
             summary = roots.summary(previous)
         except (ValueError, OSError):
-            return  # An earlier result no longer in the Store.
+            return  # An earlier result the Store holds and cannot summarise.
         if (earlier := summary.attempt) is not None and earlier not in seen:
             seen.add(earlier)
             if (newest := roots.results.attempt_ref(earlier)) is not None:

@@ -948,6 +948,8 @@ class JobService(PlanJobReader):
                             facts = train_facts(read.producer)
                             results = resolve(read, view, facts)
                             pin = checkpoint_pin(read, results, view, gaps=series_gaps(checkpoint), host=facts)
+                        except InTrash as error:
+                            raise Refused(error.refusal()) from None
                         except (ValueError, KeyError, OSError) as error:
                             items[name] = _rejected(name, f"cannot_run /inputs/subject: {error}")
                             continue
@@ -1046,6 +1048,8 @@ class JobService(PlanJobReader):
                                 case _:
                                     items[name] = _rejected(name, f"cannot_run /inputs/checkpoint: {pin.text()}")
                                     continue
+                        except InTrash as error:
+                            raise Refused(error.refusal()) from None
                         except (ValueError, KeyError, OSError) as error:
                             items[name] = _rejected(name, f"cannot_run /inputs/checkpoint: {error}")
                             continue
@@ -1076,6 +1080,8 @@ class JobService(PlanJobReader):
                             facts = train_facts(request_id)
                             results = resolve(read, view, facts)
                             pin = checkpoint_pin(read, results, view)
+                        except InTrash as error:
+                            raise Refused(error.refusal()) from None
                         except (ValueError, KeyError, OSError) as error:
                             refusal = refusal or str(error)
                             continue
@@ -1834,6 +1840,8 @@ class JobService(PlanJobReader):
                                 requests=(wanted.read.producer,),
                             )) if wanted.gaps else None,
                         )
+                    except InTrash as error:
+                        raise Refused(error.refusal()) from None
                     except (OSError, KeyError, ValueError) as error:
                         decided.append(_rejected(candidate.run_key, f"cannot_run /inputs/{wanted.role}: {error}"))
                         continue
@@ -1876,6 +1884,8 @@ class JobService(PlanJobReader):
                             assert not isinstance(pin, Pending)
                             raise ValueError(pin.text())
                         start = store_train_start(view, pin, candidate.checkpoint)
+                    except InTrash as error:
+                        raise Refused(error.refusal()) from None
                     except (OSError, KeyError, ValueError) as error:
                         decided.append(_rejected(candidate.run_key, f"cannot_run /inputs/checkpoint: {error}"))
                         continue

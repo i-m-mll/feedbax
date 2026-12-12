@@ -291,7 +291,7 @@ def test_collected_success_preserves_exact_receipts_and_destination_tips(tmp_pat
     assert installed.read_attempt("producer-1") == exact
     assert installed.read_attempt("producer-2") is None
     assert installed.authored(producer.id) is None
-    assert installed.read_attempt("consumer-1") == first
+    assert installed.read_attempt("consumer-1") is None
     assert installed.authored(consumer.id) == second
     assert destination.get_object(second.ref) == source.get_object(second.ref)
 

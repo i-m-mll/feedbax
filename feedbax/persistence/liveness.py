@@ -522,6 +522,8 @@ def _owned(roots: Roots, newest: ContentObjectRef) -> dict[str, int]:
         if summary.scanned:
             break
         ref = summary.supersedes
+        if ref is not None and not roots.store.holds(ref):
+            break  # The past result of another attempt, which the Store need not hold.
     return owned
 
 

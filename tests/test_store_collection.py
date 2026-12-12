@@ -40,12 +40,14 @@ from feedbax.persistence.liveness import CollectionPlan, Days, DocumentRoot, lis
 from feedbax.persistence.store_check import check_store
 from feedbax.persistence.store_refs import read_ref_file, ref_files
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
-from feedbax.persistence.retirement import apply_retirement, plan_retirement, select_attempts
+from feedbax.persistence.retirement import RetirementPlan, apply_retirement, commit, plan_retirement, select_attempts
+from feedbax.persistence.store_sync import collect_success
 from feedbax.web.services.project_folder import ProjectFolderService
 from scripts.proofs.effective_binding_witness import report_request
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.commands import backend, command
 from tests.support.host import ended, resume, run_rows, token
+from feedbax.contracts.refusal import ObjectInTrash, Refused
 from tests.support.project_analyze_plan import FIXTURES, _project
 from tests.support.saved_project import save_project
 
@@ -425,6 +427,13 @@ def test_an_applied_collection_removes_what_it_planned_and_a_restore_puts_it_bac
         store.get_object(gone)
     assert refused.value.refusal().record == applied.record.id
 
+    evaluate = SuccessView(written.store).read_attempt(written.attempts["first-evaluate"]).receipt.request.id
+    rerun = SuccessView(store).authored(evaluate)
+    session = ImmutableArtifactBlobProvider(tmp_path / "session")
+    delivered = collect_success(store, session, rerun.ref, attempt=rerun.receipt.attempt, request_id=rerun.receipt.request.id)
+    assert SuccessView(session).authored(rerun.receipt.request.id) == delivered and delivered.ref == rerun.ref
+    assert not list_objects(session).objects & (objects - remaining)
+
     restored = restore(store, applied.record.id[:12])
     assert restored.moved == ()
     after, back = _snapshot(store)
@@ -533,3 +542,64 @@ def test_gc_applies_its_plan_and_empties_the_trash_from_the_command(written, mod
         assert code == 0, err
     assert not any((store / "trash").iterdir())
 
+
+def _delivered(root: Path, earlier: int, others: int) -> int:
+    """The objects a delivery of a result names, after ``earlier`` runs of its request and ``others`` other results."""
+    store = ImmutableArtifactBlobProvider(root / "store")
+    for index in range(others):
+        _result(store, f"other-{index}", f"other-{index}", 1e3 + index)
+    for index in range(earlier + 1):
+        _result(store, "delivered", f"run-{index}", float(index))
+    result = SuccessView(store).read_attempt(f"run-{earlier}")
+    session = ImmutableArtifactBlobProvider(root / "session")
+    collect_success(store, session, result.ref, attempt=result.receipt.attempt, request_id=result.receipt.request.id)
+    return len(list_objects(session).objects)
+
+
+def test_a_delivery_names_one_run_of_a_result_whatever_its_history_and_the_store(tmp_path):
+    """Caught: a delivery that carries the earlier runs of the result it sends, or anything else the Store holds, so
+    that what it sends grows with the result's history or the Store rather than with the result."""
+    counts = {
+        (earlier, others): _delivered(tmp_path / f"{earlier}-{others}", earlier, others)
+        for earlier, others in ((1, 0), (5, 0), (1, 20))
+    }
+    assert len(set(counts.values())) == 1, counts
+
+
+def test_a_session_sent_runs_of_a_result_without_their_predecessors_plans_a_collection(tmp_path):
+    """Caught: a Store that holds a run without the run it superseded, which it was never sent, failing to plan a
+    collection once a later run supersedes that one, or recording the run it never held as damage."""
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    for index in range(3):
+        _result(store, "delivered", f"run-{index}", float(index))
+    session = ImmutableArtifactBlobProvider(tmp_path / "session")
+    for attempt in ("run-1", "run-2"):
+        result = SuccessView(store).read_attempt(attempt)
+        collect_success(store, session, result.ref, attempt=attempt, request_id=result.receipt.request.id)
+    assert _attempts(plan_collection(session, stated=None, keep=Days(0)).due) == {"run-1"}
+    assert check_store(session).findings == ()
+
+
+def test_a_reader_of_a_result_with_an_object_in_the_trash_is_refused_with_the_removal(written, module_inline_host, tmp_path):
+    """Caught: a reader admitted against a stated result whose object a removal holds, refused as an unreadable Store
+    or with the error's text in place of the removal that holds it: an Evaluate of the Train, an Analyze of the
+    Evaluate."""
+    store = ImmutableArtifactBlobProvider(shutil.copytree(written.store.root, tmp_path / "store", symlinks=True))
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    save_project(folders.root / "p", written.project, store=str(store.root))
+    plan = folders.read_plan("p", revision=None)
+    producers = {
+        row.key.step: SuccessView(store).authored_ref(row.request_id)
+        for row in plan.plan.rows if row.key.step in ("train", "baseline")
+    }
+    with store._exclusive_lock(create=False):
+        record = commit(
+            store, RetirementPlan(objects=(producers["train"], producers["baseline"])), source="test", reason="test",
+            command=None, act="collection", selectors=("test",), keep_removed=Days(14),
+        )
+    jobs = JobService(module_inline_host, new_application_registry_bundle())
+    for reader in ("baseline", "analyze"):
+        keys = tuple(row.key for row in plan.plan.rows if row.key.step == reader)
+        with pytest.raises(Refused) as refused:
+            jobs.admit_plan(folders, plan, run_keys=keys, token=token(f"trash-{reader}"), again=keys)
+        assert refused.value.refusals == (ObjectInTrash(record=record.id),), reader

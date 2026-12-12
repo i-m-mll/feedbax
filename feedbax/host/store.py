@@ -21,8 +21,9 @@ from feedbax.contracts.effective_success import (
 )
 from feedbax.contracts.refusal import (
     AdmissionChanged, AttemptAlreadyRunning, CheckpointUnavailable, CheckpointUnreadable, CollectedAttemptUnreadable,
-    ProducerEndedWithout, ProducerHasNoResult, Refusal, Refused, RunAlreadyResumed, StoreUnreadable, UpdateNotSaved,
+    ProducerEndedWithout, ProducerHasNoResult, Refusal, Refused, RunAlreadyResumed, UpdateNotSaved,
 )
+from feedbax.persistence.trash import unreadable
 from feedbax.contracts.execution_target import SessionTarget, attempt_target
 from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT
 from feedbax.contracts.outputs import light_kinds
@@ -1229,7 +1230,7 @@ class Store:
                         if store_id is None and _uses_managed_store(job["launch"]):
                             raise ValueError("The bound Store has no identity.")
                     except (OSError, ValueError) as error:
-                        raise Refused(StoreUnreadable(detail=str(error))) from error
+                        raise Refused(unreadable(error)) from error
                     job["store_id"] = store_id
                     deferred_reuse = item.get("deferred_reuse")
                     force_execution = item.get("force_execution", False)
@@ -1271,7 +1272,7 @@ class Store:
                         reader = launch_checkpoint(job["request"], payload)
                         selected = CheckpointSelection.of(reader[1], reader[0]) if reader is not None else None
                     except (OSError, ValueError, KeyError, TypeError) as exc:
-                        raise Refused(StoreUnreadable(detail=str(exc))) from exc
+                        raise Refused(unreadable(exc)) from exc
                     checkpoint = canonical_request.get("checkpoint") if canonical_request is not None else None
                     if light:
                         if selected is not None and selected.producer_request is not None:
@@ -1878,7 +1879,7 @@ class Store:
                     ),
                 )
             except (ValueError, KeyError, TypeError, OSError) as error:
-                raise Refused(StoreUnreadable(detail=str(error))) from error
+                raise Refused(unreadable(error)) from error
         for edge in job["edges"]:
             parent = aliases.get(edge["job_id"], edge["job_id"])
             publication = edge["publication"] or ""

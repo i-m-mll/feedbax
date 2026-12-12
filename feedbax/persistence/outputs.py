@@ -210,7 +210,7 @@ def _named(
         if product is not None:
             break
         older = receipt.supersedes
-        if older is None:
+        if older is None or not store.store.holds(older):
             return NoSuchOutput(producer=receipt.request.id, output=f"{role}/{name}")
         previous = store.read_receipt(older)
         if previous.effective != receipt.effective:

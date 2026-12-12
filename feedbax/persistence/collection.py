@@ -91,7 +91,7 @@ def apply_collection(
         if plan.due or plan.unreferenced or plan.leftovers:
             selectors = (f"gc --keep {keep.json()}",)
             planned = plan_retirement(
-                store, Selection(selectors, tuple(item.attempt for item in plan.due), past=True),
+                store, Selection(selectors, tuple(item.attempt for item in plan.due)),
                 documents=documents, bindings=bindings, summaries=summaries,
             )
             if planned.refusals:
