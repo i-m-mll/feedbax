@@ -12,6 +12,9 @@ from feedbax.contracts.project_io import dump_text_project
 from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.contracts.project_io import STUDIO_WRITE_LOCK_FILENAME, read_text_project_snapshot
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.collection import restore
+from feedbax.persistence.liveness import Days
+from feedbax.persistence.retirement import apply_retirement, plan_retirement, select_attempts
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.project_plan import RunKey
 from feedbax.planner.plan_requests import load_plan_requests
@@ -200,6 +203,13 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(inline_host, tm
         assert mounted_rows["report"] == dependent_status
         return history
 
+    assert compare(JobStatus.SUCCEEDED).result is not None
+    # A retired result is work to do with no Problem, and reading it writes nothing; a restore makes it the result.
+    planned = plan_retirement(store, select_attempts(store, attempts=[snapshot["jobs"][0]["id"]], selectors=("test",)))
+    record = apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14))
+    removed = compare(JobStatus.NOT_RUN)
+    assert removed.result is None and removed.reason is None
+    restore(store, record.id)
     assert compare(JobStatus.SUCCEEDED).result is not None
     with writable_store_object(receipt):
         raw = receipt.read_bytes()

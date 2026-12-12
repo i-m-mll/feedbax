@@ -11,6 +11,8 @@ One file serves every Store: a receipt lookup returns receipts, which the caller
 A receipt's recorded files are also made alone, when a status asks for them (`files`), without its parts.
 The same file keeps, for a backend, the digest of each data file it hashed, by the file's path and stamp, so that a
 restarted backend hashes no unchanged file (`feedbax.validity.occurrence.DigestTable`).
+A retirement record's ref is summarised with what the retirement removed, so that the record that removed an attempt's
+result, or an object, is a lookup (`removal`, `removed_objects`).
 """
 
 from __future__ import annotations
@@ -31,7 +33,8 @@ from pydantic import ValidationError
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.code_validity import SourcePath
 from feedbax.contracts.effective_success import read_success_object
-from feedbax.contracts.strict_json import StrictJsonError
+from feedbax.contracts.store_closure import StoreClosureRef
+from feedbax.contracts.strict_json import StrictJsonError, strict_json_loads
 from feedbax.feeds import Changed, Cursor
 from feedbax.file_feed import FileStamp
 from feedbax.home import CACHE_VARIABLE
@@ -41,9 +44,10 @@ from feedbax.persistence.artifact_custody import (
 from feedbax.persistence.content_retention import _target_objects
 from feedbax.persistence.evidence import RecordedFile, recorded_files
 from feedbax.persistence.store_refs import ref_files, ref_names
+from feedbax.persistence.store_snapshot import RETIRED_REFS
 from feedbax.persistence.receipt_closure import ReceiptClosure, selection_roots
 
-SCHEMA = 5
+SCHEMA = 6
 _DIGEST = re.compile(rb"[0-9a-f]{64}")
 _OWN, _PRODUCT, _INPUT, _RELEASABLE = 0, 1, 2, 3
 
@@ -67,7 +71,6 @@ CREATE TABLE IF NOT EXISTS files (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS files_by_receipt ON files(receipt, scope, path, ifnull(sha256, ''), indeterminate);
 CREATE TABLE IF NOT EXISTS files_made (receipt TEXT PRIMARY KEY) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS retirements (record TEXT PRIMARY KEY, attempts TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS stores (store TEXT PRIMARY KEY, instance TEXT NOT NULL, position INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS refs (
     store TEXT NOT NULL, name TEXT NOT NULL, held INTEGER NOT NULL, accepted TEXT, error TEXT, gap TEXT,
@@ -82,6 +85,12 @@ CREATE TABLE IF NOT EXISTS ref_objects (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ref_objects_by_object ON ref_objects(store, object);
 CREATE INDEX IF NOT EXISTS ref_objects_receipts ON ref_objects(store, name) WHERE receipt = 1;
+CREATE TABLE IF NOT EXISTS removed_attempts (
+    store TEXT NOT NULL, name TEXT NOT NULL, attempt TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (store, attempt, name)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS removed_objects (
+    store TEXT NOT NULL, name TEXT NOT NULL, object TEXT NOT NULL, PRIMARY KEY (store, object, name)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS digests (
     path TEXT PRIMARY KEY, ino INTEGER NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
     ctime_ns INTEGER NOT NULL, sha256 TEXT NOT NULL
@@ -131,6 +140,17 @@ class RefSummary:
     error: str | None = None
     gap: str | None = None
     """What the liveness cannot say about this ref's form, which blocks removing unreferenced objects."""
+    retirement: Retirement | None = None
+    """What a retirement record's ref says the retirement removed."""
+
+
+@dataclass(frozen=True)
+class Retirement:
+    """What one retirement removed from its Store, and when."""
+
+    at: datetime
+    attempts: tuple[str, ...]
+    objects: tuple[str, ...]
 
 
 def format_error(error: BaseException) -> bool:
@@ -219,7 +239,7 @@ class ReceiptSummaries:
         if gone:
             with self._db:
                 self._db.execute("BEGIN IMMEDIATE")
-                for table in ("ref_objects", "refs", "unstated", "stores"):
+                for table in ("ref_objects", "refs", "unstated", "removed_attempts", "removed_objects", "stores"):
                     self._db.executemany(f"DELETE FROM {table} WHERE store=?", gone)
 
     @classmethod
@@ -465,11 +485,12 @@ class ReceiptSummaries:
                     found.extend(self.tree(store, target.tree))
                 else:
                     found.extend(_target_objects(store, target))
+            retirement = _retirement(store, names.selection) if name.startswith(f"{RETIRED_REFS}/") else None
         except (ValueError, OSError) as error:
             return RefSummary(name, error=str(error))
         objects = {item.sha256: item.size_bytes for item in found}
         gap = "; ".join(names.gaps) or None
-        return RefSummary(name, objects, receipts, names.held, names.accepted, gap=gap)
+        return RefSummary(name, objects, receipts, names.held, names.accepted, gap=gap, retirement=retirement)
 
     def cursor(self, key: str) -> Cursor | None:
         """The journal cursor the refs of the Store kept under ``key`` were last brought up to."""
@@ -487,12 +508,11 @@ class ReceiptSummaries:
             rows = self._db.execute("SELECT instance, position FROM stores WHERE store=?", (key,)).fetchall()
             if (Cursor(*rows[0]) if rows else None) != kept:
                 return False
-            if every:
-                self._db.execute("DELETE FROM refs WHERE store=?", (key,))
-                self._db.execute("DELETE FROM ref_objects WHERE store=?", (key,))
-            for name in (*gone, *(item.name for item in made)):
-                self._db.execute("DELETE FROM refs WHERE store=? AND name=?", (key, name))
-                self._db.execute("DELETE FROM ref_objects WHERE store=? AND name=?", (key, name))
+            for table in ("refs", "ref_objects", "removed_attempts", "removed_objects"):
+                if every:
+                    self._db.execute(f"DELETE FROM {table} WHERE store=?", (key,))
+                for name in (*gone, *(item.name for item in made)):
+                    self._db.execute(f"DELETE FROM {table} WHERE store=? AND name=?", (key, name))
             for item in made:
                 accepted = None if item.accepted is None else item.accepted.isoformat()
                 self._db.execute(
@@ -503,6 +523,13 @@ class ReceiptSummaries:
                     *((key, item.name, digest, size, 0) for digest, size in item.objects.items()),
                     *((key, item.name, ref.sha256, ref.size_bytes, 1) for ref in item.receipts),
                 ])
+                if (retirement := item.retirement) is not None:
+                    self._db.executemany("INSERT OR IGNORE INTO removed_attempts VALUES (?, ?, ?, ?)", [
+                        (key, item.name, attempt, retirement.at.isoformat()) for attempt in retirement.attempts
+                    ])
+                    self._db.executemany("INSERT OR IGNORE INTO removed_objects VALUES (?, ?, ?)", [
+                        (key, item.name, digest) for digest in retirement.objects
+                    ])
             self._db.execute("INSERT OR REPLACE INTO stores VALUES (?, ?, ?)", (key, cursor.instance, cursor.position))
         return True
 
@@ -616,23 +643,33 @@ class ReceiptSummaries:
             for receipt in gone:
                 self._held.pop(receipt, None)
 
-    def retired(self, records: Collection[str], read: Callable[[str], Iterable[str]]) -> frozenset[str]:
-        """The attempts the retirement records ``records`` retired, reading with ``read`` only records not read
-        before."""
-        wanted = json.dumps(sorted(records))
-        known = dict(self._query(
-            "SELECT record, attempts FROM retirements WHERE record IN (SELECT value FROM json_each(?))", wanted,
-        ))
-        new = {record: sorted(read(record)) for record in sorted(set(records) - known.keys())}
-        if new:
-            with self._lock, self._db:
-                self._db.execute("BEGIN")
-                self._db.executemany("INSERT OR IGNORE INTO retirements VALUES (?, ?)", [
-                    (record, json.dumps(attempts)) for record, attempts in new.items()
-                ])
-        return frozenset(
-            attempt for attempts in (*map(json.loads, known.values()), *new.values()) for attempt in attempts
+    def removal(self, store: str, attempt: str) -> tuple[str, datetime] | None:
+        """The retirement record of ``store`` that removed ``attempt``'s result, by its ref's name, and when; the
+        latest when more than one did."""
+        rows = self._query(
+            "SELECT name, at FROM removed_attempts WHERE store=? AND attempt=? ORDER BY at DESC LIMIT 1", store, attempt,
         )
+        return (rows[0][0], datetime.fromisoformat(rows[0][1])) if rows else None
+
+    def removed_objects(self, store: str, objects: Collection[str]) -> frozenset[str]:
+        """Those of ``objects`` that a retirement record of ``store`` lists as removed."""
+        return frozenset(row[0] for row in self._query(
+            "SELECT DISTINCT object FROM removed_objects WHERE store=? AND object IN (SELECT value FROM json_each(?))",
+            store, json.dumps(sorted(objects)),
+        ))
+
+
+def _retirement(store: ImmutableArtifactBlobProvider, selection: StoreClosureRef | None) -> Retirement:
+    """What the retirement record a retired ref names removed."""
+    from feedbax.persistence.retirement import RetirementRecord
+
+    if selection is None or len(selection.roots) != 1 or not isinstance(root := selection.roots[0], ContentObjectRef):
+        raise ValueError("a retirement ref names one record object")
+    record = RetirementRecord.model_validate(strict_json_loads(store.get_object(root)))
+    return Retirement(
+        record.retired_at, tuple(item.attempt for item in record.plan.attempts),
+        tuple(ref.sha256 for ref in (*record.plan.objects, *record.plan.unreferenced)),
+    )
 
 
 @lru_cache(maxsize=4)

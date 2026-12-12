@@ -61,6 +61,8 @@ class JobStatus(StrEnum):
     STOPPED = "stopped"
     INTERRUPTED = "interrupted"
     CORRUPT = "corrupt"
+    REMOVED = "removed"
+    """A succeeded attempt whose result a retirement removed from the Store."""
 
 
 class JobError(StrictModel):
@@ -1111,6 +1113,8 @@ class StudioActivityJob(StrictModel):
     placement: Literal["live", "ordinary"] | None = Field(default=None, exclude_if=lambda value: value is None)
     target: AttemptTarget = LOCAL_TARGET
     collection_progress: StoreTransferProgress | None = Field(default=None, exclude_if=lambda value: value is None)
+    result_removed_at_ms: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    """When a retirement removed a succeeded attempt's result, in Unix epoch milliseconds."""
 
 
 class StudioLocalSession(StrictModel):

@@ -12,16 +12,13 @@ from dataclasses import dataclass
 from datetime import datetime
 import os
 
-from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.job_bindings import JobBinding
-from feedbax.contracts.store_closure import read_store_closure_ref
-from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.persistence import trash
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.liveness import CollectionPlan, Days, DocumentRoot, Removal, plan_collection
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
 from feedbax.persistence.retirement import (
-    RetirementRecord, RetirementRefused, Selection, StoreFile, commit, plan_retirement,
+    RetirementRecord, RetirementRefused, Selection, StoreFile, commit, plan_retirement, retirement_record,
 )
 from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.persistence.store_refs import read_ref_file
@@ -36,17 +33,6 @@ class CollectionChanged(ValueError):
         super().__init__(f"The plan is now {plan.id}; review it and apply that id.")
 
 
-def _record(store: ImmutableArtifactBlobProvider, name: str) -> RetirementRecord | None:
-    path = store._ref_path(f"{RETIRED_REFS}/{name}")
-    try:
-        value = read_ref_file(store, f"{RETIRED_REFS}/{name}", path)[1]
-    except FileNotFoundError:
-        return None
-    (ref,) = read_store_closure_ref(value).roots
-    assert isinstance(ref, ContentObjectRef)
-    return RetirementRecord.model_validate(strict_json_loads(store.get_object(ref)))
-
-
 def _size(record: RetirementRecord) -> int:
     plan = record.plan
     return sum(ref.size_bytes for ref in (*plan.objects, *plan.unreferenced)) + sum(
@@ -59,7 +45,7 @@ def removals(store: ImmutableArtifactBlobProvider) -> tuple[Removal, ...]:
     has no time and holds what is in it."""
     found = []
     for name in trash.records(store.root):
-        record = _record(store, name)
+        record = retirement_record(store, name)
         if record is None:
             size = sum((trash.folder(store.root, name) / path).lstat().st_size for path in trash.files(store.root, name))
             found.append(Removal(name, None, size))
@@ -158,7 +144,7 @@ def restore(store: ImmutableArtifactBlobProvider, record: str) -> Restored:
         if len(names) != 1:
             raise ValueError(f"{len(names)} removals match {record!r}")
         (name,) = names
-        found = _record(store, name)
+        found = retirement_record(store, name)
         assert found is not None
         if not trash.folder(store.root, name).is_dir():
             raise ValueError(f"The trash no longer holds removal {name}")

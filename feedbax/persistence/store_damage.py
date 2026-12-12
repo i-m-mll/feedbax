@@ -122,6 +122,23 @@ def damaged_digests(store: ImmutableArtifactBlobProvider) -> tuple[str, ...]:
     )
 
 
+def outstanding_digests(store: ImmutableArtifactBlobProvider) -> frozenset[str]:
+    """The digests of the objects with an outstanding observation, but those a retirement removed whose observation
+    found them missing: a read of a removed result made that observation, and the object's absence is not damage."""
+    digests = frozenset(damaged_digests(store))
+    if not digests:
+        return digests
+    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+    from feedbax.persistence.receipt_summaries import ReceiptSummaries
+
+    summaries = ReceiptSummaries.studio()
+    removed = summaries.removed_objects(summaries.sync(ImmutableArtifactBlobProvider(store.root)), digests)
+    return digests - {
+        digest for digest in removed
+        if (observation := read_damage(store, digest)) is not None and observation.occurrence is None
+    }
+
+
 def damage_records(store: ImmutableArtifactBlobProvider) -> tuple[DamageObservation, ...]:
     """Every outstanding observation, by object address, without reading the objects."""
     return tuple(

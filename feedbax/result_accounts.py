@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Hashable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from functools import lru_cache
 from hashlib import sha256
 from itertools import count
@@ -47,11 +48,12 @@ from feedbax.persistence import store_journal
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.committed import attempt_ref_name
 from feedbax.persistence.effective_success import SuccessView, run_ref_name, terminal_train_subject
+from feedbax.persistence.receipt_summaries import ReceiptSummaries
 from feedbax.persistence.evidence import (
     EvidenceSegment, read_evidence_segment, read_sources, segment_objects, walk_evidence,
 )
 from feedbax.persistence.store_damage import (
-    READ_FAILURES, checking_explicitly, damaged_digests, observe_unreadable, require_sound,
+    READ_FAILURES, checking_explicitly, observe_unreadable, outstanding_digests, require_sound,
 )
 
 if TYPE_CHECKING:
@@ -473,6 +475,15 @@ class ResultStanding:
         return states.recorded.size
 
 
+@dataclass(frozen=True)
+class ResultRemoved:
+    """A succeeded job's result that a retirement removed from the Store: its attempt has no ref, and a retirement
+    record names it."""
+
+    at: datetime
+    """When the retirement removed it."""
+
+
 class ResultView(SuccessView):
     """One request's view of a Store, whose parsed content outlives the request.
 
@@ -673,7 +684,7 @@ class ResultView(SuccessView):
 
         def listed() -> frozenset[str]:
             self.store.record(DAMAGE)
-            return frozenset(damaged_digests(self.store))
+            return outstanding_digests(self.store)
 
         return self.keep("damaged", listed)
 
@@ -723,8 +734,23 @@ class ResultView(SuccessView):
                 self._at = self._accounts.follow(self.store)
             return f"Cannot assess the committed result: {error}"
 
-    def job_standing(self, job: dict[str, Any]) -> ResultStanding | str:
-        """Read the standing of the result a succeeded Host job published, or say why it is not that job's result."""
+    def removal(self, attempt: str) -> ResultRemoved | None:
+        """How a retirement removed ``attempt``'s result, when its attempt has no ref and a retirement record names it;
+        a restore puts the ref back, and the result is the attempt's again."""
+        def read() -> ResultRemoved | None:
+            if self.attempt_ref(attempt) is not None:
+                return None
+            summaries = ReceiptSummaries.studio()
+            found = summaries.removal(summaries.sync(ImmutableArtifactBlobProvider(self.store.root)), attempt)
+            return None if found is None else ResultRemoved(found[1])
+
+        return self.keep(("removal", attempt), read)
+
+    def job_standing(self, job: dict[str, Any]) -> ResultStanding | ResultRemoved | str:
+        """Read the standing of the result a succeeded Host job published, or say how a retirement removed it or why it
+        is not that job's result. A removed result's receipt is not read."""
+        if self.attempt_ref(job["id"]) is None and (removed := self.removal(job["id"])) is not None:
+            return removed
         kind = job["request"].partition(":")[0]
         try:
             outcome = job["outcome"]

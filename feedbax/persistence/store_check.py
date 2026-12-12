@@ -20,7 +20,7 @@ from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.receipt_content import ClosureVisitors
 from feedbax.persistence.store_damage import (
     EVALUATION_DETAIL, READ_FAILURES, DamageObservation, ObjectVerificationError, clear_damage, damage_records,
-    explicit_check, observe_failure, occurrence, read_damage, record_damage,
+    explicit_check, observe_failure, occurrence, outstanding_digests, read_damage, record_damage,
 )
 from feedbax.persistence.store_refs import read_ref_file, ref_files, ref_names
 from feedbax.persistence.store_snapshot import read_unlocked
@@ -341,11 +341,12 @@ def check_store(store: ImmutableArtifactBlobProvider, *, attempt: str | None = N
 
 
 def recorded_damage(store: ImmutableArtifactBlobProvider) -> tuple[StoreCheckFinding, ...]:
-    """The damage records already in the Store, without reading any object or taking the Store lock."""
+    """The outstanding damage records already in the Store, without reading any object or taking the Store lock."""
+    outstanding = outstanding_digests(store)
     return tuple(
         StoreCheckFinding(
             code="damaged_object", address=observation.expected.object_id,
             path=str(store.object_path(observation.expected)), detail=observation.found,
         )
-        for observation in damage_records(store)
+        for observation in damage_records(store) if observation.expected.sha256 in outstanding
     )
