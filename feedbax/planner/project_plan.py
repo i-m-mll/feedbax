@@ -160,6 +160,7 @@ from feedbax.contracts.project_sweep import (
     input_member_write,
     input_target,
     set_field_patches,
+    merge_named,
     model_field_target,
     patched_bindings,
     sweep_patch,
@@ -1067,26 +1068,39 @@ def _restore_evaluation_task_origins(
     return replace(variant, edit_origins=graph_origins | dict(origins))
 
 
-def _referenced_steps(step: Step) -> Iterator[str]:
-    """The steps the step's authored inputs and its sweep's input patches name, whether or not they exist."""
-    for binding in (*step.inputs.values(), *(binding for _, binding in patched_bindings(step.sweep))):
+def _step_references(steps: Mapping[str, Step], name: str) -> Iterator[StepReference]:
+    """The step references of step ``name``'s inputs as its base steps compose them (each role's nearest binding),
+    and of every input patch of their sweeps."""
+    chain: dict[str, Step] = {}
+    while name in steps and name not in chain:
+        chain[name] = step = steps[name]
+        if not isinstance(step.base, StepBase):
+            break
+        name = step.base.step
+    inputs: dict[str, InputBinding] = {}
+    for step in reversed(chain.values()):
+        inputs = merge_named(inputs, step.inputs)
+    patched = (binding for step in chain.values() for _, binding in patched_bindings(step.sweep))
+    for binding in (*inputs.values(), *patched):
         for reference in binding if isinstance(binding, list) else (binding,):
             if isinstance(reference, StepReference):
-                yield reference.step
+                yield reference
+
+
+def _referenced_steps(steps: Mapping[str, Step], name: str) -> Iterator[str]:
+    """The steps the step's composed inputs and its chain's sweep input patches name, whether or not they exist."""
+    for reference in _step_references(steps, name):
+        yield reference.step
 
 
 def authored_sources(variants: Mapping[str, Project], variant: str, name: str) -> Iterator[tuple[str, str]]:
-    """The steps the step's authored inputs and its sweep's input patches name, which compile before it even when it
-    cannot read them: what is shown of its inputs reads their rows."""
-    step = variants[variant].steps[name]
-    for binding in (*step.inputs.values(), *(binding for _, binding in patched_bindings(step.sweep))):
-        for reference in binding if isinstance(binding, list) else (binding,):
-            if not isinstance(reference, StepReference):
-                continue
-            scope = variants if reference.variants == "all" else reference.variants or (variant,)
-            for source in scope:
-                if (project := variants.get(source)) is not None and reference.step in project.steps:
-                    yield source, reference.step
+    """The steps the step's composed inputs and its chain's sweep input patches name, which compile before it even
+    when it cannot read them: what is shown of its inputs reads their rows."""
+    for reference in _step_references(variants[variant].steps, name):
+        scope = variants if reference.variants == "all" else reference.variants or (variant,)
+        for source in scope:
+            if (project := variants.get(source)) is not None and reference.step in project.steps:
+                yield source, reference.step
 
 
 type AuthoredKind = Literal["document", "step"]
@@ -4277,7 +4291,7 @@ class _Compiler:
                 authored.setdefault(("document", name), inputs.document_stamp(name))
         authored.update((("step", name), digest) for name, digest in inputs.step_chain(at[1]))
         authored.update(dict.fromkeys(
-            ("step", name) for name in _referenced_steps(project.steps[at[1]]) if name not in project.steps
+            ("step", name) for name in _referenced_steps(project.steps, at[1]) if name not in project.steps
         ))
         external = {**self.prepared_reads, **reads}
         files: dict[FileRead, FileObservation] = {}
