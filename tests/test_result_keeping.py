@@ -554,3 +554,38 @@ def test_keep_result_on_one_held_evaluate_output_stores_it_alone(
         assert session.in_store(chosen) and not any(session.in_store(product) for product in others)
         custody = _custody(state, project)
         assert custody[chosen.name] == "kept" and {custody[product.name] for product in others} == {"held"}
+
+
+def test_an_evaluates_output_kept_by_an_entry_that_is_gone_is_listed_and_released(
+    inline_host, tmp_path, monkeypatch,
+):
+    """Caught: the project-wide listing and `store retire --not-kept` considering only steps that set a mark, so an
+    Evaluate that kept a Model output through a `keep_outputs` entry and then lost the entry, taking its kind's
+    default, keeps the output in the Store and lists nothing."""
+    from tests.support.commands import command
+
+    prefix = "/v1/model/output/"
+    definition = _definition(True)
+    definition["steps"]["baseline"] |= {"keep_outputs": {prefix: True}}
+    with _session(tmp_path, inline_host, monkeypatch, definition=definition) as session:
+        _evaluate_job(session.submit("first", steps=("baseline",)))
+        state, project = session.client.app.state, tmp_path / session.project
+
+        def run(*argv) -> str:
+            code, out, err = command(state, *argv)
+            assert code == 0, err
+            return out
+
+        custody = _custody(state, project)
+        model = {name for name in custody if name.startswith(prefix)}
+        assert model and {custody[name] for name in model} == {"kept"}
+        run("result", "stop-keeping", "baseline", "--output", prefix, "--project-dir", project)
+        assert "keep_outputs" not in json.loads((project / "steps" / "baseline.json").read_text())
+
+        (listed,) = json.loads(run("result", "list", "--marked-not-kept", "--project-dir", project, "--json"))["results"]
+        assert {item["name"] for item in listed["outputs"]} == model
+        plan = json.loads(run("store", "retire", project, "--not-kept", "--json"))["plan"]
+        run("store", "retire", project, "--not-kept", "--apply", plan, "--reason", "released by test")
+
+        assert {name for name, custody in _custody(state, project).items() if custody == "kept"}.isdisjoint(model)
+        assert json.loads(run("result", "list", "--marked-not-kept", "--project-dir", project, "--json"))["results"] == []
