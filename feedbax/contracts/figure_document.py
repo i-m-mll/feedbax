@@ -496,6 +496,11 @@ class FigureBinding:
     selection: Selection = None
 
 
+def reads_trial_clock(layer: FigureLayer) -> bool:
+    """Whether the layer draws a line, path or band per trial, which Mean draws on each trial's clock."""
+    return "trial" in layer.group and isinstance(layer, LineLayer | TrajectoryLayer | BandLayer)
+
+
 def layer_bindings(figure: FigureDocument, layer: FigureLayer) -> tuple[FigureBinding, ...]:
     """Each authored field or coordinate binding of the layer, with its authored path."""
     path = ("layers", layer.name)

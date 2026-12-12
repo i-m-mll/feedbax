@@ -428,7 +428,7 @@ class _Lowerer:
                 bindings.append(binding)
                 continue
             if names is None:
-                names = [name for _, name in reader_fields(reader, role, source.port.dimensions)] if (
+                names = [name for _, name in reader_fields(reader, role, source.port.dimensions, source.port.variables)] if (
                     reader is not None
                 ) else [*source.port.variables, *source.port.coordinates]
             bindings.append(replace(binding, items=producer.items.read(names)))
@@ -579,7 +579,7 @@ class _Lowerer:
         if not source.omitted:
             return ()
         return tuple(omitted_field_errors(
-            reader, role, source.port.dimensions, source.omitted,
+            reader, role, source.port.dimensions, source.port.variables, source.omitted,
             [binding.member.key for binding in source.bindings],
             self._dataset_input_names(role, source.bindings, source.labels),
         ))

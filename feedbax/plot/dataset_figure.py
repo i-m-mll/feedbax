@@ -46,6 +46,7 @@ from feedbax.contracts.figure_document import (
     matches_coordinate_value,
     ordinal_key,
     position_encodings,
+    reads_trial_clock,
     stack_coordinate_selections,
     validate_figure_bindings,
 )
@@ -660,7 +661,7 @@ def render(
                 trial_rows: list[_TrialTrace] = []
                 layer_legends: list[tuple[str, Label, tuple[FigureTrace, ...]]] = []
                 color_spec = color_encoding(layer)
-                if "trial" in layer.group and mean is not None and not isinstance(layer, PointsLayer):
+                if mean is not None and reads_trial_clock(layer):
                     if recorded_trials is None or layer.role not in recorded_trials:
                         raise ValueError(f"No retained trial clock for data role {layer.role!r}.")
                     clock = FigureTrialSource(source.dataset, recorded_trials[layer.role], source.read)
