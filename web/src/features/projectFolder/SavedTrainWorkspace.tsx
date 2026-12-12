@@ -2439,9 +2439,11 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     (failure && !isStudioDefect(failureCause) || plans.resultsError && !isStudioDefect(plans.resultsError)) && retryCommand,
   ].filter((command): command is StudioCommand => !!command);
 
-  const projectSettings = <ProjectSettingRows settings={configuration.settings ?? {}} defaultDays={saved.default_keep_superseded_days}
+  const projectSettings = <ProjectSettingRows settings={configuration.settings ?? {}} defaultDays={saved.default_keep_superseded_days} defaultRemovedDays={saved.default_keep_removed_days}
     steps={Object.keys(saved.project.steps ?? {}).map((id) => ({ id, label: labelOf(saved.project.steps, id) }))}
-    change={(name, setting, value) => editor.edit(declarationAddress, name, [{ op: 'add', path: `/settings/${setting}`, value }])} />;
+    change={(name, setting, value) => editor.edit(declarationAddress, name, [
+      value === undefined ? { op: 'remove', path: `/settings/${setting}` } : { op: 'add', path: `/settings/${setting}`, value },
+    ])} />;
 
   return (
     <RunRemovalContext.Provider value={runRemoval.confirm}><AskStoreContext.Provider value={askStore}>

@@ -2037,6 +2037,7 @@ class ProjectFolder:
             ),
             settings=text.configuration.settings,
             default_keep_superseded_days=DEFAULT_KEEP.days,
+            default_keep_removed_days=DEFAULT_KEEP.days,
         )
 
     def _members(

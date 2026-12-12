@@ -211,31 +211,49 @@ export function StudioSettings({ project }: { project?: ReactNode }) {
   return <SettingsPage label={studioName('settings')} searchLabel={studioName('searchSettings')} sections={sections} />;
 }
 
+/** A project setting counted in days. The default is never written: a value equal to it removes the stored setting. */
+function DaysRow({ setting, name, defaultDays, stored, change }: {
+  setting: 'keep_superseded' | 'keep_removed';
+  name: 'keepSuperseded' | 'keepRemoved';
+  defaultDays: number | null | undefined;
+  stored: unknown;
+  change: ProjectSettingChange;
+}) {
+  const [draft, setDraft] = useState<number | null>();
+  const days = stored === 'none' || stored === null ? 0 : typeof stored === 'number' ? stored : defaultDays ?? null;
+  const label = studioName(name);
+  return (
+    <SettingRow {...studioLabel(name)}>
+      <NumberField aria-label={studioName(name)} className="w-20" min={0} step={1} value={draft === undefined ? days : draft}
+        onValueChange={setDraft}
+        onValueCommitted={(next) => {
+          setDraft(undefined);
+          if (next === null || next === days) return;
+          change(label, setting, next === defaultDays ? undefined : next);
+        }} />
+      <span className="text-shell-muted">{studioUnit('day')}</span>
+    </SettingRow>
+  );
+}
+
+type ProjectSettingChange = (name: string, setting: 'keep_superseded' | 'keep_removed' | 'run_only_on_request', value: JsonValue | undefined) => void;
+
 /** The open project's settings, which are written to the project. */
-export function ProjectSettingRows({ settings, defaultDays, steps, change }: {
+export function ProjectSettingRows({ settings, defaultDays, defaultRemovedDays, steps, change }: {
   settings: Readonly<Record<string, unknown>>;
   /** The days superseded runs are kept while the project names none. */
   defaultDays: number | null | undefined;
+  /** The days removed results are kept in the trash while the project names none. */
+  defaultRemovedDays: number | null | undefined;
   steps: readonly { id: string; label: string }[];
-  change: (name: string, setting: 'keep_superseded' | 'run_only_on_request', value: JsonValue) => void;
+  change: ProjectSettingChange;
 }) {
-  const [draft, setDraft] = useState<number | null>();
-  const stored = settings.keep_superseded;
-  const days = stored === 'none' || stored === null ? 0 : typeof stored === 'number' ? stored : defaultDays ?? null;
   const held = new Set(Array.isArray(settings.run_only_on_request) ? settings.run_only_on_request as string[] : []);
-  const keepLabel = studioName('keepSuperseded');
   const holdLabel = studioName('manualSteps');
   return (
     <>
-      <SettingRow {...studioLabel('keepSuperseded')}>
-        <NumberField aria-label={studioName('keepSuperseded')} className="w-20" min={0} step={1} value={draft === undefined ? days : draft}
-          onValueChange={setDraft}
-          onValueCommitted={(next) => {
-            setDraft(undefined);
-            if (next !== null && next !== days) change(keepLabel, 'keep_superseded', next);
-          }} />
-        <span className="text-shell-muted">{studioUnit('day')}</span>
-      </SettingRow>
+      <DaysRow setting="keep_superseded" name="keepSuperseded" defaultDays={defaultDays} stored={settings.keep_superseded} change={change} />
+      <DaysRow setting="keep_removed" name="keepRemoved" defaultDays={defaultRemovedDays} stored={settings.keep_removed} change={change} />
       {steps.length > 0 && <SettingRow {...studioLabel('manualSteps')} search={steps.map(({ label }) => label).join(' ')}>
         <div role="group" aria-label={studioName('manualSteps')} className="grid gap-1">
           {steps.map(({ id, label }) => (
