@@ -268,7 +268,7 @@ def dataset_entries(
     for position in np.ndindex(*(descriptor.dimensions[axis] for axis in axes)):
         at = dict(zip(axes, position, strict=True))
 
-        def prefix(name: str) -> tuple[int, ...]:
+        def prefix(name: str, at: dict[str, int] = at) -> tuple[int, ...]:
             return tuple(at[dim] for dim in leading(name))
 
         def value(name: str) -> JsonValue:
