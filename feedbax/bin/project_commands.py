@@ -15,7 +15,9 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
     from starlette.datastructures import State
 
+    from feedbax.contracts.project import Project
     from feedbax.contracts.project_resolution import ProjectDiagnostic
+    from feedbax.project_folder import SettledProjectPlan
     from feedbax.contracts.refusal import Refusal, Refused
     from feedbax.web.services.project_plan import ProjectPlanRead
 
@@ -60,7 +62,7 @@ PROJECT_COMMANDS = {
         configure="configure_side_run_parser", backend=True,
     ),
     "result": ProjectCommand(
-        "result", "Keep, stop keeping or recompute Analyze results, or list those kept that are marked not kept.",
+        "result", "Keep, stop keeping or recompute Analyze results, list those kept that are marked not kept, or list the outputs of results.",
         configure="configure_result_parser", backend=True,
     ),
     "describe": ProjectCommand("describe", "Show authored schemas and registry declarations."),
@@ -96,7 +98,6 @@ class CommandBackend:
         ``selectors`` name, as a step or by an element it holds, in every variant that has them (in ``variants`` only,
         when given) and the steps they read, or of every step when there are none. A selector that does not parse
         names no step. ``status`` hears what the read waits for."""
-        from feedbax.contracts.result_address import AddressProblem, ResultAddress, project_holders
         from feedbax.jobs import counted, listed
         from feedbax.phases import mark
 
@@ -110,9 +111,34 @@ class CommandBackend:
         if not selectors and variants is None:
             status(f"Compiling every step ({len({name for authored in authored_variants.values() for name in authored.steps})})")
             return self.state.project_plan.read(project, revision=before.revision, exact=True, status=status)
-        steps = set() if selectors else {
+        steps = self._named_steps(authored_variants, selectors) if selectors else {
             (variant, name) for variant, authored in authored_variants.items() for name in authored.steps
         }
+        if steps:
+            asked = sorted({name for _, name in steps})
+            read = len({name for at in steps for _, name in before.plan.closure(at)} - set(asked))
+            reads = f" and the {counted(read, 'step')} {'it reads' if len(asked) == 1 else 'they read'}" if read else ""
+            status(f"Compiling {listed(asked)}{reads}")
+        return self.state.project_plan.read(
+            project, revision=before.revision, steps=steps, exact=True, status=status,
+        )
+
+    def compile_steps(self, project_dir: Path, selectors: Sequence[str]) -> SettledProjectPlan:
+        """The compiled plan of the project at or above ``project_dir``, of the steps ``selectors`` name and the steps
+        they read: no saved result or job is read."""
+        project = self.open_project(project_dir)
+        folders = self.state.project_folders
+        before = folders.read_plan(project, revision=None, steps=())
+        return folders.read_plan(
+            project, revision=before.revision, steps=self._named_steps(before.plan.variant_projects, selectors),
+        )
+
+    def _named_steps(self, authored_variants: Mapping[str, Project], selectors: Sequence[str]) -> set[tuple[str, str]]:
+        """The steps ``selectors`` name, as a step or by an element it holds, in every variant that has them. A selector
+        that does not parse names no step."""
+        from feedbax.contracts.result_address import AddressProblem, ResultAddress, project_holders
+
+        steps = set()
         for selector in selectors:
             try:
                 address = ResultAddress.parse(selector)
@@ -125,14 +151,7 @@ class CommandBackend:
                     authored, regions=self.state.project_folders.regions,
                 ).card_of(address.card, address.name), AddressProblem):
                     steps.add((variant, found))
-        if steps:
-            asked = sorted({name for _, name in steps})
-            read = len({name for at in steps for _, name in before.plan.closure(at)} - set(asked))
-            reads = f" and the {counted(read, 'step')} {'it reads' if len(asked) == 1 else 'they read'}" if read else ""
-            status(f"Compiling {listed(asked)}{reads}")
-        return self.state.project_plan.read(
-            project, revision=before.revision, steps=steps, exact=True, status=status,
-        )
+        return steps
 
     def open_project(self, project_dir: Path) -> str:
         """The id of the project at or above ``project_dir``, opened in this backend."""
@@ -341,6 +360,11 @@ def configure_result_parser(parser: argparse.ArgumentParser) -> None:
                 help="Also remove from the Store the kept results of the nodes it marks, and record the removal.",
             )
         common(command)
+    outputs = commands.add_parser(
+        "outputs", help="List each output of these results with its size, whether it is kept, and the steps that read it.",
+    )
+    outputs.add_argument("addresses", nargs="+", metavar="[card/]element[@row][:label=value,...]")
+    common(outputs)
     listed = commands.add_parser("list", help="List results.")
     listed.add_argument(
         "--marked-not-kept", action="store_true", required=True,

@@ -538,11 +538,15 @@ class HostClient:
             **({"live_store_id": live_store_id} if live_store_id is not None else {}),
         ))
 
-    def output_facts(self, *, project: str, manifest_root: str, requests: Sequence[str]) -> JsonObject:
+    def output_facts(
+        self, *, project: str, manifest_root: str, requests: Sequence[str], start_host: bool = True,
+    ) -> JsonObject:
         """What the Host says of each of ``requests`` (`feedbax.persistence.outputs.HostFacts`, as JSON): its live job
-        and the updates it will save, and its newest attempt."""
+        and the updates it will save, its newest attempt, and the digests of the not-kept outputs it holds for the
+        Store."""
         return cast(JsonObject, self._call(
-            "output_facts", project=project, manifest_root=manifest_root, requests=list(requests),
+            "output_facts", start_host=start_host, project=project, manifest_root=manifest_root,
+            requests=list(requests),
         ))
 
     def stopped_checkpoint(self, job_id: str, *, project: str, manifest_root: str) -> int | None:
