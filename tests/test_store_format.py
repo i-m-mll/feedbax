@@ -165,7 +165,7 @@ def test_a_result_view_converts_a_store_written_with_the_success_index(tmp_path)
     artifact_custody._opened.discard(store.root.resolve())
 
     view = ResultView(store.root)
-    assert json.loads((store.root / "store.json").read_bytes())["format"] == 2
+    assert json.loads((store.root / "store.json").read_bytes())["format"] == 3
     assert view.attempt_ref("reader-01") == results["reader"].ref
 
 
