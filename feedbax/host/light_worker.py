@@ -25,7 +25,7 @@ from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, 
 from feedbax.contracts.effective_success import (
     Bindings, BoundMember, NotKeptProduct, Product, Products, ReceiptProduct, Selection, success_content_ref,
 )
-from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE, FigureBindingError, FigureDocument
+from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE, FigureBindingError, FigureDocument, reads_trial_clock
 from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
 from feedbax.contracts.operation import DatasetInputPort
@@ -250,7 +250,7 @@ def render_saved_figure(
         success = SuccessView(store)
         recorded = None
         if mean is not None:
-            roles = {layer.role for layer in spec.document.layers if "trial" in layer.group}
+            roles = {layer.role for layer in spec.document.layers if reads_trial_clock(layer)}
             recorded = _recorded_figure_trials(success, roles, bindings, stack, held)
         figure = render_figure(
             spec.document, datasets, names=spec.names, mean=mean, recorded_trials=recorded,

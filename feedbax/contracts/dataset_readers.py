@@ -6,10 +6,12 @@ from dataclasses import dataclass
 from pydantic import BaseModel, Field
 
 from feedbax.contracts.base import StrictModel
+from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.dataset_selectors import SettingPath, selector_field_reads
-from feedbax.contracts.figure_document import FigureDocument, VariableBinding, layer_bindings
+from feedbax.contracts.figure_document import FigureDocument, VariableBinding, layer_bindings, reads_trial_clock
 from feedbax.contracts.member_stack import MEMBER, OmittedField
 from feedbax.contracts.operation import DatasetInputPort
+from feedbax.contracts.rollout_dataset import trial_clock_reads
 from feedbax.contracts.table_document import TableDocument
 
 
@@ -39,9 +41,10 @@ def _encoding_fields(path: str, encoding: str | VariableBinding) -> Iterator[tup
 
 
 def reader_fields(
-    reader: DatasetReader, role: str, dimensions: Collection[str],
+    reader: DatasetReader, role: str, dimensions: Collection[str], variables: Mapping[str, FieldDescriptor],
 ) -> Iterator[tuple[str, str]]:
-    """Each declared field a reader needs from its role, with its authored path."""
+    """Each declared field a reader needs from its role, whose fields are `variables`, with its authored path. A figure
+    layer drawn on the trial clock reads the fields of `variables` the clock reads, at its ``trial`` group."""
     if isinstance(reader, OperationReads):
         port = reader.port.for_dimensions(dimensions)
         yield from ((f"inputs.{role}", name) for name in (*port.variables, *port.coordinates))
@@ -59,6 +62,9 @@ def reader_fields(
                 (".".join(binding.path), binding.name) for binding in layer_bindings(reader, layer)
                 if isinstance(binding.name, str) and not (binding.kind == "group" and binding.name == MEMBER)
             )
+            if reads_trial_clock(layer):
+                at = f"layers.{layer.name}.group.{layer.group.index('trial')}"
+                yield from ((at, name) for name in trial_clock_reads(variables))
     elif reader.dataset == role:
         yield from ((f"select.{name}", name) for name in reader.select)
         for index, column in enumerate(reader.columns):
@@ -72,11 +78,11 @@ class OmittedDatasetField(ValueError):
 
 
 def omitted_field_errors(
-    reader: DatasetReader, role: str, dimensions: Collection[str],
+    reader: DatasetReader, role: str, dimensions: Collection[str], variables: Mapping[str, FieldDescriptor],
     omitted: Mapping[str, OmittedField], keys: Sequence[str], names: DatasetInputNames,
 ) -> Iterator[OmittedDatasetField]:
-    """Explain each omission only on a reader of that field."""
-    for path, field in reader_fields(reader, role, dimensions):
+    """Explain each omission only on a reader of that field; `variables` are the fields the members share."""
+    for path, field in reader_fields(reader, role, dimensions, variables):
         if (absence := omitted.get(field)) is None:
             continue
         field_label = names.fields.get(field, absence.label)
