@@ -11,7 +11,7 @@ import hashlib
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import JsonValue
 
@@ -249,18 +249,54 @@ def named_items(
     return tuple(found)
 
 
+def _held(product: NotKeptProduct, host: HostFacts | None) -> bool:
+    """Whether the Host's scratch holds the bytes of ``product``, which its receipt records as not kept."""
+    return host is not None and product.recorded.sha256 in host.scratch
+
+
 def _named(
     role: Name, name: Name, store: SuccessView, ref: ContentObjectRef, receipt: Success, host: HostFacts | None,
 ) -> Resolved:
     if (found := named_item(store, ref, receipt, role, name)) is None:
         return NoSuchOutput(producer=receipt.request.id, output=f"{role}/{name}")
-    ref, product = found
-    evidence = Selection(receipt=ref, member=name)
+    holder, product = found
+    evidence = Selection(receipt=holder, member=name)
     if isinstance(product, NotKeptProduct):
-        if host is not None and product.recorded.sha256 in host.scratch:
+        if _held(product, host):
             return Bound(name, product.recorded, product.descriptor, InScratch(), evidence)
         return OutputNotKept(producer=receipt.request.id, outputs=(f"{role}/{name}",))
     return Bound(name, product.content, product.descriptor, InStore(), evidence)
+
+
+type Custody = Literal["kept", "not_kept", "held"]
+"""Whether the Store keeps an output, or the Store does not and the Host holds it or does not."""
+
+
+@dataclass(frozen=True)
+class ListedOutput:
+    role: Name
+    name: Name
+    size: int
+    """The bytes the receipt records."""
+    custody: Custody
+
+
+def listed_outputs(
+    store: SuccessView, ref: ContentObjectRef, host: HostFacts | None = None,
+) -> tuple[ListedOutput, ...]:
+    """Each output of the result whose receipt is ``ref``, by role and name, in the version ``resolve`` reads: the
+    newest receipt's. Reads receipts only, never an output's bytes or descriptor."""
+    found: dict[tuple[Name, Name], ListedOutput] = {}
+    for _, receipt in attempts_of(store, ref, store.read_receipt(ref)):
+        for role, products in receipt.products.items():
+            for product in products:
+                if (role, product.name) in found:
+                    continue
+                custody: Custody = "kept"
+                if isinstance(product, NotKeptProduct):
+                    custody = "held" if _held(product, host) else "not_kept"
+                found[role, product.name] = ListedOutput(role, product.name, product.recorded.size, custody)
+    return tuple(found.values())
 
 
 def _updates(

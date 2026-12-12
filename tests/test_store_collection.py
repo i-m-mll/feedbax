@@ -580,7 +580,7 @@ def test_a_session_sent_runs_of_a_result_without_their_predecessors_plans_a_coll
     assert check_store(session).findings == ()
 
 
-def test_a_reader_of_a_result_with_an_object_in_the_trash_is_refused_with_the_removal(written, module_inline_host, tmp_path):
+def test_a_reader_of_a_result_with_an_object_in_the_trash_is_refused_with_the_removal(written, inline_host, tmp_path):
     """Caught: a reader admitted against a stated result whose object a removal holds, refused as an unreadable Store
     or with the error's text in place of the removal that holds it: an Evaluate of the Train, an Analyze of the
     Evaluate."""
@@ -597,7 +597,7 @@ def test_a_reader_of_a_result_with_an_object_in_the_trash_is_refused_with_the_re
             store, RetirementPlan(objects=(producers["train"], producers["baseline"])), source="test", reason="test",
             command=None, act="collection", selectors=("test",), keep_removed=Days(14),
         )
-    jobs = JobService(module_inline_host, new_application_registry_bundle())
+    jobs = JobService(inline_host, new_application_registry_bundle())
     for reader in ("baseline", "analyze"):
         keys = tuple(row.key for row in plan.plan.rows if row.key.step == reader)
         with pytest.raises(Refused) as refused:

@@ -11,7 +11,7 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.jobs import StudioJobSubmission, StudioSavedTrainKey, Token
 from feedbax.contracts.project import Sha256
 from feedbax.contracts.project_inputs import ProjectName
-from feedbax.contracts.request_refs import RequestId
+from feedbax.contracts.request_refs import Name, RequestId
 from feedbax.contracts.studio_project import CreateNamedDocument, StudioProjectFilePatch
 
 
@@ -130,3 +130,28 @@ class StudioMarkedNotKeptResult(StrictModel):
 
 class StudioMarkedNotKept(StrictModel):
     results: list[StudioMarkedNotKeptResult]
+
+
+class StudioResultOutput(StrictModel):
+    """One output of a result: what the receipt records of it, whether the Store keeps it, and the steps that read it."""
+
+    role: Name
+    name: Name
+    size_bytes: int = Field(ge=0)
+    """The bytes the receipt records."""
+    custody: Literal["kept", "not_kept", "held"]
+    """``held`` is an output the Store does not keep that the Host holds now."""
+    read_by: list[ProjectName]
+    """The steps that read it."""
+
+
+class StudioResultOutputs(StrictModel):
+    """The outputs of one result; none when the result has not been made."""
+
+    address: str
+    request_id: RequestId
+    outputs: list[StudioResultOutput]
+
+
+class StudioResultOutputList(StrictModel):
+    results: list[StudioResultOutputs]
