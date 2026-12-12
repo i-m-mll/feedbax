@@ -40,8 +40,12 @@ from feedbax.persistence.liveness import CollectionPlan, Days, DocumentRoot, lis
 from feedbax.persistence.store_check import check_store
 from feedbax.persistence.store_refs import read_ref_file, ref_files
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
-from feedbax.persistence.retirement import RetirementPlan, apply_retirement, commit, plan_retirement, select_attempts
+from feedbax.persistence import retirement
+from feedbax.persistence.retirement import (
+    Released, RetirementPlan, Selection, apply_retirement, commit, plan_release, plan_retirement, select_attempts,
+)
 from feedbax.persistence.store_sync import collect_success
+from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.web.services.project_folder import ProjectFolderService
 from scripts.proofs.effective_binding_witness import report_request
 from tests.support.application_registry import application_registries, new_application_registry_bundle
@@ -395,10 +399,6 @@ def _snapshot(store: ImmutableArtifactBlobProvider) -> tuple[dict[str, dict], se
     return refs, list_objects(store).objects
 
 
-def _sizes(store: ImmutableArtifactBlobProvider, digests) -> int:
-    return sum((store.root / "artifacts" / "sha256" / digest[:2] / digest).stat().st_size for digest in digests)
-
-
 def test_an_applied_collection_removes_what_it_planned_and_a_restore_puts_it_back(written, tmp_path):
     """Caught: an apply that removes more or less than the plan it was given, removes a result a stated row shows or
     an object a remaining result needs, or reads from the trash; a restore that leaves the Store other than it was, or
@@ -419,7 +419,7 @@ def test_an_applied_collection_removes_what_it_planned_and_a_restore_puts_it_bac
     )
     assert applied.record is not None and applied.record.act == "collection"
     _, remaining = _snapshot(store)
-    assert _sizes(written.store, objects - remaining) == plan.frees
+    assert _trashed(store, applied.record.id) == plan.frees
     assert {request: CommittedResults(store).run(request) for request in stated} == stated
     assert check_store(store).findings == ()
     gone = CommittedResults(written.store).attempt_ref(written.attempts["first-evaluate"])
@@ -603,3 +603,89 @@ def test_a_reader_of_a_result_with_an_object_in_the_trash_is_refused_with_the_re
         with pytest.raises(Refused) as refused:
             jobs.admit_plan(folders, plan, run_keys=keys, token=token(f"trash-{reader}"), again=keys)
         assert refused.value.refusals == (ObjectInTrash(record=record.id),), reader
+
+
+def _trashed(store: ImmutableArtifactBlobProvider, record: str) -> int:
+    """The bytes a removal moved into the trash."""
+    return sum(path.lstat().st_size for path in (store.root / "trash" / record).rglob("*") if path.is_file())
+
+
+def test_a_plan_frees_what_its_apply_removes_of_a_result_whose_outputs_were_released(tmp_path):
+    """Caught: a plan that counts an attempt's earlier custody receipt by its own form, so that outputs a release
+    already removed are counted again and the plan states more than its apply removes."""
+    store = _small(tmp_path / "store")
+    request = SuccessView(store).read_attempt("dropped-1").receipt.request.id
+    released = plan_release(store, Selection(("test",), (), releases={request: Released(None, frozenset({"output"}))}))
+    apply_retirement(released, released.plan.id, reason="test", source="test", keep_removed=Days(0))
+    kept = SuccessView(store).read_attempt("kept-1").receipt.request.id
+    summaries = ReceiptSummaries(None)
+    plan = plan_collection(store, stated={kept}, keep=Days(0), summaries=summaries)
+    assert _attempts(plan.due) == {"dropped-1"}
+    applied = apply_collection(
+        store, plan.id, source="test", stated={kept}, keep=Days(0), keep_removed=Days(14), summaries=summaries,
+    )
+    assert _trashed(store, applied.record.id) == plan.frees
+
+
+def test_a_retirement_deletes_the_summaries_of_the_receipts_it_removed(tmp_path):
+    """Caught: a retirement that leaves the record's rows of the receipts it removed, so the record grows with every
+    result ever retired."""
+    store = _small(tmp_path / "store")
+    receipt = CommittedResults(store).attempt_ref("dropped-1")
+    summaries = ReceiptSummaries(None)
+    planned = plan_retirement(store, select_attempts(store, attempts=["dropped-1"], selectors=("test",)), summaries=summaries)
+    assert summaries.known({receipt.sha256})
+    apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14))
+    assert not summaries.known({receipt.sha256})
+
+
+def _interrupted(store: ImmutableArtifactBlobProvider, attempt: str, monkeypatch) -> None:
+    """Leave the retirement of ``attempt`` unfinished, as a crash after its record would."""
+    planned = plan_retirement(store, select_attempts(store, attempts=[attempt], selectors=("test",)))
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(retirement, "_remove_files", crash)
+        with pytest.raises(RuntimeError):
+            apply_retirement(planned, planned.plan.id, reason="test", source="test", keep_removed=Days(14))
+    assert retirement.unfinished_retirement(store) is not None
+
+
+def test_a_collection_finishes_an_unfinished_retirement_and_applies(written, inline_host, tmp_path, monkeypatch):
+    """Caught: `feedbax store gc --apply` refused by a retirement a crash left unfinished, which `feedbax store retire`
+    finishes first."""
+    store = ImmutableArtifactBlobProvider(shutil.copytree(written.store.root, tmp_path / "store", symlinks=True))
+    _interrupted(store, written.attempts["stopped-train"], monkeypatch)
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    save_project(folders.root / "p", written.project, store=str(store.root))
+    with backend(folders.root, host=inline_host) as state:
+        code, out, err = command(state, "store", "gc", "--keep", "none", "--json", folders.root / "p")
+        assert code == 0, err
+        plan = json.loads(out)
+        assert plan["due"]
+        code, out, err = command(
+            state, "store", "gc", "--keep", "none", "--json", "--apply", plan["plan"], folders.root / "p",
+        )
+        assert code == 0, err
+    assert retirement.unfinished_retirement(store) is None
+    assert not os.path.lexists(store._ref_path(f"jobs/{written.attempts['stopped-train']}"))
+    assert all(CommittedResults(store).attempt_ref(item["attempt"]) is None for item in plan["due"])
+
+
+def test_a_document_that_cannot_be_read_stops_a_collection_retiring_results(written, inline_host, tmp_path):
+    """Caught: a collection that retires past results while a project document cannot be read, though that document
+    may name their objects and `feedbax store retire` refuses on it."""
+    store = shutil.copytree(written.store.root, tmp_path / "store", symlinks=True)
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    save_project(folders.root / "p", written.project, store=str(store))
+    (folders.root / "p" / "documents" / "broken.json").write_text(json.dumps(
+        {"label": "Broken", "schema": LOADED_MODEL_SCHEMA_ID, "base": {"document": "missing"}},
+    ))
+    with backend(folders.root, host=inline_host) as state:
+        code, out, err = command(state, "store", "gc", "--keep", "none", "--json", folders.root / "p")
+        assert code == 0, err
+    plan = json.loads(out)
+    assert plan["due"] == [] and plan["unreferenced"] == [] and plan["waiting"]
+    assert [(gap["subject"], gap["blocks"]) for gap in plan["gaps"] if "broken" in gap["detail"]] == [("project", "removal")]

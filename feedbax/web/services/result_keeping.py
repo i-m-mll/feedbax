@@ -456,11 +456,11 @@ class ResultKeeping:
         Refused while a live job reads one of the outputs from the Store; with no Host answering there is no such job
         to check. The results and the record; no record when there is nothing to release."""
         from feedbax.persistence.retirement import (
-            PlanChanged, RetirementCommand, RetirementRefused, Selection, apply_retirement, finish_retirement,
-            plan_release, unfinished_retirement,
+            PlanChanged, RetirementCommand, RetirementRefused, Selection, apply_retirement, plan_release,
+            removal_roots,
         )
         from feedbax.application.stored_regions import StoredRegionRegistries
-        from feedbax.persistence.liveness import document_roots, job_bindings, keep_removed
+        from feedbax.persistence.liveness import keep_removed
         from feedbax.project_environment import source_digest
         from feedbax.validity.source import source_catalog
 
@@ -476,14 +476,13 @@ class ResultKeeping:
             return kept, None
         store = ImmutableArtifactBlobProvider(text.store_path)
         summaries = ReceiptSummaries.studio()
-        bindings, binding_errors = job_bindings(self.jobs.host, store)
-        documents, document_errors = document_roots(text.project, StoredRegionRegistries(self.folders.registries))
-        if unfinished_retirement(store) is not None:
-            finish_retirement(store, documents=documents, bindings=bindings, summaries=summaries)
+        roots = removal_roots(
+            store, text.project, StoredRegionRegistries(self.folders.registries), self.jobs.host, summaries,
+        )
         selection = Selection(selectors=(f"{command} {path}",), attempts=(), releases=released(kept))
         planned = plan_release(
-            store, selection, documents=documents, root_errors=(*document_errors, *binding_errors),
-            bindings=bindings, summaries=summaries,
+            store, selection, documents=roots.documents, refusals=roots.refusals, bindings=roots.bindings,
+            summaries=summaries,
         )
         recorded = RetirementCommand(command=command, subject=path, actor=actor, revision=text.revision)
         trash = keep_removed(text.configuration.settings)

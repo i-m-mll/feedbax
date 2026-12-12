@@ -23,26 +23,27 @@ class StoreCollection:
 
     def _roots(self, text: TextProject, keep: Days | None) -> dict[str, Any]:
         """What the plan is computed from: the project's periods (``keep`` in place of Keep Superseded when given),
-        the requests its saved plan states, its documents' objects and the Host's jobs that may still run; refused
-        when the Host cannot say which jobs those are."""
+        the requests its saved plan states, and the roots and refusals of every removal (`removal_roots`, which
+        finishes an unfinished retirement first); refused when the Host cannot say which jobs may still run."""
         from feedbax.application.stored_regions import StoredRegionRegistries
         from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-        from feedbax.persistence.liveness import (
-            document_roots, job_bindings, keep_removed, keep_superseded, stated_requests,
-        )
+        from feedbax.persistence.liveness import keep_removed, keep_superseded, stated_requests
         from feedbax.persistence.receipt_summaries import ReceiptSummaries
+        from feedbax.persistence.retirement import removal_roots
 
         store = ImmutableArtifactBlobProvider(text.store_path)
         settings = text.configuration.settings
-        bindings, errors = job_bindings(self.jobs.host, store)
-        if errors:
-            raise Refused(StoreRefused(detail="; ".join(errors)))
-        documents, document_errors = document_roots(text.project, StoredRegionRegistries(self.folders.registries))
+        summaries = ReceiptSummaries.studio()
+        roots = removal_roots(
+            store, text.project, StoredRegionRegistries(self.folders.registries), self.jobs.host, summaries,
+        )
+        if roots.host:
+            raise Refused(StoreRefused(detail="; ".join(roots.host)))
         return {
             "store": store, "stated": stated_requests(self.folders.saved_plan(text, publish_models=False).plan),
-            "documents": documents, "document_errors": document_errors, "bindings": bindings,
+            "documents": roots.documents, "refusals": roots.refusals, "bindings": roots.bindings,
             "keep": keep_superseded(settings) if keep is None else keep, "keep_removed": keep_removed(settings),
-            "summaries": ReceiptSummaries.studio(),
+            "summaries": summaries,
         }
 
     def plan(self, text: TextProject, keep: Days | None = None) -> CollectionPlan:
