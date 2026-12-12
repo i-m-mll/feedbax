@@ -5945,6 +5945,7 @@ export type StudioProjectSnapshot = {
   "declaration"?: StudioAuthoredDeclaration | null;
   "settings"?: Record<string, JsonValue>;
   "default_keep_superseded_days"?: number | null;
+  "default_keep_removed_days"?: number | null;
   "composed"?: Record<string, JsonValue>;
   "report_values": Record<string, StudioReportValues>;
   "problems"?: Record<string, Array<Refusal>>;
@@ -18317,6 +18318,7 @@ export const StudioProjectSnapshotSchema: z.ZodType<StudioProjectSnapshot> = z.l
     "declaration": z.union([StudioAuthoredDeclarationSchema, z.null()]).optional(),
     "settings": z.record(z.string(), jsonValueSchema).optional(),
     "default_keep_superseded_days": z.union([z.number().int().safe().min(0), z.null()]).optional(),
+    "default_keep_removed_days": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "composed": z.record(z.string(), jsonValueSchema).optional(),
     "report_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioReportValuesSchema),
     "problems": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(RefusalSchema)).optional(),
