@@ -306,3 +306,13 @@ def test_an_entry_carries_a_label_its_member_also_carries_once_and_refuses_anoth
     ]
     with pytest.raises(ValueError, match="'class'"):
         dataset_entries(SweepInputMember("outer", {"class": SweepCoordinate("high")}), stacked)
+
+
+def test_each_entry_of_a_stack_reads_its_own_members_arrays():
+    members = [
+        (SweepInputMember(arm, {"arm": SweepCoordinate(arm)}), Dataset.from_arrays({"v": Variable(base + np.arange(3.0), ("trial",))}))
+        for arm, base in (("a", 0.0), ("b", 100.0))
+    ]
+    entries = dataset_entries(SweepInputMember("outer", {}), stack_dataset_members(members))
+    for (_, entry), (_, source) in zip(entries, members, strict=True):
+        np.testing.assert_array_equal(entry.data("v"), source.data("v"))
