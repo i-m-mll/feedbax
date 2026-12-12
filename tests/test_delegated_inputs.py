@@ -1,5 +1,6 @@
 """A Train delegated to a rented machine reads the checkpoint and dataset its upstream steps made on This Mac."""
 
+import shutil
 import sys
 
 import pytest
@@ -38,6 +39,8 @@ def _project() -> dict:
     "A real venue Host trains a delegated Train from a checkpoint and a dataset made by this Mac's Host."
 )
 def test_a_delegated_train_reads_the_inputs_made_on_this_mac(request, budget_bundle, tmp_path, monkeypatch):
+    """Mistake: the machine refuses a Train whose predecessor's last checkpoint this Mac's Store holds only in the
+    predecessor's entry, because that checkpoint is not sent."""
     host = request.getfixturevalue("private_host")
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     host.policy(compute=1, light=1)
@@ -54,6 +57,9 @@ def test_a_delegated_train_reads_the_inputs_made_on_this_mac(request, budget_bun
     ))
     assert all(job["state"] == "succeeded" for job in local), [job["outcome"] for job in local]
     (control,) = [job for job in local if job["request"] == campaign.request_id]
+    (prefix,) = [job["id"] for job in local if job["request"].startswith("train:") and job["request"] != campaign.request_id]
+    # The Store keeps the prefix's checkpoint in its entry alone, as it keeps a Train collected from a machine.
+    shutil.rmtree(reviewed.store_path / "checkpoints" / prefix)
     store = SuccessView(ImmutableArtifactBlobProvider(reviewed.store_path))
     expected = store.read_receipt(ContentObjectRef.model_validate(control["outcome"]["store_success"])).inputs
 

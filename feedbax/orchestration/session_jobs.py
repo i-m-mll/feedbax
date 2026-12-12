@@ -37,12 +37,11 @@ from feedbax.project_folder import ProjectFolder, SavedProjectPlans, SettledProj
 from feedbax.contracts.request_refs import ProductRef
 from feedbax.contracts.store_closure import StoreClosureRef
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.canonical_train import train_attempt_path
-from feedbax.persistence.checkpoint_errors import CheckpointCustodyError
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.persistence.method_checkpoint import bind_method_checkpoint_content, checkpoint_content_ref, occurrence_pointer
+from feedbax.persistence.method_checkpoint import checkpoint_content_ref
 from feedbax.persistence.ssh_store import RemoteStore
 from feedbax.persistence.store_sync import deliver_success, deliver_train_job, sync_store
+from feedbax.persistence.train_start import last_checkpoint_content
 from feedbax.planner.project_plan import planned_input_groups
 
 if TYPE_CHECKING:
@@ -94,9 +93,11 @@ def continued_attempts(store: ImmutableArtifactBlobProvider, request: RequestId,
 
 
 def _ship_upstream(source: ImmutableArtifactBlobProvider, destination: RemoteStore, requests: Sequence[RequestId]) -> None:
-    """Admit at ``destination`` the committed result of each request in ``source``, and each Train's terminal checkpoint.
+    """Admit at ``destination`` the committed result of each request in ``source``, and each Train's last checkpoint
+    as ``source`` holds it, named for its transaction.
 
-    A request with no committed result here is left for the venue's admission to refuse.
+    A request with no committed result here, or a Train whose last checkpoint ``source`` does not hold, is left for
+    the venue's admission to refuse.
     """
     view = SuccessView(source)
     for request in requests:
@@ -104,18 +105,15 @@ def _ship_upstream(source: ImmutableArtifactBlobProvider, destination: RemoteSto
             continue
         success = view.read_receipt(receipt)
         deliver_success(source, destination, receipt, attempt=success.attempt, request_id=request)
-        if (occurrence := success.continuation) is None:
+        if success.continuation is None:
             continue
-        provenance = occurrence.provenance
-        attempt = train_attempt_path(source.root, provenance.run_id)
         try:
-            pointer = occurrence_pointer(attempt, provenance)
-        except CheckpointCustodyError:
-            continue  # A Train collected here keeps no checkpoint to start from; its Evaluate reads the receipt.
-        content = bind_method_checkpoint_content(attempt, pointer, source, model_store=source)
+            pointer, content = last_checkpoint_content(view, success, request)
+        except ValueError:
+            continue
         sync_store(
             source, destination, StoreClosureRef(roots=(content.tree,)),
-            destination_ref=checkpoint_content_ref(provenance.transaction_id),
+            destination_ref=checkpoint_content_ref(pointer.transaction_id),
         )
 
 
