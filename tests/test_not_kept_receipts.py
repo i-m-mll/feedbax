@@ -1,14 +1,17 @@
 """A receipt can name a product the Store does not hold; the Store's walkers take only what it holds."""
 
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+import faulthandler
 import json
 from pathlib import Path
 
 import numpy as np
 import pytest
+import threading
 
 from feedbax.persistence.liveness import Days
 from feedbax.contracts.artifact_custody import ContentObjectRef
@@ -27,8 +30,12 @@ from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.retirement import (
     Released, Selection, apply_retirement, plan_release, plan_retirement, retirement_records, select_attempts,
 )
-from feedbax.persistence.store_check import check_store
-from feedbax.persistence.store_damage import KnownDamage, damage_records, record_damage, require_sound
+from feedbax.persistence import receipt_summaries
+from feedbax.persistence.receipt_summaries import ReceiptSummaries
+from feedbax.persistence.store_check import check_store, recorded_damage
+from feedbax.persistence.store_damage import (
+    KnownDamage, damage_records, record_damage, removed_missing, require_sound,
+)
 from scripts.proofs.effective_binding_witness import document_product, report_request
 from tests.support.store_walk import held, store_gaps
 
@@ -295,8 +302,9 @@ def test_a_missing_object_a_retirement_removed_is_not_damage(tmp_path):
     assert _integrity(store) == []
 
     record_damage(store, released, FileNotFoundError("gone"), verifier="object verification")
-    require_sound(store, released)
-    assert damage_records(store) == () and len(_integrity(store)) == 1
+    with pytest.raises(KnownDamage):
+        require_sound(store, released)
+    assert recorded_damage(store) == () and len(_integrity(store)) == 1
     assert check_store(store).findings == ()
     assert _integrity(store) == []
 
@@ -306,6 +314,59 @@ def test_a_missing_object_a_retirement_removed_is_not_damage(tmp_path):
     with pytest.raises(KnownDamage):
         require_sound(store, never)
     assert [record.expected for record in damage_records(store)] == [never]
+
+
+@contextmanager
+def _deadline(seconds: float):
+    """Fail with every thread's stack, rather than hang the suite, if the body does not return."""
+    faulthandler.dump_traceback_later(seconds, exit=True)
+    try:
+        yield
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+
+
+def test_a_fresh_process_reads_a_recorded_missing_receipt_a_ref_names_as_damage(tmp_path):
+    """Caught: deciding whether a missing object is damage reads the Store through a summary sync whose own reads ask
+    that question again, so the first read of a damaged object in a new process never returns."""
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    producer = _kept_producer(store, "linearisation", "producer-01")
+    _read(store, "gain", producer, "reader-01")
+    store.object_path(producer.ref).unlink()
+    with pytest.raises(FileNotFoundError):
+        store.get_object(producer.ref)
+    receipt_summaries._studio.cache_clear()
+    with _deadline(20):
+        with pytest.raises(KnownDamage):
+            require_sound(store, producer.ref)
+        summaries = ReceiptSummaries.studio()
+        summaries.sync(store)
+    assert [record.expected for record in damage_records(store)] == [producer.ref]
+
+
+@pytest.mark.parametrize("held", ("summary sync", "store"))
+def test_whether_a_missing_object_was_removed_is_known_while_another_thread_holds_a_lock(tmp_path, held):
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    producer = _kept_producer(store, "linearisation", "producer-01")
+    (output,) = producer.receipt.products["output"]
+    _release(store, producer.receipt.request.id, keep_removed=Days(0))
+    lock = ReceiptSummaries.studio()._syncing if held == "summary sync" else store._exclusive_lock(create=False)
+    holding, done = threading.Event(), threading.Event()
+
+    def hold():
+        with lock:
+            holding.set()
+            done.wait()
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        holding.wait()
+        with _deadline(20):
+            assert removed_missing(store, {output.content.sha256}) == {output.content.sha256}
+    finally:
+        done.set()
+        holder.join()
 
 
 def test_an_output_another_kept_result_holds_survives_its_release(tmp_path):

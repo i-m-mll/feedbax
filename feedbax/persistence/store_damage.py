@@ -122,16 +122,36 @@ def damaged_digests(store: ImmutableArtifactBlobProvider) -> tuple[str, ...]:
     )
 
 
+_removals: dict[Path, dict[str, frozenset[str]]] = {}
+"""Per Store, the digests each retirement record read in this process removed, by the record's ref name. A record is
+immutable, so it is read once; an entry goes when its record's ref does."""
+
+
 def removed_missing(store: ImmutableArtifactBlobProvider, digests: Collection[str]) -> frozenset[str]:
     """Those of ``digests``, each of an object a read found missing, that a retirement record lists as removed. Such an
-    object's absence is not damage: no observation of it is written, and none already written is outstanding."""
+    object's absence is not damage: no observation of it is written, and none already written is listed.
+
+    It reads the retirement records alone, without recording what their reads find and without taking a lock, so
+    that a read of the Store under its lock, or within a summary sync, can ask it. A record that cannot be read
+    raises."""
     if not digests:
         return frozenset()
-    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-    from feedbax.persistence.receipt_summaries import ReceiptSummaries
+    from feedbax.persistence.retirement import retirement_record
+    from feedbax.persistence.store_snapshot import RETIRED_REFS
 
-    summaries = ReceiptSummaries.studio()
-    return summaries.removed_objects(summaries.sync(ImmutableArtifactBlobProvider(store.root)), digests)
+    try:
+        names = {name for name in os.listdir(store.root / "refs" / RETIRED_REFS) if not name.startswith(".")}
+    except FileNotFoundError:
+        return frozenset()
+    read = _removals.setdefault(store.root, {})
+    for name in read.keys() - names:
+        read.pop(name, None)
+    with inspect_without_recording():
+        for name in sorted(names - read.keys()):
+            if (record := retirement_record(store, name)) is not None:
+                read[name] = frozenset(ref.sha256 for ref in (*record.plan.objects, *record.plan.unreferenced))
+    wanted = frozenset(digests)
+    return frozenset(digest for removed in list(read.values()) for digest in removed & wanted)
 
 
 def _outstanding(
@@ -144,7 +164,8 @@ def _outstanding(
 
 
 def outstanding_digests(store: ImmutableArtifactBlobProvider) -> frozenset[str]:
-    """The digests of the objects with an outstanding observation."""
+    """The digests of the objects with an outstanding observation: every observation but one of an object a retirement
+    removed that found it missing."""
     return frozenset(item.expected.sha256 for item in damage_records(store))
 
 
@@ -222,7 +243,7 @@ def checking_explicitly(store: ImmutableArtifactBlobProvider) -> bool:
 def require_sound(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> None:
     if checking_explicitly(store):
         return
-    if (observation := read_damage(store, ref.sha256)) and _outstanding(store, (observation,)):
+    if observation := read_damage(store, ref.sha256):
         raise KnownDamage(observation)
 
 
