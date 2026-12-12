@@ -108,8 +108,10 @@ def resumed_from(store: Path, attempt: str) -> int:
     recovery = view.read_owned_success(ref).receipt.recovery
     if recovery is None:
         raise StudioFailed(f"{attempt} records no checkpoint it resumed from.")
+    if (predecessor := read_named_train_job(provider, recovery.run_id)) is None:
+        raise StudioFailed(f"The Store holds no entry of {recovery.run_id}, which {attempt} resumed from.")
     (update,) = (
-        checkpoint.pointer.completed_updates for checkpoint in read_named_train_job(provider, recovery.run_id).checkpoints
+        checkpoint.pointer.completed_updates for checkpoint in predecessor.checkpoints
         if checkpoint.pointer.transaction_id == recovery.transaction_id
     )
     return update

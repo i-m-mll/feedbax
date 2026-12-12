@@ -15,19 +15,23 @@ Every project document and every file in the Store states each fact once, in the
 
 Compactness does not move work into a rollout, a training step or a keystroke. A new document kind registers a fixture with the harness.
 
-Never edit a receipt, a trace or a source list in the Store. A result leaves a Store only whole, through `feedbax store retire`, which records what it removed and why. Running it on a project's Store takes the owner's approval. An output marked not kept is never written to the Store; its receipt records what it was.
+Never edit a receipt, a trace or a source list in the Store. A result leaves a Store only whole, through `feedbax store retire`, which records what it removed and why. Running it on a project's Store takes the owner's approval. The output alone of a result now marked not kept is released by `feedbax store retire --not-kept` or Studio's Remove Kept Result; a release leaves a receipt that records what the output was, and is recorded as a retirement is. An output marked not kept is never written to the Store; its receipt records what it was.
 
 ## Processes
 
 - For each project environment, two kinds of process import the project's packages: the project's backend, which answers every read, plan, check and admission, and the Host's job workers, which compute. The Service alone prepares an environment and starts a backend.
 - Everything else is a client: a Studio window, every `feedbax` command, a script, an agent. A client asks the Service for the project's backend. A window makes its calls; a `feedbax` command sends its arguments to the backend's command route and prints what returns. It imports no project package, loads no registry, compiles no plan and runs no `uv`.
 - A client starts nothing that is already running. With no Service at the installed home it says Studio is not running; at any other home it starts that home's Service and ends it when it exits. A Host is not ended with the Service or the command that started it: admitted jobs run to their end.
+- A backend that no window, command or job uses ends after ten minutes, and the next request for its environment starts another.
 - A new command or entry adds a call to the backend, never a second way to load a project.
+- A process that is starting or busy is waited on by its state. A deadline bounds silence, never work.
 - A project that tracks the installed Studio locks the Feedbax project in the installed release. No project environment reads a checkout that merges move.
 
 ## Speed
 
 - A request's cost follows what it returns, not the size of the project or of its history. It compiles no step and reads no saved result, job or record that it does not return, and it does not repeat work whose inputs are unchanged, within a request or across requests.
+- A change names what it touches. An edit, a Host event or a Store write is turned into the steps and requests that read it, and nothing else is recomputed, rechecked or re-sent.
+- Whatever accumulates has an end. Every table, log, index, cache and record that grows with use says what removes an entry, and no everyday read or write handles it whole.
 - The page requests nothing for an item until that item is shown. A window shows what is ready; starting an environment or a backend is a state of the window, not a wait before it.
 - Nobody asks the owner for a speed budget. Start from the algorithm: what must be computed, from which inputs, and what can be shared, skipped or delivered in parts. Make each operation as fast as that allows, and stop when further gains are small.
 - A plan that changes a design says how the change affects speed, from reasoning about the algorithm and, where that is uncertain, from a prototype timed before the work is built.
@@ -45,11 +49,11 @@ Never edit a receipt, a trace or a source list in the Store. A result leaves a S
 
 ## Tests
 
-Tests are grouped by what they exercise. An in-process test has no mark. A test that starts a real Host, job worker, Studio server or other fresh process, or reads the real clock, has `real_process`, with one sentence saying what must really happen. A test of the built wheel or an installed dependency has `distribution`. The Studio browser tests are in `web/`.
+Tests are grouped by what they exercise. An in-process test has no mark. A test that starts a real Host, job worker, Studio server or other fresh process has `real_process`, with one sentence saying what must really happen. A test that compares a measured time with a budget has `timed`; these run one at a time after the other groups, and each budget states its measured floor. A test of the built wheel or an installed dependency has `distribution`. The Studio browser tests are in `web/`.
 
 - While editing, run the tests you are working against: `make test T=<files or tests>`.
-- `make test` runs the in-process tests and the real-process tests your branch changed. Run it once before a merge request.
-- After every merge, the develop run runs both groups whole on develop. When it fails it files an urgent issue naming the merge; that merge's session repairs or reverts it before other work.
+- `make test` runs the in-process tests and the real-process and timed tests your branch changed. Run it once before a merge request.
+- After every merge, the develop run runs every group whole on develop. It keeps one urgent issue open for each cause of failure and closes it when the tests pass again. It tells the session that answers for the merge's request, which repairs or reverts the merge before other work; when no session can be told, it starts one.
 - `make test-release` runs everything, including the `distribution` tests and the Studio browser tests. Run it for a release.
 
 ## Studio interface
@@ -69,6 +73,8 @@ Tests are grouped by what they exercise. An in-process test has no mark. A test 
 Use these words in Studio's text, in documents and plans, and with the owner. Studio's shown names and help are in `web/src/components/activity/vocabulary.json` and follow this section.
 
 - **Run.** What a step makes. A step has one run per combination of its sweeps and the Sets it uses across runs.
+- **Output.** One named thing a run makes: a Train's Model at a saved update and its metrics, each field of an Evaluate and its summary, an Analyze node's dataset. A run's receipt lists the outputs it made. A step's input names an output of another run.
+- **Kept, not kept.** Each output is kept in the Store or not, by the step's `keep`, which is no part of the request: changing it reruns nothing. A not-kept output is made when a run that reads it is submitted, and held until that run has finished. A Train is the exception: its request states the updates it saves.
 - **Sweep.** One field varied over a list, range or distribution of values, one run per value. Nothing else is a sweep.
 - **Set.** A document: a named list of entries. A step refers to a Set and does not copy it.
 - **Entry.** One named alternative in a Set: changes to a Model, to a Train step's method settings, or both, with any Task variables they read. In trials, entries change a Model only.
@@ -81,4 +87,4 @@ Use these words in Studio's text, in documents and plans, and with the owner. St
 - **Side run.** A run of one row of a step with changes stated when it was launched. It is listed beside the step's runs, is not a row, and no step receives it. Promote makes it a copy of the run; Dismiss removes it from the list.
 - **Axis.** The stored word for anything a step's runs vary along: a sweep, a Set used across runs, or copies of a run. Use it in code and stored documents, and rarely in shown text.
 
-Do not write "sweep" for a Set or for copies of a run, "run group", "a step's own Set", "the list", or "field" for a Set used in trials. Stored names and command ids (`sweep.axes`, `set_fields`, `toField`) keep their spelling.
+Do not write "sweep" for a Set or for copies of a run, "run group", "a step's own Set", "the list", or "field" for a Set used in trials. Do not write "member" or "product" for an output, or "retention" for `keep`. Stored names and command ids (`sweep.axes`, `set_fields`, `toField`, `products`, `role`, `ProductRef`) keep their spelling.

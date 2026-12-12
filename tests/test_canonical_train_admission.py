@@ -511,9 +511,9 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
     assert bound_input.selection.receipt == parent_success.ref
     assert bound_input.content == parent_success.receipt.products["checkpoint"][0].content
     # A binding recorded before a start named its receipt states its predecessor by job; it reads as the same start.
-    recorded = StoredTrainBinding.model_validate_json(
-        store.store.get_object(read_named_train_job(store.store, child_id).binding),
-    )
+    child_entry = read_named_train_job(store.store, child_id)
+    assert child_entry is not None
+    recorded = StoredTrainBinding.model_validate_json(store.store.get_object(child_entry.binding))
     start = recorded.canonical_request.start
     assert start is not None and start.receipt == parent_success.ref
     earlier = StoredTrainBinding.model_validate(recorded.model_dump(mode="json", exclude={"canonical_request": {"start"}}) | {

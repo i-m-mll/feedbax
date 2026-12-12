@@ -914,12 +914,15 @@ class StudioRemoteRuns:
         if observed is None:
             return _VenueObservation(record, provider=provider)
         snapshot = observed[2]
-        pending = {
-            str(row["id"]) for row in snapshot["jobs"]
+        custody = history.custody(session_id)
+        succeeded = {
+            str(row["id"]): ContentObjectRef.model_validate(outcome["store_success"]).sha256
+            for row in snapshot["jobs"]
             if row["state"] == "succeeded" and isinstance(outcome := row["outcome"], dict) and "store_success" in outcome
         }
+        collected = {job for job, sha256 in succeeded.items() if custody.get(job) == sha256}
         activity = local.project_venue_activity(
-            snapshot["jobs"], pending=pending, collected=set(),
+            snapshot["jobs"], pending=succeeded.keys() - collected, collected=collected,
         )
         off = record.phase == "closed" or provider is not None and provider.state == "off"
         for job in activity:

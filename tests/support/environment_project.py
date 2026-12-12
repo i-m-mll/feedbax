@@ -7,6 +7,7 @@ import subprocess
 
 from feedbax.contracts.project import Project
 from feedbax.examples import load_shipped_projects
+from tests.support.checkout_pins import constraint_dependencies
 from tests.support.hang import HANG_SECONDS
 from tests.support.saved_project import save_project
 
@@ -93,7 +94,7 @@ def authored_model_project() -> Project:
 def environment_project(root: Path, project: Project | None = None, *, feedbax: Path = REPO) -> Path:
     """A locked uv project at ``root`` depending on ``feedbax`` by path, holding the Studio project ``project/``."""
     shutil.copytree(_FIXTURE / "src", root / "src")
-    (root / "pyproject.toml").write_text((_FIXTURE / "pyproject.toml.in").read_text().replace("@FEEDBAX@", str(feedbax)))
+    (root / "pyproject.toml").write_text((_FIXTURE / "pyproject.toml.in").read_text().replace("@FEEDBAX@", str(feedbax)).replace("@PINS@", constraint_dependencies(feedbax)))
     subprocess.run(
         ["uv", "lock", "--offline", "--project", str(root)],
         check=True, timeout=HANG_SECONDS, capture_output=True, text=True,
