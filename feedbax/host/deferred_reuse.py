@@ -310,6 +310,8 @@ class DeferredAdmissions:
         else:
             raw = {}
         origins = TypeAdapter(LightOrigins).validate_python(raw)
+        if (subject := (launch["payload"].get("canonical_request") or {}).get("model")) is not None:
+            origins[subject["request_id"]] = self.store.synthesized_subject(row, launch["payload"]).receipt
         bindings = self.store.completion_bindings(row["id"])
         self.store.verify_completion_bindings(row, launch, bindings)
         for binding in bindings:
