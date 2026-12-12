@@ -29,7 +29,7 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import AttemptProvenance, ReceiptEvidence, SourceSnapshot
 from feedbax.contracts.dataset import REPLICATE_DIM, DatasetDescriptor, DatasetProductRef
 from feedbax.contracts.effective_success import (
-    BoundMember, EvaluationSubjectValue, RequestObject, Success, TerminalTrainSubject, UncommittedReceipt,
+    EvaluationSubjectValue, Product, RequestObject, Success, TerminalTrainSubject, UncommittedReceipt,
     read_success_object, read_success_request,
 )
 from feedbax.contracts.execution_target import attempt_target
@@ -469,10 +469,10 @@ class ResultStanding:
 
     @property
     def evaluated_size(self) -> int | None:
-        """The size of an Evaluate's retained states, which its receipt records."""
+        """The bytes the Store keeps of an Evaluate's states, as its receipt records them: its kept outputs only."""
         if self.success.evaluation_manifest is None:
             return None
-        return sum(item.recorded.size for item in self.success.products["states"])
+        return sum(item.content.size for item in self.success.products["states"] if isinstance(item, Product))
 
 
 type Unread = str | ObjectInTrash

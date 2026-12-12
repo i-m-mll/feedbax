@@ -2547,6 +2547,7 @@ class ProjectPlanService:
             request = read_effective_request(receipt, store.get_object)
             content = render_saved_figure(
                 store, request, receipt.inputs, mean=body.mean, task_names=saved.view_names(),
+                held=ImmutableArtifactBlobProvider(self.jobs.host.root / HELD_DIRECTORY),
             )
             return SavedLightProduct(content, "application/json")
         except CannotRun as error:

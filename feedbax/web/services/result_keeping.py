@@ -275,12 +275,10 @@ def marks_kept(project: Project, regions: StoredRegionResolver, step: str, eleme
     kind = project.steps[step].kind
     if kind == "evaluate":
         keep, marked = step_kept_outputs(project.steps, step)
-        unkept = {entry for entry, value in marked.items() if not value}
         if element is None:
-            return keep is not False and not unkept
-        return EVALUATE_STATES.kept(element, keep, marked) and not (
-            element.endswith("/") and any(entry.startswith(element) for entry in unkept)
-        )
+            return keep is not False and all(marked.values())
+        under = (entry for entry in marked if element.endswith("/") and entry.startswith(element))
+        return all(EVALUATE_STATES.kept(name, keep, marked) for name in (element, *under))
     if kind != "analyze":
         return True
     if element is None:
@@ -626,7 +624,8 @@ class ResultKeeping:
         actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
     ) -> StudioJobSubmission | None:
         """Hold the released outputs of ``requests``, of nodes of ``run`` or of the Evaluate run ``run``, for a viewer,
-        and make them again; None when every one is held or kept."""
+        and make them again; None when every one is held or kept. An Evaluate makes them in a later attempt of its
+        result, which writes no kept output again."""
         read = self.plans.read(project_id, revision=revision, steps={(run.variant, run.step)})
         row = read.settled.plan.row(run)
         if isinstance(row, PlannedRun) and row.kind == "evaluate":
@@ -634,7 +633,7 @@ class ResultKeeping:
                 return None
             self.hold(project_id, [row.request_id], start_host=True)
             return admit_run_selection(
-                read, (run,), self.folders, self.jobs, token=token, named=(run,), again=(run,), viewed={run: viewed},
+                read, (run,), self.folders, self.jobs, token=token, named=(run,), viewed={run: viewed},
                 actor=actor,
             )
         released = [
