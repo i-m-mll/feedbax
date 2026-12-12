@@ -99,9 +99,10 @@ from feedbax.host.records import DeferredReuse, HeldState, JobsEvidence, KeptEvi
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.evidence import EvidenceSegment
-from feedbax.contracts.refusal import ProducerHasNoResult, Refusal, UpdateNotSaved
+from feedbax.contracts.refusal import NoSuchOutput, ProducerHasNoResult, Refusal, UpdateNotSaved
+from feedbax.contracts.dataset import OutputNotKept
 from feedbax.persistence.outputs import (
-    HostFacts, Last, Pending, Read, Updates, can_still_publish, checkpoint_members, checkpoint_pin, checkpoint_read,
+    HostFacts, Last, Names, Pending, Read, Updates, can_still_publish, checkpoint_members, checkpoint_pin, checkpoint_read,
     launch_checkpoint, resolve, series_gaps,
 )
 from feedbax.persistence.store_damage import inspect_without_recording
@@ -1255,6 +1256,7 @@ class JobService(PlanJobReader):
         parents = {}
         excluded = {}
         retained = {}
+        reads: list[Read] = []
         checkpoints: tuple[BoundMember, ...] = ()
         closure = None
         awaited = None
@@ -1288,6 +1290,8 @@ class JobService(PlanJobReader):
                 if anchor is None:
                     if candidate is None and (ref := view.authored_ref(reference.request_id)) is not None:
                         retained[reference.request_id] = ref
+                        if binding.items:
+                            reads.append(Read(reference.request_id, reference.role, Names(binding.items)))
                         continue
                     absent = excluded.get(reference.request_id)
                     if absent is None:
@@ -1304,7 +1308,7 @@ class JobService(PlanJobReader):
             data["label"] = run_label(plan, row, node)
         return _Candidate(
             name, job_id, node.request_id, data, partial(self._light_job, project, plan, build, node),
-            edges=tuple(parents.values()), excluded=excluded, retained=retained, checkpoints=checkpoints,
+            edges=tuple(parents.values()), excluded=excluded, retained=retained, reads=tuple(reads), checkpoints=checkpoints,
             closure=closure, awaited=awaited, keep=node.keep if isinstance(node, PlannedElement) else True,
         )
 
@@ -1738,7 +1742,7 @@ class JobService(PlanJobReader):
                 self._reuse(
                     decision, attempt, again=again, automatic=automatic, directly_selected=directly_selected,
                 ) if decision.reuse else (
-                    _built(_within_volumes(decision.candidates, current.store_path, self.host.root), decision.build),
+                    _built(_within_volumes(decision.candidates, current.store_path, self.host.root), decision),
                     decision.record,
                 )
             )
@@ -1806,6 +1810,16 @@ class JobService(PlanJobReader):
             return snapshot, history, attempts
 
         snapshot, history, attempts = evidence()
+        facts: dict[RequestId, HostFacts] = {}
+
+        def scratch(request: RequestId) -> HostFacts:
+            """What the Host holds of ``request``'s outputs not kept, read once in the admission."""
+            if request not in facts:
+                facts[request] = HostFacts.from_json(self.host.output_facts(
+                    project=record["project"], manifest_root=record["command"]["store"], requests=(request,),
+                ))
+            return facts[request]
+
         # A reused producer whose output the Store does not keep, read by a run that is not reused, is reserved
         # instead: the Host runs it only if a reader will execute. Its readers then keep their edges to it.
         demand: set[str] = set()
@@ -1942,7 +1956,7 @@ class JobService(PlanJobReader):
                         reused_parents=reused_parents, terminal=pin,
                         requires_terminal=producer_request is not None,
                     )
-                    if isinstance(reusable, PublishedSuccess) and (
+                    if not automatic and isinstance(reusable, PublishedSuccess) and (
                         later := _later_attempt(candidate.produces, reusable, view)
                     ) is not None:
                         candidate = replace(candidate, produces=later)
@@ -1984,6 +1998,8 @@ class JobService(PlanJobReader):
                     decided.append(_rejected(
                         candidate.run_key, "cannot_run /inputs: its input was made by an earlier Host; run that step again.",
                     ))
+                elif (unread := _unresolved_input(candidate, view, scratch)) is not None:
+                    decided.append(_rejected(candidate.run_key, unread.model_dump(mode="json")))
                 else:
                     if unstated and reusable is None and not any(
                         row["state"] in _LIVE_STATES for row in history.get(candidate.request, ())
@@ -2010,7 +2026,7 @@ class JobService(PlanJobReader):
         chosen = [
             replace(item, checked_through=decisions[built.id][0], deferred_reuse=decisions[built.id][1])
             if (built := item.job) is not None else item
-            for item in _built(decided, decision.build)
+            for item in _built(decided, decision)
         ]
         phases.mark(f"admission {attempt + 1} build", items=sum(item.job is not None for item in chosen))
         admission_record = record | {"runs": runs}
@@ -2825,6 +2841,28 @@ def _later_attempt(produces: Produces, result: PublishedSuccess, view: ResultVie
     return left
 
 
+def _unresolved_input(
+    candidate: _Candidate, view: ResultView, host: Callable[[RequestId], HostFacts],
+) -> Refusal | None:
+    """Why a run cannot read the items it names of a result outside its submission, as its worker would read them: an
+    item no attempt of the result kept and the Host does not hold, or that none made, is not kept. ``host`` is asked
+    only of a result with an item not kept."""
+    for read in candidate.reads:
+        pin = {read.producer: candidate.retained[read.producer]}
+        found = resolve(read, view, at=pin)
+        if any(isinstance(item, OutputNotKept) for item in found):
+            found = resolve(read, view, host(read.producer), at=pin)
+        missing = tuple(
+            name for item in found if isinstance(item, (OutputNotKept, NoSuchOutput))
+            for name in (item.outputs if isinstance(item, OutputNotKept) else (item.output,))
+        )
+        if missing:
+            return OutputNotKept(producer=read.producer, outputs=missing)
+        if (refusal := next((item for item in found if isinstance(item, Refusal)), None)) is not None:
+            return refusal
+    return None
+
+
 def _not_kept(receipt: Success) -> bool:
     return any(isinstance(product, NotKeptProduct) for items in receipt.products.values() for product in items)
 
@@ -2909,7 +2947,7 @@ def _within_volumes(
     held: Callable[[], HeldState] = lambda: _NOTHING_HELD,
     sizes: Callable[[_Candidate], Mapping[str, int]] = _declared_sizes,
 ) -> list[AdmissionItem | _Candidate]:
-    """``decided`` with the runs of every step the volumes cannot take refused, and every run that waits on one.
+    """``decided`` with the runs of every step the volumes cannot take refused; `_built` refuses the runs that read one.
 
     Each volume has one running figure of free bytes for the submission. Each step in turn, in plan order, charges the
     ``sizes`` of what its runs that start make: each output kept to the Store's volume, and each not kept to the Host
@@ -2948,14 +2986,6 @@ def _within_volumes(
         candidate.id: refusal.model_dump(mode="json") for candidate in runs
         if (refusal := refused.get(_step(candidate))) is not None
     }
-    waiting = True
-    while waiting:
-        waiting = False
-        for candidate in decided:
-            if isinstance(candidate, _Candidate) and candidate.id not in gone and any(
-                edge.job_id in gone for edge in candidate.edges
-            ):
-                gone[candidate.id], waiting = "cannot_run /inputs: a run it reads cannot start.", True
     return [
         _rejected(candidate.run_key, gone[candidate.id])
         if isinstance(candidate, _Candidate) and candidate.id in gone else candidate
@@ -3025,6 +3055,8 @@ class _Candidate:
     edges: tuple[Edge, ...] = ()
     excluded: Mapping[RequestId, ExcludedProduct] = field(default_factory=dict)
     retained: Mapping[RequestId, ContentObjectRef] = field(default_factory=dict)
+    reads: tuple[Read, ...] = ()
+    """The items a light run reads of each result outside its submission, ``retained``, whose items it names."""
     held: HeldTrainSubject | None = None
     checkpoints: tuple[BoundMember, ...] = ()
     """A light run's exact checkpoint input, bound at admission."""
@@ -3074,11 +3106,15 @@ class _Decision:
     """The runs whose length the user has not stated, when an expansion was confirmed."""
 
 
-def _built(candidates: Sequence[AdmissionItem | _Candidate], build: SharedBuild) -> list[AdmissionItem]:
-    """Each candidate's job, in order; a candidate that cannot start, and every one whose edge reads it, rejected.
-    What the jobs import is in the Store when this returns."""
+def _built(candidates: Sequence[AdmissionItem | _Candidate], decision: _Decision) -> list[AdmissionItem]:
+    """Each of ``candidates``, what was decided of ``decision``'s runs, in order, with its job; a run that cannot start
+    rejected. Every run whose edge names a run of ``decision`` that does not start here is rejected with it: the one
+    place a rejection reaches the runs that read the rejected one. What the jobs import is in the Store when this
+    returns."""
     items = []
-    unstarted: set[str] = set()
+    unstarted = {
+        candidate.id for candidate in decision.candidates if isinstance(candidate, _Candidate)
+    } - {candidate.id for candidate in candidates if isinstance(candidate, _Candidate)}
     for candidate in candidates:
         if isinstance(candidate, AdmissionItem):
             items.append(candidate)
@@ -3094,7 +3130,7 @@ def _built(candidates: Sequence[AdmissionItem | _Candidate], build: SharedBuild)
             items.append(_rejected(candidate.run_key, str(error)))
             continue
         items.append(AdmissionItem(run_key=candidate.run_key, job=job, force_execution=candidate.again))
-    build.commit()
+    decision.build.commit()
     return items
 
 
