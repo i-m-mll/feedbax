@@ -149,7 +149,7 @@ def test_repeated_store_has_stable_identity_and_does_not_rewrite(tmp_path: Path)
 
     assert second == first
     assert second_stat.st_ino == first_stat.st_ino
-    assert second_stat.st_mtime_ns > two_days_ago + 86_400 * 10**9
+    assert second_stat.st_mtime_ns > first_stat.st_mtime_ns + 86_400 * 10**9
     assert path.read_bytes() == data
 
 

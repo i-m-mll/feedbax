@@ -159,7 +159,7 @@ def test_a_running_attempt_of_any_kind_is_starting_until_its_work_runs_and_then_
             "delivery": "delivery", "submitted_at_ms": 1, "ended_at_ms": None,
             "data": {"run_key": "run", "stage_id": "step", "scenario_id": "base", "label": "Step · run", "coordinates": {}},
         }
-        return _project_activity(job, receipt_intact=True, seen=False, earlier_definition=False, actor=None)
+        return _project_activity(job, result=True, seen=False, earlier_definition=False, actor=None)
 
     compiling = activity({"phase": "compiling", "elapsed_seconds": 1, "at_ms": 5_000})
     assert (compiling.status, compiling.running_since_ms) == (JobStatus.STARTING, None)

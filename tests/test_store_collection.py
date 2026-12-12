@@ -52,6 +52,7 @@ from feedbax.web.services.project_plan import ProjectPlanService
 import feedbax.result_accounts as result_accounts
 from scripts.proofs.effective_binding_witness import report_request
 from tests.support.application_registry import application_registries, new_application_registry_bundle
+from tests.support.hang import HANG_SECONDS
 from tests.support.commands import backend, command
 from tests.support.host import ended, job_row, resume, run_rows, token
 from feedbax.contracts.refusal import ObjectInTrash, Place, Refused
@@ -370,7 +371,7 @@ def test_a_plan_read_waits_for_no_unstated_write(tmp_path, monkeypatch):
     noted: list[tuple[Path, bool]] = []
 
     def note_stated(store, stated):
-        noted.append((store, returned.wait(5)))
+        noted.append((store, returned.wait(HANG_SECONDS)))
         called.set()
 
     monkeypatch.setattr(feedbax.project_folder, "note_stated", note_stated)
@@ -378,7 +379,7 @@ def test_a_plan_read_waits_for_no_unstated_write(tmp_path, monkeypatch):
     save_project(folders.root / "p", _project(), store=str(tmp_path / "results"))
     assert not folders.read_plan("p", revision=None).plan.diagnostics
     returned.set()
-    assert called.wait(30)
+    assert called.wait(HANG_SECONDS)
     assert noted == [(tmp_path / "results", True)]
 
 
