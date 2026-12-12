@@ -573,6 +573,7 @@ class SessionJobs:
                 semantic_root=delegated.semantic_root, store=str(self._venue_jobs.store(delegated.project).root),
                 run_keys=delegated.run_keys,
                 request_ids=delegated.request_ids, placement=self.placement, continues=delegated.resumed,
+                until=delegated.until,
             )
         except JobConflict as error:
             raise SessionError(str(error)) from error
