@@ -2415,14 +2415,17 @@ def _evaluation_field_port(
     compiled: ObjectiveExecutor | tuple[Problem, ...] | None, trials: tuple[str, ...], task: TaskSource,
     task_labels: TaskFieldLabels, variable_labels: Mapping[str, str],
     value_labels: Mapping[str, Mapping[str, str]], replicate: FieldDescriptor | None, copies: int,
+    display: ModelDocument,
 ) -> EvaluationFields:
     """Every field the Evaluate can record, with the bytes of each output for its ``copies`` Models (replicates
     times updates). It reads no rollout setting, so runs that differ in them share it. ``compiled`` is ``objective``
-    compiled in its trials."""
+    compiled in its trials. Its outputs are labelled from ``display``, the authored Model ``model`` is lowered from:
+    a compiled Model names its members by their keys."""
     from dataclasses import replace as replaced
 
     from feedbax.compiler.model_ports import ModelRegistryPorts
-    from feedbax.compiler.model_signals import model_measure_scope
+    from feedbax.compiler.model_signals import model_measure_scope, model_signal_paths
+    from feedbax.contracts.semantic_values import semantic_key
     from feedbax.contracts.expression_units import canonical_unit
     from feedbax.contracts.outputs import SUMMARY
     from feedbax.execution.evaluation_fields import declare_evaluation_fields, rollout_places
@@ -2452,9 +2455,14 @@ def _evaluation_field_port(
     )
     port = fields.port.with_replicate_axis(replicate, after=update_axis) if replicate is not None else fields.port
     authority = ModelRegistryPorts(components)
+    signals = {
+        semantic_key("model", "output", (), leaf.address.to_text()): " · ".join(path)
+        for leaf, path in model_signal_paths(display, pairing.model.signals.leaves, authority=authority)
+    }
     labels = {
         name: label for name in fields.size.fields if name != SUMMARY
-        if (label := state_name(model, name, authority) or _field_label(fields.port.variables.get(name))) is not None
+        if (label := state_name(display, name, authority) or signals.get(name)
+            or _field_label(fields.port.variables.get(name))) is not None
     }
     return replaced(fields, port=port, size=fields.size.times(copies), labels=MappingProxyType(labels))
 
@@ -5721,6 +5729,7 @@ class _Compiler:
                 trials=trials, task=effective_task, task_labels=task_labels,
                 variable_labels=labels, replicate=replica_coordinate(replica_ids) if len(replica_ids) > 1 else None,
                 copies=max(len(replica_ids), 1),
+                display=self.display_model(subject_document, effective_model, documents.get),
                 value_labels=trial_coordinate_value_names(
                     value_names, dimension="trial", ids=trials, parts=trial_names,
                 ),
@@ -6015,14 +6024,14 @@ class _Compiler:
                 _, evaluation = self.share(
                     ("evaluation port", id(pairing), content_key(documents.model), update_axis,
                      content_key(scored), objective is None, content_key(trials), content_key(variant.task),
-                     to_json(task_labels), content_key(labels), names_key, replicates, updates),
+                     to_json(task_labels), content_key(labels), names_key, replicates, updates, model_source.stamp),
                     read,
                     lambda _: (pairing, _evaluation_field_port(
                         pairing, documents.model, update_axis,
                         components=self.registries.components,
                         objective=scored, compiled=compiled, trials=trials, task=variant.task,
                         task_labels=task_labels, variable_labels=labels, replicate=replicate,
-                        copies=replicates * updates, value_labels=value_labels,
+                        copies=replicates * updates, value_labels=value_labels, display=model_source.model,
                     )),
                 )
             else:
@@ -7444,6 +7453,20 @@ class _Compiler:
                 return refused(path, diagnostic_detail(error))
         return patched
 
+    def display_model(
+        self, authored: RootDocument | None, compiled: ModelDocument, read: Callable[[str], Document | None],
+    ) -> ModelDocument:
+        """The Model that names ``compiled``'s members as they are authored: the Model document ``authored``, or for a
+        Loaded Model the Model it was loaded from; ``compiled`` when neither can be read."""
+        if authored is not None and authored.schema_id == LOADED_MODEL_SCHEMA_ID:
+            reference = LoadedModelDocument.model_validate(authored.payload).model
+            loaded = compose_document(read, reference.document, regions=self.regions)
+            if not isinstance(loaded, ProjectDiagnostic):
+                authored = loaded
+        if authored is not None and authored.schema_id == STORED_MODEL_DOCUMENT_SCHEMA_ID:
+            return read_payload(StoredModelDocument, authored.payload).lower(self.registries.components)
+        return compiled
+
     def objective_in_trials(
         self, objective: ObjectiveDocument, model: ModelDocument, pairing: TrialPair,
         read: Callable[[str], Document | None], *, inherited: bool = False,
@@ -7688,15 +7711,7 @@ class _Compiler:
             return shared("trial", role, (pair_key(task, model, driver), dimension), compute)
 
         def display_model(role: str, display: ModelDocument, read: Callable[[str], Document | None]) -> ModelDocument:
-            authored = resolved.input_documents.get(role)
-            if authored is not None and authored.schema_id == LOADED_MODEL_SCHEMA_ID:
-                reference = LoadedModelDocument.model_validate(authored.payload).model
-                loaded = compose_document(read, reference.document, regions=self.regions)
-                if not isinstance(loaded, ProjectDiagnostic):
-                    authored = loaded
-            if authored is not None and authored.schema_id == STORED_MODEL_DOCUMENT_SCHEMA_ID:
-                display = read_payload(StoredModelDocument, authored.payload).lower(self.registries.components)
-            return display
+            return self.display_model(resolved.input_documents.get(role), display, read)
 
         def state_field(
             role: str, task: PlannedInput, model: PlannedInput, dimension: str, driver: InputDriver | None,
