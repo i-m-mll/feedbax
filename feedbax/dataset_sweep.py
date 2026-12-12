@@ -14,7 +14,7 @@ from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, 
 from feedbax.contracts.member_stack import (
     MEMBER, MemberFields, OmittedField, StackLayout, shared_member_fields, stack_layout,
 )
-from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember, differing_labels
+from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember, differing_labels, entry_coordinates
 from feedbax.contracts.rollout_dataset import UPDATE, UPDATE_COORDINATE
 from feedbax.dataset import Dataset, Variable
 
@@ -305,7 +305,7 @@ def dataset_entries(
             return np.asarray(dataset.data(name, (*prefix(name), *index)))
 
         entries.append((
-            SweepInputMember(f"{member.key}/{value(MEMBER)}", {**member.coordinates, **inner}),
+            SweepInputMember(f"{member.key}/{value(MEMBER)}", entry_coordinates(member.coordinates, inner)),
             Dataset.bind(view, tensor_shapes={name: view.shape(name) for name in view.tensor_names}, load_tensor=load),
         ))
     return entries

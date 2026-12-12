@@ -787,10 +787,25 @@ class SweepInputMember:
     """The member's own checkpoint as a rule reads it (``last`` or an update), when it is one."""
 
 
+STEP_IDENTITY_COORDINATES = frozenset(("source", "model"))
+"""The labels whose values name a step. A request identifies each by content, so its values belong to the role of
+the request that reads them and are comparable only within it."""
+
+
 def differing_labels(outer: Mapping[str, SweepCoordinate], inner: Mapping[str, SweepCoordinate]) -> list[str]:
-    """The labels a member and one of its entries both carry with different values. A label both carry with one
-    value is one upstream coordinate reached by two paths, and the entry carries it once."""
-    return sorted(name for name in outer.keys() & inner.keys() if outer[name].value_id != inner[name].value_id)
+    """The labels other than step identities that a member and one of its entries both carry with different values.
+    A label both carry with one value is one upstream coordinate reached by two paths, and the entry carries it once.
+    Plan compares step identities by what they name (``_entries``)."""
+    return sorted(
+        name for name in outer.keys() & inner.keys() - STEP_IDENTITY_COORDINATES
+        if outer[name].value_id != inner[name].value_id
+    )
+
+
+def entry_coordinates(outer: Mapping[str, SweepCoordinate], inner: Mapping[str, SweepCoordinate]) -> dict[str, SweepCoordinate]:
+    """The labels of an entry of a member: both's, a step identity the member carries in the member's value, which
+    its reader identified over the whole role, where the entry's was identified among one producer's runs."""
+    return {**outer, **inner, **{name: outer[name] for name in STEP_IDENTITY_COORDINATES & outer.keys()}}
 
 
 type SweepInputs = Mapping[str, Sequence[SweepInputMember] | None]

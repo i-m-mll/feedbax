@@ -66,7 +66,9 @@ from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCo
 from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import EncodedRequest, encode_request
-from feedbax.contracts.project_sweep import SweepInputMember, differing_labels, sweep_value_name
+from feedbax.contracts.project_sweep import (
+    STEP_IDENTITY_COORDINATES, SweepInputMember, differing_labels, entry_coordinates, sweep_value_name,
+)
 from feedbax.contracts.request_refs import InputMember, MemberLabel, ProductRef, UpdateSeriesMember
 from feedbax.contracts.dataset_selectors import TASK_VARIABLE_SELECTORS, setting_members
 from feedbax.contracts.rollout_dataset import UPDATE, UPDATE_COORDINATE, trial_variable_key
@@ -514,8 +516,16 @@ class _Lowerer:
                     raise _ElementIssue(
                         path, f"Member {outer.key!r} carries the labels {differing!r} with values its entries differ from.",
                     )
+                for label in sorted(STEP_IDENTITY_COORDINATES & outer.coordinates.keys() & inner.coordinates.keys()):
+                    own = binding.named[label]
+                    held = producer.names[label][inner.coordinates[label].value_id]
+                    if (own.key, own.kind, own.card) != (held.key, held.kind, held.card):
+                        raise _ElementIssue(
+                            path, f"Member {outer.key!r} has {label} {own.outside!r}, "
+                            f"but holds an entry whose {label} is {held.outside!r}.",
+                        )
                 entries.append(SweepInputMember(
-                    f"{outer.key}/{inner.key}", {**outer.coordinates, **inner.coordinates},
+                    f"{outer.key}/{inner.key}", entry_coordinates(outer.coordinates, inner.coordinates),
                 ))
         return tuple(entries) if any(entry.coordinates for entry in entries) else ()
 

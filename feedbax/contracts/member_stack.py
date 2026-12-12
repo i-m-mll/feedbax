@@ -12,7 +12,9 @@ from pydantic import JsonValue
 from feedbax.contracts.dataset import FieldDescriptor, FieldDType
 from feedbax.contracts.identity import content_key
 from feedbax.contracts.operation import DatasetPort, common_coordinate_value_labels, with_coordinate_value_labels
-from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember, sweep_axis_name, sweep_value_identity_bytes
+from feedbax.contracts.project_sweep import (
+    STEP_IDENTITY_COORDINATES, SweepCoordinate, SweepInputMember, sweep_axis_name, sweep_value_identity_bytes,
+)
 from feedbax.contracts.request_refs import InputMember
 
 MEMBER = "member"
@@ -20,7 +22,6 @@ COMPARED_MEMBERS = ("dims", "dtype", "units", "quantity", "space", "frame", "tri
 """The descriptor members that, with a field's name, kind and shape, make members' fields alike."""
 PRESENTATION_MEMBERS = ("label", "inline_values", "stack_kind")
 """The descriptor members a stack does not compare."""
-STEP_IDENTITY_COORDINATES = frozenset(("source", "model"))
 
 
 def _axis_value_dtype(values: Sequence[JsonValue]) -> FieldDType:
