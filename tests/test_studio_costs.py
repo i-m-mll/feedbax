@@ -3,7 +3,6 @@
 A count does not depend on the machine's load. The wall time of a cold open is checked in `tests/test_studio_budgets.py`.
 """
 
-import builtins
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext

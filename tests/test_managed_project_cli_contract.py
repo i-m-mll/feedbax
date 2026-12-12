@@ -613,7 +613,7 @@ def test_an_analyze_output_is_listed_held_while_a_reader_may_run_again_and_not_k
     from feedbax.persistence.effective_success import SuccessView
     from feedbax.web.services.project_folder import ProjectFolderService
     from tests.support.host import ended, wait_until
-    from tests.support.held_outputs import PRODUCER, READER, _definition
+    from tests.support.held_outputs import PRODUCER, _definition
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")

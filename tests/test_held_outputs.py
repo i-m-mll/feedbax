@@ -12,7 +12,6 @@ from feedbax.contracts.project import Project
 from feedbax.host import light_worker
 from feedbax.host.held_outputs import HeldOutputs
 from feedbax.host.store import Store
-from feedbax.planner.project_plan import RunKey
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
