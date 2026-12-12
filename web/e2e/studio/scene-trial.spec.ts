@@ -362,7 +362,7 @@ test('under Mean a figure draws the Service\'s Mean rendering for the clock\'s B
   const response = await meanFigure;
   expect(response.status(), await response.text()).toBe(200);
   expect(response.request().postDataJSON()).toMatchObject({ mean: { by: null, align: epoch.id } });
-  const product = await response.json() as { data: unknown[] };
+  const { figure: product } = await response.json() as { figure: { data: unknown[] } };
   await expect(figures.locator('g.scatterlayer g.trace')).toHaveCount(product.data.length);
 
   // Pooled, the trials whose epochs start at different times share one condition, whose mean covers only their
@@ -380,7 +380,7 @@ test('under Mean a figure draws the Service\'s Mean rendering for the clock\'s B
   await expect(byMenu).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(byMenu).toBeHidden();
-  const times = (await pooled!.json() as { data: { x: number[] }[] }).data.flatMap(({ x }) => x);
+  const times = (await pooled!.json() as { figure: { data: { x: number[] }[] } }).figure.data.flatMap(({ x }) => x);
   const slider = footer(page).getByRole('slider', { name: studioName('playbackPosition') });
   await expect.poll(async () => Number(await slider.getAttribute('min'))).toBeCloseTo(Math.min(...times), 6);
   expect(Number(await slider.getAttribute('max'))).toBeCloseTo(Math.max(...times), 6);

@@ -4,6 +4,7 @@ from pydantic import ConfigDict, Field, JsonValue, StrictStr
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import CoordinateScalar, TrialFigureTime
+from feedbax.contracts.request_refs import RequestId
 
 
 class FigureTraceMeta(StrictModel):
@@ -59,3 +60,11 @@ class FigureProduct(StrictModel):
     data: list[PlotlyTrace]
     layout: PlotlyLayout
     frames: list[dict[str, JsonValue]] | None = None
+
+
+class StudioFigureMean(StrictModel):
+    """A figure drawn as each condition's mean, and the requests whose outputs it read, which the window holds while it
+    shows it."""
+
+    figure: FigureProduct
+    holds: list[RequestId]

@@ -223,6 +223,27 @@ def seed_mean_figure(home: str, project_id: str):
     return _seed(home, project_id, _mean_figure_project())
 
 
+def seed_not_kept_mean_figure(home: str, project_id: str):
+    """The Speed by trial Analyze over a baseline that keeps only its Task's fields, its epochs and the positions its
+    Scene draws, so the velocity the figure's Mean reads is not kept. Its Task has no ``catch``: Mean's By reads it,
+    and no Evaluate records it as an output."""
+    import json
+
+    from feedbax.contracts.rollout_dataset import EPOCH_FIELDS
+
+    raw = json.loads(json.dumps(_mean_figure_project()).replace("where(catch, start, target)", "target").replace(
+        "where(catch, 1, 0)", "0",
+    ))
+    task = raw["documents"]["task"]["payload"]
+    del task["variables"]["catch"]
+    for trial in task["validation_trials"].values():
+        del trial["variables"]["catch"]
+    raw["steps"]["baseline"] |= {"keep": False, "keep_outputs": {
+        "/v1/task/": True, "/v1/model/state/plant/effector~1position": True, **dict.fromkeys(EPOCH_FIELDS, True),
+    }}
+    return _seed(home, project_id, raw)
+
+
 def seed_selected_figure(home: str, project_id: str):
     """The Speed by trial Analyze reading the first four trials of the baseline through a Select."""
     raw = _mean_figure_project()
@@ -549,6 +570,7 @@ ACTIONS = {
     "seed-mean-conditions": HomeSeed(seed_mean_conditions),
     "seed-mean-figure": HomeSeed(seed_mean_figure),
     "seed-selected-figure": HomeSeed(seed_selected_figure),
+    "seed-not-kept-mean-figure": HomeSeed(seed_not_kept_mean_figure),
     "seed-member-figure": HomeSeed(seed_member_figure),
     "seed-step-rename": HomeSeed(seed_step_rename),
     "seed-nested-groups": HomeSeed(seed_nested_groups),

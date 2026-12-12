@@ -6,7 +6,10 @@ import { RegionSkeleton, StudioRegion, studioRegionIssue, type StudioRegionState
 import { useRootAttribute } from '@/appearance/useRootAttribute';
 import { studioAccessibleName, studioName, studioRunStatus } from '@/components/activity/studioVocabulary';
 import { StatusMark } from '@/components/ui/StatusMark';
-import { parseContract, type FigureProduct, type StudioSavedLightHistory, type StudioSavedLightResult, type TrialMeanSelection } from '@/generated/studioContracts';
+import { parseContract, type FigureProduct, type StudioFigureMean, type StudioSavedLightHistory, type StudioSavedLightResult, type TrialMeanSelection } from '@/generated/studioContracts';
+import { NotKept } from '@/components/activity/NotKept';
+import type { StudioCommand } from '@/features/projectWindow/studioCommands';
+import { notKept, useResultHold } from './resultKeeping';
 import { useTimeUnit } from '@/components/timeline/timeText';
 import { axisAttribute, FigureClockContext, figureInUnit, marksTrials, plottedTraces, timePanels, traceTrial, trialRestyle, type TimePanel } from './figureClock';
 import { Button } from '@/components/ui/Button';
@@ -92,18 +95,20 @@ type FigureSource =
   | { readonly kind: 'saved'; readonly url: string }
   | { readonly kind: 'mean'; readonly project: string; readonly revision: string; readonly jobId: string; readonly mean: TrialMeanSelection };
 
-function readFigure(source: FigureSource, signal: AbortSignal) {
-  if (source.kind === 'saved') return requestJson(source.url, { signal });
+/** The figure `source` reads, and the requests whose outputs the window holds while it shows it. */
+async function readFigure(source: FigureSource, signal: AbortSignal): Promise<StudioFigureMean> {
+  if (source.kind === 'saved') return { figure: parseContract('FigureProduct', await requestJson(source.url, { signal })), holds: [] };
   const path = `/api/projects/${encodeURIComponent(source.project)}/figures/mean`;
-  return requestJson(path, {
+  return parseContract('StudioFigureMean', await requestJson(path, {
     method: 'POST', signal,
     body: sentBody('StudioSavedFigureMeanRequest', { revision: source.revision, job_id: source.jobId, mean: source.mean }, path),
-  });
+  }));
 }
 
 const figureSize = 'h-[min(70vh,36rem)] min-h-80';
 
-function SavedPlot({ source, name }: { source: FigureSource; name: string }) {
+/** A figure's plot; under Mean, `Not kept` with `recompute` when an output it reads was released. */
+function SavedPlot({ source, name, recompute }: { source: FigureSource; name: string; recompute?: StudioCommand }) {
   const target = useRef<HTMLDivElement>(null);
   const lines = useRef<(HTMLDivElement | null)[]>([]);
   /** The drawn plot, and the seconds each unit of its time axes reads. */
@@ -113,11 +118,10 @@ function SavedPlot({ source, name }: { source: FigureSource; name: string }) {
   const { clock, declare } = useContext(FigureClockContext);
   const latest = useRef(clock);
   latest.current = clock;
-  const figure = useQuery({
-    queryKey: ['saved-plotly-figure', source],
-    queryFn: async ({ signal }) => parseContract('FigureProduct', await readFigure(source, signal)),
-  });
-  const runs = figure.data?.layout.meta.runs;
+  const read = useQuery({ queryKey: ['saved-plotly-figure', source], queryFn: ({ signal }) => readFigure(source, signal) });
+  useResultHold(source.kind === 'mean' ? source.project : '', read.data?.holds ?? []);
+  const figure = read.data?.figure;
+  const runs = figure?.layout.meta.runs;
   useEffect(() => {
     if (declare && runs) declare(runs);
   }, [declare, runs]);
@@ -126,11 +130,11 @@ function SavedPlot({ source, name }: { source: FigureSource; name: string }) {
   const step = clock?.step;
   /** The product as the window's unit reads it, and the seconds each unit of its time axes reads. */
   const shown = useMemo(() => {
-    if (!figure.data) return undefined;
-    const product = figureInUnit(figure.data, unit, step);
-    return { product, per: product !== figure.data && step ? step : 1 };
-  }, [figure.data, unit, step]);
-  const panels = useMemo(() => figure.data ? timePanels(figure.data, epoch) : [], [figure.data, epoch]);
+    if (!figure) return undefined;
+    const product = figureInUnit(figure, unit, step);
+    return { product, per: product !== figure && step ? step : 1 };
+  }, [figure, unit, step]);
+  const panels = useMemo(() => figure ? timePanels(figure, epoch) : [], [figure, epoch]);
   useEffect(() => {
     const node = target.current;
     if (!node || !shown) return;
@@ -164,7 +168,7 @@ function SavedPlot({ source, name }: { source: FigureSource; name: string }) {
       purge?.();
     };
   }, [shown, theme, plot.attempt]);
-  const restyle = figure.data && trialRestyle(figure.data, clock);
+  const restyle = figure && trialRestyle(figure, clock);
   const restyled = JSON.stringify(restyle);
   useEffect(() => {
     if (!drawn || !restyle) return;
@@ -206,13 +210,16 @@ function SavedPlot({ source, name }: { source: FigureSource; name: string }) {
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', release);
   }
-  const error = figure.error ?? plot.error;
+  const error = read.error ?? plot.error;
+  if (notKept(read.error)) {
+    return <div className={`grid place-items-center ${figureSize}`}><NotKept recompute={recompute} /></div>;
+  }
   const state: StudioRegionState = error
     ? { kind: 'failed', issue: studioRegionIssue('figures', error), retry: () => {
       setPlot(({ attempt }) => ({ attempt: attempt + 1 }));
-      if (figure.error) void figure.refetch();
+      if (read.error) void read.refetch();
     } }
-    : figure.data ? { kind: 'result', missing: [] } : { kind: 'loading' };
+    : figure ? { kind: 'result', missing: [] } : { kind: 'loading' };
   return <StudioRegion state={state} skeleton={<RegionSkeleton className={figureSize} />}>
     <div className="relative" onPointerDown={clock && panels.length ? press : undefined}>
       <div ref={target} role="img" aria-label={studioAccessibleName('figure', name)} className={`${figureSize} w-full`} aria-busy={!drawn || undefined} />
@@ -255,8 +262,10 @@ export function LightResultChoice({ history, holds, className, children }: {
  * A figure's current or previous result; under Mean (`mean`), the current result's job rendered as each condition's
  * mean at the project's `revision`.
  */
-export function SavedFigureResult({ history, name, project, revision, mean }: {
+export function SavedFigureResult({ history, name, project, revision, mean, recompute }: {
   history: StudioSavedLightHistory; name: string; project: string; revision: string; mean?: TrialMeanSelection;
+  /** Recompute Result on the current result, offered where its Mean finds an output it reads released. */
+  recompute?: StudioCommand;
 }) {
   const { declare } = useContext(FigureClockContext);
   // The runs stay declared while the plot is read again for another Mean, which keeps the clock, and its open menus,
@@ -267,7 +276,8 @@ export function SavedFigureResult({ history, name, project, revision, mean }: {
       const source: FigureSource = mean
         ? { kind: 'mean', project, revision, jobId: shown.job_id, mean }
         : { kind: 'saved', url: shown.products.figure };
-      return <SavedPlot key={JSON.stringify(source)} source={source} name={name} />;
+      return <SavedPlot key={JSON.stringify(source)} source={source} name={name}
+        recompute={shown === history.result ? recompute : undefined} />;
     }}
   </LightResultChoice>;
 }

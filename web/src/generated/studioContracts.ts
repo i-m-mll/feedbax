@@ -5278,6 +5278,11 @@ export type StudioFigureLayerValues = {
   "fill_alpha"?: number | null;
 };
 
+export type StudioFigureMean = {
+  "figure": FigureProduct;
+  "holds": Array<string>;
+};
+
 export type StudioFigurePanelValues = {
   "name": string;
 };
@@ -17530,6 +17535,13 @@ export const StudioFigureLayerValuesSchema: z.ZodType<StudioFigureLayerValues> =
   }).strict()
 );
 
+export const StudioFigureMeanSchema: z.ZodType<StudioFigureMean> = z.lazy(() =>
+  z.object({
+    "figure": FigureProductSchema,
+    "holds": z.array(z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$"))),
+  }).strict()
+);
+
 export const StudioFigurePanelValuesSchema: z.ZodType<StudioFigurePanelValues> = z.lazy(() =>
   z.object({
     "name": z.string().min(1),
@@ -22324,6 +22336,7 @@ export interface ContractTypeMap {
   StudioFigureCoordinateName: StudioFigureCoordinateName;
   StudioFigureCoordinateProblem: StudioFigureCoordinateProblem;
   StudioFigureLayerValues: StudioFigureLayerValues;
+  StudioFigureMean: StudioFigureMean;
   StudioFigurePanelValues: StudioFigurePanelValues;
   StudioFigurePort: StudioFigurePort;
   StudioFigureRole: StudioFigureRole;
@@ -23636,6 +23649,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioFigureCoordinateName: StudioFigureCoordinateNameSchema,
   StudioFigureCoordinateProblem: StudioFigureCoordinateProblemSchema,
   StudioFigureLayerValues: StudioFigureLayerValuesSchema,
+  StudioFigureMean: StudioFigureMeanSchema,
   StudioFigurePanelValues: StudioFigurePanelValuesSchema,
   StudioFigurePort: StudioFigurePortSchema,
   StudioFigureRole: StudioFigureRoleSchema,

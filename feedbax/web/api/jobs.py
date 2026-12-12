@@ -73,6 +73,7 @@ from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.studio_analyze import MAX_OPERATION_DATASET_PAGE, StudioOperationDatasetPage
 from feedbax.contracts.studio_project import StudioProjectDocumentsChanged, StudioProjectReadAgain
 from feedbax.planner.project_plan import RunKey
+from feedbax.contracts.studio_figure import StudioFigureMean
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.host import logs
@@ -536,7 +537,7 @@ def saved_operation_dataset_page(
     ))
 
 
-@router.post("/projects/{project_id}/figures/mean")
+@router.post("/projects/{project_id}/figures/mean", response_model=StudioFigureMean)
 def saved_figure_mean(
     project_id: ProjectName, body: StudioSavedFigureMeanRequest, request: Request, response: Response,
 ) -> Response:
