@@ -102,7 +102,7 @@ def _service(*args: str) -> dict:
 def _remove_fixture() -> None:
     subprocess.run(
         [sys.executable, ROOT / "desktop" / "fixture.py", "remove", FIXTURE], cwd=ROOT / "desktop",
-        capture_output=True, timeout=install.UNINSTALL_LIMIT,
+        capture_output=True,
     )
     assert not APP.parent.exists(), f"fixture {FIXTURE} was not removed"
 
@@ -116,13 +116,14 @@ class Installed:
 
 
 def _install(release: Release, installer: Release) -> Installed:
-    """Install `release` with `installer`'s installer, run from its staged bundle."""
+    """Install `release` with `installer`'s installer, run from its staged bundle, for as long as it says it is
+    alive."""
     started = time.monotonic()
-    result = subprocess.run(
-        [installer.launcher, "install", "--release", release.directory, "--jobs", "defer"],
-        capture_output=True, text=True, timeout=install.INSTALL_LIMIT + install.COMMAND_GUARD,
-    )
-    return Installed(result.returncode, result.stdout, result.stderr, time.monotonic() - started)
+    try:
+        result = install.follow([installer.launcher, "install", "--release", release.directory, "--jobs", "defer"])
+    except subprocess.CalledProcessError as failed:
+        return Installed(failed.returncode, "", failed.stderr, time.monotonic() - started)
+    return Installed(0, json.dumps(result), "", time.monotonic() - started)
 
 
 @contextmanager

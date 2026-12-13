@@ -75,12 +75,15 @@ class Retirement:
         self._root = str(service.root)
         self._live_sessions = live_sessions
 
-    def retire(self, disposition: ShutdownMode, launchd_bound: float | None = None) -> dict:
+    def retire(
+        self, disposition: ShutdownMode, launchd_bound: float | None = None, answered: Callable[[], None] = lambda: None,
+    ) -> dict:
         """Retire the runtime by ``disposition``: ``deferred`` while a job or a live session needs it, ``ready_to_stop``
         once the Host has released it. A Host this Service would start is no longer started once it is retired.
 
         The wait is on the Host's state: while it answers that the runtime is still settling, this asks again, and a
-        Host that stops answering ends the wait with `HostClient`'s refusal. ``launchd_bound`` is given only after
+        Host that stops answering ends the wait with `HostClient`'s refusal; ``answered`` runs after each answer that
+        the runtime is still settling. ``launchd_bound`` is given only after
         launchd's SIGTERM, when launchd kills the job at its own exit timeout whatever runs: the result is then
         ``timed_out`` once that many seconds have passed."""
         if disposition == "defer" and (sessions := self._live_sessions()):
@@ -97,10 +100,26 @@ class Retirement:
                 return {
                     "status": "timed_out", "disposition": disposition, "unsettled_training": result.get("jobs", []),
                 }
+            answered()
             time.sleep(0.1)
 
     async def stop(self, disposition: ShutdownMode) -> dict:
         return await asyncio.to_thread(self.retire, disposition)
+
+
+class _Alive:
+    """Print ``{"seconds": n}``, a line of the stop stream, at most every `STREAM_REPEAT_SECONDS` while called: the
+    sign of life that the launcher reading this process's output passes on, as the Service's stop stream does."""
+
+    def __init__(self) -> None:
+        self._began = self._said = time.monotonic()
+
+    def __call__(self) -> None:
+        from feedbax.desktop.control import STREAM_REPEAT_SECONDS
+
+        if (now := time.monotonic()) - self._said >= STREAM_REPEAT_SECONDS:
+            self._said = now
+            print(json.dumps({"seconds": round(now - self._began)}), flush=True)
 
 
 def _register_stop(app, server, windows: ScriptedWindows, retirement: Retirement) -> None:
@@ -405,7 +424,9 @@ def main() -> None:
     if args.action == "retire-host":
         try:
             with _service_lock(paths.control, args.owner_fd):
-                result = Retirement(HostClient(paths.host, interpreter=None), service).retire(args.disposition, args.wait)
+                result = Retirement(HostClient(paths.host, interpreter=None), service).retire(
+                    args.disposition, args.wait, _Alive(),
+                )
                 print(json.dumps(result))
         except _OwnerHeld:
             print(json.dumps({"status": "owner_held"}))

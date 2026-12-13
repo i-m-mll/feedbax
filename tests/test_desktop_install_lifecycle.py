@@ -70,8 +70,8 @@ class Service:
                 }
             return {"status": "unavailable" if old else self.state}
         if action == "stop":
-            assert lock is not None and limit is not None
             waits = args[1:] != ()
+            assert lock is not None and (limit is None) != waits, "only a deadline launcher's stop is limited"
             if waits != (commit in self.deadline_launchers):
                 raise self.installer.ServiceFailed(
                     f"`service stop {' '.join(args)}` exited with 1: Unknown Studio service operation",
@@ -536,3 +536,23 @@ def test_a_release_installs_over_one_of_the_earlier_schema(installation, tmp_pat
     assert installer.verify(app)["source_commit"] == "second"
     assert service.summary == READY and registrations == {app, unrelated}
     assert _settled(installer, app, control)
+
+
+@pytest.mark.real_process(
+    "A real process prints a line of life every 0.1 s for four times the silence bound before its result, and another"
+    " prints nothing: the reader must really wait on the pipe."
+)
+def test_a_process_followed_by_its_lines_is_given_up_only_when_it_is_silent(installation, monkeypatch):
+    """Mistake: a stop or an install that works longer than a limit is cut off though it says it is alive; or one
+    that has stopped saying anything is waited on for ever."""
+    installer = installation[0]
+    monkeypatch.setattr(installer, "SILENCE", 0.5)
+    alive = (
+        "import json, time\n"
+        "for n in range(20):\n"
+        "    print(json.dumps({'seconds': n}), flush=True); time.sleep(0.1)\n"
+        "print(json.dumps({'status': 'ready_to_stop'}))\n"
+    )
+    assert installer.follow([sys.executable, "-c", alive]) == {"status": "ready_to_stop"}
+    with pytest.raises(installer.Silent):
+        installer.follow([sys.executable, "-c", "import time; time.sleep(30)"])

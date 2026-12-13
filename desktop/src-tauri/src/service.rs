@@ -32,6 +32,13 @@ const CONTROL: &str = "http://localhost/_desktop";
 const STREAM_SILENCE: Duration = Duration::from_secs(60);
 #[cfg(test)]
 const STREAM_SILENCE: Duration = Duration::from_millis(300);
+/// How often a stop says it is still waiting, with a `{"seconds": n}` line: the Service's stop stream and
+/// `retire-host` do so, and `service stop` passes their lines on and says so itself while it waits on a state.
+/// `feedbax.desktop.control.STREAM_REPEAT_SECONDS` is the same.
+#[cfg(not(test))]
+const STREAM_REPEAT: Duration = Duration::from_secs(15);
+#[cfg(test)]
+const STREAM_REPEAT: Duration = Duration::from_millis(100);
 /// launchd's bound, not ours: launchd kills the background job `ExitTimeOut` (45 s, `desktop/package.py`) after its
 /// SIGTERM, whatever runs. After the Service has interrupted its jobs, the job's last retirement of the Host gives up
 /// after these seconds of that, so that it reports what it could not release before launchd ends it.
@@ -185,17 +192,50 @@ impl Release {
     }
 
     fn call(&self, action: &str, args: &[&str], owner: Option<&File>) -> Result<Value> {
+        self.call_heard(action, args, owner, &mut |_| {})
+    }
+
+    /// `action`'s result, the last line it prints; `heard` hears the seconds of each `{"seconds": n}` line before it,
+    /// as it is printed.
+    fn call_heard(
+        &self,
+        action: &str,
+        args: &[&str],
+        owner: Option<&File>,
+        heard: &mut dyn FnMut(u64),
+    ) -> Result<Value> {
         let mut command = self.command(action);
-        command.args(args);
+        command
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         if let Some(owner) = owner {
             pass_owner(&mut command, owner);
         }
-        let output = command.output()?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
+        let mut child = command.spawn()?;
+        let mut stderr = child.stderr.take().ok_or("Missing Studio stderr pipe")?;
+        let errors = thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stderr.read_to_string(&mut text);
+            text
+        });
+        let stdout = child.stdout.take().ok_or("Missing Studio stdout pipe")?;
+        let mut result = None;
+        for line in
+            serde_json::Deserializer::from_reader(BufReader::new(stdout)).into_iter::<Value>()
+        {
+            let line = line?;
+            match line.get("seconds").and_then(Value::as_u64) {
+                Some(seconds) => heard(seconds),
+                None => result = Some(line),
+            }
+        }
+        let status = child.wait()?;
+        let stderr = errors.join().map_err(|_| "Studio stderr reader panicked")?;
+        if !status.success() {
             return Err(format!("Studio {action} failed: {}", stderr.trim()).into());
         }
-        Ok(serde_json::from_slice(&output.stdout)?)
+        Ok(result.ok_or_else(|| format!("Studio {action} printed no result"))?)
     }
 
     pub fn paths(&self) -> Result<Paths> {
@@ -338,7 +378,7 @@ impl Release {
         if paths.control.join("installation.json").exists() {
             return Ok(json!({"status": "recovery_required"}));
         }
-        Control::new(self, &paths)?.request_stop("checkpoint")
+        Control::new(self, &paths)?.request_stop("checkpoint", &mut |_| {})
     }
 
     pub fn activity_activation(&self, paths: &Paths) -> Result<File> {
@@ -586,10 +626,26 @@ impl Control {
     }
 
     /// The Service's answer to a stop, waited for while it settles its jobs for as long as it says so; only its
-    /// silence for `STREAM_SILENCE` ends the wait.
-    fn request_stop(&self, disposition: &str) -> Result<Value> {
-        self.stream_lines("stop", &json!({"disposition": disposition}))?
-            .next()
+    /// silence for `STREAM_SILENCE` ends the wait. `heard` hears the seconds of each line that says so.
+    fn request_stop(&self, disposition: &str, heard: &mut dyn FnMut(u64)) -> Result<Value> {
+        let response = self
+            .stream
+            .post(format!("{CONTROL}/stop"))
+            .json(&json!({"disposition": disposition}))
+            .send()?
+            .error_for_status()?;
+        serde_json::Deserializer::from_reader(BufReader::new(response))
+            .into_iter::<Value>()
+            .find(|line| match line {
+                Ok(line) => match line.get("seconds").and_then(Value::as_u64) {
+                    Some(seconds) => {
+                        heard(seconds);
+                        false
+                    }
+                    None => true,
+                },
+                Err(_) => true,
+            })
             .ok_or("The Studio service ended its answer to the stop without a result")?
             .map_err(|error| {
                 format!("The Studio service stopped answering while it settled its jobs: {error}")
@@ -598,21 +654,29 @@ impl Control {
     }
 
     /// Stops the Service from any state, waiting on its state: a start, the stop request and an exit are each waited
-    /// for while the Service shows them, and only the stop request's silence ends a wait.
+    /// for while the Service shows them, and only the stop request's silence ends a wait. `heard` hears the seconds
+    /// of the stop every `STREAM_REPEAT` or more often, from the Service's stream, from `retire` or from this wait.
     /// `ready_to_stop` means the socket is silent, `owner.lock` is free and `retire` released the Host.
-    fn stop(&self, disposition: &str, mut retire: impl FnMut() -> Result<Value>) -> Result<Value> {
+    fn stop(
+        &self,
+        disposition: &str,
+        heard: &mut dyn FnMut(u64),
+        mut retire: impl FnMut(&mut dyn FnMut(u64)) -> Result<Value>,
+    ) -> Result<Value> {
+        let begun = Instant::now();
+        let mut said = begun;
         loop {
             let state = self.state()?;
             match state {
                 ServiceState::Ready(_) => {
-                    let reply = self.request_stop(disposition)?;
+                    let reply = self.request_stop(disposition, heard)?;
                     if reply["status"] != "ready_to_stop" {
                         return Ok(reply);
                     }
                 }
                 ServiceState::Mismatch(_) => return Ok(state.report()),
                 ServiceState::Absent => {
-                    let reply = retire()?;
+                    let reply = retire(heard)?;
                     if reply["status"] != "owner_held" {
                         return Ok(reply);
                     }
@@ -621,10 +685,16 @@ impl Control {
                 ServiceState::Stopping(_) | ServiceState::Starting => {}
             }
             let exiting = !matches!(state, ServiceState::Starting);
-            self.await_state(None, |next| match next {
-                ServiceState::Absent => true,
-                ServiceState::Starting => false,
-                _ => !exiting,
+            self.await_state(None, |next| {
+                if said.elapsed() >= STREAM_REPEAT {
+                    said = Instant::now();
+                    heard(begun.elapsed().as_secs());
+                }
+                match next {
+                    ServiceState::Absent => true,
+                    ServiceState::Starting => false,
+                    _ => !exiting,
+                }
             })?;
         }
     }
@@ -1009,9 +1079,11 @@ pub fn cli(args: &[String]) -> Result<()> {
         ("stop", [disposition @ ("defer" | "checkpoint" | "force")]) => {
             let paths = release.paths()?;
             let _lock = mutation_lock(&paths, descriptor)?;
-            let stopped = Control::new(&release, &paths)?.stop(disposition, || {
-                release.call("retire-host", &["--disposition", disposition], None)
-            })?;
+            let mut said = |seconds: u64| println!("{}", json!({"seconds": seconds}));
+            let stopped =
+                Control::new(&release, &paths)?.stop(disposition, &mut said, |heard| {
+                    release.call_heard("retire-host", &["--disposition", disposition], None, heard)
+                })?;
             if stopped["status"] == "ready_to_stop" && descriptor.is_none() {
                 release.unregister()?;
             }
@@ -1372,22 +1444,29 @@ mod tests {
     }
 
     #[test]
-    fn stop_waits_for_a_starting_service_and_then_stops_it() {
+    fn stop_waits_for_a_starting_service_saying_so_and_then_stops_it() {
         let service = Service::starting();
         let mut retired = 0;
+        let mut heard = Vec::new();
         let stopped = thread::scope(|scope| {
             let stopping = scope.spawn(|| {
-                service.control().stop("defer", || {
-                    retired += 1;
-                    Ok(json!({"status": "ready_to_stop", "disposition": "defer"}))
-                })
+                service
+                    .control()
+                    .stop("defer", &mut |seconds| heard.push(seconds), |_| {
+                        retired += 1;
+                        Ok(json!({"status": "ready_to_stop", "disposition": "defer"}))
+                    })
             });
-            service.await_polls(3);
+            let begun = Instant::now();
+            while begun.elapsed() < STREAM_REPEAT * 3 {
+                service.await_polls(1);
+            }
             service.show(Some("ready"), true);
             stopping.join().unwrap().unwrap()
         });
         assert_eq!(stopped["status"], "ready_to_stop");
         assert_eq!(retired, 1);
+        assert!(heard.len() >= 2, "{heard:?}");
         let shown = service.shown.lock().unwrap();
         assert_eq!(shown.stopped.as_deref(), Some("defer"));
         assert!(!owner_held(&service.directory.join("owner.lock")).unwrap());
@@ -1399,7 +1478,7 @@ mod tests {
         let mut retired = 0;
         let stopped = thread::scope(|scope| {
             let stopping = scope.spawn(|| {
-                service.control().stop("defer", || {
+                service.control().stop("defer", &mut |_| {}, |_| {
                     retired += 1;
                     if retired == 1 {
                         service.show(None, true);
@@ -1426,7 +1505,7 @@ mod tests {
         service.shown.lock().unwrap().lingers = true;
         let stopped = thread::scope(|scope| {
             let stopping = scope.spawn(|| {
-                service.control().stop("defer", || {
+                service.control().stop("defer", &mut |_| {}, |_| {
                     Ok(json!({"status": "ready_to_stop", "disposition": "defer"}))
                 })
             });
@@ -1459,8 +1538,13 @@ mod tests {
             shown.settling = STREAM_SILENCE * 4;
             shown.repeats = true;
         }
-        let reply = service.control().request_stop("checkpoint").unwrap();
+        let mut heard = Vec::new();
+        let reply = service
+            .control()
+            .request_stop("checkpoint", &mut |seconds| heard.push(seconds))
+            .unwrap();
         assert_eq!(reply["status"], "ready_to_stop");
+        assert!(heard.len() >= 4, "{heard:?}");
 
         let service = Service::start();
         {
@@ -1469,7 +1553,10 @@ mod tests {
             shown.repeats = false;
         }
         let begun = Instant::now();
-        let error = service.control().request_stop("checkpoint").unwrap_err();
+        let error = service
+            .control()
+            .request_stop("checkpoint", &mut |_| {})
+            .unwrap_err();
         assert!(error.to_string().contains("stopped answering"), "{error}");
         assert!(
             begun.elapsed() < STREAM_SILENCE * 3,
