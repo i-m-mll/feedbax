@@ -3579,12 +3579,14 @@ def test_the_list_of_results_marked_not_kept_compiles_no_step_a_backend_has_comp
 def _cold_run_decodes(
     root: Path, steps: int, asked: list[str], again: int, monkeypatch, host, *, edited: bool = False,
     added: tuple[str, ...] = (),
-) -> dict[str, Counter[str]]:
+) -> tuple[dict[str, Counter[str]], dict[str, tuple[int, int]]]:
     """What a `feedbax run` of the current rows ``asked`` decodes from the Store in a backend that has read nothing,
     by kind of object and digest, after each of ``asked`` was run ``again`` more times, when ``edited``, after its
     request was changed and run, so that its address holds a previous result of another request, and after one later
     attempt for each of the outputs ``added``, which its step then keeps, each made by an attempt that adds it to the
-    result. The inline Host's reads are its process's, not the backend's."""
+    result, and, for each of ``asked``, the size its row shows after that run and the sum of the kept outputs that
+    `feedbax result outputs` lists, a read of the plan having decoded each receipt once. The inline Host's reads are
+    its process's, not the backend's."""
     from feedbax import result_accounts
     from feedbax.contracts import effective_success
     from feedbax.bin.project_commands import run_project_command
@@ -3650,7 +3652,22 @@ def _cold_run_decodes(
                     return _original(*args, **kwargs)
                 patch.setattr(module, name, counted)
             run(*asked)
-    return decoded
+            ran = deepcopy(decoded)
+            shown = whole_train_runs(client, client.get(URL).json()["project_id"], None)["window_map"]["evaluations"]
+            rows = {row["key"]["step"]: row["result"]["size_bytes"] for row in shown if row["key"]["step"] in asked}
+            assert set(rows) == set(asked) and all(count == 1 for count in decoded["receipt"].values()), decoded
+        out = io.StringIO()
+        code = run_project_command(
+            client.app.state, ["result", "outputs", *asked, "--json"], cwd=root / NAME, environment={}, stdout=out,
+            stderr=io.StringIO(),
+        )
+        assert code == 0, out.getvalue()
+        listed = {
+            result["address"].split("/")[-1].split("@")[0]: sum(
+                item["size_bytes"] for item in result["outputs"] if item["custody"] == "kept"
+            ) for result in json.loads(out.getvalue())["results"]
+        }
+    return ran, {step: (rows[step], listed[step]) for step in asked}
 
 
 def test_a_cold_run_of_current_evaluates_reads_each_asked_receipt_once_whatever_the_rest_and_history(
@@ -3675,7 +3692,7 @@ def test_a_cold_run_of_current_evaluates_reads_each_asked_receipt_once_whatever_
     }
     counts = {}
     for name, (steps, asked, again) in variants.items():
-        decoded = _cold_run_decodes(
+        decoded, sizes = _cold_run_decodes(
             tmp_path / name.replace(" ", "-"), steps, asked, again, monkeypatch, inline_host,
             edited=name == "earlier request",
             added=("/v1/task/output/target_vel", "/v1/task/output/goal") if name == "attempts that add outputs" else (),
@@ -3684,6 +3701,7 @@ def test_a_cold_run_of_current_evaluates_reads_each_asked_receipt_once_whatever_
         assert all(
             count == 1 for kind, digests in decoded.items() if kind != "validity" for count in digests.values()
         ), (name, decoded)
+        assert all(shown == listed for shown, listed in sizes.values()), (name, sizes)
         counts[name] = {kind: len(digests) for kind, digests in decoded.items()}
     one = counts["one asked"]
     assert one["receipt"] == 1, counts
