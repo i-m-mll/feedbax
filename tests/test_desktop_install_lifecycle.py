@@ -18,17 +18,15 @@ class Service:
 
     A release starts after `start_seconds[commit]` (0 by default), or never if it is in `crashing`, in
     which case each start writes to the service's stderr log and launchd relaunches it. A release's
-    launcher is the current one, whose `stop` takes no deadline, unless its commit is in
-    `deadline_launchers`, whose `stop` requires a `--wait` deadline, or in `old_launchers`: the launcher of a
-    release made before service states, whose `health` cannot tell starting from absent and whose `stop`
-    refuses `--wait` and fails on a service that is still starting, with the texts it wrote at aab74387.
+    launcher is the current one, whose `stop` takes no deadline, unless its manifest states the deadline
+    generation's service protocol: its `stop` then requires a `--wait` deadline.
     """
 
     def __init__(self, installer, destination, control, logs):
         self.installer, self.destination, self.control, self.logs = installer, destination, control, logs
         self.verified: list[tuple[str, ...]] = []
         self.state, self.registered = "unavailable", False
-        self.start_seconds, self.crashing, self.old_launchers, self.deadline_launchers = {}, set(), set(), set()
+        self.start_seconds, self.crashing = {}, set()
         self.homeless: set[str] = set()
         """Releases whose Service starts and whose home backend cannot: their wait reports `backend_failed`."""
         self.starts = []
@@ -48,8 +46,8 @@ class Service:
             return staged_answer(self.runpod)
         assert app == self.destination
         assert self._installing(), f"`service {action}` ran while no installer held installing.lock"
-        commit = _manifest(self.installer, app)["source_commit"]
-        old = commit in self.old_launchers
+        manifest = _manifest(self.installer, app)
+        commit = manifest["source_commit"]
         if action == "register":
             assert lock is not None
             self.registered, self.state = True, "starting"
@@ -74,11 +72,11 @@ class Service:
                     "installed_path": str(self.destination / "Contents"),
                     "runtime": {"source_commit": commit},
                 }
-            return {"status": "unavailable" if old else self.state}
+            return {"status": self.state}
         if action == "stop":
             waits = args[1:] != ()
             assert lock is not None and (limit is None) != waits, "only a deadline launcher's stop is limited"
-            if waits != (commit in self.deadline_launchers):
+            if waits != (manifest["service_protocol"] == self.installer.DEADLINE_PROTOCOL):
                 raise self.installer.ServiceFailed(
                     f"`service stop {' '.join(args)}` exited with 1: Unknown Studio service operation",
                 )
@@ -86,11 +84,6 @@ class Service:
                 assert args[1] == "--wait" and limit > float(args[2])
             if self.live_work and args[0] == "defer":
                 return {"status": "deferred", "jobs": 1}
-            if old and self.state == "starting":
-                raise self.installer.ServiceFailed(
-                    f"`service stop {args[0]}` exited with 1: Studio retire-host failed: Traceback (most recent call "
-                    "last):\nRuntimeError: another Studio service owns this instance",
-                )
             self.state = "unavailable"
             return {"status": "ready_to_stop"}
         if action == "unregister":
@@ -114,6 +107,8 @@ class Service:
 
 
 READY = {"state": "ready", "registered": True}
+PROTOCOLS = {"current": None, "deadline": 1}
+"""The service protocol each launcher generation's release states; `None` is this build's."""
 BUILT = ["feedbax", "venue", "release"]
 ABSENT = {"state": "unavailable", "registered": False}
 
@@ -122,12 +117,12 @@ def _manifest(installer, app):
     return installer.json.loads((app / "Contents" / installer.MANIFEST).read_bytes())
 
 
-def _bundle(installer, app, revision, bundle=PRODUCTION, schema=None, requirement="same"):
+def _bundle(installer, app, revision, bundle=PRODUCTION, schema=None, requirement="same", protocol=None):
     """Write a release whose manifest carries what the fake seal and signature report."""
     (app / "Contents" / "Resources").mkdir(parents=True)
     (app / "Contents" / installer.MANIFEST).write_bytes(installer.json_bytes({
         "schema": schema or importlib.import_module("seal").RELEASE_SCHEMA, "bundle_id": bundle, "source_commit": revision,
-        "requirement": requirement,
+        "service_protocol": protocol or importlib.import_module("seal").SERVICE_PROTOCOL, "requirement": requirement,
     }))
     source = app / "Contents" / "Resources" / "feedbax-project"
     source.mkdir(parents=True)
@@ -215,11 +210,11 @@ def test_cleanup_accepts_only_an_absent_exact_registration(tmp_path, monkeypatch
     assert calls == expected
 
 
-def _release(installer, releases, revision, bundle=PRODUCTION, requirement="same"):
+def _release(installer, releases, revision, bundle=PRODUCTION, requirement="same", protocol=None):
     """A staged release: its bundle under a name Launch Services ignores, and the receipt its build verified."""
     release = releases / revision
     staged = release / installer.STAGED_BUNDLE
-    _bundle(installer, staged, revision, bundle, requirement=requirement)
+    _bundle(installer, staged, revision, bundle, requirement=requirement, protocol=protocol)
     (release / "receipt.json").write_bytes(installer.json_bytes(installer.verify(staged)))
     (release / "build.json").write_bytes(installer.json_bytes({"built": BUILT}))
     return release
@@ -272,14 +267,12 @@ def test_replacement_refused_by_an_open_studio_can_be_retried(installation, tmp_
 
 
 @pytest.mark.parametrize("retiring", ["ready", "starting"])
-@pytest.mark.parametrize("launcher", ["current", "deadline", "old"])
+@pytest.mark.parametrize("launcher", ["current", "deadline"])
 def test_a_release_that_becomes_ready_late_installs(installation, tmp_path, launcher, retiring):
     """The new release starts after 41 s, as a freshly unpacked one did; the retiring one may itself be starting."""
     installer, app, control, unrelated, registrations, service, _ = installation
     releases = tmp_path / "releases"
-    if launcher != "current":
-        getattr(service, f"{launcher}_launchers").add("first")
-    installer.install(_release(installer, releases, "first"), "defer")
+    installer.install(_release(installer, releases, "first", protocol=PROTOCOLS[launcher]), "defer")
     service.state = retiring
     service.start_seconds["second"] = 41
     assert installer.install(_release(installer, releases, "second"), "defer")["status"] == "installed"
@@ -289,17 +282,15 @@ def test_a_release_that_becomes_ready_late_installs(installation, tmp_path, laun
     assert _settled(installer, app, control)
 
 
-@pytest.mark.parametrize("launcher", ["current", "deadline", "old"])
+@pytest.mark.parametrize("launcher", ["current", "deadline"])
 @pytest.mark.parametrize("previous", [True, False])
 def test_a_release_that_fails_to_start_leaves_the_previous_installation(installation, tmp_path, previous, launcher):
     """The failed release is still being relaunched when it is rolled back."""
     installer, app, control, unrelated, registrations, service, _ = installation
     releases = tmp_path / "releases"
     if previous:
-        if launcher != "current":
-            getattr(service, f"{launcher}_launchers").add("first")
         service.start_seconds["first"] = 41
-        installer.install(_release(installer, releases, "first"), "defer")
+        installer.install(_release(installer, releases, "first", protocol=PROTOCOLS[launcher]), "defer")
     service.crashing.add("broken")
     with pytest.raises(installer.InstallationFailed, match="ImportError: broken cannot start"):
         installer.install(_release(installer, releases, "broken"), "defer")
