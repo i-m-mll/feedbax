@@ -78,6 +78,11 @@ class Delegation(SessionModel):
     (``continued_attempts``). A delegation saved before publications were chained also names those attempts first."""
 
     @property
+    def again(self) -> tuple[RunKey, ...]:
+        """The delegated rows the machine runs again whatever result they have here: every one."""
+        return self.run_keys
+
+    @property
     def resumed(self) -> str | None:
         """The attempt this delegation resumes, or None when it starts its runs."""
         return str(self.continues[-1]["id"]) if self.continues else None
@@ -105,11 +110,17 @@ class _Shipped(NamedTuple):
 
 
 def _shipment(view: SuccessView, delegated: Delegation) -> tuple[_Shipped, ...]:
-    """What ``delegated`` ships to a machine: each upstream request's result, with a Train's last checkpoint.
+    """What ``delegated`` ships to a machine: each upstream request's result, with a Train's last checkpoint, and the
+    newest result here of each row it runs again, which the machine's attempt then supersedes.
 
     Raises Refused when an upstream result or its last checkpoint is absent.
     """
-    shipped = []
+    again = set(delegated.again)
+    shipped = [
+        _Shipped(request, receipt, view.read_receipt(receipt).attempt, None)
+        for key, request in zip(delegated.run_keys, delegated.request_ids or (), strict=False)
+        if key in again and (receipt := view.authored_ref(request)) is not None
+    ]
     for request in delegated.upstream:
         if (receipt := view.authored_ref(request)) is None:
             raise Refused(ProducerHasNoResult(producer=request))
@@ -577,6 +588,7 @@ def admit_saved_delegation(
     if (resumed := request.resumed) is None:
         return jobs.admit_plan(
             folders, reviewed, run_keys=request.run_keys, token=token, placement=placement, until=request.until,
+            again=request.again,
         )
     (key,) = request.run_keys
     return jobs.resume_submission(

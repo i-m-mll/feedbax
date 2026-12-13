@@ -81,6 +81,11 @@ class PublicationConflict(ValueError):
     """A ref the publication read moved before it was written."""
 
 
+class ResultChangedHere(PublicationConflict):
+    """A collected attempt does not supersede the request's result in the destination: that result changed after
+    the attempt's machine was given the one it supersedes."""
+
+
 class ReceiptFormatError(ValueError):
     """The retained receipt or its evidence fails the current format."""
 
@@ -562,7 +567,7 @@ class SuccessView:
             graph = closure.for_admission(receipt_ref)
             current = self.authored_ref(request_id)
             if promote and current not in (None, receipt_ref, receipt.supersedes):
-                raise PublicationConflict("Destination has a different authored success")
+                raise ResultChangedHere("Destination has a different authored success")
             added: dict[str, ContentObjectRef] = {}
             for ref, result in graph.receipts:
                 held = self.attempt_ref(result.attempt) or added.setdefault(result.attempt, ref)

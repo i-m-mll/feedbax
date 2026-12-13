@@ -3236,10 +3236,11 @@ def take_custody(
 
     A live Train is taken at the source's current entry, which can be newer than the observed one. A succeeded Train
     also brings its final entry, so ``store`` holds every checkpoint it published. The destination Store answers what
-    custody is already held, so a repeat transfers nothing.
+    custody is already held, so a repeat transfers nothing. A succeeded attempt whose request's result here changed
+    after its machine was approved is held beside that result: its attempt is committed and the result here stays.
     """
-    from feedbax.persistence.effective_success import SuccessView
-    from feedbax.persistence.store_sync import collect_success
+    from feedbax.persistence.effective_success import ResultChangedHere, SuccessView
+    from feedbax.persistence.store_sync import collect_success, collect_success_evidence
     from feedbax.persistence.train_job import collect_train_job, held_train_job_ref
 
     kind, state, ref = attempt_evidence(attempt, project=project)
@@ -3257,12 +3258,15 @@ def take_custody(
     view = SuccessView(destination)
     held = view.attempt_ref(attempt_id)
     if held is None:
-        collect_success(
-            source, destination, ref, attempt=attempt_id, request_id=request_id,
-            expected_target=attempt_target(attempt["data"].get("target")),
-            verify=_require_train_continuation if kind == "train" else partial(_verify_evaluate_receipt, attempt),
-            progress=progress,
-        )
+        try:
+            collect_success(
+                source, destination, ref, attempt=attempt_id, request_id=request_id,
+                expected_target=attempt_target(attempt["data"].get("target")),
+                verify=_require_train_continuation if kind == "train" else partial(_verify_evaluate_receipt, attempt),
+                progress=progress,
+            )
+        except ResultChangedHere:
+            collect_success_evidence(source, destination, ref, attempt=attempt_id, request_id=request_id)
     elif held != ref:
         raise JobConflict("The destination Store holds different evidence for this attempt.")
     else:
