@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 import time
@@ -283,14 +284,15 @@ def test_an_installed_home_backend_runs_while_remote_runs_need_it_and_otherwise_
 ):
     """Caught: the home backend of an installed Studio starts with the Service though no remote session is live, or
     not when one is; a project backend keeps it running; a call of the remote runs finds it ended instead of starting
-    it, or it ends while a call is forwarded to it."""
+    it, or it ends while a call is forwarded to it and not yet accepted."""
     stubbed = _Stubbed(tmp_path, studio_root, monkeypatch, lambda stubbed, control: {"ended": True})
     home = Path("the home backend")
     forwarded, released = Event(), Event()
 
-    def forward(control, method, target, body):
+    def forward(control, method, target, body, accepted):
         forwarded.set()
         assert released.wait(HANG_SECONDS)
+        accepted()
         return 200, b'{"sessions": []}'
 
     monkeypatch.setattr(backends, "forward", forward)
@@ -309,7 +311,7 @@ def test_an_installed_home_backend_runs_while_remote_runs_need_it_and_otherwise_
         call.start()
         assert forwarded.wait(HANG_SECONDS)
         assert stubbed.started[-1] == home
-        time.sleep(0.2)  # real clock: twenty idle periods pass while the call is forwarded
+        time.sleep(0.2)  # real clock: twenty idle periods pass while the backend has not accepted the call
         assert service._supervisor.kept(None) is not None
         released.set()
         call.join(HANG_SECONDS)
@@ -320,6 +322,46 @@ def test_an_installed_home_backend_runs_while_remote_runs_need_it_and_otherwise_
         assert stubbed.started[-1] == home and service._supervisor.kept(None) is not None
     finally:
         released.set()
+        service.close()
+        stubbed.stack.close()
+
+
+def test_a_stream_is_delivered_by_a_home_backend_past_its_idle_period_whose_end_loop_runs_before_it_accepts(
+    tmp_path, studio_root, monkeypatch,
+):
+    """Caught: the end loop ends the home backend between the gate's release and the backend's accept of a request, so
+    that the stream is refused as unavailable; or the Service still holds the backend once the backend has accepted."""
+    asked: list[Path] = []
+    stubbed = _Stubbed(tmp_path, studio_root, monkeypatch, lambda stubbed, control: asked.append(control) or {"ended": True})
+    runtime = ServiceRuntime(Path(sys.executable), tmp_path / "uv", None, tmp_path, _Release(tmp_path / "Contents"))
+    service = Backends(stubbed.paths, runtime, idle_seconds=0.01)
+    checks: list[bool] = []
+    kept_for = service._kept_for
+    monkeypatch.setattr(service, "_kept_for", lambda root: checks.append(True) or kept_for(root))
+    before_accept: list[tuple[int, int, bool]] = []
+
+    class Connection:
+        def __init__(self, control, *, timeout, connected):
+            connected(SimpleNamespace(shutdown=lambda how: None))
+
+        def request(self, method, target):
+            seen = len(checks)
+            wait_until(lambda: len(checks) >= seen + 3 or not service.running())  # the end loop runs, unaccepted
+            before_accept.append((len(asked), len(service._supervisor.active()), service._supervisor.kept(None) is not None))
+
+        def getresponse(self):
+            return SimpleNamespace(readline=lambda: b'{"version": 1}\n')
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(backends, "_LocalConnection", Connection)
+    try:
+        with service.remote_runs_stream("/states") as readline:
+            assert readline() == b'{"version": 1}\n'
+            assert before_accept == [(0, 1, True)], "the end loop did not ask the backend, which was not ended"
+            wait_until(lambda: not service.running())  # accepted, the Service no longer holds it: the backend ends alone
+    finally:
         service.close()
         stubbed.stack.close()
 

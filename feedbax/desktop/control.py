@@ -116,13 +116,16 @@ def call_control(
         connection.close()
 
 
-def forward(path: Path, method: str, target: str, body: bytes) -> tuple[int, bytes]:
+def forward(
+    path: Path, method: str, target: str, body: bytes, accepted: Callable[[], None] = lambda: None,
+) -> tuple[int, bytes]:
     """The status and body with which the local server at ``path`` answers ``method`` on ``target``, waited for as
-    long as it takes: the caller's own limit bounds it."""
+    long as it takes: the caller's own limit bounds it. ``accepted`` is called once the server has begun to answer."""
     connection = _LocalConnection(path, timeout=None)
     try:
         connection.request(method, target, body=body or None, headers={"Content-Type": "application/json"})
         response = connection.getresponse()
+        accepted()
         return response.status, response.read()
     finally:
         connection.close()

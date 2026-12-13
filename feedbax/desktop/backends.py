@@ -265,7 +265,8 @@ class Backends:
         self.feedbax = StudioFeedbax(host_source(), runtime.feedbax_project)
         self._supervisor = BackendSupervisor[_Backend]()
         self._forwarding = 0
-        """Calls of the remote runs being forwarded to the home backend, which keep it from ending."""
+        """Requests of the remote runs sent to the home backend that it has not yet begun to answer, which keep it from
+        ending."""
         self._forwarding_lock = Lock()
         # Every backend ends with the Service that started it, so an earlier Service's backends have no files.
         for earlier in (paths.cache / "tmp").glob("b[0-9]*"):
@@ -386,46 +387,58 @@ class Backends:
             with self._gated(None, _Phases(None)):
                 self._supervisor.serve(None, self._start_home)
 
-    def remote_runs(self, method: str, target: str, body: bytes) -> tuple[int, bytes]:
-        """The home backend's answer to a call of the app's remote runs, started if none runs. While the call lasts the
-        home backend does not end."""
+    def _to_home[T](self, send: Callable[[Path, Callable[[], None]], T]) -> T:
+        """What ``send(control, accepted)`` returns for the home backend, started if none runs. ``send`` calls
+        ``accepted`` once the backend has begun to answer, which is when the backend's own request in flight holds it.
+        Until then the Service holds the backend from its gate, so that the end loop cannot end it between the gate and
+        the backend's accept; the two holds never overlap."""
         with self._gated(None, _Phases(None)):
             home = self._supervisor.serve(None, self._start_home)
             if home is None:
                 raise Refused(ServiceStopping())
             with self._forwarding_lock:
                 self._forwarding += 1
+        holding = [True]
+
+        def accepted() -> None:
+            with self._forwarding_lock:
+                if holding:
+                    holding.clear()
+                    self._forwarding -= 1
+
         try:
-            return forward(home.control, method, target, body)
+            return send(home.control, accepted)
         except (ConnectionError, FileNotFoundError) as error:
             raise Refused(BackendUnavailable()) from error
         finally:
-            with self._forwarding_lock:
-                self._forwarding -= 1
+            accepted()
+
+    def remote_runs(self, method: str, target: str, body: bytes) -> tuple[int, bytes]:
+        """The home backend's answer to a call of the app's remote runs, started if none runs."""
+        return self._to_home(lambda control, accepted: forward(control, method, target, body, accepted))
 
     @contextmanager
     def remote_runs_stream(self, target: str) -> Iterator[Callable[[], bytes]]:
         """The lines with which the home backend answers a stream of the app's remote runs at ``target``, started if
-        none runs, read one at a time; an empty line once it ends. The stream in flight at the home backend keeps
-        it from ending, and leaving the block shuts the stream."""
-        with self._gated(None, _Phases(None)):
-            home = self._supervisor.serve(None, self._start_home)
-            if home is None:
-                raise Refused(ServiceStopping())
+        none runs, read one at a time; an empty line once it ends. Leaving the block shuts the stream."""
         held: list[socket.socket] = []
-        connection = _LocalConnection(home.control, timeout=None, connected=held.append)
+        opened: list[_LocalConnection] = []
+
+        def open_stream(control: Path, accepted: Callable[[], None]) -> Callable[[], bytes]:
+            opened.append(_LocalConnection(control, timeout=None, connected=held.append))
+            opened[0].request("GET", target)
+            response = opened[0].getresponse()
+            accepted()
+            return response.readline
+
         try:
-            try:
-                connection.request("GET", target)
-                response = connection.getresponse()
-            except (ConnectionError, FileNotFoundError) as error:
-                raise Refused(BackendUnavailable()) from error
-            yield response.readline
+            yield self._to_home(open_stream)
         finally:
             for sock in held:
                 with suppress(OSError):
                     sock.shutdown(socket.SHUT_RDWR)
-            connection.close()
+            for connection in opened:
+                connection.close()
 
     def live_sessions(self) -> list[str]:
         """The app's live remote sessions, which its home backend owns; none when that backend does not run."""
@@ -516,7 +529,7 @@ class Backends:
 
     def _kept_for(self, root: Path | None) -> bool:
         """Whether the backend of ``root`` is used by something only the Service knows: a scripted window open on it,
-        or, for the home backend, a call of the remote runs being forwarded to it."""
+        or, for the home backend, a request of the remote runs it has not yet accepted."""
         if self._holds_window(root):
             return True
         with self._forwarding_lock:
