@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import hashlib
@@ -10,15 +9,11 @@ import json
 import os
 from pathlib import Path
 import platform
-import secrets
-import shutil
-import stat
 import subprocess
 import sys
-import tempfile
 import time
 import tomllib
-from typing import Any, Iterator, Literal, Sequence
+from typing import Any, Literal, Sequence
 
 
 PROFILE_SCHEMA_ID = "feedbax.test-suite-profile"
@@ -34,7 +29,6 @@ AUTO_WORKER_ENV = "FEEDBAX_TEST_AUTO_WORKERS"
 ADMIT_TOML = Path(__file__).resolve().parents[1] / "admit.toml"
 SERIAL_FILE_LIMIT = 2
 DEFAULT_NATIVE_THREADS = 1
-TEMP_ROOT_MARKER = ".feedbax-full-suite-owner"
 # A command-line `-m` overrides the deselection in `addopts`, so each expression states whether `distribution` runs:
 # only a whole run of `make test-release` runs it. Every run runs each group as its own invocation, in the order of
 # `GROUPS`, except that a profiled run profiles the in-process and real-process tests as one; tests/conftest.py caps
@@ -47,75 +41,24 @@ PROCESS_MARKS = ("real_process", "timed")
 NO_TESTS_COLLECTED = 5
 
 
-class TemporaryRootOwnershipError(RuntimeError):
-    """Raised when suite ownership cannot be proved before cleanup."""
+def lease_root() -> Path:
+    """The temp root of this process's `admit` lease, taking a one-worker lease if it holds none.
+
+    The root is deleted when the lease ends, even if this process is killed, so nothing here removes it. The
+    pytest processes it starts take their own leases and roots for their test files, so the controller's root
+    holds only its own small files.
+    """
+    result = subprocess.run(
+        ["admit", "acquire", "--pid", str(os.getpid()), "--want", "1", "--min", "1", "--mem", "256MiB",
+         "--disk", "64MiB", "--json"],
+        stdout=subprocess.PIPE, text=True, check=True,
+    )
+    return Path(json.loads(result.stdout)["root"])
 
 
-def _make_owned_tree_removable(root: Path) -> None:
-    """Add only the owner permissions needed to remove entries at and below ``root``."""
-
-    def add_owner_permissions(path: Path, permissions: int) -> None:
-        status = path.lstat()
-        if stat.S_ISLNK(status.st_mode):
-            return
-        mode = stat.S_IMODE(status.st_mode)
-        if mode & permissions != permissions:
-            path.chmod(mode | permissions, follow_symlinks=False)
-
-    directory_permissions = stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
-    add_owner_permissions(root, directory_permissions)
-    for current, directories, files in os.walk(root, topdown=True, followlinks=False):
-        current_path = Path(current)
-        for directory in directories:
-            add_owner_permissions(current_path / directory, directory_permissions)
-        # POSIX unlink needs writable parent directories; changing a file's mode
-        # also changes any hardlinked sealed-cache inode outside this owned tree.
-        if os.name == "nt":
-            for filename in files:
-                add_owner_permissions(current_path / filename, stat.S_IWUSR)
-
-
-@contextmanager
-def owned_suite_temporary_root(
-    environ: dict[str, str] | None = None,
-) -> Iterator[Path]:
-    """Yield one marked child beneath the caller-selected temporary directory."""
-    env = dict(os.environ) if environ is None else environ
-    caller_root = env.get("TMPDIR")
-    parent = Path(caller_root).expanduser() if caller_root else Path(tempfile.gettempdir())
-    path = Path(tempfile.mkdtemp(prefix="feedbax-full-suite.", dir=parent)).resolve()
-    identity = path.stat().st_dev, path.stat().st_ino
-    token = secrets.token_hex(32)
-    marker = path / TEMP_ROOT_MARKER
-    try:
-        marker.write_text(token, encoding="utf-8")
-    except BaseException:
-        shutil.rmtree(path)
-        raise
-
-    try:
-        yield path
-    finally:
-        try:
-            path_status = path.lstat()
-            marker_status = marker.lstat()
-            marker_token = marker.read_text(encoding="utf-8")
-        except OSError as error:
-            raise TemporaryRootOwnershipError(
-                f"refusing to remove unverified suite temporary root: {path}"
-            ) from error
-
-        if (
-            not stat.S_ISDIR(path_status.st_mode)
-            or (path_status.st_dev, path_status.st_ino) != identity
-            or not stat.S_ISREG(marker_status.st_mode)
-            or marker_token != token
-        ):
-            raise TemporaryRootOwnershipError(
-                f"refusing to remove unverified suite temporary root: {path}"
-            )
-        _make_owned_tree_removable(path)
-        shutil.rmtree(path)
+def lease_environment(root: Path, scratch: Path) -> dict[str, str]:
+    """`os.environ` for a process that writes under `scratch`, a directory of the lease whose root is `root`."""
+    return {**os.environ, "ADMIT_ROOT": str(root), "TMPDIR": str(scratch)}
 
 
 def run_command(args: Sequence[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -232,7 +175,6 @@ def write_suite_profile(
     *,
     elapsed_seconds: float,
     returncode: int,
-    cleanup_complete: bool = True,
 ) -> None:
     """Write local diagnostics without exposing invocation paths or argument values."""
     if (data.get("schema_id"), data.get("schema_version")) != (
@@ -241,13 +183,9 @@ def write_suite_profile(
     ):
         raise ValueError("unsupported pytest diagnostic profile schema")
     data = dict(data)
-    if not cleanup_complete:
-        data["complete"] = False
-        data["incomplete_reason"] = "suite temporary-root cleanup has not completed"
     data["execution"] = {
         "elapsed_seconds": elapsed_seconds,
         "returncode": returncode,
-        "cleanup_complete": cleanup_complete,
     }
     data["context"] = context
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -564,28 +502,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Running affected {group} tests: {' '.join(roots)}")
     started = time.perf_counter()
     returncode = 0
-    with owned_suite_temporary_root() as temporary_root:
-        env = {**os.environ, "TMPDIR": str(temporary_root)}
-        raw_profile = temporary_root / "profile.json"
-        if args.profile_json:
-            env["FEEDBAX_SUITE_PROFILE_RAW"] = str(raw_profile)
-        for (group, _), command in zip(planned, commands):
-            print("Running:", " ".join(command), flush=True)
-            status = subprocess.run(command, cwd=repo_root, env=env, check=False).returncode
-            if group is not None and status == NO_TESTS_COLLECTED:
-                status = 0
-            returncode = returncode or status
-        if args.profile_json:
-            profile_data = read_suite_profile(raw_profile)
-            write_suite_profile(
-                args.profile_json,
-                profile_data,
-                context,
-                elapsed_seconds=time.perf_counter() - started,
-                returncode=returncode,
-                cleanup_complete=False,
-            )
+    root = lease_root()
+    env = lease_environment(root, root)
+    raw_profile = root / "profile.json"
     if args.profile_json:
+        env["FEEDBAX_SUITE_PROFILE_RAW"] = str(raw_profile)
+    for (group, _), command in zip(planned, commands):
+        print("Running:", " ".join(command), flush=True)
+        status = subprocess.run(command, cwd=repo_root, env=env, check=False).returncode
+        if group is not None and status == NO_TESTS_COLLECTED:
+            status = 0
+        returncode = returncode or status
+    if args.profile_json:
+        profile_data = read_suite_profile(raw_profile)
         write_suite_profile(
             args.profile_json,
             profile_data,
