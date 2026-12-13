@@ -34,7 +34,7 @@ it('names each panel of a saved two-panel figure in the theme text colour', asyn
     layout: {
       ...axes,
       annotations: [title('Near targets', 0.225), title('Far targets', 0.775)],
-      meta: { panels: { near: { x_axis: 'x', y_axis: 'y' }, far: { x_axis: 'x2', y_axis: 'y2' } }, runs: {} },
+      meta: { panels: { near: { x_axis: 'x', y_axis: 'y' }, far: { x_axis: 'x2', y_axis: 'y2' } } },
     },
   };
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(figure), { headers: { 'Content-Type': 'application/json' } })));

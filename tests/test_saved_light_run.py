@@ -250,6 +250,65 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host
         ).content
 
 
+def test_a_figure_of_the_earlier_form_reads_out_of_date_and_a_run_redraws_it_and_its_report(
+    inline_host, tmp_path, monkeypatch,
+):
+    """Caught: a figure stored before figures had a media type of their own (when its bytes named the jobs it read)
+    reads as current, offers its plot, or is left as it was by Run; or the Report holding it reads as current."""
+    from feedbax.contracts import figure_document
+    from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE
+    from feedbax.host import light_worker
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    project = "earlier-figure"
+    url = f"/api/projects/{project}"
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / project, report_task_names_project())
+    rollout = {"variant": "default", "step": "rollout", "row": "default"}
+    rows = [rollout, rollout | {"step": "plot"}, rollout | {"step": "report"}]
+    earlier = "application/json"
+
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        revision = client.get(url).json()["revision"]
+
+        def window():
+            return whole_train_runs(client, project, revision)["window_map"]
+
+        def figure():
+            (request,) = next(item for item in window()["analysis_elements"] if item["name"] == "target")["requests"]
+            return request
+
+        def report():
+            return next(row for row in window()["rows"] if row["key"]["step"] == "report")
+
+        def run(name):
+            response = client.post(f"{url}/train-runs", json={"revision": revision, "token": token(name), "run_keys": rows})
+            assert response.status_code == 202, response.text
+            for item in response.json()["items"]:
+                assert ended(inline_host, item["job_id"])["state"] in {"succeeded", "reused"}
+            return {item["run_key"]: item["disposition"] for item in response.json()["items"]}
+
+        with monkeypatch.context() as patch:
+            patch.setattr(figure_document, "PLOTLY_MEDIA_TYPE", earlier)
+            patch.setattr(light_worker, "PLOTLY_MEDIA_TYPE", earlier)
+            run("earlier")
+        old = figure()
+        assert old["status"] == "stale", old
+        assert old["result"]["validity"]["reasons"] == [{"role": "figure", "before": earlier, "after": PLOTLY_MEDIA_TYPE}]
+        assert "figure" not in old["result"]["products"]
+        held = report()
+        assert held["status"] == "stale", held
+        assert [reason["before"] for reason in held["light"]["result"]["validity"]["reasons"]] == [earlier]
+
+        dispositions = run("redraw")
+        assert sorted(dispositions.values()) == ["admitted", "admitted", "reused"], dispositions
+        redrawn = figure()
+        assert redrawn["status"] == "succeeded" and redrawn["result"]["job_id"] != old["result"]["job_id"]
+        FigureProduct.model_validate_json(client.get(redrawn["result"]["products"]["figure"]).content)
+        assert report()["status"] == "succeeded"
+
+
 def test_relabelling_one_member_renames_its_stacked_field_without_changing_results(inline_host, tmp_path, monkeypatch):
     """A relabel must not make results out of date, and saving a result must not change the names in the pickers."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
@@ -1601,10 +1660,7 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(inline_host, tmp_
         assert product.layout.meta.panels["speed"].model_dump(exclude_none=True) == {
             "time": {}, "time_title": "Time", "x_axis": "x", "y_axis": "y",
         }
-        assert [run.model_dump() for run in product.layout.meta.runs["speed"]] == [
-            {"job_id": by_request[request]["id"], "request_id": request}
-            for request in evaluation_ids
-        ]
+        assert by_trial["result"]["drawn_from"] == [by_request[request]["id"] for request in evaluation_ids]
         assert [trace.meta.model_dump() for trace in product.data] == [
             {"layer": "trial-speed", "group": {"member": member, "condition": condition, "trial": trial}}
             for member, condition in zip(members, conditions, strict=True) for trial in TRIALS

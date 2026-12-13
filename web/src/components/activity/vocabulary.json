@@ -1291,6 +1291,8 @@
       "environment": "Environment",
       "file": "File",
       "input": "Input",
+      "output": "Output",
+      "earlierForm": "Stored in an earlier form",
       "changed": "Changed",
       "added": "Added",
       "removed": "Removed",
