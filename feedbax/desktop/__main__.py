@@ -220,16 +220,17 @@ def _runtime(service: ServiceRuntime) -> dict[str, object]:
 def _register_remote_runs(app, backends: Backends) -> None:
     """Forward every call of the app's remote runs, from a project backend or a `feedbax runpod` command, to the home
     backend that owns them."""
-    from fastapi import Request, Response
     from starlette.concurrency import run_in_threadpool
+    from starlette.responses import Response
 
     from feedbax.desktop.control import REMOTE_RUNS_ROUTE
 
-    @app.api_route(REMOTE_RUNS_ROUTE + "/{action:path}", methods=["GET", "POST"], include_in_schema=False)
-    async def remote_runs(action: str, request: Request):
+    async def remote_runs(request) -> Response:
         target = request.url.path + (f"?{request.url.query}" if request.url.query else "")
         status, content = await run_in_threadpool(backends.remote_runs, request.method, target, await request.body())
         return Response(content, status_code=status, media_type="application/json")
+
+    app.add_route(REMOTE_RUNS_ROUTE + "/{action:path}", remote_runs, methods=["GET", "POST"], include_in_schema=False)
 
 
 async def _serve(service: ServiceRuntime, paths: AppPaths) -> None:
@@ -241,7 +242,7 @@ async def _serve(service: ServiceRuntime, paths: AppPaths) -> None:
 
     from feedbax.desktop.activity import register_activity
     from feedbax.desktop.backends import Backends
-    from feedbax.desktop.transport import DesktopTransport, ScriptedWindows
+    from feedbax.desktop.transport import ControlRouter, ScriptedWindows
     from feedbax.process_state import Use
     from feedbax.project_location import ProjectLocations
     from feedbax.web.boundary import RefusalBoundary, request_failed_contract
@@ -254,7 +255,7 @@ async def _serve(service: ServiceRuntime, paths: AppPaths) -> None:
     app.add_middleware(RefusalBoundary)
     windows = ScriptedWindows()
     backends = Backends(paths, service, holds_window=windows.holds)
-    transport = DesktopTransport(app, None, use=Use(backends.idle_seconds))
+    transport = ControlRouter(app, use=Use(backends.idle_seconds))
 
     class Server(uvicorn.Server):
         def capture_signals(self):

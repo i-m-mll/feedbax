@@ -22,10 +22,10 @@ from feedbax.backends import end_group
 from feedbax.contracts.refusal import Refused
 from feedbax.desktop import backends
 from feedbax.desktop.backends import BackendRecord, Backends, ProjectWindow
-from feedbax.desktop.control import Endpoint, _LocalConnection, call_ticket
+from feedbax.desktop.control import _LocalConnection, call_ticket
 from feedbax.desktop.release import AppPaths, ServiceRuntime, addressed_home
 from feedbax.desktop.service import service_at
-from feedbax.desktop.transport import DesktopTransport
+from feedbax.desktop.transport import ControlRouter
 from feedbax.host import HostClient
 from feedbax.host.python import BYTECODE_DIRECTORY, python_argv
 from feedbax.host.source import host_source
@@ -133,9 +133,8 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
     supervisor = Backends(paths, release)
     app = FastAPI()
     app.state.project_folders = ProjectFolderService(tmp_path / "projects", application_registries())
-    endpoint = Endpoint.create(32111)
-    transport = DesktopTransport(app, endpoint)
-    transport.register_ticket_route(lambda: False, backends=supervisor)
+    transport = ControlRouter(app)
+    transport.register_ticket_route(lambda: False, backends=supervisor, locations=app.state.project_folders.locations)
 
     async def unix(scope, receive, send):
         await transport({**scope, "server": ("/fixture/service.sock", None)}, receive, send)
@@ -152,7 +151,7 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
 
             aa, bb, cc = (terminal(reply) for reply in (a, b, c))
             assert aa["origin"] == bb["origin"]
-            assert len({aa["origin"], cc["origin"], endpoint.origin}) == 3
+            assert aa["origin"] != cc["origin"]
             reopened = client.post("/_desktop/ticket", json={"project_id": expected["first"].project_id})
             assert reopened.status_code == 200 and terminal(reopened)["origin"] == aa["origin"]
             opened_file = client.post("/_desktop/ticket", json={"project_file": str(second / "second.feedbax")})
@@ -243,7 +242,7 @@ def test_a_ticket_waits_for_a_starting_backend_until_it_exits_and_then_says_it_f
 
 
 @contextmanager
-def _ticket_socket(path: Path, transport: DesktopTransport):
+def _ticket_socket(path: Path, transport: ControlRouter):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(str(path))
         with serving(transport, [listener], lifespan="off"):
@@ -287,8 +286,8 @@ def test_opening_streams_before_backend_ready_and_syncs_only_after_an_edit(tmp_p
     supervisor = Backends(paths, release)
     app = FastAPI()
     app.state.project_folders = ProjectFolderService(tmp_path / "projects", application_registries())
-    transport = DesktopTransport(app, Endpoint.create(32111))
-    transport.register_ticket_route(lambda: False, backends=supervisor)
+    transport = ControlRouter(app)
+    transport.register_ticket_route(lambda: False, backends=supervisor, locations=app.state.project_folders.locations)
     address = paths.control / "service.sock"
     body = {"project_folder": str(folder)}
 

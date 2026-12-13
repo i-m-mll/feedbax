@@ -15,7 +15,7 @@ from fastapi import FastAPI
 
 from feedbax.desktop import transport as transport_module
 from feedbax.desktop.control import _LocalConnection, call_ticket
-from feedbax.desktop.transport import DesktopTransport
+from feedbax.desktop.transport import ControlRouter
 from tests.support.hang import HANG_SECONDS
 from tests.support.uvicorn_thread import serving
 
@@ -42,8 +42,8 @@ class _SlowBackends:
 def _service(monkeypatch) -> Iterator[Path]:
     monkeypatch.setattr(transport_module, "TICKET_REPEAT_SECONDS", _REPEAT)
     app = FastAPI()
-    transport = DesktopTransport(app, None)
-    transport.register_ticket_route(lambda: False, backends=_SlowBackends())
+    transport = ControlRouter(app)
+    transport.register_ticket_route(lambda: False, backends=_SlowBackends(), locations=None)
     with TemporaryDirectory(prefix="fbx-", dir="/tmp") as short, \
             socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
         path = Path(short) / "service.sock"
