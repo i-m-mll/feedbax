@@ -126,8 +126,8 @@ class Machines:
         """Observe until a job of ``session`` has entered its finalizing phase on the machine."""
 
         def entered() -> bool | None:
-            self.remote.advance_openings()
-            self.remote.observe(self.local)
+            self.owner.advance_openings()
+            self.owner.observe(self.local)
             observed = VenueHistory(self.driver).observation(session)
             return True if observed is not None and any(
                 (job["phase"] or {}).get("phase") == "finalizing" for job in observed[2]["jobs"]
@@ -157,8 +157,8 @@ class Machines:
         before it published has nothing to collect. The jobs it ran."""
 
         def done() -> list[str] | None:
-            self.remote.advance_openings()
-            self.remote.observe(self.local)
+            self.owner.advance_openings()
+            self.owner.observe(self.local)
             state = self.owner.state()
             machines = [] if state is None else [machine for machine in state.machines if machine.session.id == session]
             if not machines or not machines[0].jobs or any(job.ended_at_ms is None for job in machines[0].jobs):
@@ -174,8 +174,8 @@ class Machines:
         collection pass that ends unresolved, which the owner's collector only logs, and retries without end."""
 
         def collected() -> list[str] | None:
-            self.remote.advance_openings()
-            self.remote.observe(self.local)
+            self.owner.advance_openings()
+            self.owner.observe(self.local)
             assert not self.unresolved, ("collection unresolved", self.unresolved[0])
             state = self.owner.state()
             if state is None:
@@ -184,7 +184,7 @@ class Machines:
             if not machines or not machines[0].jobs:
                 return None
             jobs = [job.job_id for job in machines[0].jobs]
-            held = {str(item.attempt["id"]) for item in state.held}
+            held = {job for history in self.owner._history.values() for job in history.custody(session)}
             return jobs if set(jobs) <= held and not self.owner._collecting else None
 
         try:

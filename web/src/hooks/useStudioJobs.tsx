@@ -54,6 +54,8 @@ const StudioJobsContext = createContext<{
   projectId: string | null;
   refresh: () => void;
   acknowledge: (jobId: string) => Promise<void>;
+  /** Marks the machines shown until the returned function is called; the window reads and follows them meanwhile. */
+  showMachines: () => () => void;
 } | null>(null);
 
 function useStudioJobsContext() {
@@ -64,8 +66,13 @@ function useStudioJobsContext() {
 
 export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ projectId: string | null }>) {
   const cache = useQueryClient();
-  const parentRefresh = useContext(StudioJobsContext)?.refresh;
+  const parent = useContext(StudioJobsContext);
+  const parentRefresh = parent?.refresh;
+  const parentShowMachines = parent?.showMachines;
   const ownsSnapshot = parentRefresh === undefined;
+  /** How many shown parts of the window read the machines. */
+  const machinesShown = useRef(0);
+  const machinesChanged = useRef<(() => void) | null>(null);
   const [announcements, setAnnouncements] = useState<{ id: number; text: string }[]>([]);
   const announcementId = useRef(0);
   const retry = useRef<(() => void) | null>(null);
@@ -138,9 +145,9 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
       try {
         const snapshot = ownsSnapshot ? await cache.fetchQuery({
           queryKey: jobsKey,
-          queryFn: () => fetchStudioJobs(boundary.signal),
+          queryFn: () => fetchStudioJobs(boundary.signal, machinesShown.current > 0),
           staleTime: 0,
-        }) : await fetchStudioJobs(boundary.signal);
+        }) : await fetchStudioJobs(boundary.signal, machinesShown.current > 0);
         if (current !== generation) return;
         through = snapshot.cursor;
         port?.postMessage({ type: 'read', cursor: snapshot.cursor } satisfies StudioJobCommand);
@@ -248,6 +255,10 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
       }
     }
     retry.current = retryConnection;
+    machinesChanged.current = () => {
+      port?.postMessage({ type: 'machines', shown: machinesShown.current > 0 } satisfies StudioJobCommand);
+      void hydrate();
+    };
     open();
     window.addEventListener('pagehide', close);
     window.addEventListener('pageshow', open);
@@ -257,19 +268,31 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
       window.removeEventListener('pageshow', open);
       window.removeEventListener('studio-native-reconnected', retryConnection);
       retry.current = null;
+      machinesChanged.current = null;
       close();
     };
   }, [cache, ownsSnapshot, parentRefresh, projectId]);
 
   const refresh = useCallback(() => retry.current?.(), []);
+  const showMachines = useCallback(() => {
+    if (parentShowMachines) return parentShowMachines();
+    if (machinesShown.current++ === 0) machinesChanged.current?.();
+    let shown = true;
+    return () => {
+      if (!shown) return;
+      shown = false;
+      if (--machinesShown.current === 0) machinesChanged.current?.();
+    };
+  }, [parentShowMachines]);
   const context = useMemo(() => ({
     projectId,
     refresh,
+    showMachines,
     acknowledge: async (jobId: string) => {
       const result = await acknowledgeStudioJob(jobId);
       activePort.current?.postMessage({ type: 'seen', jobId: result.job_id } satisfies StudioJobCommand);
     },
-  }), [projectId, refresh]);
+  }), [projectId, refresh, showMachines]);
 
   return <StudioJobsContext.Provider value={context}>
     {children}
@@ -277,6 +300,12 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
       {announcements.map(({ id, text }) => <div key={id}>{text}</div>)}
     </div>}
   </StudioJobsContext.Provider>;
+}
+
+/** Reads and follows the machines while `shown`, as a part of the window that shows them. */
+export function useMachinesShown(shown = true) {
+  const { showMachines } = useStudioJobsContext();
+  useEffect(() => shown ? showMachines() : undefined, [shown, showMachines]);
 }
 
 export function useStudioJobs() {

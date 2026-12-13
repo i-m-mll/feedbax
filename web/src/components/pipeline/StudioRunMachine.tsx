@@ -1,5 +1,5 @@
 import { Monitor } from 'lucide-react';
-import { useId, type ReactNode } from 'react';
+import { useEffect, useId, type ReactNode } from 'react';
 import { studioDateTime, studioDuration, studioFormat, studioMachineStatus, studioMoney, studioName, studioOpeningStep, studioRunStatus, studioUnit } from '@/components/activity/studioVocabulary';
 import { Button } from '@/components/ui/Button';
 import type { BarControl } from '@/components/ui/CommandBar';
@@ -19,6 +19,8 @@ interface MachineProps {
   value?: string;
   disabled: boolean;
   onChange: (value: string) => void;
+  /** Hears whether the choices are shown, which read the machines. */
+  onShown: (shown: boolean) => void;
 }
 
 type MachineState = 'ready' | 'queued' | 'opening' | 'closing' | 'unreachable' | 'off';
@@ -72,14 +74,14 @@ function MachineMark({ state, detail }: Pick<MachineChoice, 'state' | 'detail'>)
   return <StatusMark status={mark} label={word} tip={detail ? `${word} · ${detail}` : word} />;
 }
 
-function StudioRunMachine({ catalog, value, disabled, onChange }: MachineProps) {
+function StudioRunMachine({ catalog, value, disabled, onChange, onShown }: MachineProps) {
   const { selection, items, current } = useMachineChoices({ catalog, value });
   const id = useId();
   const described = current && current.state !== 'ready';
   return <div className="flex shrink-0" {...studioTip('machine')}>
     <Select value={selection} disabled={disabled} aria-label={studioName('machine')}
       aria-describedby={described ? id : undefined} className="max-w-48"
-      leading={<Monitor aria-hidden="true" />} onValueChange={onChange}
+      leading={<Monitor aria-hidden="true" />} onValueChange={onChange} onOpenChange={onShown}
       items={items.map((item) => ({ ...item, mark: <MachineMark {...item} /> }))} />
     {described && <span id={id} className="sr-only">
       {[studioMachineStatus(current.state), current.detail].filter(Boolean).join(' · ')}
@@ -87,8 +89,12 @@ function StudioRunMachine({ catalog, value, disabled, onChange }: MachineProps) 
   </div>;
 }
 
-function StudioRunMachineMenu({ catalog, value, disabled, onChange }: MachineProps) {
+function StudioRunMachineMenu({ catalog, value, disabled, onChange, onShown }: MachineProps) {
   const { selection, items } = useMachineChoices({ catalog, value });
+  useEffect(() => {
+    onShown(true);
+    return () => onShown(false);
+  }, [onShown]);
   return <MenuGroup>
     <MenuGroupLabel><StudioName id="machine" /></MenuGroupLabel>
     <MenuRadioGroup value={selection} onValueChange={(next: string) => onChange(next)} disabled={disabled}>

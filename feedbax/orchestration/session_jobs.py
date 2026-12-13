@@ -31,7 +31,8 @@ from feedbax.host.records import JobsSnapshot
 from feedbax.jobs import JobConflict, JobService, attempt_evidence, resumed_run, take_custody
 from feedbax.orchestration.session import (
     Digest, Nonnegative, SessionAuthorization, SessionDriver, SessionError, SessionModel,
-    SessionOpeningFailed, SessionOpeningRejected, SessionRecord, SessionRequest, UNSETTLED_OPENINGS,
+    SessionOpeningFailed, SessionOpeningRejected, SessionRecord, SessionRequest, UNSETTLED_OPENINGS, recorded_db,
+    recorded_tables,
 )
 from feedbax.orchestration.venue_history import RESULT_CHANGED_HERE, VenueHistory
 from feedbax.project_folder import ProjectFolder, SavedProjectPlans, SettledProjectPlan
@@ -232,6 +233,13 @@ def _create_journal(driver: SessionDriver) -> None:
                 session TEXT PRIMARY KEY, approval TEXT NOT NULL, adoption_token TEXT NOT NULL,
                 close_reason TEXT, failure TEXT
             );
+            CREATE INDEX IF NOT EXISTS session_delegations_unsubmitted ON session_delegations(session)
+                WHERE submission IS NULL;
+            CREATE INDEX IF NOT EXISTS session_openings_closing ON session_openings(session)
+                WHERE close_reason IS NOT NULL AND failure IS NULL;
+            CREATE INDEX IF NOT EXISTS session_delegations_project ON session_delegations(
+                json_extract(request, '$.project'), json_extract(request, '$.local_store')
+            );
             CREATE TABLE IF NOT EXISTS session_stops(
                 session TEXT NOT NULL, job TEXT NOT NULL, mode TEXT NOT NULL, reply TEXT,
                 PRIMARY KEY(session, job, mode)
@@ -299,6 +307,69 @@ class ApprovedRunVisibility:
     hourly_microusd: int
     rows: tuple[ApprovedRowStatus, ...]
     continues: str | None = None
+
+
+_STAGED_COLUMNS = """a.session, json_extract(a.approval,'$.request'),
+    json_extract(a.approval,'$.authorization.expires_at_ms'), json_extract(a.approval,'$.hourly_microusd'),
+    a.failure, a.close_reason, json_remove(d.request,'$.files'), d.submission"""
+_STAGED_FROM = "FROM session_openings a JOIN session_delegations d ON d.session=a.session AND d.token=a.session"
+
+
+def _visible(
+    _session: str, request_json: str, expiry: int, rate: int, failure: str | None, close_reason: str | None,
+    delegation_json: str, submission_json: str | None, record: SessionRecord | None,
+) -> ApprovedRunVisibility:
+    """An approved opening's rows as its staged delegation, its submission and its session's record say."""
+    request = strict_model_validate_json(SessionRequest, request_json)
+    delegated = strict_model_validate_json(Delegation, delegation_json)
+    assert delegated.local_store is not None and delegated.request_ids is not None
+    failure = failure or close_reason or (record.opening_failure if record is not None else None)
+    events = record.opening_observations if record is not None else ()
+    step = events[-1].step if events else None
+    if failure is not None:
+        status, reason = JobStatus.FAILED, failure
+    elif record is None:
+        status, reason = JobStatus.QUEUED, "Waiting for the machine to open."
+    elif record.phase == "open":
+        status, reason, step = JobStatus.STARTING, "Sending runs to the machine.", None
+    else:
+        status, reason = JobStatus.STARTING, None if step else "Opening the machine."
+    items = {}
+    if submission_json is not None:
+        submission = strict_model_validate_json(StudioJobSubmission, submission_json)
+        items = {item.run_key: item for item in submission.items}
+    rows = []
+    for key, request_id in zip(delegated.run_keys, delegated.request_ids, strict=True):
+        item = items.get(plan_run_key(key.variant, key.step, key.row))
+        if item is not None and item.disposition == "rejected":
+            rows.append(ApprovedRowStatus(key, request_id, JobStatus.FAILED, item.reason or failure, step))
+        else:
+            rows.append(ApprovedRowStatus(key, request_id, status, reason, step, item.job_id if item else None))
+    return ApprovedRunVisibility(
+        request, delegated.project, Path(delegated.local_store), expiry, rate, tuple(rows), delegated.resumed,
+    )
+
+
+def recorded_failed_openings(root: Path, project: str, store: Path) -> tuple[ApprovedRunVisibility, ...]:
+    """The approved openings of ``project`` for ``store`` that the controller ``root`` recorded as failed or closed
+    before their runs reached a machine, or whose session failed to open, in the order they were approved. Read
+    without writing, and only this project's openings for this Store."""
+    with recorded_db(root) as db:
+        if db is None or not {"session_openings", "session_delegations", "sessions"} <= recorded_tables(db):
+            return ()
+        rows = db.execute(
+            f"""SELECT s.state, {_STAGED_COLUMNS} {_STAGED_FROM} LEFT JOIN sessions s ON s.id=a.session
+                WHERE json_extract(d.request, '$.project')=? AND json_extract(d.request, '$.local_store')=?
+                AND d.token=d.session
+                AND (a.failure IS NOT NULL OR a.close_reason IS NOT NULL
+                     OR json_extract(s.state, '$.opening_failure') IS NOT NULL)
+                ORDER BY a.rowid""",
+            (project, str(store)),
+        ).fetchall()
+    return tuple(
+        _visible(*row, strict_model_validate_json(SessionRecord, state) if state is not None else None)
+        for state, *row in rows
+    )
 
 
 class ApprovedSessionRuns:
@@ -378,51 +449,13 @@ class ApprovedSessionRuns:
 
     def pending(self) -> tuple[UUID, ...]:
         with self.driver.connection() as db:
-            return tuple(UUID(session) for (session,) in db.execute(f"SELECT a.session {UNSETTLED_OPENINGS}"))
+            return tuple(UUID(session) for (session, _) in db.execute(UNSETTLED_OPENINGS))
 
     def visibility(self, records: Mapping[UUID, SessionRecord]) -> tuple[ApprovedRunVisibility, ...]:
         """Read approved row state from the staged delegation, before a Host attempt is visible."""
         with self.driver.connection() as db:
-            staged = db.execute(
-                """SELECT json_extract(a.approval,'$.request'),
-                          json_extract(a.approval,'$.authorization.expires_at_ms'),
-                          json_extract(a.approval,'$.hourly_microusd'), a.failure, a.close_reason,
-                          json_remove(d.request,'$.files'), d.submission
-                   FROM session_openings a JOIN session_delegations d ON d.session=a.session AND d.token=a.session
-                   ORDER BY a.rowid""",
-            ).fetchall()
-        visible = []
-        for request_json, expiry, rate, failure, close_reason, delegation_json, submission_json in staged:
-            request = strict_model_validate_json(SessionRequest, request_json)
-            delegated = strict_model_validate_json(Delegation, delegation_json)
-            assert delegated.local_store is not None and delegated.request_ids is not None
-            record = records.get(request.id)
-            failure = failure or close_reason or (record.opening_failure if record is not None else None)
-            events = record.opening_observations if record is not None else ()
-            step = events[-1].step if events else None
-            if failure is not None:
-                status, reason = JobStatus.FAILED, failure
-            elif record is None:
-                status, reason = JobStatus.QUEUED, "Waiting for the machine to open."
-            elif record.phase == "open":
-                status, reason, step = JobStatus.STARTING, "Sending runs to the machine.", None
-            else:
-                status, reason = JobStatus.STARTING, None if step else "Opening the machine."
-            items = {}
-            if submission_json is not None:
-                submission = strict_model_validate_json(StudioJobSubmission, submission_json)
-                items = {item.run_key: item for item in submission.items}
-            rows = []
-            for key, request_id in zip(delegated.run_keys, delegated.request_ids, strict=True):
-                item = items.get(plan_run_key(key.variant, key.step, key.row))
-                if item is not None and item.disposition == "rejected":
-                    rows.append(ApprovedRowStatus(key, request_id, JobStatus.FAILED, item.reason or failure, step))
-                else:
-                    rows.append(ApprovedRowStatus(key, request_id, status, reason, step, item.job_id if item else None))
-            visible.append(ApprovedRunVisibility(
-                request, delegated.project, Path(delegated.local_store), expiry, rate, tuple(rows), delegated.resumed,
-            ))
-        return tuple(visible)
+            staged = db.execute(f"SELECT {_STAGED_COLUMNS} {_STAGED_FROM} ORDER BY a.rowid").fetchall()
+        return tuple(_visible(*row, records.get(UUID(row[0]))) for row in staged)
 
     def _reject(self, session_id: UUID, message: str) -> Never:
         with self.driver.connection() as db:

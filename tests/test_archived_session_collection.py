@@ -1,17 +1,19 @@
 """A machine that is off reads its succeeded jobs from what this controller collected: a collected result is a
-success, and only a result that never arrived failed."""
+success, and only a result that never arrived failed, which the controller's records say once the machine is off."""
 
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 import json
 import sqlite3
 from pathlib import Path
-from threading import Lock
+from threading import Condition, Lock
 from types import SimpleNamespace
 from uuid import UUID
 
 from feedbax.contracts.jobs import JobStatus
 from feedbax.jobs import JobService
+from feedbax.jobs import held_activity
+from feedbax.orchestration.session import recorded_held
 from feedbax.orchestration.venue_history import VenueHistory
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.web.services.remote_runs import StudioRemoteRuns
@@ -70,10 +72,14 @@ def test_an_off_machine_reads_a_collected_success_as_succeeded_and_an_uncollecte
 
     remote = object.__new__(StudioRemoteRuns)
     remote._composed, remote._lock, remote._version = SimpleNamespace(history={TARGET: history}), Lock(), 0
+    remote._changed = Condition(remote._lock)
     local = object.__new__(JobService)
     local.host = _LocalHost()
     record = SimpleNamespace(phase="closed", launch=SimpleNamespace(request=SimpleNamespace(target=TARGET, id=SESSION)))
 
-    statuses = {job.job_id: (job.status, job.reason) for job in remote._archived(local, record, None).jobs}
-    assert statuses["collected"][0] == JobStatus.SUCCEEDED
-    assert statuses["lost"] == (JobStatus.FAILED, LOST)
+    statuses = {job.job_id: job.status for job in remote._archived(local, record, None).jobs}
+    assert statuses["collected"] == JobStatus.SUCCEEDED
+    remote._archived(local, record, None)
+    (held,) = recorded_held(tmp_path, "p", store.root)
+    shown = held_activity(held.attempt, held.store)
+    assert (shown.job_id, shown.status, shown.reason) == ("lost", JobStatus.FAILED, LOST)

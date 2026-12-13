@@ -48,7 +48,7 @@ from feedbax.web.services.project_plan import ProjectPlanService
 from feedbax.web.services.result_keeping import ResultKeeping
 from feedbax.web.services.store_collection import StoreCollection
 from feedbax.web.services.side_runs import SideRuns
-from feedbax.web.services.remote_runs import ProjectRemoteRuns, RemoteRunsOwner
+from feedbax.web.services.remote_runs import ProjectRemoteRuns, RemoteRunsOwner, StudioRemoteRuns
 
 service_log = logging.getLogger("uvicorn.error")
 
@@ -136,17 +136,15 @@ def create_app(
         app.state.side_runs = SideRuns(app.state.project_folders, app.state.job_service)
         app.state.result_keeping = ResultKeeping(app.state.project_folders, app.state.project_plan, app.state.job_service)
         app.state.store_collection = StoreCollection(app.state.project_folders, app.state.job_service)
-        maintenance = () if remote is None else (
+        # The process that owns the remote runs advances them; a backend that reaches them through the Service asks.
+        owner = remote_runs if isinstance(remote_runs, StudioRemoteRuns) else None
+        maintenance = () if owner is None else (
             asyncio.create_task(_maintain_remote_runs(
-                remote.advance_openings, "Could not advance approved machines.",
-                remote.refresh_seconds,
+                owner.advance_openings, "Could not advance approved machines.", owner.refresh_seconds,
             )),
             asyncio.create_task(_maintain_remote_runs(
-                partial(remote.observe, app.state.job_service),
-                "Could not refresh the machine activity.", remote.refresh_seconds,
-            )),
-            asyncio.create_task(_maintain_remote_runs(
-                remote.refresh, "Could not read the machines' state.", remote.refresh_seconds,
+                partial(owner.observe, app.state.job_service),
+                "Could not refresh the machine activity.", owner.refresh_seconds,
             )),
         )
         start_phases.mark("lifespan")
@@ -158,8 +156,8 @@ def create_app(
             for task in maintenance:
                 with suppress(asyncio.CancelledError):
                     await task
-            if remote is not None:
-                await asyncio.to_thread(remote.stop_collection)
+            if owner is not None:
+                await asyncio.to_thread(owner.stop_collection)
             # A check may be waiting on the Host: closing the client ends the wait, and the check ends without a word.
             app.state.project_plan.stop()
             app.state.job_service.host.close()

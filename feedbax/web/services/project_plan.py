@@ -198,7 +198,6 @@ from feedbax.jobs import (
     stream_events,
 )
 from feedbax.job_status import host_absent
-from feedbax.orchestration.session import SessionError
 from feedbax.orchestration.session_jobs import ApprovedRowStatus
 from feedbax.project_folder import KEPT_COMPILE_SESSIONS, PlanProgress, SavedProjectPlans
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -854,8 +853,27 @@ class MachineFactsChanged:
     progress: frozenset[RequestId]
 
 
+@dataclass(frozen=True)
+class VenuesMoved:
+    """A journal value of ``ProjectRemoteRuns``: each venue's event cursor before and after a move of the followed
+    state; no ``before`` when the following started, whose cursors are where a follower begins."""
+
+    before: Mapping[tuple[UUID, str], int] | None
+    after: Mapping[tuple[UUID, str], int]
+
+    def ranges(self) -> Iterator[tuple[StudioVenueStream, int, int]]:
+        """Each venue's stream with the events it appended in the move: after one position and up to another."""
+        if self.before is None:
+            return
+        for (session, stream), cursor in self.after.items():
+            if (position := self.before.get((session, stream), 0)) != cursor:
+                yield StudioVenueStream(session_id=session, stream_id=stream), position, cursor
+
+
 VENUES = "venues"
-"""The journal name of a move of a venue's event cursor."""
+"""The journal name of a move of a venue's event cursor, and of the start of the following."""
+MACHINES = "machines"
+"""The journal name of any move of the followed state of the machines."""
 
 
 class JobEventRechecks:
@@ -1740,21 +1758,8 @@ class ProjectPlanService:
         woken = Event()
         host_cursor = host.cursor if host is not None else None
         machines_cursor = remote.journal.cursor if remote is not None else None
-        venues: dict[tuple[UUID, str], int] | None = None
-        """Each venue's position, from its cursor when the follower first reads the machines' state; None until it
-        has, which the follower tries again each time it wakes, without waiting on the machines before it starts."""
-
-        def positions(remote: ProjectRemoteRuns) -> dict[tuple[UUID, str], int] | None:
-            try:
-                return {(source.session_id, source.stream_id): source.cursor for source in remote.venue_cursors()}
-            except SessionError:
-                _log.exception("Could not read the machines' venue positions")
-                return None
-
         def follow() -> None:
-            nonlocal host_cursor, machines_cursor, venues
-            if remote is not None:
-                venues = positions(remote)
+            nonlocal host_cursor, machines_cursor
             while True:
                 woken.wait()
                 woken.clear()
@@ -1773,8 +1778,6 @@ class ProjectPlanService:
                                     for event in stream_events((value.entry,), projects=(), machine=False):
                                         rechecks.add(event)
                 if remote is not None:
-                    if venues is None:
-                        venues = positions(remote)
                     answer = remote.journal.appends(machines_cursor, 0)
                     machines_cursor = answer.cursor
                     if isinstance(answer, ReadAgain):
@@ -1784,8 +1787,8 @@ class ProjectPlanService:
                             for value in append.values.values():
                                 if isinstance(value, MachineFactsChanged) and self._shows(value.project, value.store):
                                     rechecks.add_facts(value.project, value.lifecycle, value.progress)
-                        if venues is not None and any(VENUES in append.names for append in answer.appends):
-                            self._venue_events(remote, venues, rechecks)
+                                elif isinstance(value, VenuesMoved):
+                                    self._venue_events(remote, value, rechecks)
                 rechecks.run(self)
 
         def stop() -> None:
@@ -1805,33 +1808,22 @@ class ProjectPlanService:
             kept = self._shown.get(project)
         return kept is not None and kept.settled is not None and kept.settled.store_path == store
 
-    def _venue_events(
-        self, remote: ProjectRemoteRuns, venues: dict[tuple[UUID, str], int], rechecks: JobEventRechecks,
-    ) -> None:
-        """Add to ``rechecks`` the events of the shown projects that each venue appended after ``venues``, its
-        position, which moves to the venue's cursor."""
+    def _venue_events(self, remote: ProjectRemoteRuns, moved: VenuesMoved, rechecks: JobEventRechecks) -> None:
+        """Add to ``rechecks`` the events of the shown projects that each venue appended in ``moved``."""
         with self._structures_lock:
             shown = tuple(self._shown)
-        for source in remote.venue_cursors():
-            key = (source.session_id, source.stream_id)
-            position = venues.get(key, 0)
-            if position == source.cursor:
-                continue
-            if not shown:
-                venues[key] = source.cursor
-                continue
-            try:
-                history = remote.venue_history(
-                    StudioVenueStream(session_id=source.session_id, stream_id=source.stream_id),
-                    after=position, through=source.cursor, projects=shown,
-                )
-            except Exception:
-                # Its position stays, so the venue's next move reads these events again.
-                _log.exception("Could not read a machine's events")
-                continue
-            venues[key] = history.cursor
-            for event in history.events:
-                rechecks.add(event)
+        if not shown:
+            return
+        for stream, after, through in moved.ranges():
+            while after < through:
+                try:
+                    history = remote.venue_history(stream, after=after, through=through, projects=shown)
+                except Exception:
+                    _log.exception("Could not read a machine's events")
+                    break
+                after = history.cursor
+                for event in history.events:
+                    rechecks.add(event)
 
     def _kept_statuses(self, settled: SettledProjectPlan) -> KeptStatuses | None:
         """The statuses a check of ``settled`` keeps, once every host event is heard of; None before then."""
@@ -2140,8 +2132,7 @@ class ProjectPlanService:
         batch_of: _Batch,
     ) -> None:
         batch = frozenset(planned)
-        remote = self._remote.project_attempts(settled) if self._remote is not None else ()
-        openings = self._remote.opening_rows(settled) if self._remote is not None else None
+        remote, openings = self._remote.plan_facts(settled) if self._remote is not None else ((), None)
 
         number = batch_of.number
         reads = self.jobs.open_store(settled.store_path, settled.project_root, settled.plan)
@@ -2221,8 +2212,7 @@ class ProjectPlanService:
             ))
         )
         status(f"Checking {counted(runs, 'run')}")
-        remote = self._remote.project_attempts(settled) if self._remote is not None else ()
-        openings = self._remote.opening_rows(settled) if self._remote is not None else None
+        remote, openings = self._remote.plan_facts(settled) if self._remote is not None else ((), None)
         reads = self.jobs.open_store(settled.store_path, settled.project_root, settled.plan, exact=exact)
         view = read_settled_project_plan(
             settled, self.jobs, remote_attempts=remote, openings=openings, reads=reads, steps=checked,

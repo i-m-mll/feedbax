@@ -7,6 +7,8 @@ export type StudioJobConnection = 'connecting' | 'connected' | 'disconnected';
 
 export type StudioJobCommand =
   | { type: 'subscribe'; projectId: string | null }
+  /** Whether the subscriber shows what reads the machines, which the stream then follows. */
+  | { type: 'machines'; shown: boolean }
   | { type: 'subscribe-folder'; folderId: string }
   | { type: 'release' }
   | { type: 'retry' }

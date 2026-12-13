@@ -110,8 +110,11 @@ def _owner_get(address: Path, path: str):
 
 
 @contextmanager
-def _project_backend(root: Path, interpreter: Path, environment: Path, location: ProjectFolderLocation, owner: Path):
-    """The project's environment backend, as the app starts it, and a browser session in its window."""
+def _project_backend(
+    root: Path, interpreter: Path, environment: Path, location: ProjectFolderLocation, owner: Path, controller: Path,
+):
+    """The project's environment backend, as the app starts it, and a browser session in its window; the owner of
+    machines at ``owner`` records its sessions at ``controller``."""
     record = root / "backend.json"
     control = root / "backend.sock"
     with socket.socket() as listener, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
@@ -124,7 +127,7 @@ def _project_backend(root: Path, interpreter: Path, environment: Path, location:
         BackendRecord(
             port=port, generation="fixture", session="fixture", frontend=root, preferences=root / "preferences.json",
             last_seen=root / "last-seen", folders=(OpenedFolder(path=location.path, inode=location.inode),),
-            remote_runs=owner,
+            remote_runs=owner, remote_records=(controller,),
         ).write(record)
         process = subprocess.Popen(
             [str(interpreter), "-I", "-m", "feedbax.desktop.serve", "--fd", str(listener.fileno()),
@@ -226,7 +229,9 @@ def _run(private_host: HostClient, tmp_path: Path, short: Path) -> None:
     rsyncs = lambda: transfer.rsync_calls()  # noqa: E731
     try:
         with _owner(app, address):
-            with _project_backend(backend, interpreter, repository, location, address) as (call, checked):
+            with _project_backend(
+                backend, interpreter, repository, location, address, tmp_path / "controller",
+            ) as (call, checked):
                 _, read = call(f"/projects/{location.project_id}")
                 revision = read["revision"]
                 plan = checked(revision)
@@ -246,7 +251,7 @@ def _run(private_host: HostClient, tmp_path: Path, short: Path) -> None:
                     machine = next((item for item in sessions if item["id"] == quote["id"]), None)
                     if machine is None:
                         return None
-                    _, snapshot = call(f"/jobs?project={location.project_id}")
+                    _, snapshot = call(f"/jobs?project={location.project_id}&machines=true")
                     rows = [job for job in snapshot["jobs"] if job["job_id"] in machine["job_ids"]]
                     return rows if len(rows) == 2 and all(row["status"] in live for row in rows) else None
 
@@ -269,7 +274,9 @@ def _run(private_host: HostClient, tmp_path: Path, short: Path) -> None:
             assert not private_host.jobs(job_id=trained), "a collected attempt has no row on this Host"
             transfers = len(rsyncs())
 
-            with _project_backend(backend, interpreter, repository, location, address) as (call, checked):
+            with _project_backend(
+                backend, interpreter, repository, location, address, tmp_path / "controller",
+            ) as (call, checked):
                 assert len(rsyncs()) == transfers
 
                 def result_shown():

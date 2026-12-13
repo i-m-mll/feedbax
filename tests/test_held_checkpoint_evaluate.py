@@ -54,6 +54,7 @@ from tests.support.store_transport import loopback_store
 from tests.support.saved_project import save_project
 from tests.support.document_train_pair import authored_documents, document_project
 from tests.support.host import no_guards, resume
+from tests.support.held import custody_states, held_attempts
 
 pytest_plugins = ["tests.support.exact_operation_checkpoint"]
 
@@ -426,11 +427,11 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(privat
     service = ProjectPlanService(folders, local_jobs, remote)
 
     def observe():
-        remote.observe(local_jobs)
+        owner.observe(local_jobs)
 
     def ended(job):
         """How a collected attempt ended, as its machine last reported it."""
-        return next((held.attempt["state"] for held in owner.state().held if held.attempt["id"] == job), None)
+        return custody_states(owner.controllers).get(job)
 
     def held_at(name, job, update):
         store = ImmutableArtifactBlobProvider(plans[name].store_path)
@@ -541,7 +542,7 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
         cleanup.callback(service.close)
 
         def observe():
-            machines.remote.observe(local_jobs)
+            machines.owner.observe(local_jobs)
 
         def held_at(job, update):
             ref = held_train_job_ref(store, job)
@@ -558,7 +559,7 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
         (gate / "hold-4").touch()
         (gate / "hold-2").unlink()
         wait_until(lambda: observe() or [
-            held.attempt["state"] for held in machines.owner.state().held if held.attempt["id"] == lost.job_id
+            held.attempt["state"] for held in held_attempts(machines.owner.controllers) if held.attempt["id"] == lost.job_id
         ] == ["interrupted"])
 
         key = {"variant": by_step["train"].key.variant, "step": "train", "row": by_step["train"].key.row}

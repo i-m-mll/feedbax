@@ -68,7 +68,7 @@ import {
   type KeptOutput, stepKinds,
 } from '@/generated/studioContracts';
 import { useConnection } from '@/api/connection';
-import { useStudioJobActions, useStudioJobs } from '@/hooks/useStudioJobs';
+import { useMachinesShown, useStudioJobActions, useStudioJobs } from '@/hooks/useStudioJobs';
 import { authoredPointer, declarationAddress, ownDefinition, modelDocumentId, presentationAddress, trialDocumentId } from './authoredEdits';
 import { withBaseDescendants } from './baseDescendants';
 import { documentPayload, stepDocument } from './documentPayload';
@@ -770,16 +770,20 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const runnableSteps = new Set(plannedRuns.flatMap(({ step, run }) => run.onRun === 'submit' ? [step.id] : []));
   const machineKinds = [...new Set(plan.steps.filter(({ id }) => runnableSteps.has(id) || id === step?.id)
     .map(({ kind }) => kind))].sort();
+  const requestedMachine = step ? machines[step.id] : undefined;
+  /** Whether the Machine choices are open: they, and a chosen machine other than this Mac, read the machines. */
+  const [machineChoicesShown, setMachineChoicesShown] = useState(false);
+  const machinesShown = machineChoicesShown || (requestedMachine !== undefined && requestedMachine !== 'local');
+  useMachinesShown(machinesShown);
   const machineCatalog = useQuery({
     queryKey: ['execution-targets', machineKinds],
     queryFn: ({ signal }) => fetchExecutionTargets(machineKinds, signal),
-    enabled: machineKinds.length > 0,
+    enabled: machineKinds.length > 0 && machinesShown,
   });
   const machineCatalogVersion = jobs.data?.machine_catalog_version;
   useEffect(() => {
     if (machineCatalogVersion !== undefined) void queries.invalidateQueries({ queryKey: ['execution-targets'] });
   }, [machineCatalogVersion, queries]);
-  const requestedMachine = step ? machines[step.id] : undefined;
   const localMachine = machineCatalog.data?.default ?? 'local';
   const remoteMachine = requestedMachine && requestedMachine !== localMachine ? requestedMachine : undefined;
   const machineReady = !remoteMachine || !machineCatalog.isError && machineCatalog.data?.targets.some(({ profile, availability }) =>
@@ -2872,7 +2876,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
             return {
               header: <StudioRunControls commands={sideRuns.runCommands ?? runCommands}
                 machine={studioRunMachineControl({ catalog: machineCatalog.data, value: requestedMachine,
-                  disabled: machineCatalog.isPending || !connected,
+                  onShown: setMachineChoicesShown, disabled: machineCatalog.isLoading || !connected,
                   onChange: (value) => setMachines((current) => ({ ...current, [step.id]: value })) })}
                 pivotCommand={pivot} pivotActive={pivotActive} sending={runSending}
                 combination={sets.combination(step.id)} />,
