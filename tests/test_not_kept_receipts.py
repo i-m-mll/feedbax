@@ -486,6 +486,7 @@ def test_release_is_refused_while_a_job_that_may_still_run_reads_the_output(tmp_
     """Caught: a reader that has not started yet, is ending, or ended without success and may run again not counted
     as reading, so that the release removes the output it will read; or a finished reader still counted."""
     from feedbax.host.bindings import bindings
+    from feedbax.host.protocol import LIGHT_ENTRYPOINT
     from feedbax.host.store import Store
 
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
@@ -497,7 +498,7 @@ def test_release_is_refused_while_a_job_that_may_still_run_reads_the_output(tmp_
     host = Store(tmp_path / "host.sqlite")
 
     def job(job_id, request, state, *, retained=None, outcome=None):
-        launch = {"payload": {"request": own, "retained": retained or {}}}
+        launch = {"warm_entrypoint": LIGHT_ENTRYPOINT, "payload": {"request": own, "retained": retained or {}}}
         return (job_id, "p", request, json.dumps(launch), "light", json.dumps({"label": f"Gain · {job_id}"}), state,
                 store.read_store_id(), None if outcome is None else json.dumps(outcome))
 

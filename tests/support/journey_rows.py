@@ -249,9 +249,9 @@ def status(journey: Journey) -> None:
 
 
 
-def _held_reader(definition: dict) -> None:
-    """Add a reader of `held`, an Evaluate of the continued Train's checkpoint at update 0, which it saved before Run
-    Until stopped it, and which keeps what the not-kept Evaluate keeps; the first edit adds `held` too."""
+def _held_evaluate(definition: dict) -> None:
+    """Add `held`, an Evaluate of the continued Train's checkpoint at update 0, which it saved before Run Until stopped
+    it, and which keeps what the not-kept Evaluate keeps."""
     steps = definition["steps"]
     if "held" not in steps:
         held = deepcopy(steps["conditions"])
@@ -260,6 +260,12 @@ def _held_reader(definition: dict) -> None:
         del held["sweep"]["axes"]["model"]
         held.pop("keep_outputs", None)
         steps["held"] = held
+
+
+def _held_reader(definition: dict) -> None:
+    """Add a reader of `held`; the first edit adds `held` too."""
+    _held_evaluate(definition)
+    steps = definition["steps"]
     name = "held_read_b" if "held_read" in steps else "held_read"
     steps[name] = deepcopy(steps["resp"]) | {"label": name, "inputs": {"states": {"step": "held"}}}
 
@@ -269,6 +275,23 @@ def add_held_reader(journey: Journey) -> None:
     is reserved for its new reader, which pins the held checkpoints, and runs again for it."""
     journey.edit(_held_reader)
     journey.run()
+
+
+def add_held_evaluate_waiting(journey: Journey) -> None:
+    """Add the Evaluate of the stopped Train's held checkpoint and submit it alone, its jobs waiting to start: they pin
+    the held checkpoints, since the Train is not run."""
+    journey.edit(_held_evaluate)
+    journey.submit_waiting("held")
+
+
+def retire_train(journey: Journey) -> None:
+    """Retire the continued Train's result, which a waiting Evaluate of its held checkpoint reads: refused, or applied
+    with the checkpoints that job reads still held."""
+    (request,) = {result["request_id"] for result in journey.succeeds("result", "outputs", "train_c")["results"]}
+    code, plan, err = journey.json("store", "retire", ".", "--request", request)
+    assert code in (0, 2) and (code == 0) == (not plan.get("refusals")), (code, plan, err)
+    if not plan.get("refusals"):
+        journey.succeeds("store", "retire", ".", "--request", request, "--apply", plan["plan"] if "plan" in plan else plan["id"], "--reason", "journey")
 
 
 def resume(journey: Journey) -> None:
@@ -300,6 +323,9 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "status": status,
     "resume": resume,
     "add reader of the held checkpoint": add_held_reader,
+    "add Evaluate of the held checkpoint, waiting": add_held_evaluate_waiting,
+    "again resp, waiting": lambda journey: journey.submit_waiting("resp", again=True),
+    "retire train": retire_train,
 }
 
 _CODE = (Path(feedbax.__file__).parent, Path(__file__).parent, Path(__file__).parents[2] / "uv.lock")

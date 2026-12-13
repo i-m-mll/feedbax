@@ -22,6 +22,7 @@ from feedbax.contracts.execution_target import attempt_target
 from feedbax.contracts.request_refs import BestRank
 from feedbax.persistence.checkpoint_selection import CheckpointSelection
 from feedbax.persistence.outputs import launch_checkpoint, read_result
+from feedbax.host.bindings import readers
 from feedbax.host.live_evaluate import PLACEMENT_EVENT
 from feedbax.contracts.refusal import Refused, RetainedAttemptElsewhere
 from feedbax.persistence.trash import unreadable
@@ -211,15 +212,15 @@ class DeferredAdmissions:
     def _settle_on_demand(self, row: sqlite3.Row, view: SuccessView) -> None:
         """Run the confirmed reservation `row` if a job that reads it will execute, under its own policy, as a stale
         prerequisite runs; reuse it once none will."""
-        readers = self.db.execute(
-            """SELECT reader.state, reader.stop_mode, EXISTS (SELECT 1 FROM deferred_reuses WHERE job=reader.id)
-               FROM edges JOIN jobs reader ON reader.id=edges.job WHERE edges.parent=?""",
-            (row["id"],),
+        reading = self.db.execute(
+            f"""SELECT reader.state, reader.stop_mode, EXISTS (SELECT 1 FROM deferred_reuses WHERE job=reader.id)
+               FROM {readers('?1')} WHERE reader.store_id IS ?2""",
+            (row["request"], row["store_id"]),
         ).fetchall()
         if any(
-            state in ("assigned", "running", "stopping", "succeeded")
+            state in ("assigned", "running", "stopping")
             or state == "queued" and stop_mode is None and not reserved
-            for state, stop_mode, reserved in readers
+            for state, stop_mode, reserved in reading
         ):
             pending = self._reservation(row["id"])
             assert pending is not None
@@ -233,7 +234,7 @@ class DeferredAdmissions:
                 quick=lambda: receipt is not None and is_quick(receipt, threshold, view),
                 long=lambda: is_long(request_kind(row["request"]), receipt, threshold, view),
             )
-        elif not any(state == "queued" and stop_mode is None for state, stop_mode, _ in readers):
+        elif not any(state == "queued" and stop_mode is None for state, stop_mode, _ in reading):
             pending = self._reservation(row["id"])
             assert pending is not None
             self.store.finished(row, {"outcome": "reused", "retained_attempt": pending["attempt"]})

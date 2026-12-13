@@ -33,7 +33,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
 from tests.support.commands import command_on, local_command
 from tests.support.host import wait_until
-from tests.support.inline_host import inline_host_at
+from tests.support.inline_host import deliveries_held, inline_host_at
 from tests.support.list_inputs import two_model_definition
 from tests.support.map_dims import MASSES
 from tests.support.saved_project import save_project
@@ -290,6 +290,8 @@ class Journey:
     timings: dict[str, float] = field(default_factory=dict)
     failed: set[str] = field(default_factory=set)
     """The jobs the journey made fail on purpose, which `settle` does not require to succeed."""
+    waiting: tuple[ExitStack, str] | None = None
+    """The held deliveries and the project of a submission whose jobs wait to start (`submit_waiting`)."""
 
     @property
     def projects(self) -> Path:
@@ -375,6 +377,25 @@ class Journey:
         assert not [item for item in submission["items"] if item["disposition"] == "rejected"], submission["items"]
         self.settle(submission["project_id"])
         return submission
+
+    def submit_waiting(self, *selectors: str, again: bool = False) -> None:
+        """Submit ``selectors`` as `run` does, with every delivery held, so that the admitted jobs wait to start until
+        `deliver`."""
+        assert self.waiting is None
+        held = ExitStack()
+        held.enter_context(deliveries_held())
+        self.stack.callback(held.close)
+        submission = self.succeeds("run", ".", *selectors, "--start-long", *(["--again"] if again else []))
+        assert "admitted" in {item["disposition"] for item in submission["items"]}, submission["items"]
+        self.waiting = held, submission["project_id"]
+
+    def deliver(self) -> None:
+        """Let the jobs `submit_waiting` held start, and settle them."""
+        if self.waiting is not None:
+            held, project = self.waiting
+            self.waiting = None
+            held.close()
+            self.settle(project)
 
     def settle(self, project: str) -> list[dict]:
         """Wait for every job of ``project`` to end and require each to have succeeded or stopped with a checkpoint."""

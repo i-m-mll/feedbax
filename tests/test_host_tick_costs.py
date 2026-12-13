@@ -2,6 +2,7 @@
 separately, and that the jobs it starts and blocks stay right wherever a job ends, publishes or gains an edge."""
 
 from contextlib import closing
+import json
 import sys
 
 import pytest
@@ -162,3 +163,42 @@ def test_an_idle_tick_reads_no_waiting_edge_and_an_event_reads_only_its_producer
             large.ingest(large.get("resumed"), "publication", {"key": "checkpoint"})
         tick(large)
         assert sorted(read) == sorted((f"waiting-{n}", "producer") for n in range(2000 if grown == "waiting" else 50))
+
+
+def _reading_host(path, *, finished: int, launch_bytes: int) -> Store:
+    """A Host holding one output of `made`, read by one queued job and by `finished` jobs that succeeded, every
+    launch padded to `launch_bytes`, with two queued jobs that read nothing held, in two compute slots. The jobs that
+    may run read through `job_reads`, as admission writes it; a succeeded job has no rows there."""
+    store = Store(path)
+    launch = json.dumps({"warm_entrypoint": None, "payload": {"padding": "x" * launch_bytes}})
+    jobs = [("made", "request-made", "succeeded")]
+    jobs += [(f"read-{n}", f"request-read-{n}", "succeeded") for n in range(finished)]
+    jobs += [("free", "request-free", "queued"), ("reader", "request-reader", "queued"), ("other", "request-other", "queued")]
+    with store.db:
+        store.db.executemany(
+            "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,'p','store',?,?,'compute','{}',?)",
+            [(job_id, request, launch, state) for job_id, request, state in jobs],
+        )
+        store.db.execute(
+            "INSERT INTO held_outputs VALUES ('store', 'request-made', 'out', 'out', 'made', ?, 1)", ("ab" * 32,),
+        )
+        store.db.executemany(
+            "INSERT INTO job_reads(job, request) VALUES (?, ?)", [("reader", "request-made"), ("other", "request-free")],
+        )
+    store.policy(compute=2)
+    return store
+
+
+@pytest.mark.parametrize("grown", ["finished", "launch_bytes"])
+def test_the_order_of_ready_jobs_and_a_release_cost_the_same_however_many_jobs_ended_or_large_their_launches(
+    tmp_path, grown,
+):
+    """Caught: a reader found by decoding launches, or by walking every job that ever read a held output."""
+    small = _reading_host(tmp_path / "small.sqlite3", finished=20, launch_bytes=100)
+    large = _reading_host(tmp_path / "large.sqlite3", **{"finished": 20, "launch_bytes": 100} | {grown: 2000})
+    with closing(small.db), closing(large.db):
+        for store in (small, large):
+            assert [row["id"] for row in store.ready()] == ["reader", "free"]
+            assert store.held.release() == []
+        assert _cost(large, large.ready) <= 1.5 * _cost(small, small.ready)
+        assert _cost(large, large.held.release) <= 1.5 * _cost(small, small.held.release)
