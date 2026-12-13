@@ -126,7 +126,7 @@ class _Found:
 
 def _launch(request: str, payload: dict[str, Any], found: _Found) -> None:
     """What a launch names, by its job's kind: a Train's request with its documents, the receipt of the Model it
-    starts from and of its datasets; an Evaluate's request and its pinned Train subject; a light job's request with
+    starts from and of its datasets; an Evaluate's request and its pinned subject; a light job's request with
     its documents, the receipts it pins, its checkpoint members and closure, and the requests it excludes."""
     if request.startswith("train:"):
         bound = payload["canonical_request"]
@@ -139,10 +139,7 @@ def _launch(request: str, payload: dict[str, Any], found: _Found) -> None:
     elif request.startswith("evaluate:"):
         bound = payload["canonical_request"]
         found.request_object(RequestObject(id=request, object=bound["request"], documents=()))
-        if (terminal := bound.get("terminal")) is not None:
-            found.receipt(TerminalTrainSubject.model_validate(terminal).receipt)
-        if (held := bound.get("held")) is not None:
-            _held(HeldTrainSubject.model_validate(held), found)
+        _edge(bound, found)
     else:
         found.request_object(RequestObject.model_validate(payload["request"]))
         for ref in payload.get("retained", {}).values():
@@ -156,8 +153,11 @@ def _launch(request: str, payload: dict[str, Any], found: _Found) -> None:
 
 
 def _edge(binding: dict[str, Any], found: _Found) -> None:
-    """What an authenticated edge's binding names: a pinned terminal Model (with a Best ranking's candidates),
-    held checkpoints, or checkpoint members with their closure."""
+    """What a subject binding names, on an authenticated edge or pinned in an Evaluate's launch: a pinned terminal
+    Model (with a Best ranking's candidates), a synthesized Model's receipt, held checkpoints, or checkpoint members
+    with their closure."""
+    if (synthesized := binding.get("synthesized")) is not None:
+        found.receipt(synthesized["receipt"])
     if (terminal := binding.get("terminal")) is not None:
         found.receipt(TerminalTrainSubject.model_validate(terminal).receipt)
         for candidate in (binding.get("best_rank") or {}).get("candidates", ()):
