@@ -131,7 +131,7 @@ def test_metric_conditions_plan_one_fixed_row_per_candidate():
         decoded = decode_request(plan.requests[candidate.request_id], plan.documents.__getitem__)
         (member,) = decoded.inputs["subject"]
         assert isinstance(member.reference, ConditionalProduct)
-        assert candidate.inputs["subject"].member == member
+        assert candidate.inputs["subject"].member.reference == member.reference
         assert member.reference.request_id.startswith("train:")
         assert metric_condition_holds(member.reference.conditions, lambda _: 0.25) is (
             candidate.coordinates["seed"].value >= 1

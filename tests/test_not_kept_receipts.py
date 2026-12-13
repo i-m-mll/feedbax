@@ -63,7 +63,7 @@ def _publish(store: ImmutableArtifactBlobProvider, title: str, attempt: str, pro
 
 def _read(store: ImmutableArtifactBlobProvider, title: str, producer: PublishedSuccess, attempt: str) -> PublishedSuccess:
     reference = ProductRef(request_id=producer.receipt.request.id, role="output")
-    request = store_request(store, encode_request(report_request(title), {"data": (InputMember(key="data", reference=reference),)}))
+    request = store_request(store, encode_request(report_request(title), {"data": (InputMember(reference=reference),)}))
     summary = document_product(store, "summary", json.dumps({"kind": title}).encode())
     return SuccessView(store).publish(request, attempt=attempt, products={"report": (summary,)})
 
@@ -153,7 +153,7 @@ def test_a_kept_receipt_is_the_same_attempt_and_its_not_kept_receipt_stays_commi
     store = fixture.store
     title = "bound-before-keep"
     reference = ProductRef(request_id=fixture.producer.receipt.request.id, role="output")
-    request = store_request(store, encode_request(report_request(title), {"data": (InputMember(key="data", reference=reference),)}))
+    request = store_request(store, encode_request(report_request(title), {"data": (InputMember(reference=reference),)}))
     _, bound = SuccessView(store).bind(request)
 
     kept = _keep(fixture)
@@ -865,7 +865,7 @@ def test_a_retired_result_leaves_the_content_input_and_evidence_another_result_s
     def publish(title: str, attempt: str) -> PublishedSuccess:
         reference = ContentRef(sha256=shared.sha256, size=shared.size_bytes)
         request = store_request(store, encode_request(
-            report_request(title), {"data": (InputMember(key="data", reference=reference),)},
+            report_request(title), {"data": (InputMember(reference=reference),)},
         ))
         _, bindings = SuccessView(store).bind(request)
         staged = stage_evidence(store, ReceiptEvidence(attempt=attempt, trace=trace, provenance=AttemptProvenance(

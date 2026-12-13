@@ -59,7 +59,7 @@ from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT, LiveEvaluationO
 from feedbax.project_environment import WorkerRuntime
 from feedbax.planner.project_plan import (
     ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedInput, PlannedRow, PlannedRun, ProjectPlan, RunKey, RunProblem,
-    authored_sources, planned_input_groups,
+    authored_sources, planned_input_groups, request_keys,
 )
 from feedbax.contracts.project_resolution import ProjectDiagnostic
 from feedbax.contracts.request_identity import DecodedRequest, decode_request
@@ -1151,8 +1151,9 @@ class JobService(PlanJobReader):
         if isinstance(row, PlannedRun) and (problem := row.admission_problem) is not None:
             raise ValueError(f"{problem.path}: {problem.detail}")
         wants = []
+        keys = request_keys(node)
         for role, bindings in planned_input_groups(node).items():
-            for binding in bindings:
+            for key, binding in zip(keys[role], bindings):
                 reference = binding.member.reference
                 if not isinstance(reference, ProductRef):
                     continue
@@ -1163,7 +1164,7 @@ class JobService(PlanJobReader):
                     updates = select.updates if isinstance(select, UpdateSeriesMember) else (select.batch,)
                     wants.append(_Want(
                         role, Read(reference.request_id, "checkpoint", Updates(updates)),
-                        _Members(binding.member.key, series), source,
+                        _Members(key, series), source,
                     ))
                 else:
                     wants.append(_Want(role, _result_read(reference, binding.items), _Result(), source))
@@ -2441,9 +2442,10 @@ def _planned_light_runs(
 def _read_items(node: PlannedRun | PlannedElement) -> dict[str, dict[str, tuple[str, ...]]]:
     """The items each member of ``node``'s inputs reads of an output whose items its reader names, by role and
     member key."""
+    keys = request_keys(node)
     return {
         role: named for role, bindings in planned_input_groups(node).items()
-        if (named := {binding.member.key: binding.items for binding in bindings if binding.items})
+        if (named := {key: binding.items for key, binding in zip(keys[role], bindings) if binding.items})
     }
 
 

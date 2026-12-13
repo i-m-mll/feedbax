@@ -186,6 +186,9 @@ from feedbax.contracts.request_refs import (
     ConditionalProduct,
     ContentRef,
     InputMember,
+    given,
+    reads_alone,
+    ALONE_KEY,
     LastMember,
     MemberLabel,
     ProductRef,
@@ -441,7 +444,8 @@ class PlannedInput:
 
     @property
     def request_member(self) -> InputMember:
-        """The member a request reads. A row that reads a pending member is blocked and never lowered."""
+        """The member the row reads; its request states what the role's reader is given of it (`given`). A row that reads
+        a pending member is blocked and never lowered."""
         assert isinstance(self.member, InputMember), f"lowered a member waiting on {self.waits_on}"
         return self.member
 
@@ -782,6 +786,16 @@ def planned_input_groups(
     if isinstance(node, PlannedElement):
         return node.inputs
     return node.input_groups
+
+
+def request_keys(node: PlannedRun | PlannedElement) -> Mapping[str, tuple[str, ...]]:
+    """Each role's member keys as ``node``'s request states them, in member order: a member read alone has the key
+    that names no producer row (`given`)."""
+    return {
+        role: (ALONE_KEY,) if reads_alone(node.kind, members := tuple(binding.member for binding in bindings))
+        else tuple(member.key for member in members)
+        for role, bindings in planned_input_groups(node).items()
+    }
 
 
 def row_inputs(row: PlannedRow) -> Iterable[PlannedInput]:
@@ -3113,8 +3127,11 @@ def _encode_row(
             encoded = request_identity.encode_request(
                 spec,
                 {
-                    **{role: (binding.request_member,) for role, binding in inputs.items()},
-                    **{role: tuple(binding.request_member for binding in members) for role, members in repeated.items()},
+                    **{role: given(kind, (binding.request_member,)) for role, binding in inputs.items()},
+                    **{
+                        role: given(kind, tuple(binding.request_member for binding in members))
+                        for role, members in repeated.items()
+                    },
                 },
                 document_memo=document_memo,
                 capture_train_task=kind == "train",

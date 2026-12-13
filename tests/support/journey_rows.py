@@ -122,6 +122,34 @@ def add_subject(journey: Journey) -> None:
     assert before < after and admitted.count("resp") == len(after - before), (admitted, before, after)
 
 
+def _renamed_rate(definition: dict) -> None:
+    """The second Train's rate ``high`` renamed ``fast``, its value unchanged, and the Evaluate's subject rule with it."""
+    values = definition["steps"]["train_b"]["sweep"]["axes"]["rate"]["values"]
+    values["fast"] = values.pop("high")
+    (rate,) = definition["steps"]["conditions"]["inputs"]["subject"][1]["where"]["clauses"][0]["rate"]
+    rate["id"] = "fast"
+
+
+def rename_value(journey: Journey) -> None:
+    """Rename a value of the second Train's axis, which the Evaluate reads one run of as a subject: no Train and no
+    Evaluate has a new request, and Run makes no Train. It makes the Analyzes that stack the Evaluate's renamed runs,
+    and what reads them; the Evaluate runs again only to make the outputs it does not keep for them."""
+    def requests() -> set[str]:
+        listed = journey.succeeds("result", "outputs", "train", "train_b", "train_c", "conditions", "synth_eval")
+        return {result["request_id"] for result in listed["results"]}
+
+    before = requests()
+    journey.edit(_renamed_rate)
+    submission = journey.run()
+    outcomes = {job["id"]: job["state"] for job in journey.host.jobs()}
+    made = {
+        json.JSONDecoder().raw_decode(item["run_key"])[0][1]
+        for item in submission["items"] if item["disposition"] == "admitted" and outcomes[item["job_id"]] != "reused"
+    }
+    assert requests() == before
+    assert made <= {"conditions", "resp", "analyze", "report"}, made
+
+
 def _selected(definition: dict) -> None:
     """Add `selected`, an Analyze that reads the heavy runs of the not-kept Evaluate by a `where` rule, restricts them
     to their first condition with a select, and draws a field of the select's output that the select opens."""
@@ -364,6 +392,7 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "edit resp": lambda journey: journey.edit(_resp),
     "add reader": add_reader,
     "add subject": add_subject,
+    "rename value": rename_value,
     "add select figure": add_select_figure,
     "stop keeping and keep": stop_keeping_and_keep,
     "keep field": keep_field,

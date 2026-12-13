@@ -225,7 +225,7 @@ def evaluation_subject_objects(
     read = read or store.get_object
     source, reference = bound.evaluation_subject, member.reference
     if (
-        source is None or bound.key != member.key
+        source is None
         or not isinstance(request.spec, EvaluationRequestSpec) or request.spec.evaluation_type != ROLLOUT_TYPE
         or bound.content.media_type != EVALUATION_SUBJECT_MEDIA_TYPE or not bound.content.tree
     ):

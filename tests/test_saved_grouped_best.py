@@ -199,7 +199,7 @@ def test_saved_grouped_best_binds_and_freezes_each_group(inline_host, tmp_path, 
             before_review.requests[run.request_id], before_review.documents.__getitem__,
         ).inputs["subject"]
         reference = binding.reference
-        assert isinstance(reference, BestRank) and binding.key == input_.member.key
+        assert isinstance(reference, BestRank)
         assert [(item.variant, item.row, item.reference.request_id) for item in reference.candidates] == [
             (key.variant, key.row, request_id) for key, request_id in expected
         ]
@@ -323,7 +323,7 @@ def test_saved_grouped_best_binds_and_freezes_each_group(inline_host, tmp_path, 
         binding, = decode_request(
             after_review.requests[run.request_id], after_review.documents.__getitem__,
         ).inputs["subject"]
-        assert isinstance(binding.reference, ProductRef) and binding.key == key
+        assert isinstance(binding.reference, ProductRef)
         assert binding.reference.request_id == next(train.request_id for train in trains if train.key == expected[key])
         assert changes[run.key] == ElementChange(
             "changed", "inputs.subject", before_source=before_origin, after_source=after_origin,

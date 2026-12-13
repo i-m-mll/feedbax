@@ -293,6 +293,9 @@ class PinnedFields:
 
         # Only numbers can have the same canonical bytes across distinct JSON types.
         actual_type, absent_type = type(projected), type(absent)
+        if actual_type is str and absent_type is str:
+            # A string the request refuses is refused where its path is known.
+            return False
         if actual_type in (int, float) and absent_type in (int, float):
             validate_canonical_json_v2(projected)
             return projected == absent

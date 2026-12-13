@@ -271,7 +271,6 @@ def test_chained_train_pairs_named_and_generated_rows_before_and_after_suffix_ed
         assert request.inputs == {
             "checkpoint": (
                 InputMember(
-                    key=parent_row,
                     reference=ProductRef(
                         request_id=parent.request_id, role="checkpoint", select=LastMember()
                     ),
