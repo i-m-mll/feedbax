@@ -7,12 +7,13 @@ import json
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+import sqlite3
 from secrets import token_urlsafe
 import time
 from typing import TYPE_CHECKING, Literal, NamedTuple, Never
 from uuid import UUID
 
-from pydantic import Field, JsonValue
+from pydantic import Field, JsonValue, TypeAdapter
 
 from feedbax.contracts.refusal import AdmissionLost, OutputUnreadable, ProducerHasNoResult, Refusal, Refused
 from feedbax.host.protocol import HostDefect
@@ -31,8 +32,8 @@ from feedbax.host.records import JobsSnapshot
 from feedbax.jobs import JobConflict, JobService, attempt_evidence, resumed_run, take_custody
 from feedbax.orchestration.session import (
     Digest, Nonnegative, SessionAuthorization, SessionDriver, SessionError, SessionModel,
-    SessionOpeningFailed, SessionOpeningRejected, SessionRecord, SessionRequest, UNSETTLED_OPENINGS, recorded_db,
-    recorded_tables,
+    SessionOpeningFailed, SessionOpeningRejected, SessionRecord, SessionRequest, DELEGATION_SHOWN, JOURNAL_INDEXES,
+    UNSETTLED_OPENINGS, recorded_db, recorded_tables,
 )
 from feedbax.orchestration.venue_history import RESULT_CHANGED_HERE, VenueHistory
 from feedbax.project_folder import ProjectFolder, SavedProjectPlans, SettledProjectPlan
@@ -51,6 +52,9 @@ from feedbax.planner.project_plan import PlannedRun, planned_input_groups
 if TYPE_CHECKING:
     from feedbax.orchestration.venue_jobs import VenueJobs
 
+
+_ROWS = TypeAdapter(tuple[RunKey, ...])
+"""Rows as a delegation records them: its `run_keys` and its `ended_rows`."""
 
 _REPLY_INTERVAL = 1.0
 """Seconds between reads of a venue admission that is still running."""
@@ -222,24 +226,19 @@ def freeze_saved_delegation(
 
 
 def _create_journal(driver: SessionDriver) -> None:
+    # The controller database is brought to `RECORDS_VERSION` before its journal is read.
+    VenueHistory(driver)
     with driver.connection() as db:
         db.executescript(
-            """
+            f"""
             CREATE TABLE IF NOT EXISTS session_delegations(
-                session TEXT NOT NULL, token TEXT NOT NULL, request TEXT NOT NULL, submission TEXT,
-                PRIMARY KEY(session, token)
+                session TEXT NOT NULL, token TEXT NOT NULL, request TEXT NOT NULL, submission TEXT, failure TEXT,
+                ended_rows TEXT NOT NULL DEFAULT '[]', PRIMARY KEY(session, token)
             );
             CREATE TABLE IF NOT EXISTS session_openings(
-                session TEXT PRIMARY KEY, approval TEXT NOT NULL, adoption_token TEXT NOT NULL,
-                close_reason TEXT, failure TEXT
+                session TEXT PRIMARY KEY, approval TEXT NOT NULL, adoption_token TEXT NOT NULL, close_reason TEXT
             );
-            CREATE INDEX IF NOT EXISTS session_delegations_unsubmitted ON session_delegations(session)
-                WHERE submission IS NULL;
-            CREATE INDEX IF NOT EXISTS session_openings_closing ON session_openings(session)
-                WHERE close_reason IS NOT NULL AND failure IS NULL;
-            CREATE INDEX IF NOT EXISTS session_delegations_project ON session_delegations(
-                json_extract(request, '$.project'), json_extract(request, '$.local_store')
-            );
+            {JOURNAL_INDEXES}
             CREATE TABLE IF NOT EXISTS session_stops(
                 session TEXT NOT NULL, job TEXT NOT NULL, mode TEXT NOT NULL, reply TEXT,
                 PRIMARY KEY(session, job, mode)
@@ -311,15 +310,16 @@ class ApprovedRunVisibility:
 
 _STAGED_COLUMNS = """a.session, json_extract(a.approval,'$.request'),
     json_extract(a.approval,'$.authorization.expires_at_ms'), json_extract(a.approval,'$.hourly_microusd'),
-    a.failure, a.close_reason, json_remove(d.request,'$.files'), d.submission"""
+    d.failure, a.close_reason, json_remove(d.request,'$.files'), d.submission, d.ended_rows"""
 _STAGED_FROM = "FROM session_openings a JOIN session_delegations d ON d.session=a.session AND d.token=a.session"
 
 
 def _visible(
     _session: str, request_json: str, expiry: int, rate: int, failure: str | None, close_reason: str | None,
-    delegation_json: str, submission_json: str | None, record: SessionRecord | None,
+    delegation_json: str, submission_json: str | None, ended_json: str, record: SessionRecord | None,
 ) -> ApprovedRunVisibility:
-    """An approved opening's rows as its staged delegation, its submission and its session's record say."""
+    """An approved opening's rows that have not ended, as its staged delegation, its submission and its session's
+    record say."""
     request = strict_model_validate_json(SessionRequest, request_json)
     delegated = strict_model_validate_json(Delegation, delegation_json)
     assert delegated.local_store is not None and delegated.request_ids is not None
@@ -338,8 +338,11 @@ def _visible(
     if submission_json is not None:
         submission = strict_model_validate_json(StudioJobSubmission, submission_json)
         items = {item.run_key: item for item in submission.items}
+    ended = set(_ROWS.validate_json(ended_json))
     rows = []
     for key, request_id in zip(delegated.run_keys, delegated.request_ids, strict=True):
+        if key in ended:
+            continue
         item = items.get(plan_run_key(key.variant, key.step, key.row))
         if item is not None and item.disposition == "rejected":
             rows.append(ApprovedRowStatus(key, request_id, JobStatus.FAILED, item.reason or failure, step))
@@ -350,22 +353,24 @@ def _visible(
     )
 
 
+_FAILED = """(d.failure IS NOT NULL OR a.close_reason IS NOT NULL
+    OR json_extract(s.state, '$.opening_failure') IS NOT NULL)"""
+"""Whether an approved opening failed or closed before its runs reached a machine, or its session failed to open."""
+
+_FAILED_OF_PROJECT = f"""SELECT s.state, {_STAGED_COLUMNS} {_STAGED_FROM} LEFT JOIN sessions s ON s.id=a.session
+    WHERE json_extract(d.request, '$.project')=? AND json_extract(d.request, '$.local_store')=? AND {DELEGATION_SHOWN}
+    AND d.token=d.session AND {_FAILED}"""
+"""The failed openings of a project for a Store with a row not ended, read through `session_delegations_project`."""
+
+
 def recorded_failed_openings(root: Path, project: str, store: Path) -> tuple[ApprovedRunVisibility, ...]:
-    """The approved openings of ``project`` for ``store`` that the controller ``root`` recorded as failed or closed
-    before their runs reached a machine, or whose session failed to open, in the order they were approved. Read
-    without writing, and only this project's openings for this Store."""
+    """The approved openings of ``project`` for ``store`` that the controller ``root`` recorded as failed (`_FAILED`),
+    each with its rows not ended, in the order they were approved. Read without writing, and only this project's
+    openings for this Store that have a row not ended."""
     with recorded_db(root) as db:
         if db is None or not {"session_openings", "session_delegations", "sessions"} <= recorded_tables(db):
             return ()
-        rows = db.execute(
-            f"""SELECT s.state, {_STAGED_COLUMNS} {_STAGED_FROM} LEFT JOIN sessions s ON s.id=a.session
-                WHERE json_extract(d.request, '$.project')=? AND json_extract(d.request, '$.local_store')=?
-                AND d.token=d.session
-                AND (a.failure IS NOT NULL OR a.close_reason IS NOT NULL
-                     OR json_extract(s.state, '$.opening_failure') IS NOT NULL)
-                ORDER BY a.rowid""",
-            (project, str(store)),
-        ).fetchall()
+        rows = db.execute(f"{_FAILED_OF_PROJECT} ORDER BY a.rowid", (project, str(store))).fetchall()
     return tuple(
         _visible(*row, strict_model_validate_json(SessionRecord, state) if state is not None else None)
         for state, *row in rows
@@ -408,11 +413,51 @@ class ApprovedSessionRuns:
                     "INSERT INTO session_openings(session, approval, adoption_token) VALUES (?, ?, ?)",
                     (identity, approval.model_dump_json(), token_urlsafe()),
                 )
+                self._end_rows(db, delegated.project, delegated.local_store, delegated.run_keys, replaced=identity)
             elif (
                 strict_model_validate_json(_OpeningApproval, prior[0]) != approval
                 or strict_model_validate_json(Delegation, prior[1]) != delegated
             ):
                 raise SessionError("This approval belongs to a different saved delegation.")
+
+    @staticmethod
+    def _end_rows(
+        db: sqlite3.Connection, project: str, store: str, keys: Collection[RunKey], *, replaced: str | None = None,
+        session: str | None = None,
+    ) -> None:
+        """End ``keys`` among the rows of the failed openings of ``project`` for ``store``: those of ``session``, or
+        with ``replaced`` those of every other, which the opening ``replaced`` approves again."""
+        rows = db.execute(
+            f"""SELECT a.session, json_extract(d.request, '$.run_keys'), d.ended_rows
+                FROM ({_FAILED_OF_PROJECT}) AS failed
+                JOIN session_openings a ON a.session=failed.session
+                JOIN session_delegations d ON d.session=a.session AND d.token=a.session
+                WHERE a.session {'!=' if replaced is not None else '='} ?""",
+            (project, store, replaced if replaced is not None else session),
+        ).fetchall()
+        for failed, run_keys, ended_json in rows:
+            ended = _ROWS.validate_json(ended_json)
+            more = tuple(key for key in _ROWS.validate_json(run_keys) if key in keys and key not in ended)
+            if more:
+                db.execute(
+                    "UPDATE session_delegations SET ended_rows=? WHERE session=? AND token=session",
+                    (_ROWS.dump_json((*ended, *more)).decode(), failed),
+                )
+
+    def dismiss(self, session_id: UUID, key: RunKey) -> bool:
+        """End the row ``key`` of the failed opening ``session_id``, which the person dismissed; whether it was one."""
+        with self.driver.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            found = db.execute(
+                """SELECT json_extract(request, '$.project'), json_extract(request, '$.local_store') FROM session_delegations
+                   WHERE session=? AND token=session""",
+                (str(session_id),),
+            ).fetchone()
+            if found is None:
+                return False
+            before = db.total_changes
+            self._end_rows(db, *found, (key,), session=str(session_id))
+            return db.total_changes > before
 
     def staged(self, session_id: UUID, *, project: str) -> bool:
         with self.driver.connection() as db:
@@ -426,7 +471,9 @@ class ApprovedSessionRuns:
     def opening(self, session_id: UUID) -> Literal["staged", "failed"] | None:
         """Whether ``session_id`` is an approved opening, and whether it failed; None when it is not one."""
         with self.driver.connection() as db:
-            row = db.execute("SELECT failure FROM session_openings WHERE session=?", (str(session_id),)).fetchone()
+            row = db.execute(
+                "SELECT failure FROM session_delegations WHERE session=? AND token=session", (str(session_id),),
+            ).fetchone()
         return None if row is None else "staged" if row[0] is None else "failed"
 
     def continuing(self, attempt: str, unpublished: Collection[str] = ()) -> bool:
@@ -436,7 +483,7 @@ class ApprovedSessionRuns:
             staged = db.execute(
                 """SELECT d.submission FROM session_openings a
                    JOIN session_delegations d ON d.session=a.session AND d.token=a.session
-                   WHERE a.failure IS NULL AND json_extract(d.request, '$.continues[#-1].id')=?""",
+                   WHERE d.failure IS NULL AND json_extract(d.request, '$.continues[#-1].id')=?""",
                 (attempt,),
             ).fetchall()
         return any(
@@ -454,12 +501,18 @@ class ApprovedSessionRuns:
     def visibility(self, records: Mapping[UUID, SessionRecord]) -> tuple[ApprovedRunVisibility, ...]:
         """Read approved row state from the staged delegation, before a Host attempt is visible."""
         with self.driver.connection() as db:
-            staged = db.execute(f"SELECT {_STAGED_COLUMNS} {_STAGED_FROM} ORDER BY a.rowid").fetchall()
+            staged = db.execute(
+                f"SELECT {_STAGED_COLUMNS} {_STAGED_FROM} WHERE {DELEGATION_SHOWN} ORDER BY a.rowid",
+            ).fetchall()
         return tuple(_visible(*row, records.get(UUID(row[0]))) for row in staged)
 
     def _reject(self, session_id: UUID, message: str) -> Never:
         with self.driver.connection() as db:
-            db.execute("UPDATE session_openings SET failure=? WHERE session=?", (message, str(session_id)))
+            db.execute(
+                "UPDATE session_delegations SET failure=? WHERE session=? AND token=session", (message, str(session_id)),
+            )
+            # Closing has ended: the opening failed.
+            db.execute("UPDATE session_openings SET close_reason=NULL WHERE session=?", (str(session_id),))
         raise ApprovedRunClosed(message)
 
     def _close(self, session_id: UUID, reason: str) -> Never:
@@ -496,7 +549,7 @@ class ApprovedSessionRuns:
         with self.driver._exclusive(session_id, approval=True):
             with self.driver.connection() as db:
                 staged = db.execute(
-                    """SELECT a.approval, a.adoption_token, a.failure, a.close_reason, d.request, d.submission
+                    """SELECT a.approval, a.adoption_token, d.failure, a.close_reason, d.request, d.submission
                        FROM session_openings a
                        JOIN session_delegations d ON d.session=a.session AND d.token=a.session
                        WHERE a.session=?""",
@@ -771,4 +824,5 @@ class SessionJobs:
             collected.append(CollectedAttempt(str(attempt["id"]), ref.sha256))
         with self.driver.connection() as db:
             db.execute(_SNAPSHOT_ENDS, (self.session_id,))
+        self.history.end_resulted(project, store)
         return tuple(collected)

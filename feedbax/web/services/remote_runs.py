@@ -371,8 +371,12 @@ def _positions(state: RemoteRunsState) -> dict[tuple[UUID, str], int]:
 
 
 def remote_live(state: RemoteRunsState) -> bool:
-    """Whether ``state`` has a session whose rows can still change: approved, opening, open or closing."""
-    return bool(state.openings or state.queued) or any(machine.phase != "closed" for machine in state.machines)
+    """Whether ``state`` has a session whose rows can still change: approved, opening, open or closing. A failed
+    opening's rows change no more."""
+    return (
+        any(row.status != JobStatus.FAILED for opening in state.openings for row in opening.rows)
+        or any(machine.phase != "closed" for machine in state.machines)
+    )
 
 
 def changed_requests(
@@ -815,6 +819,8 @@ class StudioRemoteRuns:
                     delegation, request=pending.request, authorization=pending.authorization,
                     hourly_microusd=pending.quote.hourly_microusd,
                 )
+                assert delegation.local_store is not None
+                self._history[pending.request.target].end_resulted(delegation.project, Path(delegation.local_store))
             except BaseException:
                 pending.authorization = None
                 self.acknowledge_opening(quote_id)
@@ -1087,6 +1093,7 @@ class StudioRemoteRuns:
                     snapshot["jobs"], session.history.custody(session_id),
                 )
                 for project, store in stores.items():
+                    session.history.end_resulted(project, store)
                     collect = {job.job_id: collectable[job.job_id] for job in activity
                                if job.project_id == project and job.job_id in collectable}
                     if collect:

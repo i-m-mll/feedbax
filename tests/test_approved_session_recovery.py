@@ -170,7 +170,7 @@ def _local_project(tmp_path: Path, monkeypatch, host):
 def _approval_row(driver, quote_id):
     with driver.connection() as db:
         return db.execute(
-            """SELECT d.submission, a.failure FROM session_openings a
+            """SELECT d.submission, d.failure FROM session_openings a
                JOIN session_delegations d ON d.session=a.session AND d.token=a.session WHERE a.session=?""",
             (str(quote_id),),
         ).fetchone()

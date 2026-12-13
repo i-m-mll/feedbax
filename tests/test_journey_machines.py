@@ -6,6 +6,7 @@ from contextlib import ExitStack
 import pytest
 
 from feedbax.contracts.effective_success import Product
+from feedbax.contracts.jobs import JobStatus
 from feedbax.jobs import JobConflict
 from feedbax.orchestration.venue_history import RESULT_CHANGED_HERE
 from feedbax.persistence.effective_success import SuccessView
@@ -85,6 +86,24 @@ def test_a_resume_on_a_machine_that_fails_before_publishing_leaves_its_attempt_r
         (failed,) = owner.ended(owner.approve("train_c", continues=attempt))
         assert failed != attempt
         owner.quote("train_c", continues=attempt)
+
+
+def test_a_train_stopped_on_a_machine_then_run_here_shows_its_result_and_its_record_ends(workspace, machines):
+    """Mistake: a Train stopped on a machine and collected, then run again here to a result, still shows the
+    machine's attempt as held, which offers its Resume, and the record of it never ends ([issue:c670e5f])."""
+    journey = workspace((FRESH,))
+    with ExitStack() as stack:
+        journey.run("train")
+        owner = machines(journey, stack)
+        (attempt,) = owner.delegate("train_c", until=1)
+        assert attempt in {held.attempt["id"] for held in held_attempts((owner.driver.root,))}
+        journey.run("train_c", again=True)
+        reviewed, (key,) = owner.keys("train_c")
+        view = owner.plans.read(journey.folder.name, revision=reviewed.revision)
+        assert view.history[key].status == JobStatus.SUCCEEDED, view.history[key]
+        assert attempt not in {job.job_id for job in view.attempts_by_run[key]}
+        owner.owner.observe(owner.local)
+        assert attempt not in {held.attempt["id"] for held in held_attempts((owner.driver.root,))}
 
 
 def test_a_train_stopped_here_then_on_a_machine_is_resumed_from_the_machine(workspace, reference, machines):
