@@ -19,7 +19,7 @@ from feedbax.contracts.refusal import NoSuchOutput
 from feedbax.contracts.rollout import STATES_SCHEMA
 from feedbax.contracts.rollout_dataset import rollout_coordinates
 from feedbax.dataset import Dataset, Variable
-from feedbax.host.light_jobs import dataset_member
+from feedbax.persistence.dataset import dataset_member
 from feedbax.host.operation_runtime import run_operation
 from feedbax.jobs import JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider

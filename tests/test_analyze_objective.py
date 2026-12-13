@@ -17,7 +17,7 @@ from feedbax.contracts.operation import DatasetPort, JaxOperation, ModelPort, Ta
 from feedbax.contracts.project import Project
 from feedbax.dataset import Dataset, Variable
 from feedbax.execution.trial_resolution import PreparedTrialExecution
-from feedbax.host.light_jobs import dataset_member
+from feedbax.persistence.dataset import dataset_member
 from feedbax.host.operation_runtime import run_operation
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset

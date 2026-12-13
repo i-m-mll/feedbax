@@ -169,10 +169,9 @@ from feedbax.contracts.task_document import TaskSource
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.dataset import Dataset
-from feedbax.persistence.dataset import open_stored_dataset, read_descriptor_object
+from feedbax.persistence.dataset import dataset_member, open_stored_dataset, read_descriptor_object
 from feedbax.host.job_completion import read_stored_training_binding
 from feedbax.host.held_outputs import HELD_DIRECTORY, RELEASED
-from feedbax.host.light_jobs import dataset_member
 from feedbax.contracts.train_guard import Guard
 from feedbax import phases
 from feedbax.jobs import (

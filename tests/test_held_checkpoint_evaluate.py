@@ -196,7 +196,7 @@ def settled_state(service, project, plan, run):
 @pytest.mark.real_process("A collected Train's held checkpoint is the model an Analyze reads on another Host.")
 def test_analyze_reads_a_held_checkpoint_of_a_collected_train(probe, tmp_path):
     from feedbax.contracts.artifact_custody import ContentObjectRef
-    from feedbax.host.light_jobs import dataset_member
+    from feedbax.persistence.dataset import dataset_member
     from feedbax.persistence.dataset import open_stored_dataset
     from feedbax.web.services.project_plan import read_settled_project_plan
 
@@ -653,7 +653,7 @@ def test_run_with_a_collected_succeeded_train_evaluates_its_last_checkpoint(priv
 )
 def test_run_that_reuses_a_collected_train_reads_its_held_updates(probe, tmp_path):
     from feedbax.contracts.artifact_custody import ContentObjectRef
-    from feedbax.host.light_jobs import dataset_member
+    from feedbax.persistence.dataset import dataset_member
     from feedbax.persistence.dataset import open_stored_dataset
     from tests.support.managed_train_fixture import managed_evaluation_step
 

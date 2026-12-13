@@ -12,7 +12,7 @@ from feedbax.contracts.rollout import STATES_SCHEMA
 from feedbax.dataset import Dataset, Variable
 from feedbax.contracts.project import Project
 from feedbax.contracts.semantic_values import semantic_key
-from feedbax.host.light_jobs import dataset_member
+from feedbax.persistence.dataset import dataset_member
 from feedbax.jobs import plan_attempt_key
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
