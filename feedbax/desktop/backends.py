@@ -406,14 +406,12 @@ class Backends:
     @contextmanager
     def remote_runs_stream(self, target: str) -> Iterator[Callable[[], bytes]]:
         """The lines with which the home backend answers a stream of the app's remote runs at ``target``, started if
-        none runs, read one at a time; an empty line once it ends. While the block lasts the home backend does not
-        end, and leaving it shuts the stream."""
+        none runs, read one at a time; an empty line once it ends. The stream in flight at the home backend keeps
+        it from ending, and leaving the block shuts the stream."""
         with self._gated(None, _Phases(None)):
             home = self._supervisor.serve(None, self._start_home)
             if home is None:
                 raise Refused(ServiceStopping())
-            with self._forwarding_lock:
-                self._forwarding += 1
         held: list[socket.socket] = []
         connection = _LocalConnection(home.control, timeout=None, connected=held.append)
         try:
@@ -428,8 +426,6 @@ class Backends:
                 with suppress(OSError):
                     sock.shutdown(socket.SHUT_RDWR)
             connection.close()
-            with self._forwarding_lock:
-                self._forwarding -= 1
 
     def live_sessions(self) -> list[str]:
         """The app's live remote sessions, which its home backend owns; none when that backend does not run."""
