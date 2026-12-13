@@ -18,7 +18,9 @@ import feedbax
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
-from tests.support.journey import FORCE, Journey, Reference, Saved, authored, project_id, relocate, run_reference
+from tests.support.journey import (
+    FORCE, Journey, Reference, Saved, authored, install_code, project_id, relocate, run_reference, write_code,
+)
 from tests.support.store_format import format_four, format_one, format_three
 
 ROW = "conditions@mass=nominal--model=default"
@@ -559,6 +561,17 @@ def add_element_reader(journey: Journey) -> None:
     assert admitted == {"spread", "deep"}, admitted
 
 
+def edit_code(journey: Journey) -> None:
+    """Edit the file the project's own code reads, which changes no value it makes: the Analyze that ran it is out
+    of date, and the next Run makes it again."""
+    journey.edited_code = True
+    write_code(edited=True)
+    code, out, err = journey.command("status", ".")
+    assert code == 0, (out, err)
+    states = {address: state for address, _, state, _ in (row.split("\t", 3) for row in out.splitlines()[1:])}
+    assert {address for address, state in states.items() if state == "stale"} == {"analyze", "analyze/probe"}, states
+
+
 def resume(journey: Journey) -> None:
     journey.succeeds("resume", ".", "train_c")
     journey.settle(journey.jobs()[-1]["project"])
@@ -570,6 +583,7 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "again train": lambda journey: journey.run("train", again=True),
     "again resp": lambda journey: journey.run("resp", again=True),
     "edit figure": edit_figure,
+    "edit code": edit_code,
     "edit resp": lambda journey: journey.edit(_resp),
     "add reader": add_reader,
     "add subject": add_subject,
@@ -634,7 +648,15 @@ FIRST_RUNS: dict[str, Callable[[Journey], object]] = {
 
 
 @pytest.fixture(scope="session")
-def snapshots(request) -> dict[str, Saved]:
+def journey_code(tmp_path_factory) -> Iterator[None]:
+    """The project's own code, installed in this process for the session."""
+    with pytest.MonkeyPatch.context() as patch:
+        install_code(patch, tmp_path_factory.mktemp("journey-code"))
+        yield
+
+
+@pytest.fixture(scope="session")
+def snapshots(request, journey_code) -> dict[str, Saved]:
     """The reference after its first run, and the project after each of its `FIRST_RUNS` on its first Host. They are kept in
     pytest's cache folder under the digest of the code they read, which only the same code reads; one entry is kept,
     and deleting it changes nothing but time. The first worker to ask makes them; every row works on a copy."""
