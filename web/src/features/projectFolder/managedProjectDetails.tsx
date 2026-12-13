@@ -32,6 +32,7 @@ import { notKept, useResultHold } from './resultKeeping';
 import type { StepTrials } from './useStepTrials';
 import { useStoredModelView, type ModelEntryScope, type ModelReadOnly } from './model/ModelView';
 import { useSetProjectionOn } from './set/SetView';
+import { entryOnModel } from './set/setReads';
 import type { DrawerSections } from '@/features/projectWindow/DrawerForms';
 import type { ConfirmRunRemoval } from './runRemoval';
 import type { AskStore } from './storeChoice';
@@ -413,7 +414,7 @@ export function useManagedProjectDetails(input: DetailInputs): Record<DetailName
   const named = input.entry && !input.entry.runs;
   const entryRead = useSetProjectionOn(editor, stepId ?? '', activeView === 'model' ? input.entry?.ref.set : undefined);
   const entry = input.entry && {
-    ...input.entry, projected: entryRead.data?.models[0]?.entries.find(({ key }) => key === input.entry!.ref.entry),
+    ...input.entry, projected: entryOnModel(entryRead.data?.models ?? [], input.entry.ref.entry, storedId),
   };
   const topologyApplies = !!saved.presentation && !outside && (input.valueEditing || named ||
     canEdit && producesModel(input.step?.kind) &&

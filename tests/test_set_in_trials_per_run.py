@@ -222,6 +222,7 @@ def test_the_set_view_is_shown_once_per_model(studio):
     assert reply.status_code == 200, reply.text
     models = reply.json()["models"]
     assert sorted(model["label"] for model in models) == ["Based model", "Reach model"]
+    assert {model["document"]: model["label"] for model in models} == {"based-model": "Based model", "reach-model": "Reach model"}
     problems = {model["label"]: model["entries"][0]["problems"] for model in models}
     assert problems["Based model"] == [] and problems["Reach model"]
     single = _post(folders, client, "set-view", {"step": "train_based", "set": "tuned"}).json()["models"]

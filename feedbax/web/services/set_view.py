@@ -68,13 +68,13 @@ def set_view(folders, project_id: str, body: StudioSetViewRequest, components: C
     labels: dict[str, None] = {}
     for entry in document.entries.values():
         labels.update(dict.fromkeys(variable.label for variable in entry.task_variables.values()))
-    drawn = [(project.documents[name].label, _Model(payload, components)) for name, payload in models] or [(None, None)]
+    drawn = [(name, _Model(payload, components)) for name, payload in models] or [(None, None)]
     return StudioSetView(
         set=body.set, label=project.documents[body.set].label, variable_labels=list(labels),
         models=[StudioSetViewModel(
-            label=label if len(drawn) > 1 else None,
+            document=name, label=project.documents[name].label if len(drawn) > 1 else None,
             entries=[_entry(key, entry, base, training, in_trials) for key, entry in document.entries.items()],
-        ) for label, base in drawn],
+        ) for name, base in drawn],
         placements=trial_set_fields(project, uses, body.set),
     )
 
