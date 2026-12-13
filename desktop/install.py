@@ -116,7 +116,8 @@ def follow(arguments: list, *, pass_fds: tuple[int, ...] = (), cwd: Path | None 
             line = process.stdout.readline()
             if not line:
                 break
-            if "seconds" not in (value := json.loads(line)):
+            # A result may carry its own `seconds`, the installer's stage timings; only a count of seconds says alive.
+            if not isinstance((value := json.loads(line)).get("seconds"), int):
                 result = value
         process.wait()
         reader.join()
