@@ -181,6 +181,7 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
                 store.db.execute("DROP INDEX jobs_by_store_state")
                 store.db.execute("ALTER TABLE session_stream DROP COLUMN root")
                 store.db.execute("DROP TABLE job_reads")
+                store.db.execute("ALTER TABLE jobs DROP COLUMN resumable")
                 store.db.execute("PRAGMA user_version=8")
                 store.db.execute("UPDATE jobs SET store_id=? WHERE store_id IS NOT NULL", (blobs.read_stored_id(),))
             store.db.close()

@@ -12,7 +12,7 @@ from feedbax.contracts.effective_success import BoundMember, HeldTrainSubject, S
 from feedbax.contracts.receipt_validity import InputDifference
 from feedbax.contracts.refusal import Refusal, UpdateNotSaved
 from feedbax.contracts.request_refs import BestRank, RequestId
-from feedbax.host.protocol import LIVE_STATES, can_resume_attempt
+from feedbax.host.protocol import LIVE_STATES
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.best_selection import Ranked, Waiting, rank_best
 from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
@@ -62,9 +62,7 @@ class CurrentCheckpoints:
                 if not self._belongs(row, request):
                     continue
                 attempts.setdefault(request, row["id"])
-                if row["state"] in ("stopped", "interrupted") and can_resume_attempt(
-                    row["state"], row["checkpoint"], row["delivery"],
-                ):
+                if row["state"] in ("stopped", "interrupted") and row["resumable"]:
                     resumable.add(request)
                 if row["state"] in LIVE_STATES:
                     from feedbax.host.store import _train_launch

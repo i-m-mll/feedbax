@@ -44,12 +44,6 @@ LIVE_STATES = ("queued", "assigned", "running", "stopping")
 TERMINAL_STATES = ("succeeded", "reused", "stopped", "failed", "interrupted", "blocked", "not_chosen")
 
 
-def can_resume_attempt(state: str, checkpoint: object, delivery: int) -> bool:
-    return state in {"stopped", "failed", "interrupted"} and (
-        checkpoint is not None or (state == "stopped" and delivery == 0)
-    )
-
-
 class MalformedCall(Exception):
     """A call the Host's protocol does not allow. It is its caller's defect, which the Host answers with a ref."""
 

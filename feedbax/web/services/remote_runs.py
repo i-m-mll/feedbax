@@ -922,12 +922,13 @@ class StudioRemoteRuns:
         }
         collected = {job for job, sha256 in succeeded.items() if custody.get(job) == sha256}
         activity = local.project_venue_activity(
-            snapshot["jobs"], pending=succeeded.keys() - collected, collected=collected,
+            [row | {"resumable": False} for row in snapshot["jobs"]], pending=succeeded.keys() - collected,
+            collected=collected,
         )
         off = record.phase == "closed" or provider is not None and provider.state == "off"
         for job in activity:
-            job.can_resume = False
-            job.allowed_actions = [] if off else [action for action in job.allowed_actions if action != "resume"]
+            if off:
+                job.allowed_actions = []
             if off and job.status == JobStatus.COLLECTING:
                 job.status = JobStatus.FAILED
                 job.reason = "The machine went off before the result reached this project."

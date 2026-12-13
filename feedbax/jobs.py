@@ -83,7 +83,7 @@ from feedbax.feeds import Cursor, ReadAgain
 from feedbax.host import Admission, AdmissionItem, Edge, HostClient, Job, Launch
 from feedbax.host.live_evaluate import DELEGATION_EVENT
 from feedbax.host.plan_history import plan_run_key
-from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIVE_STATES, JsonObject, LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, ReusePolicy, can_resume_attempt
+from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIVE_STATES, JsonObject, LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, ReusePolicy
 from feedbax.host.records import DeferredReuse, HeldState, JobsEvidence, KeptEvidence, TerminalReuse
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -2082,7 +2082,7 @@ class JobService(PlanJobReader):
         if row is not None:
             if not row["request"].startswith("train:"):
                 raise _not_resumable(row["request"])
-            if not can_resume_attempt(row["state"], row.get("checkpoint"), row["delivery"]):
+            if not row["resumable"]:
                 raise JobConflict("This run has no checkpoint to resume.")
             checkpoint = row.get("checkpoint")
             attempt = ContinuableAttempt(row, row["request"], checkpoint, (checkpoint or {}).get("completed_updates", 0))
@@ -3092,7 +3092,7 @@ def can_resume_job(job: dict[str, Any]) -> bool:
     return (
         not job["continued"]
         and job["request"].startswith("train:")
-        and can_resume_attempt(job["state"], job.get("checkpoint"), job["delivery"])
+        and job["resumable"]
     )
 
 
@@ -3541,7 +3541,8 @@ def held_activity(attempt: Mapping[str, Any], store: Path) -> StudioActivityJob:
     """An attempt collected from a machine into ``store``: how it ended and why, as its custody record says, and how
     far it got, as its entry in ``store`` says, which is where a Resume starts. An attempt whose entry ``store`` does
     not hold, lost or interrupted before its first checkpoint was collected, got nowhere a Resume can start from; one
-    whose entry is unreadable is corrupt."""
+    whose entry is unreadable is corrupt. A Resume of it continues that entry (`continuable`), so it may be resumed
+    exactly when ``store`` holds the entry."""
     from feedbax.persistence.train_job import read_named_train_job
 
     job = dict(attempt)
@@ -3551,14 +3552,16 @@ def held_activity(attempt: Mapping[str, Any], store: Path) -> StudioActivityJob:
         except (OSError, ValueError) as error:
             failure = unread(error, "The run's collected checkpoint is unreadable.")
             status, reason = unread_status(failure)
+            job["resumable"] = False
             activity = _project_activity(job, result=True, seen=True, earlier_definition=False, actor=None)
             return activity.model_copy(update={
-                "status": status, "reason": reason, "can_resume": False, "allowed_actions": [],
+                "status": status, "reason": reason, "allowed_actions": [],
                 "trash": failure if isinstance(failure, ObjectInTrash) else None,
             })
         completed = entry.recovery.pointer.completed_updates if entry is not None else 0
         total = max(int((job.get("progress") or {}).get("total") or 0), completed)
         job["checkpoint"] = {"completed_updates": completed} if entry is not None else None
+        job["resumable"] = entry is not None
         job["progress"] = {"fraction": completed / total if total else 0, "completed": completed, "total": total}
     return _project_activity(job, result=True, seen=True, earlier_definition=False, actor=None)
 
