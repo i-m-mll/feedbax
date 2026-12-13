@@ -106,14 +106,13 @@ def _run(jobs, inline_host, folders, project_id, authored):
     assert row.admission_problem is None, row.problems
     (job,) = run_rows(jobs, folders, plan, (key,), name=project_id)
     result = jobs.read_evaluation_result(store=plan.store_path, job_id=job["id"])
+    with result.open(()) as summary:
+        summarized = summary.descriptor.variables.keys()
     with result.open(result.outputs) as states:
         fields = states.descriptor.coords | states.descriptor.variables
         arrays = {name: np.asarray(states.data(name)).copy() for name in fields}
-        per_trial = {
-            name for name, field in states.descriptor.variables.items()
-            if {"trial", "transition", "state_time"} & set(field.dims)
-        }
-    return result, arrays, per_trial
+        kept = states.descriptor.variables.keys() - summarized
+    return result, arrays, kept
 
 
 def test_listed_evaluate_reuses_member_noise_but_not_entry_draws(inline_host, tmp_path):

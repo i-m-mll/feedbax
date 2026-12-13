@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from feedbax.compiler.model_anchors import anchored_outputs
 from feedbax.contracts.dataset import REPLICATE_DIM, FieldDType, FieldDescriptor, element_axes
 from feedbax.contracts.expression_units import canonical_unit
-from feedbax.contracts.expression_values import DrawValue, Level, ValueBase, ValueType
+from feedbax.contracts.expression_values import Level, ValueType
 from feedbax.contracts.model_attachment import is_trial_binding
 from feedbax.contracts.outputs import Custody, Produces, custody
 from feedbax.contracts.project_sources import pointer
@@ -23,6 +23,7 @@ from feedbax.contracts.rollout_dataset import (
 )
 from feedbax.contracts.semantic_values import model_state_address, semantic_key
 from feedbax.contracts.task_document import TaskDocument
+from feedbax.execution.trial_clock import discrete_trial_variables
 from feedbax.execution.trial_places import TrialPlacePlan, bind_trial_places
 from feedbax.execution.trial_resolution import objective_observation_sources
 from feedbax.trial_dataset_coordinates import planned_trial_variable_fields
@@ -47,21 +48,6 @@ def rollout_places(
 
 _TOTAL_DIMS = frozenset({"condition", "checkpoint", "update", REPLICATE_DIM})
 """The dimensions of a run's totals: a value for each Model it evaluates, and nothing finer."""
-
-
-def discrete_trial_variables(task: TrialSource, document: TaskDocument | None) -> tuple[str, ...]:
-    """The Task variables a trial clock groups by: those with one value per trial that take a finite set of values, a
-    discrete type or one the evaluation's validation trials or Set axes assign."""
-    choices = {
-        variable.id for variable in document.variables
-        if isinstance(variable.value, DrawValue) and variable.value.family == "choice"
-    } if document is not None else set()
-    if document is not None:
-        choices.update(document.validation_trials[0].variables, document.validation_set_axes)
-    return tuple(
-        value.id for value in task.interface.variables
-        if value.level < Level.STEP and (value.type.base != ValueBase.REAL or value.id in choices)
-    )
 
 
 def _indexes(field: FieldDescriptor) -> bool:

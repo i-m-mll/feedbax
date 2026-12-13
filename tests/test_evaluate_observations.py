@@ -16,7 +16,7 @@ from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.semantic_values import semantic_key
 from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.contracts.task_document import StoredTaskDocument
-from feedbax.host.evaluate_worker import _prepare_initial_rollout, rollout_dataset
+from feedbax.host.evaluate_worker import _prepare_initial_rollout, rollout_dataset, rollout_fields
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
 from tests.support.environment_project import rollout_project
@@ -63,14 +63,17 @@ def _recorded(run):
     }
 
 
-def _summary(variables):
-    return {key for key, field in variables.items() if not {"trial", "transition", "state_time"} & set(field.dims)}
+def _summary(run):
+    """The variables an Evaluate run's ``summary`` holds: its totals and its trial clock."""
+    return {name for name, holders in run.field_items.holders.items() if "summary" in holders}
 
 
 def _evaluate(tmp_path, *selections, model=None):
     for keep in ({}, {"keep_outputs": _OUTPUTS}, *map(_only, selections)):
         prepared, params, evaluation = _rollout(tmp_path, **keep, model=model)
-        yield prepared.layout, evaluation, rollout_dataset(prepared, evaluation, params, update_axis=None)
+        dataset = rollout_dataset(prepared, evaluation, params, update_axis=None)
+        summary = rollout_fields(prepared, params, None).outputs(dataset)["summary"].descriptor.variables.keys()
+        yield prepared.layout, evaluation, dataset, summary
 
 
 def _rollout(tmp_path, keep=None, keep_outputs=None, model=None):
@@ -99,7 +102,7 @@ def _rollout(tmp_path, keep=None, keep_outputs=None, model=None):
 
 
 def test_observations_capture_only_declared_outputs_at_their_sample_times(tmp_path):
-    (raw_layout, raw_evaluation, raw), (layout, _, observed) = _evaluate(tmp_path)
+    (raw_layout, raw_evaluation, raw, _), (layout, _, observed, _) = _evaluate(tmp_path)
     assert not layout.values
     assert any(field.field.key.startswith("/v1/model/carry/") for field in raw_layout.values)
     assert not any(key.startswith(("/v1/model/state/", "/v1/model/carry/")) for key in observed.descriptor.variables)
@@ -290,13 +293,13 @@ def test_an_evaluate_that_keeps_nothing_but_listed_fields_records_those_and_its_
     raw["steps"]["rollout"] |= _only(kept)
     narrowed = compile_project(Project.model_validate(raw), registry)
     assert not narrowed.diagnostics
-    variables = _recorded(next(run for run in narrowed.runs if run.kind == "evaluate"))
-    assert variables.keys() == _summary(variables) | set(kept) | {"/v1/task/presence/drive"}
+    run = next(run for run in narrowed.runs if run.kind == "evaluate")
+    variables, summary = _recorded(run), _summary(run)
+    assert variables.keys() - summary == set(kept) | {"/v1/task/presence/drive"}
     assert {key.name for key in narrowed.elements} == {"speed"}
 
-    (_, _, raw_states), (_, _, observed), (_, _, selected) = _evaluate(tmp_path, kept)
-    recorded = selected.descriptor.variables
-    assert recorded.keys() - _summary(recorded) == variables.keys() - _summary(variables)
+    (_, _, raw_states, _), (_, _, observed, _), (_, _, selected, summarized) = _evaluate(tmp_path, kept)
+    assert selected.descriptor.variables.keys() - summarized == variables.keys() - summary
     np.testing.assert_array_equal(selected.data(_STATE), raw_states.data(_STATE))
     for key in selected.descriptor.variables.keys() - {_STATE}:
         np.testing.assert_array_equal(selected.data(key), observed.data(key), err_msg=key)
@@ -309,7 +312,6 @@ def test_an_evaluate_stores_each_kept_field_apart_and_its_readers_join_them_into
     outputs sees a different dataset from the one the run recorded; and a field the run did not keep gaining an
     output."""
     from feedbax.dataset import Dataset
-    from feedbax.host.evaluate_worker import rollout_fields
 
     signal = semantic_key("task", "output", (), "drive")
     kept = [_STATE, _output("velocity"), signal]
@@ -348,8 +350,9 @@ def test_an_evaluate_keeps_a_recurrent_network_s_hidden_state(tmp_path):
 
     narrowed = plan()
     assert not narrowed.diagnostics
-    planned = _recorded(next(run for run in narrowed.runs if run.kind == "evaluate"))
-    assert planned.keys() == _summary(planned) | set(kept)
+    run = next(run for run in narrowed.runs if run.kind == "evaluate")
+    planned, summary = _recorded(run), _summary(run)
+    assert planned.keys() - summary == set(kept)
     elements = chosen_field(_HIDDEN, FieldDescriptor(dims=("trial", "state_time", chosen_axis(0))))
     assert stacking_dimensions(_HIDDEN, planned[_HIDDEN], elements) is not None
 
@@ -359,9 +362,10 @@ def test_an_evaluate_keeps_a_recurrent_network_s_hidden_state(tmp_path):
         ("analysis-0", ["inputs", "states"]),
     ]
 
-    (_, _, raw_states), _, (_, _, selected) = _evaluate(tmp_path / "store", kept, model=_recurrent_model())
-    recorded = selected.descriptor.variables
-    assert recorded.keys() - _summary(recorded) == planned.keys() - _summary(planned)
+    (_, _, raw_states, _), _, (_, _, selected, summarized) = _evaluate(
+        tmp_path / "store", kept, model=_recurrent_model(),
+    )
+    assert selected.descriptor.variables.keys() - summarized == planned.keys() - summary
     np.testing.assert_allclose(selected.data(_HIDDEN), raw_states.data(_HIDDEN), rtol=1e-6)
     assert stacking_dimensions(_HIDDEN, selected.descriptor.variables[_HIDDEN], elements) is not None
     assert np.abs(selected.data(_HIDDEN)).max() > 0
