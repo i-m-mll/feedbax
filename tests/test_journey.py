@@ -20,9 +20,9 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.store_format import STORE_FORMAT, store_format
 from tests.support.host import wait_until
 from tests.support.inline_host import InlineExecutor, deliveries_held, inline_host_at
-from tests.support.journey import FORCE, STEPS, Journey, authored, check, copy_folder, project_id
+from tests.support.journey import FORCE, STEPS, Journey, authored, check, copy_folder, job_rows, project_id
 from tests.support.store_format import format_two
-from tests.support.journey_rows import FRESH, OPERATIONS, PEEK, PEEK_AGAIN, READER, ROW, _unpeek
+from tests.support.journey_rows import FRESH, OPERATIONS, PEEK, PEEK_AGAIN, READER, ROW, _unpeek, state_group
 
 pytest_plugins = ["tests.support.journey_rows"]
 pytestmark = pytest.mark.workers
@@ -92,7 +92,7 @@ EXPECTED_FAILURES: dict[tuple[tuple[str, ...], str], str] = {
 
 
 def _row(state: tuple[str, ...], operation: str):
-    marks = []
+    marks = state_group(state)
     if (state, operation) in EXPECTED_FAILURES:
         marks.append(pytest.mark.xfail(strict=True, reason=EXPECTED_FAILURES[state, operation]))
     return pytest.param(state, operation, marks=marks, id=" > ".join((*state, operation)))
@@ -102,10 +102,8 @@ def _row(state: tuple[str, ...], operation: str):
 def test_an_operation_in_a_state_leaves_every_result_readable_and_equal_to_the_reference(
     workspace, reference, state, operation,
 ):
-    fresh = state[:1] == (FRESH,)
-    journey = workspace(fresh)
-    for step in (*state[fresh:], operation):
-        OPERATIONS[step](journey)
+    journey = workspace(state)
+    OPERATIONS[operation](journey)
     check(journey, reference)
 
 
@@ -212,7 +210,7 @@ class _Watched(InlineExecutor):
 
 def _live(journey: Journey) -> tuple[dict[str, str]] | None:
     """The live jobs of the journey's Host by state, once one has a worker and one waits in the queue."""
-    states = {job["id"]: job["state"] for job in journey.host.jobs() if job["outcome"] is None}
+    states = {str(job["id"]): str(job["state"]) for job in journey.jobs() if job["outcome"] is None}
     working = {state for state in states.values() if state in ("assigned", "running")}
     return (states,) if working and "queued" in states.values() else None
 
@@ -227,14 +225,16 @@ def test_a_copy_of_the_home_runs_nothing(journey, reference, tmp_path):
     watched = _Watched()
     with deliveries_held():
         journey.succeeds("run", ".", *STEPS, "--again", "--start-long")
-        (live,) = wait_until(lambda: _live(journey))
+        waited = wait_until(lambda: _live(journey))
+        assert waited is not None
+        (live,) = waited
         copy_folder(journey.host.root, copy_root)
         cursor = journey.host.events(None)["cursor"]
         with inline_host_at(copy_root, executor=lambda: watched) as copy:
-            copied = {job["id"]: job for job in copy.jobs()}
+            copied = {job["id"]: job for job in job_rows(copy)}
             ended = {job: (copied[job]["state"], (copied[job]["outcome"] or {}).get("error")) for job in live}
             assert all(
-                state == "failed" and error["code"] == "admitted_elsewhere" for state, error in ended.values()
+                state == "failed" and error is not None and error["code"] == "admitted_elsewhere" for state, error in ended.values()
             ), ended
             assert copy.events(cursor).get("read_again")
         assert watched.asked == [], watched.asked

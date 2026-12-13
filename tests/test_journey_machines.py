@@ -9,13 +9,13 @@ from feedbax.jobs import JobConflict
 
 from tests.support.journey import Journey, check
 from tests.support.journey_machines import Machines
-from tests.support.journey_rows import PEEK, ROW, _apply
+from tests.support.journey_rows import FRESH, PEEK, ROW, _apply
 
 pytest_plugins = ["tests.support.journey_rows"]
 
-pytestmark = pytest.mark.real_process(
+pytestmark = [pytest.mark.real_process(
     "A real venue Host on a loopback machine runs the rows and this Mac collects them into the project's Store."
-)
+), pytest.mark.workers]
 
 
 @pytest.fixture
@@ -29,7 +29,7 @@ def machines(tmp_path):
 def test_a_collected_evaluate_supplies_a_reader_added_later(workspace, reference, machines):
     """Mistake: a reader added after an Evaluate that ran on a machine and was collected cannot read its not-kept
     field, because this Host has no job row for the Evaluate (L9)."""
-    journey = workspace(True)
+    journey = workspace((FRESH,))
     with ExitStack() as stack:
         journey.run("train", "train_b")
         machines(journey, stack).delegate("conditions")
@@ -41,7 +41,7 @@ def test_a_collected_evaluate_supplies_a_reader_added_later(workspace, reference
 
 def test_a_train_stopped_on_a_machine_is_collected_and_finished_here(workspace, reference, machines):
     """Mistake: a Train stopped by Run Until on a machine and collected cannot be continued or reused here."""
-    journey = workspace(True)
+    journey = workspace((FRESH,))
     with ExitStack() as stack:
         journey.run("train")
         machines(journey, stack).delegate("train_c", until=1)
@@ -52,7 +52,7 @@ def test_a_train_stopped_on_a_machine_is_collected_and_finished_here(workspace, 
 def test_a_row_run_again_on_a_machine_is_collected_beside_its_result_here(workspace, reference, machines):
     """Mistake: a later attempt made on a machine, whose Store lacks the result here, publishes with nothing to
     supersede and is refused or misread when it is collected ([issue:567d2ec#39], section 2)."""
-    journey = workspace(False)
+    journey = workspace(())
     with ExitStack() as stack:
         machines(journey, stack).open("conditions", row=ROW.partition("@")[2])
         check(journey, reference)
@@ -61,7 +61,7 @@ def test_a_row_run_again_on_a_machine_is_collected_beside_its_result_here(worksp
 def test_a_row_whose_upstream_was_retired_is_refused_before_a_machine_opens(workspace, reference, machines):
     """Mistake: a machine is opened, and paid for, for an Evaluate whose upstream Synthesize this Mac no longer has a
     result of and a machine cannot run."""
-    journey = workspace(False)
+    journey = workspace(())
     with ExitStack() as stack:
         listed = journey.succeeds("result", "outputs", "synthesize", "synth_eval", "synth_read")
         requests = sorted({result["request_id"] for result in listed["results"]})
