@@ -68,7 +68,7 @@ from feedbax.contracts.receipt_validity import InputDifference, ReceiptValidity,
 from feedbax.contracts.outputs import SUMMARY, Custody, Produces, custody
 from feedbax.contracts.effective_success import (
     EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion,
-    TerminalTrainSubject,
+    TerminalTrainSubject, predecessor_data,
 )
 from feedbax.contracts.request_refs import (
     BatchMember, BatchSetMember, BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, RequestId, RequestKind,
@@ -794,9 +794,11 @@ class JobService(PlanJobReader):
         side_run: SideRunAdmission | None = None,
         steps: Collection[StepAt] | None = None,
         status: Callable[[str], None] = lambda text: None,
+        predecessors: Mapping[RequestId, ContentObjectRef] = MappingProxyType({}),
     ) -> StudioJobSubmission:
         """Admit selected rows from a server-issued saved Plan; each Train attempt stops at update ``until``. A row
-        with a current result is reused, except the rows and Analyze elements ``again``, which execute. An Evaluate run
+        with a current result is reused, except the rows and Analyze elements ``again``, which execute. An attempt
+        of a request in ``predecessors`` supersedes the receipt named there when the Store has no result of it. An Evaluate run
         that starts makes the outputs ``viewed`` names of it, for a window, as it makes those its readers read: not kept
         where its step does not keep them. ``status`` hears what the admission waits for, as it starts waiting.
 
@@ -1012,7 +1014,8 @@ class JobService(PlanJobReader):
                 if isinstance(item, _Candidate):
                     side = {"side_run": side_run.record} if side_run is not None and name == side_run.address else {}
                     item = replace(
-                        item, data=item.data | {"revision": current.revision} | side,
+                        item, data=item.data | {"revision": current.revision} | side
+                        | predecessor_data(predecessors.get(item.request)),
                         again=item.request in again_requests, project_root=current.project_root,
                     )
                 candidates.append(item)
@@ -2012,12 +2015,14 @@ class JobService(PlanJobReader):
     def resume_submission(
         self, run: ResumedRun, job_id: str, token: str, *, guards: Sequence[Guard], until: int | None = None,
         placement: AttemptTarget | None = None, actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
+        predecessor: ContentObjectRef | None = None,
     ) -> StudioJobSubmission:
         """Admit the continuation of Train attempt ``job_id`` as ``run`` at ``placement``, by default where the attempt
         ran when that is this Host, else here.
 
         The attempt is this Host's job, or else an entry in the run's Store of an attempt collected from another Host,
-        which resumes from that entry. It stops at update ``until``, and checks ``guards``.
+        which resumes from that entry. It stops at update ``until``, and checks ``guards``. Its success supersedes
+        ``predecessor`` when the Store has no result of its request (`admit_plan`'s ``predecessors``).
         """
         command = _resume_command(until)
         previous = self._retry(token, continues=job_id, command=command, placement=placement)
@@ -2057,7 +2062,7 @@ class JobService(PlanJobReader):
         job = Job(
             id=uuid4().hex, project=run.project, request=request, launch=launch,
             continues=job_id if row is not None else None,
-            data=run.data | {"manifest_root": str(root), "runtime": launch.argv[0]},
+            data=run.data | {"manifest_root": str(root), "runtime": launch.argv[0]} | predecessor_data(predecessor),
         )
         result = self._admit(
             token,

@@ -33,10 +33,10 @@ def publish_train_success(
     start: ContentObjectRef | None, *, collected: TrainJob | None = None,
     target: AttemptTarget = LOCAL_TARGET,
     execution_evidence: ContentObjectRef | None = None,
-    origins: Mapping[str, ContentObjectRef] | None = None,
+    origins: Mapping[str, ContentObjectRef] | None = None, predecessor: ContentObjectRef | None = None,
 ) -> list[str | int]:
     """Use only the accepted completion, the receipt ``start`` of the predecessor the attempt started from, and the
-    dataset producers ``origins``."""
+    dataset producers ``origins``. ``predecessor`` is as `SuccessView.publish_bound` takes it."""
     completion = outcome["completion"]
     checkpoint = completion["checkpoint"]
     decoded = completion_checkpoint(store_root, checkpoint)
@@ -118,7 +118,7 @@ def publish_train_success(
         published = view.publish_bound(
             request, attempt=attempt, products=products, bindings=bindings,
             continuation=continuation, recovery=recovery, provider=provider, target=target,
-            execution_evidence=execution_evidence,
+            execution_evidence=execution_evidence, predecessor=predecessor,
         )
     return published.ref.model_dump(mode="json")
 

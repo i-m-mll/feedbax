@@ -53,7 +53,7 @@ from feedbax.orchestration.session_jobs import (
     SessionJobs, continued_attempts, freeze_saved_delegation, queue_session_stops, recorded_live_sessions,
 )
 from feedbax.orchestration.targets import TargetRegistry
-from feedbax.orchestration.venue_history import VenueHistory
+from feedbax.orchestration.venue_history import VenueHistory, shown_held
 from feedbax.project_environment import running_environment
 from feedbax.project_folder import ProjectFolder, SettledProjectPlan
 from feedbax.web.services.project_plan import VENUES, MachineFactsChanged, ProjectPlanRead, run_refusals, run_selection
@@ -254,7 +254,7 @@ def remote_snapshot(
                 machine.billing_start_ms, end, machine.cutoff_ms, machine.session.hourly_microusd,
             ),
         }))
-    ended = {str(held.attempt["id"]) for held in state.held if held.attempt["state"] != "succeeded"}
+    ended = {str(held.attempt["id"]) for held in state.held if shown_held(held.attempt)}
     for (owner, _), requests in facts.items():
         if project is None or owner == project:
             jobs.update((job.job_id, job) for request in requests.values() for job in request.attempts if job.job_id in ended)
@@ -312,7 +312,7 @@ def remote_facts(state: RemoteRunsState) -> RemoteFacts:
                 attempts.setdefault((job.project_id, store), {})[job.job_id] = job
     for held in state.held:
         attempt = held.attempt
-        if attempt["state"] != "succeeded":
+        if shown_held(attempt):
             # How it ended, which a lost machine's last observation does not show.
             attempts.setdefault((str(attempt["project"]), held.store), {})[str(attempt["id"])] = held_activity(
                 attempt, Path(held.store),
