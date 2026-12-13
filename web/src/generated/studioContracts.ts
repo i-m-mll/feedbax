@@ -1750,7 +1750,7 @@ export type KeepOpen = {
 };
 
 export type KeptOutput = {
-  "run": string;
+  "at": Place;
   "output": string;
   "size": number;
 };
@@ -12809,7 +12809,7 @@ export const KeepOpenSchema: z.ZodType<KeepOpen> = z.lazy(() =>
 
 export const KeptOutputSchema: z.ZodType<KeptOutput> = z.lazy(() =>
   z.object({
-    "run": z.string(),
+    "at": PlaceSchema,
     "output": z.string(),
     "size": z.number().int().safe().min(0),
   }).strict()

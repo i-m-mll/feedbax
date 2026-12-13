@@ -1124,8 +1124,8 @@ class KeptOutput(StrictModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    run: str
-    """The run that makes it, as the submission's items name it."""
+    at: Place
+    """The row that makes it, and the Analyze node when a node makes it: where its Keep is."""
     output: str
     size: int = Field(ge=0)
 

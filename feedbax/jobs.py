@@ -52,6 +52,7 @@ from feedbax.contracts.jobs import (
     StudioVenueStream,
 )
 from feedbax.contracts.model_origin import ModelProductKey
+from feedbax.contracts.studio_place import StudioAnalysisPlace
 from feedbax.contracts.refusal import (
     AdmissionChanged, JobMissing, KeptOutput, NoSpace, ObjectInTrash, Place, Refused, RunsUnconfirmed,
 )
@@ -932,7 +933,7 @@ class JobService(PlanJobReader):
                     data = _plan_run_data(name, current.plan, run)
                     items[name] = _Candidate(
                         name, uuid4().hex, run.request_id, data,
-                        partial(self._evaluation_job, project, current.plan, run, build), "evaluate",
+                        partial(self._evaluation_job, project, current.plan, run, build), "evaluate", at=_row_place(key),
                         model=model, wants=wants, sizes=run.kept_size.fields if run.kept_size is not None else {},
                         produces=_demanded_outputs(run.produces, {*demand.get(key, ()), *viewed.get(key, ())}),
                         read=frozenset(demand.get(key, ())), viewed=frozenset(viewed.get(key, ())),
@@ -961,7 +962,7 @@ class JobService(PlanJobReader):
                     name, uuid4().hex, run.request_id, data, partial(
                         self._train_job, project, current.plan, run, build, guards=current.plan.steps[key.variant, key.step].guards,
                         until=until, requested=requested,
-                    ), "train", model=model, wants=wants,
+                    ), "train", model=model, wants=wants, at=_row_place(key),
                 )
                 runs[name] = data | {"request_id": run.request_id}
             order = list(heavy_selection)
@@ -1179,7 +1180,7 @@ class JobService(PlanJobReader):
             data["label"] = run_label(plan, row, node)
         return _Candidate(
             name, uuid4().hex, node.request_id, data, partial(self._light_job, project, plan, build, node), "light",
-            wants=tuple(wants), keep=node.keep if isinstance(node, PlannedElement) else True,
+            at=_node_place(node), wants=tuple(wants), keep=node.keep if isinstance(node, PlannedElement) else True,
         )
 
     def _light_job(
@@ -2731,6 +2732,21 @@ def _within_volumes(
     ]
 
 
+def _row_place(key: RunKey) -> Place:
+    return Place(variant=key.variant, step=key.step, row=key.row)
+
+
+def _node_place(node: PlannedRun | PlannedElement) -> Place:
+    """Where a light run is: its row, and its Analyze node when it is one node's."""
+    if isinstance(node, PlannedRun):
+        return _row_place(node.key)
+    run = node.key.run
+    return Place(
+        variant=run.variant, step=run.step, row=run.row,
+        part=StudioAnalysisPlace(part="analysis", element=node.key.name, name=node.label or node.key.name),
+    )
+
+
 def _charged(candidate: _Candidate) -> bool:
     """Whether the volume check charges a run: an Evaluate or a light run."""
     return _is_evaluate(candidate) or is_light_request(candidate.request)
@@ -2741,7 +2757,7 @@ def _is_evaluate(candidate: _Candidate) -> bool:
 
 
 def _step(candidate: _Candidate) -> tuple[str, str]:
-    return candidate.data["scenario_id"], candidate.data["stage_id"]
+    return candidate.at.variant, candidate.at.step
 
 
 def _custody(candidate: _Candidate, name: str) -> Custody:
@@ -2762,7 +2778,7 @@ def _read_elsewhere(runs: Sequence[_Candidate], predicted: Mapping[str, Mapping[
         if (producer := by_id.get(edge.job)) is not None and _step(producer) != _step(reader)
     }
     return tuple(
-        KeptOutput(run=candidate.run_key, output=name, size=size)
+        KeptOutput(at=candidate.at, output=name, size=size)
         for candidate in runs
         if _is_evaluate(candidate) or candidate.id in read_by_other and outputs.kind_of(candidate.request) == "analyze"
         for name, size in predicted[candidate.id].items()
@@ -2849,6 +2865,8 @@ class _Candidate:
     build: Callable[[_Candidate], Job]
     """The job this row starts, with these inputs; raises `_CannotStart`."""
     kind: JobKind
+    at: Place = field(kw_only=True)
+    """The row, and the Analyze node when the run is one node's."""
     model: JobInput | None = None
     """The Model an Evaluate or a Train reads that no run makes: a loaded Model, or a terminal Model the plan pinned."""
     wants: tuple[_Want, ...] = ()
