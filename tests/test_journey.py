@@ -6,10 +6,14 @@ that fixes the issue turns the row on."""
 from __future__ import annotations
 
 
+from pathlib import Path
+
 import pytest
 
 from feedbax.persistence.effective_success import SuccessView
-from tests.support.journey import FORCE, Journey, check, project_id
+from tests.support.host import wait_until
+from tests.support.inline_host import InlineExecutor, deliveries_held, inline_host_at
+from tests.support.journey import FORCE, STEPS, Journey, check, copy_folder, project_id
 from tests.support.journey_rows import FRESH, OPERATIONS, PEEK, PEEK_AGAIN, READER, ROW, _unpeek
 
 pytest_plugins = ["tests.support.journey_rows"]
@@ -176,4 +180,53 @@ def test_a_copy_of_the_project_run_at_the_same_home_shares_nothing_with_it(journ
     assert stopped and all(job["checkpoint"] for job in stopped), stopped
     assert _activity(journey) == before
     check(copy, reference)
+    check(journey, reference)
+
+
+class _Watched(InlineExecutor):
+    """An inline executor that records each worker it is asked to start and each signal it is asked to send."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked: list[str] = []
+
+    def start(self, profile: dict, directory: Path, token: str, control) -> int:
+        self.asked.append("start")
+        return super().start(profile, directory, token, control)
+
+    def signal(self, worker: int, token: str, *, escalate: bool) -> tuple[bool, str | None]:
+        self.asked.append("signal")
+        return super().signal(worker, token, escalate=escalate)
+
+
+def _live(journey: Journey) -> tuple[dict[str, str]] | None:
+    """The live jobs of the journey's Host by state, once one has a worker and one waits in the queue."""
+    states = {job["id"]: job["state"] for job in journey.host.jobs() if job["outcome"] is None}
+    working = {state for state in states.values() if state in ("assigned", "running")}
+    return (states,) if working and "queued" in states.values() else None
+
+
+def test_a_copy_of_the_home_runs_nothing(journey, reference, tmp_path):
+    """[issue:e7a6742]: the owner copies a home whose Host has a job with a worker and a queued job to another path,
+    and starts the copy's Host while the original's runs. Caught: the copy starts or signals a worker, leaves a job
+    that might run (into the original's Store, which its record names), or answers a cursor of the original's Host;
+    or the original's jobs do not run to their end."""
+    project = project_id(journey.folder)
+    copy_root = tmp_path / "copied-home"
+    watched = _Watched()
+    with deliveries_held():
+        journey.succeeds("run", ".", *STEPS, "--again", "--start-long")
+        (live,) = wait_until(lambda: _live(journey))
+        copy_folder(journey.host.root, copy_root)
+        cursor = journey.host.events(None)["cursor"]
+        with inline_host_at(copy_root, executor=lambda: watched) as copy:
+            copied = {job["id"]: job for job in copy.jobs()}
+            ended = {job: (copied[job]["state"], (copied[job]["outcome"] or {}).get("error")) for job in live}
+            assert all(
+                state == "failed" and error["code"] == "admitted_elsewhere" for state, error in ended.values()
+            ), ended
+            assert copy.events(cursor).get("read_again")
+        assert watched.asked == [], watched.asked
+    jobs = {job["id"]: job for job in journey.settle(project)}
+    assert all(jobs[job]["state"] == "succeeded" for job in live), {job: jobs[job]["state"] for job in live}
     check(journey, reference)

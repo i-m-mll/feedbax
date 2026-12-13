@@ -20,7 +20,7 @@ from feedbax.contracts.effective_success import (
     RequestObject, TerminalTrainSubject, excluded_inputs,
 )
 from feedbax.contracts.refusal import (
-    AdmissionChanged, AttemptAlreadyRunning, CheckpointUnavailable, CheckpointUnreadable, CollectedAttemptUnreadable,
+    AdmissionChanged, AdmittedElsewhere, AttemptAlreadyRunning, CheckpointUnavailable, CheckpointUnreadable, CollectedAttemptUnreadable,
     ProducerEndedWithout, ProducerHasNoResult, Refusal, Refused, RunAlreadyResumed, UpdateNotSaved,
 )
 from feedbax.persistence.trash import unreadable
@@ -235,9 +235,9 @@ CREATE TABLE viewer_holds (
     PRIMARY KEY (store_id, request)
 );
 CREATE TABLE session_stream (
-    singleton INTEGER PRIMARY KEY CHECK (singleton=1), session_id TEXT, id TEXT NOT NULL
+    singleton INTEGER PRIMARY KEY CHECK (singleton=1), session_id TEXT, id TEXT NOT NULL, root TEXT
 );
-INSERT INTO session_stream VALUES (1, NULL, lower(hex(randomblob(16))));
+INSERT INTO session_stream VALUES (1, NULL, lower(hex(randomblob(16))), NULL);
 """
 """The Host database at `ladder.VERSION`, which a new database is created from."""
 
@@ -466,6 +466,26 @@ class Store:
     def stream_id(self) -> str:
         """The id of this database's event stream: the instance of every cursor this Host gives."""
         return self.db.execute("SELECT id FROM session_stream").fetchone()[0]
+
+    def settle_place(self, root: Path) -> int:
+        """State that the Host at `root` owns this database. A database made at another place is that Host's history:
+        each job that might still run there ends with `AdmittedElsewhere`, no worker it names is signalled, and the
+        event stream takes a new id, so no cursor of that Host reads here. The number of jobs ended."""
+        place = str(root.resolve())
+        ended: list[sqlite3.Row] = []
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            (recorded,) = self.db.execute("SELECT root FROM session_stream").fetchone()
+            if recorded == place:
+                return 0
+            if recorded is not None:
+                ended = self.db.execute(f"SELECT id, project FROM jobs WHERE state IN {LIVE}").fetchall()
+                ladder.end_jobs(self.db, [(row["id"], row["project"]) for row in ended], AdmittedElsewhere())
+                self.db.execute("UPDATE session_stream SET id=lower(hex(randomblob(16)))")
+            self.db.execute("UPDATE session_stream SET root=?", (place,))
+        self.instance = self.stream_id()
+        self.event_head = self.head()
+        return len(ended)
 
     def head(self) -> int:
         return self.db.execute("SELECT coalesce(max(cursor), 0) FROM events").fetchone()[0]

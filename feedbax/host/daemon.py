@@ -256,6 +256,8 @@ class Host:
         """Open the database on the writer thread, which alone uses this connection."""
         store = Store(self.database, scratch=lambda row: self._paths(row)["scratch"])
         try:
+            if ended := store.settle_place(self.root):
+                _log.warning("Host database was made at another place: ended %d jobs that might still run there.", ended)
             self._settle_custody(store)
             if self.session is not None:
                 self._bind_session_stream(store, self.session.state.session_id)
