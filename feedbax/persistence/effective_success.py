@@ -817,9 +817,12 @@ class SuccessView:
         ):
             return published
         before = {(role, product.name): product.recorded for role, members in prior.products.items() for product in members}
+        resumed = receipt.recovery is not None or prior.recovery is not None
         differs = tuple(dict.fromkeys(
             product.name for role, members in receipt.products.items() for product in members
             if before.get((role, product.name), product.recorded).sha256 != product.recorded.sha256
+            # A resumed Train's metrics bytes depend on its segments, not only its values ([issue:c2580f6]).
+            and not (resumed and role == "metrics")
         ))
         if not differs or receipt.evidence is None or prior.evidence is None or (
             read_evidence_segment(self.store, receipt.evidence).code != read_evidence_segment(self.store, prior.evidence).code
