@@ -2,11 +2,13 @@
 
 import json
 
+from feedbax.contracts.base import sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.committed import CommittedResults, run_ref_name
+from feedbax.persistence.request_restatement import RECORD_REF, Restated, restate_requests
 from feedbax.persistence.store_format import INDEX_REF, STORE_FORMAT
 from feedbax.persistence.train_job import _origins, attempt_publications, named_publication
 from feedbax.persistence.train_metrics import read_metric_prefix
@@ -16,12 +18,81 @@ def store_document(store: ImmutableArtifactBlobProvider, document: dict) -> None
     (store.root / "store.json").write_bytes(artifact_custody._encode_store_document(document))
 
 
+def format_four(store: ImmutableArtifactBlobProvider) -> None:
+    """Rewrite ``store``, one format below the code's, as format 4 wrote it: every result under the request id of the
+    rule before format 5 (`_OldRule`)."""
+    assert STORE_FORMAT == 5, "format_four writes the Store one format below the code's"
+    with store._exclusive_lock():
+        restate_requests(store, _OldRule())
+        assert store.compare_and_swap_ref(RECORD_REF, expected=store.read_ref(RECORD_REF), replacement=None)
+    store_document(store, {"format": 4, "id": store.read_stored_id()})
+
+
 def format_three(store: ImmutableArtifactBlobProvider) -> None:
-    """Rewrite ``store``, one format below the code's, as format 3 wrote it: each Train attempt's custody one entry that
-    lists every checkpoint of the attempt, and a ref that names the entry and every root it holds."""
-    assert STORE_FORMAT == 4, "format_three writes the Store one format below the code's"
+    """Rewrite ``store``, two formats below the code's, as format 3 wrote it: format 4's requests, and each Train
+    attempt's custody one entry that lists every checkpoint of the attempt, and a ref that names the entry and every
+    root it holds."""
+    format_four(store)
     _whole_entries(store)
     store_document(store, {"format": 3, "id": store.read_stored_id()})
+
+
+_STEP_LABELS = ("source", "model", "element")
+
+
+def _old_value(value_id: str) -> str:
+    """A step label's value as the old rule digested it, over every member of its role: one other than the new."""
+    return "members-" + sha256_bytes(f"format 4 {value_id}".encode())
+
+
+class _OldRule:
+    """The request as the rule before format 5 stated it: every member with its producer row's key, a member a Train or
+    an Evaluate reads with the label of the Model it came from, each step label's value digested over the role, and
+    each Best candidate with its key, variant and row. Its id stands for the old rule's: no reader recomputes one."""
+
+    def restate(self, payload: dict, ids, read_document) -> Restated:
+        kind, inputs, keys, ranked = payload["kind"], {}, {}, {}
+        for role, members in payload["inputs"].items():
+            inputs[role], keys[role] = [], {}
+            for member in members:
+                reference = _replaced(member["reference"], ids)
+                if reference.get("$family") == "best_rank":
+                    candidates = [
+                        {"key": f"candidate-{index}", "variant": "default", "row": f"row-{index}", "reference": item}
+                        for index, item in enumerate(reference["candidates"])
+                    ]
+                    for item in candidates:
+                        ranked.setdefault(item["reference"]["request_id"], []).append(item["key"])
+                    reference = reference | {"candidates": candidates}
+                key = member.get("key") or "row-" + sha256_bytes(canonical_json_v2_bytes(reference))[:12]
+                labels = {
+                    name: label | {"value_id": _old_value(label["value_id"])} if name in _STEP_LABELS else label
+                    for name, label in member.get("labels", {}).items()
+                }
+                if kind in ("train", "evaluate"):
+                    labels = {"model": {"value_id": _old_value(canonical_json_v2_bytes(reference).decode())}}
+                inputs[role].append({"key": key, "reference": reference} | ({"labels": labels} if labels else {}))
+                keys[role][member.get("key", "default")] = key
+        spec = payload["spec"]
+        if (tasks := spec.get("params", {}).get("best_variant_tasks")) is not None:
+            spec = spec | {"params": spec["params"] | {"best_variant_tasks": {
+                key: task for request, task in tasks.items() for key in ranked[ids.get(request, request)]
+            }}}
+        data = canonical_json_v2_bytes({"schema": payload["schema"], "kind": kind, "inputs": inputs, "spec": spec})
+        return Restated(data, f"{kind}:{sha256_bytes(data)}", keys)
+
+    def effective(self, receipt: dict, request: bytes, read_document) -> str:
+        return "effective:" + sha256_bytes(canonical_json_v2_bytes({**receipt, "effective": None}) + request)
+
+
+def _replaced(value, ids):
+    if isinstance(value, str):
+        return ids.get(value, value)
+    if isinstance(value, list):
+        return [_replaced(item, ids) for item in value]
+    if isinstance(value, dict):
+        return {key: _replaced(item, ids) for key, item in value.items()}
+    return value
 
 
 def _whole_entries(store: ImmutableArtifactBlobProvider) -> None:

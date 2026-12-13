@@ -90,6 +90,8 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     ((FRESH, "run until", "resume", "format 3 Store"), "collect"),
     (("format 3 Store",), "collect"),
     (("format 3 Store",), "add reader of an intermediate update"),
+    (("format 4 Store",), "run converted"),
+    (("again row", "format 4 Store", "run converted"), "add reader"),
     ((FRESH,), "run"),
     ((FRESH, "run until"), "resume"),
     ((FRESH, "run until", "restart Host"), "resume"),
@@ -373,4 +375,44 @@ def test_a_train_stopped_before_the_store_converts_resumes_after_it(workspace, r
     assert first is not None
     *_, start = (item for item in publications(journey.store, first.ref) if item.attempt == resumed["id"])
     assert start.previous == newest.ref, "the continuation follows the stopped attempt's newest publication"
+    check(journey, reference)
+
+
+def test_a_conversion_stopped_part_way_finishes_when_the_store_is_next_opened(journey, reference, tmp_path, monkeypatch):
+    """The owner's Store, written by the rule for request ids before format 5, is opened and the conversion stops
+    after moving some of its run refs. Caught: the next open refuses, leaves a result under its old id, or ends with
+    other refs than a conversion that was not stopped."""
+    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+    from feedbax.persistence.request_restatement import RECORD_REF
+    from feedbax.persistence.store_refs import ref_files
+    from tests.support.store_format import format_four
+
+    def refs(store: ImmutableArtifactBlobProvider) -> dict[str, dict | None]:
+        return {name: store.read_ref(name) for name, _ in ref_files(store) if name != RECORD_REF}
+
+    journey.stop()
+    root = journey.store.root
+    format_four(journey.store)
+    copy_folder(root, tmp_path / "whole")
+    whole = refs(ImmutableArtifactBlobProvider(tmp_path / "whole"))
+    moved = 0
+    swap = ImmutableArtifactBlobProvider.compare_and_swap_ref
+
+    def stopping(self, name, *, expected, replacement):
+        nonlocal moved
+        if name.startswith("runs/") and replacement is None:
+            moved += 1
+            if moved == 4:
+                raise OSError("stopped")
+        return swap(self, name, expected=expected, replacement=replacement)
+
+    artifact_custody._opened.discard(root)
+    with monkeypatch.context() as patch:
+        patch.setattr(ImmutableArtifactBlobProvider, "compare_and_swap_ref", stopping)
+        with pytest.raises(OSError, match="stopped"):
+            ImmutableArtifactBlobProvider(root)
+    assert store_format(json.loads((root / "store.json").read_bytes())) == STORE_FORMAT - 1
+    artifact_custody._opened.discard(root)
+    assert refs(ImmutableArtifactBlobProvider(root)) == whole
+    journey.serve("host")
     check(journey, reference)
