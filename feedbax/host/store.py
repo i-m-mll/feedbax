@@ -69,15 +69,25 @@ class StorePublicationPending(Exception):
 _TERMINAL_REUSE = TypeAdapter(TerminalReuse)
 
 
-_STUDIO_CONTINUATION = """EXISTS (
-    SELECT 1 FROM jobs child
-    WHERE child.continues=jobs.id AND json_type(child.data, '$.run_key') IS NOT NULL
-)"""
-
-
 LIVE = "('queued','assigned','running','stopping')"
 ACTIVE = "('assigned','running','stopping')"
 TERMINAL = "('succeeded','reused','stopped','failed','interrupted','blocked','not_chosen')"
+
+
+def _unpublished(job: str) -> str:
+    """Whether ``job`` ended without success and has nothing a Resume can start from, by `jobs.resumable`."""
+    return f"({job}.state IN {TERMINAL} AND {job}.state NOT IN ('succeeded','reused') AND NOT {job}.resumable)"
+
+
+def _continuation(child: str) -> str:
+    """Whether Studio job ``child`` continues its predecessor. A Resume that ended without success and published
+    nothing is no continuation: its predecessor may be resumed again."""
+    return f"(json_type({child}.data, '$.run_key') IS NOT NULL AND NOT {_unpublished(child)})"
+
+
+_STUDIO_CONTINUATION = f"""EXISTS (
+    SELECT 1 FROM jobs child WHERE child.continues=jobs.id AND {_continuation("child")}
+)"""
 
 
 SCHEMA = f"""
@@ -2124,7 +2134,7 @@ class Store:
             params += states
         where = "WHERE " + " AND ".join(conditions) if conditions else ""
         rows = self.db.execute(
-            f"""SELECT jobs.*, {_STUDIO_CONTINUATION} AS continued,
+            f"""SELECT jobs.*, {_STUDIO_CONTINUATION} AS continued, {_unpublished("jobs")} AS unpublished,
                        COALESCE(jobs.continues, json_extract(jobs.launch, '$.payload.collected_resume')) AS resumes
                 FROM jobs {where} ORDER BY jobs.seq""",
             params,
@@ -2156,6 +2166,7 @@ class Store:
             view["continues"] = row["resumes"]
             view["continued"] = bool(row["continued"])
             view["resumable"] = bool(row["resumable"])
+            view["unpublished"] = bool(row["unpublished"])
             if include_launch:
                 view["launch"] = json.loads(row["launch"])
             view["edges"] = [
@@ -2867,11 +2878,11 @@ class Store:
 
     def continuation(self, *, attempt: str) -> str | None:
         """The Studio job that continues ``attempt``: a Resume of this Host's job, or of an attempt collected from
-        another Host. An attempt has at most one."""
+        another Host. An attempt has at most one; a Resume that ended unpublished does not count."""
         row = self.db.execute(
-            """SELECT id FROM jobs WHERE continues=? AND json_type(data, '$.run_key') IS NOT NULL
+            f"""SELECT id FROM jobs WHERE continues=? AND {_continuation("jobs")}
                UNION ALL SELECT id FROM jobs WHERE json_extract(launch, '$.payload.collected_resume')=?
-                 AND json_type(data, '$.run_key') IS NOT NULL
+                 AND {_continuation("jobs")}
                LIMIT 1""",
             (attempt, attempt),
         ).fetchone()

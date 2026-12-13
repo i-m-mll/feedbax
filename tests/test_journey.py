@@ -343,6 +343,27 @@ def test_an_evaluate_and_a_train_whose_input_bytes_are_gone_end_unreadable(journ
     }, ended
 
 
+def test_a_resume_continues_the_attempt_with_a_publication_past_a_later_one_without(workspace, reference):
+    """A Train stopped by Run Until whose Resume failed before it published anything: Resume continues the stopped
+    attempt again, not the failed one, which has nothing to resume."""
+    from feedbax.host import training_worker
+
+    def failing(*args, **kwargs):
+        raise RuntimeError("Failing on purpose.")
+
+    journey = workspace((FRESH, "run until"))
+    (stopped,) = [job for job in journey.jobs() if job["data"]["label"] == "Continued"]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(training_worker, "_prepare_train", failing)
+        journey.succeeds("resume", ".", "train_c")
+        failed = {job["id"] for job in journey.settled(journey.jobs()[-1]["project"]) if job["state"] == "failed"}
+    assert failed and stopped["id"] not in failed
+    journey.failed |= failed
+    OPERATIONS["resume"](journey)
+    assert journey.jobs()[-1]["continues"] == stopped["id"], "Resume continues the stopped attempt"
+    check(journey, reference)
+
+
 def test_a_train_stopped_before_the_store_converts_resumes_after_it(workspace, reference):
     """O3 of [issue:613d149]: the Host record of a Train stopped before its Store converted to publications still names
     the old entry object, which no ref names after the conversion. Caught: a Resume reads that record and refuses or
