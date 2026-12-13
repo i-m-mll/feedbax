@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from pydantic import Field, TypeAdapter, model_validator
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.job_inputs import SynthesizedSubjectBinding
 from feedbax.contracts.base import ArtifactRef, ParentRef, Provenance, StrictModel
 from feedbax.contracts.dataset import (
     DATASET_MEDIA_TYPE as STATES_MEDIA_TYPE, REPLICATE_DIM, DatasetDescriptor, DatasetProductRef, OutputNotKept,
@@ -34,7 +35,7 @@ from feedbax.contracts.model_input import (
     INITIAL_MODEL_MEDIA_TYPE, InitialModelSource,
     document_input_object, read_document_input,
 )
-from feedbax.contracts.model_origin import ModelProductKey, SynthesizedModelOrigin
+from feedbax.contracts.model_origin import SynthesizedModelOrigin
 from feedbax.contracts.objective_document import ObjectiveDocument, objective_term_labels
 from feedbax.contracts.outputs import SUMMARY
 from feedbax.contracts.project_sources import pointer
@@ -87,15 +88,6 @@ _LIVE_POINTS = TypeAdapter(tuple[BoundLiveEvaluationPoint, ...])
 ROLLOUT_JAX_ENABLE_X64 = False
 
 
-class SynthesizedSubjectBinding(StrictModel):
-    receipt: ContentObjectRef
-    key: ModelProductKey
-
-    def provenance(self, origin: SynthesizedModelOrigin) -> Provenance:
-        return Provenance(parents=[ParentRef(
-            kind="Success", id=origin.job_id, role="subject",
-            metadata={"manifest_sha256": self.receipt.sha256, "request_id": origin.request_id},
-        )])
 
 
 class EvaluationRequestBinding(StrictModel):

@@ -645,7 +645,6 @@ class Host:
             or self._runtime(json.loads(row["data"])) in self.retiring
         ):
             return
-        bindings = self.store.completion_bindings(row["id"])
         launch = json.loads(row["launch"])
         key, profile = self._profile(launch, row["slot"], self._runtime(json.loads(row["data"])))
         if "light_affinity" in profile and self._light_busy(key):
@@ -653,14 +652,16 @@ class Host:
         origins = None
         model_subject = None
         try:
-            if launch["warm_entrypoint"] == LIGHT_ENTRYPOINT:
-                origins = self.store.light_origins(row)
+            inputs = self.store.inputs(row)
+            bindings = [dict(binding) for binding in inputs.bindings]
+            if inputs.kind == "light":
+                origins = self.store.origins(row, inputs)
                 if self.store.exclude_empty_light(row, origins):
                     return
-            elif row["request"].startswith("train:"):
-                origins = self.store.train_dataset_origins(row, launch["payload"])
+            elif inputs.kind == "train":
+                origins = self.store.origins(row, inputs) or None
             ended = self.store.ended_without(row, origins) if origins is not None else None
-            subject = self.store.input_bindings(row, launch)
+            subject = self.store.subject(row, inputs)
             self.store.verify_completion_bindings(row, launch, subject)
             model_subject = next((binding["model_subject"] for binding in subject if "model_subject" in binding), None)
         except CompletionFileError as error:
@@ -713,7 +714,9 @@ class Host:
             paths["completion_bindings"] = paths["directory"] / "completion-bindings.json"
             delivery_bindings: JsonObject = {"bindings": bindings}
             if origins is not None:
-                delivery_bindings["origins"] = origins
+                delivery_bindings["origins"] = {
+                    producer: origin.model_dump(mode="json") for producer, origin in origins.items()
+                }
             if model_subject is not None:
                 delivery_bindings["model_subject"] = model_subject
             completion_bindings_sha256 = hashlib.sha256(encode(delivery_bindings)).hexdigest()

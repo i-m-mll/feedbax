@@ -47,12 +47,12 @@ from feedbax.persistence.evidence import stage_outputs
 from feedbax.persistence.evaluation_subject import read_terminal_train_subject, terminal_train_provenance
 from feedbax.application.composition import load_application
 from feedbax.host.model_input import ImportedModelWeights, prepare_model_task, reconstruct_model
+from feedbax.contracts.job_inputs import SynthesizedSubjectBinding
 from feedbax.persistence.canonical_evaluate import (
     ROLLOUT_JAX_BACKEND,
     ROLLOUT_JAX_ENABLE_X64,
     BoundEvaluationJobInput,
     RolloutParameters,
-    SynthesizedSubjectBinding,
     best_bound_rank,
     best_rank_metadata,
     decode_evaluation_request,

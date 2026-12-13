@@ -117,9 +117,9 @@ from feedbax.persistence.canonical_evaluate import ROLLOUT_JAX_BACKEND, ROLLOUT_
 from feedbax.persistence.canonical_train import (
     BoundStudioTrainingJobInput,
     CanonicalTrainRequestBinding,
-    StoreTrainStart,
     bind_canonical_train,
 )
+from feedbax.contracts.job_inputs import StoreTrainStart
 from feedbax.persistence.shared_build import SharedBuild
 from feedbax.persistence.train_start import store_train_start
 
@@ -1409,8 +1409,9 @@ class JobService(PlanJobReader):
         """The job of an Evaluate row that starts; raises `_CannotStart`."""
         from feedbax.contracts.rollout import CannotRun
         from feedbax.persistence.canonical_evaluate import (
-            BoundEvaluationJobInput, EvaluationRequestBinding, SynthesizedSubjectBinding,
+            BoundEvaluationJobInput, EvaluationRequestBinding,
         )
+        from feedbax.contracts.job_inputs import SynthesizedSubjectBinding
 
         raw = plan.requests[run.request_id]
         try:

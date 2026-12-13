@@ -29,7 +29,8 @@ from feedbax.jobs import JobService
 from feedbax.persistence.array_container import decode_array_container
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView, store_request
-from feedbax.persistence.canonical_evaluate import SynthesizedSubjectBinding, verify_synthesized_rollout
+from feedbax.contracts.job_inputs import SynthesizedSubjectBinding
+from feedbax.persistence.canonical_evaluate import verify_synthesized_rollout
 from feedbax.persistence.model_tree import MODEL_CHECKPOINT_STORE, read_model_tree
 from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.plugins.declarations import DistributionSource, callable_declaration

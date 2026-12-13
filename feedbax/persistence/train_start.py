@@ -6,7 +6,7 @@ from feedbax.contracts.artifact_custody import ContentBinding
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.canonical_train import StoreTrainStart
+from feedbax.contracts.job_inputs import StoreTrainStart
 from feedbax.persistence.checkpoint_publication import model_product
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evaluation_subject import read_terminal_train_subject, terminal_train_subject_at
@@ -19,7 +19,7 @@ def store_train_start(view: SuccessView, pin: TerminalTrainSubject, reference: P
     attempt that published it holds it."""
     pointer, content = last_checkpoint_content(view, view.read_receipt(pin.receipt), reference.request_id)
     start = StoreTrainStart(receipt=pin.receipt, pointer=pointer, content=content)
-    verify_train_start(view.store, start, reference)
+    verify_train_start(view.store, start, reference.request_id)
     return start
 
 
@@ -44,11 +44,11 @@ def last_checkpoint_content(
 
 
 def verify_train_start(
-    store: ImmutableArtifactBlobProvider, start: StoreTrainStart, reference: ProductRef,
+    store: ImmutableArtifactBlobProvider, start: StoreTrainStart, producer: RequestId,
 ) -> tuple[Success, DocumentTrainingRequestSpec]:
-    """Authenticate that ``start``'s content is the terminal checkpoint its receipt certifies."""
-    pin = terminal_train_subject_at(store, start.receipt, reference.request_id)
-    success, spec = read_terminal_train_subject(store, pin, reference.request_id)
+    """Authenticate that ``start``'s content is the terminal checkpoint its receipt, of ``producer``, certifies."""
+    pin = terminal_train_subject_at(store, start.receipt, producer)
+    success, spec = read_terminal_train_subject(store, pin, producer)
     manifest = verify_method_checkpoint_content(store, start.pointer, start.content)
     occurrence = success.continuation
     assert occurrence is not None

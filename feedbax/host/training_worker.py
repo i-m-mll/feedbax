@@ -681,7 +681,7 @@ def _run(
             from feedbax.persistence.train_start import verify_train_start
 
             assert isinstance(checkpoint_ref, ProductRef)
-            parent, source_spec = verify_train_start(store, start, checkpoint_ref)
+            parent, source_spec = verify_train_start(store, start, checkpoint_ref.request_id)
             source_request = parent.request
             started = PublishedTrainingCheckpoint(
                 checkpoint_root=recovery_views.enter_context(
