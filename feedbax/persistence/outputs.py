@@ -606,9 +606,8 @@ def series_member(
     closure: EvaluationClosure | None,
 ) -> BoundMember:
     """The input member a consumer's receipt records for a series of checkpoints: ``items`` are the saved updates of
-    ``requested`` in order, each one checkpoint's member; the others are gaps, which ``closure`` accounts for."""
-    from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
-
+    ``requested`` in order, each one checkpoint's member; the others are gaps, which ``closure`` accounts for. The
+    checkpoints were read where they were bound, at admission and at assignment."""
     sources = [item.checkpoint_model for item in items]
     saved = tuple(source.publication.pointer.completed_updates for source in sources if source is not None)
     if not sources or not all(sources) or not set(saved) <= set(requested) or saved != tuple(
@@ -624,11 +623,7 @@ def series_member(
         assert source is not None
         if source.producer != producer:
             raise ValueError("A checkpoint series names more than one Train")
-        manifest, _ = read_retained_checkpoint(store, source.publication, producer)
-        model = model_product(manifest)
-        if (model.content, model.descriptor) != (item.content, item.descriptor):
-            raise ValueError("A checkpoint differs from its retained model")
-        models.append(model)
+        models.append(Product(name="model", content=item.content, descriptor=item.descriptor))
     value = CheckpointSeriesValue(requested=requested, gaps=gaps, models=tuple(models))
     ref = store.store_object(canonical_json_v2_bytes(value.model_dump(mode="json")))
     return BoundMember(

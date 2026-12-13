@@ -675,6 +675,8 @@ class Store:
         if not updated.rowcount:
             return False
         self.held.changed = True
+        if isinstance(error := outcome.get("error"), dict) and error.get("code") == "output_not_kept":
+            self.held.drop_gone(row["store_id"], error["producer"], error["outputs"])
         reused = outcome["outcome"] == "reused"
         launch = json.loads(row["launch"])
         if not reused and _uses_managed_store(launch):

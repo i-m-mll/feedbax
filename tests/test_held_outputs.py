@@ -46,6 +46,30 @@ def test_a_failed_reader_holds_the_output_until_it_is_dismissed(inline_host, tmp
         assert shown["status"] == "succeeded" and shown["result"]["not_kept"] is True
 
 
+def test_a_held_output_whose_bytes_are_gone_fails_its_reader_once_and_is_made_again(
+    inline_host, tmp_path, monkeypatch, reader_fails,
+):
+    """Caught: the reader of a held output whose bytes are gone ends with another code than `output_not_kept`, or the
+    Host keeps the hold, so that every Run after it fails the same way."""
+    with _session(tmp_path, inline_host, monkeypatch) as session:
+        first = session.submit("first")
+        producer = session.element(first, PRODUCER)
+        assert session.element(first, READER)["state"] == "failed"
+        product = session.produced(producer)
+        assert session.held(product)
+        (inline_host.root / "held" / artifact_custody.content_object_relative_path(product.recorded.sha256)).unlink()
+
+        reader_fails.clear()
+        second = session.submit("second", steps=("analyze",))
+        reader = session.element(second, READER)
+        assert reader["state"] == "failed" and reader["outcome"]["error"]["code"] == "output_not_kept"
+        assert not session.holds(producer["request"])
+
+        third = session.submit("third", steps=("analyze",))
+        assert session.element(third, READER)["state"] == "succeeded"
+        assert session.element(third, PRODUCER)["id"] != producer["id"]
+
+
 @pytest.fixture
 def evaluate_holds(monkeypatch):
     """Each Evaluate makes every output but ``summary`` not kept, as a step marked not kept whose readers will run
