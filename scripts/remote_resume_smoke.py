@@ -48,8 +48,8 @@ import numpy as np
 
 from scripts.remote_studio import (
     SUBJECT_STEP, TERMINAL, CloseTiming, Interrupted, Machines, OpeningFailed, QuoteRefused, Studio, StudioFailed,
-    close_sessions, commit_argument, copy_project, installed_control, installed_studio, now_ms, open_window,
-    opening_timeline, outside, preflight, runpod_machines, signals_tear_down, subject_project, write_project,
+    add_home_arguments, close_sessions, commit_argument, copy_project, installed_studio, now_ms, open_window,
+    opening_timeline, outside, preflight, runpod_machines, signals_tear_down, studio_home, subject_project, write_project,
 )
 
 if TYPE_CHECKING:
@@ -736,7 +736,7 @@ def check_smoke_machine(machine: RunPodMachine) -> None:
 
 def _arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--control", type=Path, help="the running Studio app's private control socket; by default the installed app's")
+    add_home_arguments(parser)
     parser.add_argument("--venue", required=True, help="runpod:<machine>, a machine added in Studio or with `feedbax runpod machines --add`")
     parser.add_argument("--workdir", type=Path, required=True, help="a folder for the project copies and their Stores; Studio must be able to open them")
     parser.add_argument("--commit", type=commit_argument, help="the commit the installed and running Studio must be; required unless --quote")
@@ -768,7 +768,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--venue must be runpod:<machine>")
     arguments.workdir.mkdir(parents=True, exist_ok=True)
     subject = _subject(arguments)
-    control = arguments.control or installed_control()
+    home = studio_home(arguments)
+    control = home.paths.service_socket
     studio = Studio(lambda folder: open_window(control, folder))
     try:
         if arguments.quote:
@@ -776,7 +777,7 @@ def main(argv: list[str] | None = None) -> int:
             copy_project(subject, folder)
             print(json.dumps(studio.quote(studio.open(folder), arguments.step, target), indent=2))
             return 0
-        machines = runpod_machines((target,), check=lambda _, machine: check_smoke_machine(machine))
+        machines = runpod_machines(home, (target,), check=lambda _, machine: check_smoke_machine(machine))
         installation = installed_studio(control)
         smoke = Smoke(
             studio, machines, arguments.workdir, target, subject, arguments.step, arguments.interval,

@@ -124,7 +124,7 @@ class AppPaths:
     workspace: Path
 
     @classmethod
-    def resolve(cls, *, instance_root: Path | None = None) -> AppPaths:
+    def resolve(cls, *, instance_root: Path | None) -> AppPaths:
         home = Path.home()
         if instance_root is not None:
             if not instance_root.is_absolute():
@@ -219,7 +219,7 @@ def addressed_home(home: Path | None) -> AddressedHome:
     if home is None and (named := os.environ.get(HOME_VARIABLE)):
         home = Path(named)
     if home is None:
-        return AddressedHome(AppPaths.resolve(), installed=True)
+        return AddressedHome(AppPaths.resolve(instance_root=None), installed=True)
     return AddressedHome(AppPaths.resolve(instance_root=home.expanduser().resolve()), installed=False)
 
 
