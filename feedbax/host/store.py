@@ -59,7 +59,7 @@ if TYPE_CHECKING:
     from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
     from feedbax.contracts.effective_success import Success
     from feedbax.persistence.effective_success import SuccessView
-    from feedbax.persistence.train_job import TrainStart
+    from feedbax.persistence.train_job import TrainAttempt
 
 
 class StorePublicationPending(Exception):
@@ -914,12 +914,12 @@ class Store:
                 (dump({"code": "publication_failed", "message": str(error)}), row["id"]),
             )
 
-    def _first_train_entry(self, row: sqlite3.Row, payload: dict, view: "SuccessView") -> "TrainStart":
-        """The attempt as its first publication names it, and the publication it resumed from: the newest of a
+    def _first_train_entry(self, row: sqlite3.Row, payload: dict, view: "SuccessView") -> "TrainAttempt":
+        """The attempt as its first publication names it, with the publication it resumed from: the newest of a
         collected attempt it continues, or the one of the checkpoint it resumed from here."""
         from feedbax.host.job_completion import training_binding_path
         from feedbax.host.train_success import bind_train_inputs
-        from feedbax.persistence.train_job import TrainAttempt, TrainStart, published_at, read_train_job
+        from feedbax.persistence.train_job import TrainAttempt, published_at, read_train_job
 
         binding = payload["canonical_request"]
         request = RequestObject.model_validate({
@@ -954,7 +954,7 @@ class Store:
             if file["path"] == path.relative_to(payload["manifest_root"]).as_posix()
         )
         stored = view.store._store_file(path, sha256=product["binding_sha256"], size_bytes=size)
-        return TrainStart(TrainAttempt(attempt=row["id"], request=request, inputs=inputs, binding=stored), resumed)
+        return TrainAttempt(attempt=row["id"], request=request, inputs=inputs, binding=stored, resumed=resumed)
 
     def _is_managed_launch(self, row: sqlite3.Row, entrypoint: str) -> bool:
         launch = json.loads(row["launch"])

@@ -17,8 +17,8 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, 
 from feedbax.persistence import store_sync
 from feedbax.persistence.receipt_content import tree_objects
 from feedbax.persistence.train_job import (
-    _named, advance_train_job, attempt_checkpoints, collect_train_job, publications, read_named_train_job,
-    read_train_job,
+    _named, advance_train_job, attempt_checkpoints, attempt_publications, collect_train_job, held_train_tip,
+    publications, read_named_train_job, read_train_job,
 )
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, resume, wait_until
@@ -240,7 +240,8 @@ def test_collecting_or_delivering_one_publication_reads_no_earlier_one(private_h
     """Caught: collecting a Train attempt's next checkpoint into this Mac, or delivering it to a machine, reads,
     verifies or sends what a checkpoint before the destination's newest holds, so that it costs in proportion to what
     the destination holds, including the attempt a continuation resumed from; or reads more refs with another attempt
-    in the Stores; or a continuation taken by a Store that holds nothing of its lineage cannot be read there."""
+    in the Stores; or a continuation taken by a Store that holds nothing of its lineage cannot be read there; or
+    collecting a fresh attempt of the request reads the unrelated attempt the destination holds as its progress."""
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     jobs = JobService(private_host, new_application_registry_bundle())
@@ -253,6 +254,10 @@ def test_collecting_or_delivering_one_publication_reads_no_earlier_one(private_h
         continued = resume(jobs, reviewed, stopped, "continued").job_id
         _ended(private_host, continued, "succeeded")
         other = _run(private_host, folders, reviewed, child, "other-attempt")
+        (item,) = jobs.admit_plan(folders, reviewed, run_keys=(train,), token="fresh", again=(train,), until=6).items
+        fresh = item.job_id
+        assert fresh is not None, item.reason
+        _ended(private_host, fresh, "stopped")
     finally:
         folders.close()
     source = ImmutableArtifactBlobProvider(reviewed.store_path)
@@ -332,6 +337,35 @@ def test_collecting_or_delivering_one_publication_reads_no_earlier_one(private_h
         held = ImmutableArtifactBlobProvider(bare)
         assert [job.ref for job in publications(held, tip.ref)][::-1] == [job.ref for job in lineage]
         assert held.read_ref(f"jobs/{stopped}") == _named(lineage[first - 1].ref), "the resumed attempt is named"
+
+    newest_fresh = read_named_train_job(source, fresh)
+    assert newest_fresh is not None and newest_fresh.request.id == request
+    assert list(attempt_publications(source, newest_fresh.ref))[-1].previous is None, "a fresh attempt resumes nothing"
+    fresh_reads = {}
+    calls: Counter = Counter()
+
+    def tallying(method):
+        original = getattr(ImmutableArtifactBlobProvider, method)
+
+        def tally(self, *args, **kwargs):
+            calls[method] += 1
+            return original(self, *args, **kwargs)
+
+        return tally
+
+    for held in (3, 20):
+        destination = ImmutableArtifactBlobProvider(tmp_path / f"fresh-{held}")
+        at(held - 1)
+        collect_train_job(source, destination, attempt=stopped, request_id=request)
+        assert held_train_tip(destination, request) == lineage[held - 1].ref
+        calls.clear()
+        with monkeypatch.context() as patched:
+            for method in _COUNTED:
+                patched.setattr(ImmutableArtifactBlobProvider, method, tallying(method))
+            collect_train_job(source, destination, attempt=fresh, request_id=request)
+        assert held_train_tip(destination, request) == newest_fresh.ref, "the fresh attempt is the request's progress"
+        fresh_reads[held] = dict(calls)
+    assert fresh_reads[3] == fresh_reads[20], f"collecting a fresh attempt reads the held attempt: {fresh_reads}"
 
 
 def _ended(host, job_id: str, state: str) -> None:

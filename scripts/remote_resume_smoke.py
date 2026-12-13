@@ -75,22 +75,16 @@ class Checkpoint:
 
 def held_updates(store: Path, attempt: str) -> tuple[int, ...]:
     """The updates of ``attempt`` whose checkpoints ``store`` holds, cheaply, without verifying them."""
-    from feedbax.contracts.artifact_custody import ContentObjectRef
-    from feedbax.contracts.store_closure import read_store_closure_ref
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-    from feedbax.persistence.train_job import TrainJobEntry
+    from feedbax.persistence.train_job import attempt_checkpoints, read_named_train_job
 
     if not (store / "store.json").is_file():
         return ()
     provider = ImmutableArtifactBlobProvider(store)
-    raw = provider.read_ref(f"jobs/{attempt}")
-    if raw is None:
+    job = read_named_train_job(provider, attempt)
+    if job is None:
         return ()
-    root = read_store_closure_ref(raw).roots[0]
-    if not isinstance(root, ContentObjectRef):
-        raise StudioFailed(f"The Store's entry for {attempt} is not one object.")
-    entry = TrainJobEntry.model_validate_json(provider.get_object(root))
-    return tuple(checkpoint.pointer.completed_updates for checkpoint in entry.checkpoints)
+    return tuple(checkpoint.pointer.completed_updates for checkpoint in attempt_checkpoints(provider, job))
 
 
 def resumed_from(store: Path, attempt: str) -> int:

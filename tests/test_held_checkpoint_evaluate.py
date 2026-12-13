@@ -517,7 +517,6 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
         held_train_tip,
         read_publication,
         read_train_job,
-        resumed_from,
     )
     from feedbax.web.app import create_app
     from feedbax.web.services.project_plan import run_refusals, run_selection
@@ -590,7 +589,7 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
         tip = held_train_tip(store, by_step["train"].request_id)
         assert tip is not None
         newest = read_publication(store, tip)
-        before = resumed_from(store, newest)
+        before = newest.header.resumed
         assert before is not None
         assert (newest.attempt, read_publication(store, before).attempt) == (resumed, lost.job_id), (
             "the late entry does not displace its continuation"

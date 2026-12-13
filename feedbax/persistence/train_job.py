@@ -1,12 +1,13 @@
 """A Train attempt's publications: one small object per checkpoint, each naming the publication before it.
 
-``jobs/<attempt>`` and ``held/<request>`` name the newest publication; a walk follows ``previous``. A continuation's
-first publication names the publication it resumed from, so one chain is a Train's whole lineage.
+``jobs/<attempt>`` and ``held/<request>`` name the newest publication; a walk follows ``previous`` to the attempt's
+first publication, then the attempt's ``resumed``, so one chain is a Train's whole lineage.
 """
 
 from __future__ import annotations
 
 import re
+from itertools import islice
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -46,6 +47,8 @@ class TrainAttempt(StrictModel):
     inputs: Bindings
     binding: ContentObjectRef
     """The exact bytes of the attempt's ``binding.json``."""
+    resumed: ContentObjectRef | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The publication of an earlier attempt of the request that this attempt resumed from."""
 
     @model_validator(mode="after")
     def train_request(self) -> TrainAttempt:
@@ -55,8 +58,8 @@ class TrainAttempt(StrictModel):
 
 
 class TrainPublication(StrictModel):
-    """One checkpoint a Train attempt published, after ``previous``: the publication before it in the attempt, or for
-    a continuation's first, the publication it resumed from."""
+    """One checkpoint a Train attempt published, after ``previous``, the publication before it in the attempt; the
+    attempt's first has none."""
 
     attempt: ContentObjectRef
     previous: ContentObjectRef | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -93,19 +96,12 @@ class TrainJob:
 
     @property
     def previous(self) -> ContentObjectRef | None:
-        return self.publication.previous
+        """The publication before this one in its lineage: in its attempt, or the one its attempt resumed from."""
+        return self.publication.previous or self.header.resumed
 
     @property
     def object_ref(self) -> ContentObjectRef:
         return self.ref
-
-
-@dataclass(frozen=True)
-class TrainStart:
-    """An attempt with no publication yet, and the publication it resumed from, if any."""
-
-    attempt: TrainAttempt
-    resumed: ContentObjectRef | None
 
 
 def _canonical(model: StrictModel) -> bytes:
@@ -157,14 +153,15 @@ def read_publication(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef
 def publications(
     store: ImmutableArtifactBlobProvider, tip: ContentObjectRef, *, until: ContentObjectRef | None = None,
 ) -> Iterator[TrainJob]:
-    """The chain from ``tip``, newest first, stopping before ``until``. Within one attempt updates increase; a
-    continuation's first publication follows the one it resumed from, of the same request."""
+    """The chain from ``tip``, newest first, stopping before ``until``. Within one attempt updates increase; an
+    attempt's first publication follows the one it resumed from, of the same request."""
     ref: ContentObjectRef | None = tip
     newer: TrainJob | None = None
     while ref is not None and ref != until:
         job = read_publication(store, ref)
         if newer is not None and (
             job.request.id != newer.request.id
+            or (job.attempt == newer.attempt) != (newer.publication.previous is not None)
             or (job.attempt == newer.attempt
                 and job.recovery.pointer.completed_updates >= newer.recovery.pointer.completed_updates)
             or job.recovery.pointer.completed_updates > newer.recovery.pointer.completed_updates
@@ -174,6 +171,33 @@ def publications(
         newer, ref = job, job.previous
     if ref != until:
         raise ValueError("A Train publication chain does not reach its held publication")
+
+
+def attempt_publications(store: ImmutableArtifactBlobProvider, tip: ContentObjectRef) -> Iterator[TrainJob]:
+    """The publications of ``tip``'s attempt up to ``tip``, newest first."""
+    for job in publications(store, tip):
+        yield job
+        if job.publication.previous is None:
+            return
+
+
+def _resumed(store: ImmutableArtifactBlobProvider, header: TrainAttempt) -> TrainJob | None:
+    """The publication ``header``'s attempt resumed from, which must be of the same request."""
+    if header.resumed is None:
+        return None
+    job = read_publication(store, header.resumed)
+    if job.request.id != header.request.id:
+        raise ValueError("A Train attempt resumed from a publication of another request")
+    return job
+
+
+def _lineage_attempts(store: ImmutableArtifactBlobProvider, tip: ContentObjectRef) -> Iterator[str]:
+    """The attempts of ``tip``'s lineage, newest first, reading one publication of each."""
+    ref: ContentObjectRef | None = tip
+    while ref is not None:
+        header = read_publication(store, ref).header
+        yield header.attempt
+        ref = header.resumed
 
 
 def publication_roots(
@@ -239,7 +263,10 @@ def _verify_added(
     if (
         not added or any(checkpoint.pointer.run_id != header.attempt for checkpoint in added)
         or updates != sorted(set(updates))
-        or (last is not None and last.pointer.run_id == header.attempt and updates[0] <= last.pointer.completed_updates)
+        or (last is not None and (
+            updates[0] < last.pointer.completed_updates
+            or (last.pointer.run_id == header.attempt and updates[0] == last.pointer.completed_updates)
+        ))
     ):
         raise ValueError("Train progress does not name ordered publications of the exact attempt")
     newest = added[-1]
@@ -276,17 +303,17 @@ def _verify_added(
 
 
 def advance_train_job(
-    store: ImmutableArtifactBlobProvider, held: TrainJob | TrainStart, added: Sequence[TrainJobCheckpoint],
+    store: ImmutableArtifactBlobProvider, held: TrainJob | TrainAttempt, added: Sequence[TrainJobCheckpoint],
 ) -> ContentObjectRef:
-    """Publish ``added`` after ``held``, the attempt's newest publication, or as its first after what it resumed from.
+    """Publish ``added`` after ``held``, the attempt's newest publication, or as the first of attempt ``held``.
 
     Only ``added`` is verified and written, one object per checkpoint and one ref, so a publication costs the same
     however many the attempt holds.
     """
-    if isinstance(held, TrainStart):
-        header, previous = held.attempt, held.resumed
-        last = read_publication(store, previous).recovery if previous is not None else None
-        expected = None
+    previous: ContentObjectRef | None
+    if isinstance(held, TrainAttempt):
+        header, previous, expected = held, None, None
+        last = resumed.recovery if (resumed := _resumed(store, held)) is not None else None
     else:
         header, previous, last, expected = held.header, held.ref, held.recovery, held.ref
     name = _job_ref(header.attempt)
@@ -294,7 +321,7 @@ def advance_train_job(
         current = store.read_ref(name)
         if (named_publication(current) if current is not None else None) != expected:
             raise ValueError("Train attempt custody changed during its advance")
-        if isinstance(held, TrainStart):
+        if isinstance(held, TrainAttempt):
             _verify_origin(store, header)
             attempt = store.store_object(_canonical(header))
         else:
@@ -329,16 +356,18 @@ def train_additions(
     """The publications of ``attempt`` from ``tip`` back to ``held``, which they must extend."""
     added: list[TrainJob] = []
     last: TrainJob | None = None
-    for job in publications(store, tip):
-        if job.ref == held or job.attempt != attempt:
+    for job in attempt_publications(store, tip):
+        if job.ref == held:
             last = job
             break
         added.append(job)
-    newest = added[0] if added else read_publication(store, tip)
-    if newest.attempt != attempt or newest.request.id != request:
+    newest = added[0] if added else last
+    if newest is None or newest.attempt != attempt or newest.request.id != request:
         raise ValueError("Collected Train binding differs from the mirrored request")
-    if held is not None and (last.ref if last is not None else None) != held and tip != held:
+    if held is not None and last is None:
         raise ValueError("Collected Train progress does not extend the held progress of its attempt")
+    if last is None:
+        last = _resumed(store, newest.header)
     return Additions(newest, tuple(reversed(added)), last, held)
 
 
@@ -442,21 +471,14 @@ def held_train_job_ref(store: ImmutableArtifactBlobProvider, attempt: str) -> Co
 
 def attempt_checkpoints(store: ImmutableArtifactBlobProvider, job: TrainJob) -> tuple[TrainJobCheckpoint, ...]:
     """The checkpoints ``job``'s attempt published up to ``job``, oldest first."""
-    found = []
-    for item in publications(store, job.ref):
-        if item.attempt != job.attempt:
-            break
-        found.append(item.recovery)
-    return tuple(reversed(found))
+    return tuple(reversed([item.recovery for item in attempt_publications(store, job.ref)]))
 
 
 def published_at(store: ImmutableArtifactBlobProvider, run_id: str, transaction_id: str, manifest_sha256: str) -> TrainJob:
     """The publication of attempt ``run_id``'s checkpoint of ``transaction_id``, in its attempt's chain."""
     job = read_named_train_job(store, run_id)
     if job is not None:
-        for item in publications(store, job.ref):
-            if item.attempt != run_id:
-                break
+        for item in attempt_publications(store, job.ref):
             pointer = item.recovery.pointer
             if (pointer.transaction_id, pointer.manifest_sha256) == (transaction_id, manifest_sha256):
                 return item
@@ -488,30 +510,19 @@ def held_train_tip(store: ImmutableArtifactBlobProvider, request: str) -> Conten
     return named_publication(raw) if raw is not None else None
 
 
-def resumed_from(store: ImmutableArtifactBlobProvider, job: TrainJob) -> ContentObjectRef | None:
-    """The publication ``job``'s attempt resumed from, read through the attempt's own publications up to ``job``."""
-    return next((item.ref for item in publications(store, job.ref) if item.attempt != job.attempt), None)
-
-
 def hold_train_job(store: ImmutableArtifactBlobProvider, job: TrainJob) -> None:
     """Name a collected attempt's newest publication as its request's held progress.
 
     It replaces the held publication unless that one continues this attempt: an older attempt collected late does not
-    displace its continuation.
+    displace its continuation. The held lineage is read one publication per attempt.
     """
     with store._exclusive_lock():
         if held_train_job_ref(store, job.attempt) != job.ref:
             raise ValueError("Held Train progress differs from the attempt's retained custody")
         name = _held_ref(job.request.id)
         current = store.read_ref(name)
-        if current is not None:
-            held = named_publication(current)
-            newest = read_publication(store, held).attempt
-            if (
-                newest != job.attempt and resumed_from(store, job) != held
-                and any(item.attempt == job.attempt for item in publications(store, held))
-            ):
-                return
+        if current is not None and job.attempt in islice(_lineage_attempts(store, named_publication(current)), 1, None):
+            return
         if not store.compare_and_swap_ref(name, expected=current, replacement=_named(job.ref)):
             raise ValueError(f"Held Train progress changed during collection: {name}")
 

@@ -29,7 +29,7 @@ class ReceiptRoot(ReferenceValue):
 
 
 class PublicationRoot(ReferenceValue):
-    """A Train's newest publication, which holds every publication its ``previous`` chain reaches."""
+    """A Train's newest publication, which holds every publication of its lineage."""
 
     publication: ContentObjectRef
 
