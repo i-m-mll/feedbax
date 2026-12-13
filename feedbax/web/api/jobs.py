@@ -80,6 +80,7 @@ from feedbax.contracts.studio_figure import StudioFigureMean
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.host import logs
+from feedbax.host.client import HostClient
 from feedbax.contracts.refusal import (
     MachineApprovalUnavailable, MachineQuoteUnapproved, Place, PlanHasNoRun, ReplayStartAfterBoundary, Refused,
     StoreRefused,
@@ -588,13 +589,25 @@ def train_metric_history(
     return Response(orjson.dumps(history, option=orjson.OPT_SERIALIZE_NUMPY), media_type="application/json")
 
 
+def _machine_attempt(host: HostClient, job_id: str) -> str | None:
+    """The attempt that `job_id` is or continues, back through this Host's rows, that has no row here, so a machine
+    may have run it; None when the lineage ends at a row of this Host."""
+    attempt = job_id
+    while rows := host.jobs(job_id=attempt):
+        if (attempt := rows[0]["continues"]) is None:
+            return None
+    return attempt
+
+
 @router.get("/jobs/{job_id}/frame", response_model=StudioRunFrame)
 def job_frame(job_id: str, request: Request) -> Response:
-    """The latest frame of a job, from this Mac's Host or, for a job a machine ran, as last observed there."""
-    frame = (
-        request.app.state.remote_runs.venue_frame(job_id) if _on_machine(request, job_id)
-        else _jobs(request).host.job_frame(job_id)
-    )
+    """The latest frame of a job: its own or its lineage's, from this Mac's Host; with none, that of the attempt a
+    machine ran that it continues, as last observed there."""
+    host = _jobs(request).host
+    remote = request.app.state.remote_runs
+    frame = host.job_frame(job_id)
+    if frame is None and remote is not None and (attempt := _machine_attempt(host, job_id)) is not None:
+        frame = remote.venue_frame(attempt)
     return Response(orjson.dumps({"frame": frame}), media_type="application/json")
 
 
