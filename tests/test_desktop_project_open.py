@@ -5,6 +5,7 @@ from contextlib import ExitStack, chdir, redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -155,79 +156,78 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
         row, = whole_train_runs(SimpleNamespace(app=app), project_id, revision)["rows"]
         return row["request_id"]
 
-    with browser:
-        monkeypatch.setattr(
-            app.state.job_service, "read_plan_attempts", lambda **_scope: PlanJobAttempts({}, host_answered=False),
-        )
-        local = app.state.project_folders.new("local").snapshot
-        created = ticket_result(control.post(ticket_url, json={"project_id": local.project_id}))
-        exchange(created)
-        created_id = created["project"]["id"]
-        created_path = Path(created["folder"]["path"])
-        assert list(projects.iterdir()) == [created_path]
-        assert browser.post(ticket_url, json={"project_folder": str(repo)}, headers=origin).status_code == 422
-        assert set(browser.get("/api/projects/agent%20checkout/open").json()) == {"defect"}
-        assert browser.get("/api/projects/external-unknown/open").status_code == 422
-        assert browser.get(f"/api/projects/{repo}/open").status_code == 404
+    monkeypatch.setattr(
+        app.state.job_service, "read_plan_attempts", lambda **_scope: PlanJobAttempts({}, host_answered=False),
+    )
+    local = app.state.project_folders.new("local").snapshot
+    created = ticket_result(control.post(ticket_url, json={"project_id": local.project_id}))
+    exchange(created)
+    created_id = created["project"]["id"]
+    created_path = Path(created["folder"]["path"])
+    assert list(projects.iterdir()) == [created_path]
+    assert browser.post(ticket_url, json={"project_folder": str(repo)}, headers=origin).status_code == 422
+    assert set(browser.get("/api/projects/agent%20checkout/open").json()) == {"defect"}
+    assert browser.get("/api/projects/external-unknown/open").status_code == 422
+    assert browser.get(f"/api/projects/{repo}/open").status_code == 404
 
-        selected = select(repo)
-        project_id = selected["project"]["id"]
-        assert selected["project"]["title"] == "same_title"
-        assert project_id != created_id
-        exchange(selected)
-        url = f"/api/projects/{project_id}"
-        opened = browser.get(f"{url}/open")
-        assert opened.status_code == 200, opened.text
-        revision = opened.json()["snapshot"]["revision"]
-        original_request = studio_request_id(project_id, revision)
-        assert original_request == _cli_request_id(repo)
-        settled = app.state.project_folders.read_plan(project_id, revision=revision)
-        assert settled.store_path == repo.resolve() / "local-results"
-        assert not settled.store_path.exists()
+    selected = select(repo)
+    project_id = selected["project"]["id"]
+    assert selected["project"]["title"] == "same_title"
+    assert project_id != created_id
+    exchange(selected)
+    url = f"/api/projects/{project_id}"
+    opened = browser.get(f"{url}/open")
+    assert opened.status_code == 200, opened.text
+    revision = opened.json()["snapshot"]["revision"]
+    original_request = studio_request_id(project_id, revision)
+    assert original_request == _cli_request_id(repo)
+    settled = app.state.project_folders.read_plan(project_id, revision=revision)
+    assert settled.store_path == repo.resolve() / "local-results"
+    assert not settled.store_path.exists()
 
-        patch = {
-            "revision": revision,
-            "address": {"kind": "step", "id": "train"},
-            "patches": [{"op": "replace", "path": "/base/inline/training_config/batch_size", "value": 6}],
-        }
-        saved = browser.patch(url, json=patch, headers=origin)
-        assert saved.status_code == 200, saved.text
-        new_revision = saved.json()["revision"]
-        assert new_revision != revision
-        assert browser.patch(url, json=patch, headers=origin).status_code == 409
-        changed_files = subprocess.run(
-            ["git", "diff", "--name-only"], cwd=repo, check=True, capture_output=True, text=True, timeout=HANG_SECONDS,
-        )
-        assert changed_files.stdout.splitlines() == ["steps/train.json"]
-        assert read_text_project_snapshot(repo).revision == new_revision
-        new_request = studio_request_id(project_id, new_revision)
-        assert new_request != original_request
-        assert new_request == _cli_request_id(repo)
+    patch = {
+        "revision": revision,
+        "address": {"kind": "step", "id": "train"},
+        "patches": [{"op": "replace", "path": "/base/inline/training_config/batch_size", "value": 6}],
+    }
+    saved = browser.patch(url, json=patch, headers=origin)
+    assert saved.status_code == 200, saved.text
+    new_revision = saved.json()["revision"]
+    assert new_revision != revision
+    assert browser.patch(url, json=patch, headers=origin).status_code == 409
+    changed_files = subprocess.run(
+        ["git", "diff", "--name-only"], cwd=repo, check=True, capture_output=True, text=True, timeout=HANG_SECONDS,
+    )
+    assert changed_files.stdout.splitlines() == ["steps/train.json"]
+    assert read_text_project_snapshot(repo).revision == new_revision
+    new_request = studio_request_id(project_id, new_revision)
+    assert new_request != original_request
+    assert new_request == _cli_request_id(repo)
 
-        assert select(repo)["project"] == selected["project"]
-        alternate_case = repo.with_name(repo.name.swapcase())
-        if alternate_case.exists():
-            assert select(alternate_case)["project"] == selected["project"]
-        renewed = ticket_result(control.post(ticket_url, json={"project_id": project_id}))
-        exchange(renewed)
-        assert browser.get(f"{url}/open").json()["snapshot"]["revision"] == new_revision
+    assert select(repo)["project"] == selected["project"]
+    alternate_case = repo.with_name(repo.name.swapcase())
+    if alternate_case.exists():
+        assert select(alternate_case)["project"] == selected["project"]
+    renewed = ticket_result(control.post(ticket_url, json={"project_id": project_id}))
+    exchange(renewed)
+    assert browser.get(f"{url}/open").json()["snapshot"]["revision"] == new_revision
 
-        other = tmp_path / "other" / repo.name
-        write_train(other)
-        assert select(other)["project"] != selected["project"]
-        assert list(projects.iterdir()) == [created_path]
+    other = tmp_path / "other" / repo.name
+    write_train(other)
+    assert select(other)["project"] != selected["project"]
+    assert list(projects.iterdir()) == [created_path]
 
-        moved = repo.rename(tmp_path / "moved")
-        assert select(moved)["project"] != selected["project"]
-        repo.symlink_to(moved, target_is_directory=True)
-        refused = control.post(ticket_url, json={"project_folder": str(repo)})
-        assert ticket_result(refused, state="refused")["fault"] == "project_invalid"
-        assert browser.get(f"{url}/open").status_code in (404, 422)
-        repo.unlink()
-        write_train(repo)
-        assert select(repo)["project"] != selected["project"]
-        assert browser.get(f"{url}/open").status_code == 422
-        assert read_text_project_snapshot(moved).revision == new_revision
+    moved = repo.rename(tmp_path / "moved")
+    assert select(moved)["project"] != selected["project"]
+    repo.symlink_to(moved, target_is_directory=True)
+    refused = control.post(ticket_url, json={"project_folder": str(repo)})
+    assert ticket_result(refused, state="refused")["fault"] == "project_invalid"
+    assert browser.get(f"{url}/open").status_code in (404, 422)
+    repo.unlink()
+    write_train(repo)
+    assert select(repo)["project"] != selected["project"]
+    assert browser.get(f"{url}/open").status_code == 422
+    assert read_text_project_snapshot(moved).revision == new_revision
 
 
 def test_external_pin_authority(tmp_path, served):
@@ -601,3 +601,13 @@ def test_represented_declaration_uses_the_private_window_binding(tmp_path, serve
     repo.rename(projects / "moved")
     write_train(repo)
     assert represented() is None
+
+
+@pytest.mark.real_process("A pytest process runs this file alone and must end on its own.")
+def test_the_file_exits_when_run_alone():
+    """Caught: a service an in-process test left open holding the interpreter at exit after the summary, which a
+    run under xdist does not show."""
+    subprocess.run(
+        [sys.executable, "-m", "pytest", __file__, "-n", "0", "-q", "-p", "no:cacheprovider"],
+        cwd=Path(__file__).parents[1], check=True, capture_output=True, timeout=HANG_SECONDS,
+    )
