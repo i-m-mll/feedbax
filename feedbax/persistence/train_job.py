@@ -20,7 +20,7 @@ from feedbax.contracts.artifact_custody import (
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
-from feedbax.contracts.effective_success import Bindings, RequestObject, Success
+from feedbax.contracts.effective_success import Bindings, RequestObject, Success, last_checkpoint
 from feedbax.contracts.store_closure import PublicationRoot, StoreClosureRef, read_store_closure_ref
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -515,11 +515,11 @@ def published_at(store: ImmutableArtifactBlobProvider, run_id: str, transaction_
 def attempt_start(store: ImmutableArtifactBlobProvider, receipt: Success) -> int:
     """The update the Train attempt of ``receipt`` started from: its segment's start, or the update of the checkpoint
     it resumed from."""
-    if receipt.continuation is None:
+    if (last := last_checkpoint(receipt)) is None:
         raise ValueError("The Train receipt has no final update coordinate")
     recovery = receipt.recovery
     if recovery is None:
-        return receipt.continuation.clock.segment_start
+        return last.occurrence.clock.segment_start
     return published_at(
         store, recovery.run_id, recovery.transaction_id, recovery.manifest_sha256,
     ).recovery.pointer.completed_updates

@@ -67,7 +67,7 @@ from feedbax.contracts.receipt_validity import InputDifference, ReceiptValidity,
 from feedbax.contracts.outputs import SUMMARY, Custody, Produces, custody
 from feedbax.contracts.effective_success import (
     EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion,
-    TerminalTrainSubject, predecessor_data,
+    TerminalTrainSubject, last_checkpoint, predecessor_data,
 )
 from feedbax.contracts.request_refs import (
     BatchMember, BatchSetMember, BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, RequestId, RequestKind,
@@ -1353,9 +1353,9 @@ class JobService(PlanJobReader):
             receipt = view.read_receipt(ref)
             if receipt.attempt != job_id or not receipt.request.id.startswith("train:") or not receipt.products.get("metrics"):
                 raise job_missing(job_id)
-            if receipt.continuation is None:
+            if (last := last_checkpoint(receipt)) is None:
                 raise ValueError("The exact Train receipt has no final update coordinate")
-            clock = receipt.continuation.clock
+            clock = last.occurrence.clock
             history = read_metric_prefix(
                 provider, train_metrics_ref(receipt), completed=clock.completed_updates, origin=clock.segment_start,
             )
@@ -3321,7 +3321,7 @@ def take_custody(
 
 
 def _require_train_continuation(success: Success) -> None:
-    if success.continuation is None:
+    if last_checkpoint(success) is None:
         raise JobConflict("Collected Train success lacks its typed continuation.")
 
 
@@ -3354,10 +3354,10 @@ def _best_subject(job: dict[str, Any], view: ResultView) -> BoundBest | None:
         binding, = _pinned_dependencies(job)
         rank = BestRank.model_validate(raw)
         chosen = rank.candidates[best_bound_rank(rank, binding)]
-        winner = view.read_receipt(TerminalTrainSubject.model_validate(binding["terminal"]).receipt).continuation
+        winner = last_checkpoint(view.read_receipt(TerminalTrainSubject.model_validate(binding["terminal"]).receipt))
         assert winner is not None
         checkpoint = StudioTrainCheckpointSource(
-            job_id=winner.provenance.run_id, request_id=chosen.request_id,
+            job_id=winner.occurrence.provenance.run_id, request_id=chosen.request_id,
             completed_updates=winner.clock.completed_updates,
         )
         return project_best_subject(
@@ -3451,10 +3451,10 @@ def _retained_plan_attempt(
     if isinstance(standing, UNREAD):
         return unread_attempt(view.receipt_attempt(ref) or ref.sha256, standing)
     success = standing.success
-    clock = success.continuation.clock if success.continuation is not None else None
+    last = last_checkpoint(success)
     progress = JobProgress(
-        fraction=1, completed=clock.completed_updates, total=clock.completed_updates,
-    ) if clock is not None else None
+        fraction=1, completed=last.update, total=last.update,
+    ) if last is not None else None
     published = PublishedSuccess(ref, success)
     try:
         validity = observer.inspect(view, published, exact=exact) if observer is not None else None
@@ -3466,7 +3466,7 @@ def _retained_plan_attempt(
         checkpoint_source=standing.checkpoint_source,
         output_size_bytes=standing.evaluated_size,
         light_success=success if is_light_request(request) else None,
-        train_request=success.request if clock is not None else None,
+        train_request=success.request if last is not None else None,
         host_job=False,
         validity=validity, notice=ResultNotice(observer, view, published) if observer is not None else None,
         provenance=standing.provenance, request_id=request,

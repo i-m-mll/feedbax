@@ -38,6 +38,7 @@ from feedbax.project_folder import ProjectFolder, SavedProjectPlans, SettledProj
 from feedbax.contracts.request_refs import ProductRef
 from feedbax.contracts.store_closure import StoreClosureRef
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.contracts.effective_success import last_checkpoint
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.method_checkpoint import checkpoint_content_ref
 from feedbax.persistence.ssh_store import RemoteStore
@@ -116,7 +117,7 @@ def _shipment(view: SuccessView, delegated: Delegation) -> tuple[_Shipped, ...]:
             raise Refused(ProducerHasNoResult(producer=request))
         success = view.read_receipt(receipt)
         checkpoint = None
-        if success.continuation is not None:
+        if last_checkpoint(success) is not None:
             try:
                 checkpoint = last_checkpoint_content(view, success, request)
             except ValueError:

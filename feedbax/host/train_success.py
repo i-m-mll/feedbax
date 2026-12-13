@@ -12,7 +12,7 @@ from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.checkpoint_projection import CarriedMethodState, CheckpointOccurrenceRef, ContinuationOccurrence
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer, MethodCheckpointManifest, method_checkpoint_extra_path
 from feedbax.contracts.effective_success import (
-    Bindings, Product, RequestObject, read_success_object, states_made,
+    Bindings, Product, RequestObject, last_checkpoint, read_success_object, states_made,
     success_content_ref,
 )
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
@@ -82,8 +82,8 @@ def publish_train_success(
             if (
                 committed.attempt != attempt or committed.request != request or committed.target != target
                 or not states_made(committed, products, view.held_receipt) or committed.provider != provider
-                or committed.continuation is None
-                or committed.continuation.provenance != _occurrence(pointer)
+                or (last := last_checkpoint(committed)) is None
+                or last.occurrence.provenance != _occurrence(pointer)
                 or committed.recovery != recovery
                 or committed.inputs != bindings
             ):

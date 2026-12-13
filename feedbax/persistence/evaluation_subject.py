@@ -187,18 +187,17 @@ def read_evaluation_product_model(
         if source.terminal_receipt is None:
             raise ValueError("The retained Evaluate is missing its terminal Model receipt.")
         receipt = read_success_object(source.terminal_receipt, store.get_object)
-        if receipt.request != source.producer or receipt.continuation is None:
+        last = last_checkpoint(receipt)
+        if receipt.request != source.producer or last is None:
             raise ValueError("The retained Evaluate names a different terminal Model receipt.")
         spec = read_effective_request(receipt, store.get_object).spec
         if not isinstance(spec, DocumentTrainingRequestSpec):
             raise ValueError("The terminal Model has no recorded Train documents.")
-        occurrence = receipt.continuation.provenance
+        occurrence = last.occurrence.provenance
         if occurrence != source.terminal_checkpoint:
             raise ValueError("The retained Evaluate names a different terminal checkpoint.")
-        coordinate = receipt.continuation.clock.completed_updates
-        product = select_success_product(ProductRef(
-            request_id=source.producer.id, role="checkpoint", select=LastMember(),
-        ), receipt)
+        coordinate = last.update
+        product = last.model
 
     parent = manifest.provenance.parents[member_index]
     files = {file.relative_path: file.object for file in store.get_tree(retained).files}
@@ -323,12 +322,12 @@ def evaluation_subject_objects(
         product = select_success_product(reference, success)
         pin = TerminalTrainSubject(receipt=source.terminal_receipt, model=product)
         success, _ = read_terminal_train_subject(store, pin, reference.request_id, read=read)
-        occurrence = success.continuation
+        last = last_checkpoint(success)
         (item,) = resolved.members
         if (
-            occurrence is None or occurrence.provenance != source.terminal_checkpoint
+            last is None or last.occurrence.provenance != source.terminal_checkpoint
             or source.producer != success.request
-            or (occurrence.clock.completed_updates, product.content.sha256) != (item.coordinate, item.model_tree)
+            or (last.update, product.content.sha256) != (item.coordinate, item.model_tree)
         ):
             raise ValueError("Evaluate terminal Train evidence differs from the resolved model")
         if visitors is not None:
