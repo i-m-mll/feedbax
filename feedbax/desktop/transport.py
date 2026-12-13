@@ -25,7 +25,7 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.project_io import PROJECT_DECLARATION_SUFFIX, locate_text_project
 from feedbax.desktop.backends import HomeWindow, ProjectWindow
-from feedbax.desktop.control import CONTROL_ROUTE, TICKET_CODES, Endpoint, ticket_state
+from feedbax.desktop.control import CONTROL_ROUTE, TICKET_CODES, TICKET_REPEAT_SECONDS, Endpoint, ticket_state
 from feedbax.process_state import Use
 from feedbax.project_location import ProjectFolderInvalid, ProjectFolderLocation, ProjectLocations
 from feedbax.contracts.refusal import (
@@ -182,6 +182,42 @@ class _HeldTicket(Response):
 async def _disconnected(receive) -> None:
     while (await receive())["type"] != "http.disconnect":
         pass
+
+
+async def _repeated(states: AsyncGenerator[dict]) -> AsyncGenerator[dict]:
+    """``states``, and while none follows for `TICKET_REPEAT_SECONDS`, the current one again with the seconds since it
+    was sent (only those seconds before the first), so that a client limits the Service's silence and not its work."""
+    lines: asyncio.Queue[dict | Exception | None] = asyncio.Queue()
+
+    async def produce() -> None:
+        try:
+            async with aclosing(states) as each:
+                async for state in each:
+                    lines.put_nowait(state)
+        except Exception as error:
+            lines.put_nowait(error)
+        else:
+            lines.put_nowait(None)
+
+    producer = asyncio.create_task(produce())
+    current: dict = {}
+    since = time.monotonic()
+    try:
+        while True:
+            try:
+                line = await asyncio.wait_for(lines.get(), TICKET_REPEAT_SECONDS)
+            except TimeoutError:
+                yield current | {"seconds": round(time.monotonic() - since)}
+                continue
+            if line is None:
+                return
+            if isinstance(line, Exception):
+                raise line
+            current, since = {"state": line["state"]}, time.monotonic()
+            yield line
+    finally:
+        producer.cancel()
+        await asyncio.gather(producer, return_exceptions=True)
 
 
 def _line(state: dict) -> bytes:
@@ -404,10 +440,10 @@ class DesktopTransport:
 
             if request.client is not None and windows is not None:
                 window = _ScriptedWindow(request.client)
-                return _HeldTicket(windows, window, states(request, window))
+                return _HeldTicket(windows, window, _repeated(states(request, window)))
 
             async def lines() -> AsyncIterator[bytes]:
-                async for state in states(request):
+                async for state in _repeated(states(request)):
                     yield _line(state)
 
             return StreamingResponse(lines(), media_type="application/x-ndjson")
