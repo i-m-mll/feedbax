@@ -18,7 +18,7 @@ import time
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 from feedbax.desktop.control import CONTROL_ROUTE
 from feedbax.desktop.release import SERVICE_PROTOCOL, AppPaths, Release, ServiceRuntime
@@ -63,11 +63,7 @@ def _service_lock(directory: Path, descriptor: int | None):
         os.close(fd)
 
 
-class StopsRuntime(Protocol):
-    async def stop(self, disposition: ShutdownMode, timeout_seconds: float = 30) -> dict: ...
-
-
-class Runtime:
+class Retirement:
     """The runtime a Service stop retires on the home's Host: the jobs that run on the Service's interpreter. A deferred
     stop also waits for ``live_sessions``, which a restart could cut while they are approved, opened or closed."""
 
@@ -103,7 +99,7 @@ class Runtime:
         return await asyncio.to_thread(self.retire, disposition, timeout_seconds)
 
 
-def _register_stop(app, server, windows: ScriptedWindows, runtime: StopsRuntime) -> None:
+def _register_stop(app, server, windows: ScriptedWindows, retirement: Retirement) -> None:
     """A deferred stop waits while a scripted client holds a window, a job runs or a remote session is live; a
     checkpoint or forced stop ends held windows as it ends jobs."""
     from feedbax.contracts.refusal import Refused, ServiceAlreadyStopping, StopModeUnknown
@@ -118,7 +114,7 @@ def _register_stop(app, server, windows: ScriptedWindows, runtime: StopsRuntime)
                 raise Refused(ServiceAlreadyStopping())
             if disposition == "defer" and (held := windows.listed()):
                 return {"status": "deferred", "disposition": disposition, "windows": held}
-            result = await runtime.stop(disposition)
+            result = await retirement.stop(disposition)
             if result["status"] == "ready_to_stop":
                 server.should_exit = True
                 windows.end()
@@ -126,7 +122,7 @@ def _register_stop(app, server, windows: ScriptedWindows, runtime: StopsRuntime)
 
 
 async def _serve_until_stopped(
-    server, runtime: StopsRuntime, sockets, stop_requested: asyncio.Event, *, windows: ScriptedWindows,
+    server, retirement: Retirement, sockets, stop_requested: asyncio.Event, *, windows: ScriptedWindows,
     retire: bool = True,
 ) -> None:
     """Serve until ``stop_requested``; then, when ``retire``, interrupt the jobs of this Service's runtime first.
@@ -138,7 +134,7 @@ async def _serve_until_stopped(
         while not server.started:
             await asyncio.sleep(0.05)
         if retire:
-            result = await runtime.stop("interrupt", timeout_seconds=10)
+            result = await retirement.stop("interrupt", timeout_seconds=10)
             if result["status"] != "ready_to_stop":
                 raise RuntimeError(f"Studio could not release its background runtime: {result}")
         server.should_exit = True
@@ -286,7 +282,7 @@ async def _serve(service: ServiceRuntime, paths: AppPaths) -> None:
     )
     if release is not None:
         register_activity(app, release.digest, host)
-    retiring = Runtime(host, service, backends.live_sessions)
+    retiring = Retirement(host, service, backends.live_sessions)
     _register_stop(app, server, windows, retiring)
 
     control_socket_path = paths.service_socket
@@ -359,7 +355,7 @@ def main() -> None:
     if args.action == "retire-host":
         try:
             with _service_lock(paths.control, args.owner_fd):
-                result = Runtime(HostClient(paths.host, interpreter=None), service).retire(args.disposition, args.wait)
+                result = Retirement(HostClient(paths.host, interpreter=None), service).retire(args.disposition, args.wait)
                 if result["status"] == "timed_out":
                     raise RuntimeError(f"Studio could not release its background Host: {result}")
                 print(json.dumps(result))

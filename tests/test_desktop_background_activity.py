@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from feedbax.desktop.__main__ import Runtime, _register_stop
+from feedbax.desktop.__main__ import Retirement, _register_stop
 from feedbax.desktop.release import ServiceRuntime
 from feedbax.desktop.transport import ScriptedWindows
 from feedbax.desktop.activity import register_activity
@@ -67,7 +67,7 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
     register_activity(app, "fixture", HostClient(host.root, interpreter=None))
     control.headers["X-Feedbax-Release"] = "fixture"
     server = SimpleNamespace(should_exit=False)
-    _register_stop(app, server, ScriptedWindows(), Runtime(HostClient(host.root, interpreter=None), _service(release)))
+    _register_stop(app, server, ScriptedWindows(), Retirement(HostClient(host.root, interpreter=None), _service(release)))
     origin = {"Origin": transport.endpoint.origin}
     initial_host = host.ping()["pid"]
     foreign_hold = tmp_path / "foreign-release"
@@ -358,7 +358,7 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
             assert model is not None
             model.provider.verify_object(model.replicas[0].arrays)
             before_cursor = host.events(None)["cursor"]
-            result = asyncio.run(Runtime(jobs.host, _service(release)).stop("interrupt", timeout_seconds=8))
+            result = asyncio.run(Retirement(jobs.host, _service(release)).stop("interrupt", timeout_seconds=8))
             assert result["status"] == "ready_to_stop", result
             assert not host.address.exists()
             assert process_group_member_pids(before["worker_pid"]) == ((), None)
@@ -485,7 +485,7 @@ def test_retiring_an_idle_owned_host_reports_ready_to_stop_once_it_has_released_
         return False
 
     with inline_host_at(tmp_path / "host") as client:
-        result = Runtime(HostClient(client.root, interpreter=None), _service(release, runtime)).retire("defer", 30)
+        result = Retirement(HostClient(client.root, interpreter=None), _service(release, runtime)).retire("defer", 30)
         assert result == {"status": "ready_to_stop", "disposition": "defer"}
         assert read_while_held.is_set()
         assert not held(client.root / "host.lock")

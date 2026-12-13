@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from feedbax.contracts.execution_target import KeepOpen, SessionTargetProfile
 from feedbax.contracts.jobs import RemoteQuoteRequest, StudioMachineQuoteRow, StudioSavedTrainKey
-from feedbax.desktop.__main__ import Runtime, _register_stop
+from feedbax.desktop.__main__ import Retirement, _register_stop
 from feedbax.desktop.release import ServiceRuntime
 from feedbax.desktop.remote_control import register_remote_runs_control
 from feedbax.desktop.transport import ScriptedWindows
@@ -95,7 +95,7 @@ def test_a_deferred_stop_waits_for_a_session_being_opened(private_host, tmp_path
         """The home backend's answer, as the Service asks it."""
         return control.get("/_desktop/remote-runs/live-sessions").json()["sessions"]
 
-    _register_stop(app, server, ScriptedWindows(), Runtime(HostClient(private_host.root, interpreter=None), service, live_sessions))
+    _register_stop(app, server, ScriptedWindows(), Retirement(HostClient(private_host.root, interpreter=None), service, live_sessions))
     host = private_host.ping()["pid"]
     with TestClient(app):
         remote.observe(app.state.job_service)
