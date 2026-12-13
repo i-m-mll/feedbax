@@ -174,9 +174,7 @@ class _Unused:
 
     def outdated(self) -> bool:
         """Whether the Feedbax source on disk differs from the one this Service loaded; called on a thread."""
-        from feedbax.host.source import host_source
-
-        if not self.changed and host_source() != self.backends.feedbax.source:
+        if not self.changed and self.backends.outdated():
             self.changed = True
             self._loop.call_soon_threadsafe(self._woken.set)
         return self.changed

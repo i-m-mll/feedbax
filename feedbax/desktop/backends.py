@@ -264,6 +264,10 @@ class Backends:
         for earlier in (paths.cache / "tmp").glob("b[0-9]*"):
             shutil.rmtree(earlier)
 
+    def outdated(self) -> bool:
+        """Whether the Feedbax source on disk differs from ``feedbax``, the one the Service loaded."""
+        return host_source() != self.feedbax.source
+
     @property
     def _owns_remote_runs(self) -> bool:
         return self._runtime.release is not None

@@ -45,7 +45,8 @@ period, package = sys.argv.pop(1), sys.argv.pop(1)
 if period:
     Backends.__init__.__kwdefaults__["idle_seconds"] = float(period)
 if package:
-    source.host_source.__defaults__ = (Path(package),)
+    loaded = source.host_source(Path(package))
+    Backends.outdated = lambda self: source.host_source(Path(package)) != loaded
 runpy.run_module("feedbax.desktop", run_name="__main__", alter_sys=True)
 """
 
@@ -95,8 +96,8 @@ def _command(paths: AppPaths, declaration: Path) -> None:
 
 
 def _service(paths: AppPaths, *, period: float | None = None, package: Path | None = None) -> subprocess.Popen:
-    """The home's Service started directly, with its idle period ``period`` and loading its Feedbax source from
-    ``package``, once it answers."""
+    """The home's Service started directly, with its idle period ``period`` and reading the Feedbax source it compares
+    with the one it loaded from ``package``, once it answers."""
     paths.logs.mkdir(parents=True, exist_ok=True)
     with (paths.logs / "service.log").open("ab") as log:
         service = subprocess.Popen(
@@ -179,13 +180,13 @@ def test_a_command_after_the_feedbax_source_changes_is_answered_by_another_servi
 
 
 def _backends(paths: AppPaths) -> dict[Path, BackendRecord]:
-    """The Service's direct children by the record each serves, once none of them is a rules process: a Service that
-    builds no application starts none."""
+    """The records of the Service's backends, once every direct child of the Service is a backend or the home's Host:
+    a Service that builds no application starts no rules process."""
     service = psutil.Process(call(paths, "health", timeout=HANG_SECONDS)["pid"])
     children = [child.cmdline() for child in service.children()]
-    assert not [line for line in children if "feedbax.web.rules" in line], children
     records = [Path(line[line.index("--desktop-record") + 1]) for line in children if "--desktop-record" in line]
-    assert len(records) == len(children), children
+    hosts = [line for line in children if "feedbax.host" in line]
+    assert len(records) + len(hosts) == len(children), children
     return {record: BackendRecord.read(record) for record in records}
 
 
