@@ -198,6 +198,7 @@ from feedbax.jobs import (
     saved_request_status,
     stream_events,
 )
+from feedbax.orchestration.session import SessionError
 from feedbax.orchestration.session_jobs import ApprovedRowStatus
 from feedbax.project_folder import KEPT_COMPILE_SESSIONS, PlanProgress, SavedProjectPlans
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -1708,11 +1709,21 @@ class ProjectPlanService:
         woken = Event()
         host_cursor = host.cursor if host is not None else None
         machines_cursor = remote.journal.cursor if remote is not None else None
-        venues: dict[tuple[UUID, str], int] = {}
-        """Each venue's position, from its cursor when the follower starts."""
+        venues: dict[tuple[UUID, str], int] | None = None
+        """Each venue's position, from its cursor when the follower first reads the machines' state; None until it
+        has, which the follower tries again each time it wakes, without waiting on the machines before it starts."""
+
+        def positions(remote: ProjectRemoteRuns) -> dict[tuple[UUID, str], int] | None:
+            try:
+                return {(source.session_id, source.stream_id): source.cursor for source in remote.venue_cursors()}
+            except SessionError:
+                _log.exception("Could not read the machines' venue positions")
+                return None
 
         def follow() -> None:
-            nonlocal host_cursor, machines_cursor
+            nonlocal host_cursor, machines_cursor, venues
+            if remote is not None:
+                venues = positions(remote)
             while True:
                 woken.wait()
                 woken.clear()
@@ -1731,6 +1742,8 @@ class ProjectPlanService:
                                     for event in stream_events((value.entry,), projects=(), machine=False):
                                         rechecks.add(event)
                 if remote is not None:
+                    if venues is None:
+                        venues = positions(remote)
                     answer = remote.journal.appends(machines_cursor, 0)
                     machines_cursor = answer.cursor
                     if isinstance(answer, ReadAgain):
@@ -1740,7 +1753,7 @@ class ProjectPlanService:
                             for value in append.values.values():
                                 if isinstance(value, MachineFactsChanged) and self._shows(value.project, value.store):
                                     rechecks.add_facts(value.project, value.lifecycle, value.progress)
-                        if any(VENUES in append.names for append in answer.appends):
+                        if venues is not None and any(VENUES in append.names for append in answer.appends):
                             self._venue_events(remote, venues, rechecks)
                 rechecks.run(self)
 
@@ -1748,8 +1761,6 @@ class ProjectPlanService:
             woken.set()
             thread.join()
 
-        if remote is not None:
-            venues.update(((source.session_id, source.stream_id), source.cursor) for source in remote.venue_cursors())
         thread = Thread(target=follow, name="plan-events", daemon=True)
         for journal in (host, remote.journal if remote is not None else None):
             if journal is not None:
