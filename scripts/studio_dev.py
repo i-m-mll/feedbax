@@ -42,6 +42,7 @@ from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web import launcher
 from feedbax.web.origin import frontend_origins
 from feedbax.web.serve import STUDIO_APP
+from tests.support.home_service import end_service
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
@@ -384,6 +385,7 @@ def stop_host_workers(host_root: Path) -> None:
 
 
 def finish_test_home(home: Path, host_root: Path, *, remove: bool, jax_cache: Path | None) -> None:
+    end_service(AppPaths.resolve(instance_root=home))
     stop_isolated_host(host_root)
     stop_host_workers(host_root)
     if jax_cache is not None and (host_root / "jax").is_dir():
@@ -514,6 +516,7 @@ def main(*, backend_app: str = STUDIO_APP) -> int:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             scope.close()
             if args.home is None:
+                end_service(AppPaths.resolve(instance_root=home))
                 stop_isolated_host(AppPaths.resolve(instance_root=home).host)
                 shutil.rmtree(home)
 

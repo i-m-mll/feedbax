@@ -19,6 +19,7 @@ from feedbax.desktop.service import service_at
 from feedbax.host import HostClient
 from tests.support.environment_project import environment_project
 from tests.support.hang import HANG_SECONDS
+from tests.support.home_service import end_service
 
 COLD_TICKET_SECONDS = 2.64  # 1.5 times the floor, 1.76 s: 60 runs alone, in three sessions, on b7d22a919
 
@@ -47,11 +48,13 @@ def test_a_cold_backend_gives_its_window_a_ticket_within_budget(tmp_path):
         root = Path(workspace).resolve()
         log = AppPaths.resolve(instance_root=root).logs / "service.log"
         try:
-            # The first open makes the environment and starts the Host, which the second finds as they are.
+            # The first open makes the environment and starts the Host, which the second finds as they are; each
+            # Service is ended, so that the second's backend is cold.
             for _ in range(2):
-                with service_at(addressed_home(root)) as service:
-                    elapsed, ready = _ticket(service.control, folder)
-                    assert "ticket" in ready, (ready, log.read_text())
+                elapsed, ready = _ticket(service_at(addressed_home(root)).control, folder)
+                end_service(AppPaths.resolve(instance_root=root))
+                assert "ticket" in ready, (ready, log.read_text())
         finally:
+            end_service(AppPaths.resolve(instance_root=root))
             HostClient(AppPaths.resolve(instance_root=root).host, interpreter=None).shutdown()
     assert elapsed <= COLD_TICKET_SECONDS, elapsed  # real clock: the budget for a cold open
