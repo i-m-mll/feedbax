@@ -195,3 +195,63 @@ def test_collecting_one_added_checkpoint_reads_no_held_checkpoint(private_host, 
         return sum(trees.values())
 
     assert collect(3) == collect(30), "collecting a checkpoint reads the held checkpoints again"
+
+
+@pytest.mark.real_process("A real Train worker publishes the checkpoints whose summary, collection and retirement are counted.")
+def test_the_record_collection_and_retirement_of_a_publication_cost_what_it_adds(private_host, tmp_path, monkeypatch):
+    """Caught: once the record has seen an attempt's chain, summarising its next publication writes the record, or a
+    collection or retirement plan reads the Store, in proportion to the publications the chain already holds; or the
+    chain's objects are not held."""
+    from feedbax.persistence import liveness, receipt_summaries
+    from feedbax.persistence.liveness import plan_collection
+    from feedbax.persistence.receipt_summaries import ReceiptSummaries
+    from feedbax.persistence.retirement import plan_retirement, select_attempts
+
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    reviewed, train, _ = saved_chain(folders, updates=202, every=2)
+    job_id = _run(private_host, folders, reviewed, train, "record-count")
+    folders.close()
+    store = ImmutableArtifactBlobProvider(reviewed.store_path)
+    newest = read_named_train_job(store, job_id)
+    assert newest is not None
+    chain = list(publications(store, newest.ref))[::-1]
+    assert len(chain) > 101
+    name = f"jobs/{job_id}"
+    reads: Counter = Counter()
+
+    def counted(owner, method):
+        original = getattr(owner, method)
+
+        def counting(*args, **kwargs):
+            reads[method] += 1
+            return original(*args, **kwargs)
+
+        return counting
+
+    def advance(held: int) -> tuple[int, dict, set[str]]:
+        """Show the record the chain to ``held`` publications, then publish one more and plan a collection and the
+        attempt's retirement: the record's writes for it, the Store reads of all three, and what the plan holds."""
+        assert store.compare_and_swap_ref(name, expected=store.read_ref(name), replacement=_named(chain[held - 1].ref))
+        summaries = ReceiptSummaries(None)
+        summaries.sync(store)
+        assert store.compare_and_swap_ref(name, expected=store.read_ref(name), replacement=_named(chain[held].ref))
+        reads.clear()
+        with monkeypatch.context() as patched:
+            for method in ("get_object", "get_tree", "verify_object", "read_ref"):
+                patched.setattr(ImmutableArtifactBlobProvider, method, counted(ImmutableArtifactBlobProvider, method))
+            for module in (liveness, receipt_summaries):
+                patched.setattr(module, "_read_store_document", counted(module, "_read_store_document"))
+            before = summaries._db.total_changes
+            summaries.sync(store)
+            writes = summaries._db.total_changes - before
+            plan = plan_collection(store, stated=None, summaries=summaries)
+            plan_retirement(store, select_attempts(store, attempts=(job_id,), selectors=(job_id,), summaries=summaries),
+                            summaries=summaries)
+        unheld = {ref.sha256 for ref in (*plan.unreferenced, *plan.young)}
+        return writes, dict(reads), unheld
+
+    few, many = advance(10), advance(100)
+    assert few[0] == many[0], (few[0], many[0])
+    assert few[1] == many[1], (few[1], many[1])
+    assert not {job.ref.sha256 for job in chain[:101]} & many[2], "a publication of the chain is not held"

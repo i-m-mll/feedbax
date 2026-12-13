@@ -226,7 +226,7 @@ class Holds:
         self._receipts: dict[str, frozenset[str]] = {}
         self._attempts: dict[str, frozenset[str]] = {}
         self._requests: dict[str, BindingHolds] = {}
-        self._entries: dict[str, str] | None = None
+        self._chains: dict[str, frozenset[str]] = {}
 
     def receipt(self, ref: ContentObjectRef) -> frozenset[str]:
         """What a root naming the receipt at ``ref`` holds: the result it is the newest attempt of, as readers read it.
@@ -267,7 +267,20 @@ class Holds:
             return frozenset()
         if summary.error is not None:
             raise ValueError(summary.error)
-        return frozenset(summary.objects.keys()).union(*(self.receipt(receipt) for receipt in summary.receipts))
+        return frozenset(summary.objects.keys()).union(
+            *(self.receipt(receipt) for receipt in summary.receipts), *(self.chain(tip) for tip in summary.publications),
+        )
+
+    def chain(self, tip: ContentObjectRef) -> frozenset[str]:
+        """What the Train publication chain from ``tip`` holds: its objects, and what each receipt its attempts' inputs
+        bound holds."""
+        if (found := self._chains.get(tip.sha256)) is not None:
+            return found
+        chain = self.roots.summaries.chain(self.roots.store, tip)
+        found = self._chains[tip.sha256] = frozenset(chain.objects).union(
+            *(self.receipt(receipt) for receipt in chain.receipts),
+        )
+        return found
 
     def binding(self, binding: JobBinding) -> BindingHolds:
         """What a job that may still run holds: the objects its launch names, what the ref naming each checkpoint
@@ -292,22 +305,29 @@ class Holds:
         return BindingHolds(frozenset(held), tuple(absent))
 
     def publisher(self, source: CheckpointPublicationSource) -> str:
-        """The ref that names a checkpoint publication: its checkpoint ref, else the entry of the Train that published
-        it; raises when neither does."""
+        """The ref that names a checkpoint publication: its checkpoint ref, else the job ref of a Train whose chain
+        holds it, its own attempt's first; raises when neither does."""
         name = f"checkpoints/{source.pointer.run_id}/{source.pointer.transaction_id}"
         if name in self.roots.ref_names:
             return name
-        if self._entries is None:
-            summaries, key = self.roots.summaries, self.roots.key
-            self._entries = {
-                digest: entry for entry in self.roots.names("jobs")
-                if (summary := summaries.ref(key, entry)) is not None for digest in summary.objects
-            }
-        if (entry := self._entries.get(source.transaction.sha256)) is None:
+        own = f"jobs/{source.pointer.run_id}"
+        summaries, key = self.roots.summaries, self.roots.key
+
+        def entries() -> list[str]:
+            return sorted(
+                entry for entry in summaries.publishers(key, source.transaction.sha256) if entry.startswith("jobs/")
+            )
+
+        if not (found := entries()):
+            for tips in summaries.ref_publications(key).values():  # Summarise again what a removal forgot.
+                for tip in tips:
+                    self.chain(tip)
+            found = entries()
+        if not found:
             raise ValueError(
                 f"checkpoint {source.pointer.transaction_id} of run {source.pointer.run_id} is named by no ref",
             )
-        return entry
+        return own if own in found else found[0]
 
     def request(self, request: RequestObject) -> BindingHolds:
         """A request object, its documents, and the objects of its content inputs; with each of these the Store does
@@ -878,21 +898,21 @@ def _train_entries(
     roots: Roots, holds: Holds, committed: Mapping[str, ContentObjectRef],
 ) -> list[TrainEntry]:
     """The entry of each Train attempt with no result whose request has a current result that neither holds it nor
-    resumed from it."""
-    from feedbax.persistence.train_job import named_publication, read_publication
-
-    resumed = set(roots.summaries.recoveries({ref.sha256 for ref in committed.values()}).values())
+    resumed from it, as the record summarises its publications."""
+    summaries = roots.summaries
+    resumed = set(summaries.recoveries({ref.sha256 for ref in committed.values()}).values())
     found = []
-    for name in roots.names("jobs"):
-        if (value := roots.ref(name)) is None or (summary := roots.summaries.ref(roots.key, name)) is None:
+    for name, tips in sorted(summaries.ref_publications(roots.key).items()):
+        if not name.startswith("jobs/"):
             continue
         try:
-            job = read_publication(roots.store, named_publication(value))
+            (tip,) = tips
+            attempt, request = summaries.publication(roots.store, tip)
+            current = roots.results.authored_ref(request)
+            if attempt in committed or attempt in resumed or current is None or tip.sha256 in holds.receipt(current):
+                continue
+            size = sum(summaries.chain(roots.store, tip).objects.values())
         except (ValueError, OSError):
             continue
-        attempt, request = job.attempt, job.request.id
-        current = roots.results.authored_ref(request)
-        if attempt in committed or attempt in resumed or current is None or job.ref.sha256 in holds.receipt(current):
-            continue
-        found.append(TrainEntry(attempt, request, sum(size or 0 for size in summary.objects.values())))
+        found.append(TrainEntry(attempt, request, size))
     return found

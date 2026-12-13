@@ -20,7 +20,7 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
 from feedbax.contracts.effective_success import Bindings, RequestObject, Success
-from feedbax.contracts.store_closure import PublicationRoot, ReceiptRoot, StoreClosureRef, read_store_closure_ref
+from feedbax.contracts.store_closure import PublicationRoot, StoreClosureRef, read_store_closure_ref
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.train_metrics import read_metric_prefix
@@ -142,8 +142,8 @@ def _read[T: StrictModel](store: ImmutableArtifactBlobProvider, kind: type[T], r
 
 
 def read_publication(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> TrainJob:
-    publication = _read(store, TrainPublication, ref)
-    header = _read(store, TrainAttempt, publication.attempt)
+    publication = read_publication_object(store, ref)
+    header = read_attempt_header(store, publication.attempt)
     if publication.checkpoint.pointer.run_id != header.attempt:
         raise ValueError("A Train publication names a checkpoint of another attempt")
     return TrainJob(ref, publication, header)
@@ -171,35 +171,43 @@ def publications(
         raise ValueError("A Train publication chain does not reach its held publication")
 
 
-def publication_roots(
-    store: ImmutableArtifactBlobProvider, closure: StoreClosureRef,
-) -> StoreClosureRef:
-    """``closure`` with each publication root replaced by what its chain holds: each publication and attempt, the
-    attempt's request, documents, binding and input receipts, each checkpoint's trees, and the metric history."""
-    if not any(isinstance(root, PublicationRoot) for root in closure.roots):
-        return closure
-    roots: list[ReceiptRoot | ContentObjectRef | ContentTreeRef] = []
-    headers: set[str] = set()
-    prefixes: set[str] = set()
-    for root in closure.roots:
-        if not isinstance(root, PublicationRoot):
-            roots.append(root)
-            continue
-        for job in publications(store, root.publication):
-            roots.append(job.ref)
-            if job.publication.attempt.sha256 not in headers:
-                headers.add(job.publication.attempt.sha256)
-                roots.extend((job.publication.attempt, job.request.object, *job.request.documents, job.binding))
-                roots.extend(ReceiptRoot(receipt=origin) for origin in _origins(job.header))
-                prefix = job.recovery.metrics_prefix
-                if prefix is not None and prefix.sha256 not in prefixes:
-                    history = read_metric_prefix(store, prefix, completed=job.recovery.pointer.completed_updates)
-                    prefixes.update(ref.sha256 for ref, _ in history.chunks)
-                    roots.extend(history.references)
-            roots.append(job.recovery.content.tree)
-            if job.recovery.validity is not None:
-                roots.append(job.recovery.validity)
-    return closure.model_copy(update={"roots": tuple(roots)})
+@dataclass(frozen=True)
+class PublicationParts:
+    """What one publication holds beyond the publication before it: itself, the metric chunks after the previous
+    publication's prefix, and its checkpoint's content and validity trees."""
+
+    objects: tuple[ContentObjectRef, ...]
+    trees: tuple[ContentTreeRef, ...]
+
+
+def publication_parts(
+    store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, publication: TrainPublication,
+    before: ContentObjectRef | None,
+) -> PublicationParts:
+    """What the publication at ``ref`` holds beyond the one before it, whose metric prefix is ``before``."""
+    checkpoint = publication.checkpoint
+    history = read_metric_prefix(
+        store, checkpoint.metrics_prefix, completed=checkpoint.pointer.completed_updates, until=before,
+    )
+    trees = (checkpoint.content.tree,) if checkpoint.validity is None else (checkpoint.content.tree, checkpoint.validity)
+    return PublicationParts((ref, *history.references), trees)
+
+
+def attempt_parts(
+    ref: ContentObjectRef, header: TrainAttempt,
+) -> tuple[tuple[ContentObjectRef, ...], tuple[ContentObjectRef, ...]]:
+    """What the attempt header at ``ref`` holds, once for every publication of its attempt: itself, its request and
+    documents and its binding; and the producer receipts its inputs bound."""
+    return (ref, header.request.object, *header.request.documents, header.binding), _origins(header)
+
+
+def read_publication_object(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> TrainPublication:
+    """The publication at ``ref``, without its attempt header."""
+    return _read(store, TrainPublication, ref)
+
+
+def read_attempt_header(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> TrainAttempt:
+    return _read(store, TrainAttempt, ref)
 
 
 def _origins(header: TrainAttempt) -> tuple[ContentObjectRef, ...]:

@@ -13,6 +13,9 @@ The same file keeps, for a backend, the digest of each data file it hashed, by t
 restarted backend hashes no unchanged file (`feedbax.validity.occurrence.DigestTable`).
 A retirement record's ref is summarised with the attempts the retirement removed, so that the record that removed an
 attempt's result is a lookup (`removal`).
+A Train's publication is summarised once, by its digest, with its ``previous`` and what it adds; its attempt header once
+for all of its publications. A ref naming a publication keeps only that publication, and `chain` follows ``previous``
+through the summaries, so a new publication costs the record what it adds.
 """
 
 from __future__ import annotations
@@ -45,11 +48,17 @@ from feedbax.persistence.evidence import RecordedFile, recorded_files
 from feedbax.persistence.store_refs import ref_files, ref_names
 from feedbax.persistence.store_snapshot import RETIRED_REFS
 from feedbax.persistence.receipt_closure import ReceiptClosure, selection_roots
-from feedbax.persistence.train_job import publication_roots
+from feedbax.persistence.train_job import (
+    attempt_parts, publication_parts, read_attempt_header, read_publication_object,
+)
 
-SCHEMA = 9
+SCHEMA = 10
 _DIGEST = re.compile(rb"[0-9a-f]{64}")
 _OWN, _PRODUCT, _INPUT, _RELEASABLE = 0, 1, 2, 3
+_OBJECT, _RECEIPT, _PUBLICATION, _TREE = 0, 1, 2, 3
+"""What a row of ``ref_objects`` or ``publication_objects`` names: an object; a receipt whose holds it holds; in a ref,
+the newest publication of a Train chain it holds; in a publication, a tree by its descriptor, whose members ``trees``
+keeps."""
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS receipts (
@@ -83,11 +92,23 @@ CREATE TABLE IF NOT EXISTS unstated (
     store TEXT NOT NULL, request TEXT NOT NULL, since TEXT NOT NULL, PRIMARY KEY (store, request)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS ref_objects (
-    store TEXT NOT NULL, name TEXT NOT NULL, object TEXT NOT NULL, size INTEGER, receipt INTEGER NOT NULL,
+    store TEXT NOT NULL, name TEXT NOT NULL, object TEXT NOT NULL, size INTEGER, kind INTEGER NOT NULL,
     PRIMARY KEY (store, name, object)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ref_objects_by_object ON ref_objects(store, object);
-CREATE INDEX IF NOT EXISTS ref_objects_receipts ON ref_objects(store, name) WHERE receipt = 1;
+CREATE INDEX IF NOT EXISTS ref_objects_receipts ON ref_objects(store, name) WHERE kind = 1;
+CREATE TABLE IF NOT EXISTS publications (
+    publication TEXT PRIMARY KEY, previous TEXT, previous_size INTEGER, header TEXT NOT NULL, manifest TEXT NOT NULL,
+    prefix TEXT, prefix_size INTEGER
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS publications_by_previous ON publications(previous);
+CREATE INDEX IF NOT EXISTS publications_by_manifest ON publications(manifest);
+CREATE TABLE IF NOT EXISTS train_attempts (
+    header TEXT PRIMARY KEY, attempt TEXT NOT NULL, request TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS publication_objects (
+    node TEXT NOT NULL, object TEXT NOT NULL, size INTEGER NOT NULL, kind INTEGER NOT NULL, PRIMARY KEY (node, object)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS removed_attempts (
     store TEXT NOT NULL, name TEXT NOT NULL, attempt TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (store, attempt, name)
 ) WITHOUT ROWID;
@@ -145,6 +166,17 @@ class RefSummary:
     """What the liveness cannot say about this ref's form, which blocks removing unreferenced objects."""
     retirement: Retirement | None = None
     """What a retirement record's ref says the retirement removed."""
+    publications: tuple[ContentObjectRef, ...] = ()
+    """The newest publication of each Train chain the ref holds; `ReceiptSummaries.chain` gives what each holds."""
+
+
+@dataclass(frozen=True)
+class Chain:
+    """What a Train publication chain holds: its objects with their sizes, and the producer receipts its attempts'
+    inputs bound, whose holds it holds."""
+
+    objects: Mapping[str, int]
+    receipts: tuple[ContentObjectRef, ...]
 
 
 @dataclass(frozen=True)
@@ -488,9 +520,13 @@ class ReceiptSummaries:
             names = ref_names(name, value)
             found: list[ContentObjectRef] = []
             receipts: tuple[ContentObjectRef, ...] = ()
+            publications: tuple[ContentObjectRef, ...] = ()
             if names.selection is not None:
-                roots = selection_roots(publication_roots(store, names.selection))
+                roots = selection_roots(names.selection)
                 receipts = tuple(root.receipt for root in roots.receipts)
+                publications = roots.publications
+                for tip in publications:
+                    self._summarise_chain(store, tip)
                 found.extend(item for root in roots.receipts for item in root.validity_records)
                 found.extend(roots.objects)
                 for tree in roots.trees:
@@ -510,7 +546,111 @@ class ReceiptSummaries:
             return RefSummary(name, error=str(error))
         objects = {item.sha256: item.size_bytes for item in found}
         gap = "; ".join(names.gaps) or None
-        return RefSummary(name, objects, receipts, names.held, names.accepted, gap=gap, retirement=retirement)
+        return RefSummary(
+            name, objects, receipts, names.held, names.accepted, gap=gap, retirement=retirement, publications=publications,
+        )
+
+    def _summarise_chain(self, store: ImmutableArtifactBlobProvider, tip: ContentObjectRef) -> None:
+        """Summarise each publication of the chain from ``tip`` back to the first one the record has, each by its
+        digest with its ``previous``, and each attempt header once: what a chain adds is read once."""
+        pending = []
+        ref: ContentObjectRef | None = tip
+        while ref is not None and not self._query("SELECT 1 FROM publications WHERE publication=?", ref.sha256):
+            publication = read_publication_object(store, ref)
+            pending.append((ref, publication))
+            ref = publication.previous
+        if not pending:
+            return
+        before = None
+        if ref is not None:
+            ((prefix, prefix_size),) = self._query(
+                "SELECT prefix, prefix_size FROM publications WHERE publication=?", ref.sha256,
+            )
+            before = None if prefix is None else ContentObjectRef((prefix, prefix_size))
+        headers: dict[str, str] = {}
+        attempts: list[tuple[str, str, str]] = []
+        rows: list[tuple[str, str, int, int]] = []
+        published: list[tuple] = []
+        for ref, publication in reversed(pending):
+            header = publication.attempt
+            if (attempt := headers.get(header.sha256)) is None:
+                known = self._query("SELECT attempt FROM train_attempts WHERE header=?", header.sha256)
+                if known:
+                    attempt = known[0][0]
+                else:
+                    decoded = read_attempt_header(store, header)
+                    attempt = decoded.attempt
+                    own, bound = attempt_parts(header, decoded)
+                    attempts.append((header.sha256, attempt, decoded.request.id))
+                    rows.extend((header.sha256, item.sha256, item.size_bytes, _OBJECT) for item in own)
+                    rows.extend((header.sha256, item.sha256, item.size_bytes, _RECEIPT) for item in bound)
+                headers[header.sha256] = attempt
+            checkpoint = publication.checkpoint
+            if checkpoint.pointer.run_id != attempt:
+                raise ValueError("A Train publication names a checkpoint of another attempt")
+            parts = publication_parts(store, ref, publication, before)
+            rows.extend((ref.sha256, item.sha256, item.size_bytes, _OBJECT) for item in parts.objects)
+            for tree in parts.trees:
+                self.tree(store, tree)
+                rows.append((ref.sha256, tree.descriptor.sha256, tree.descriptor.size_bytes, _TREE))
+            previous, prefix = publication.previous, checkpoint.metrics_prefix
+            published.append((
+                ref.sha256, *((None, None) if previous is None else (previous.sha256, previous.size_bytes)),
+                header.sha256, checkpoint.pointer.manifest_sha256,
+                *((None, None) if prefix is None else (prefix.sha256, prefix.size_bytes)),
+            ))
+            before = prefix
+        with self._lock, self._db:
+            self._db.execute("BEGIN")
+            self._db.executemany("INSERT OR IGNORE INTO train_attempts VALUES (?, ?, ?)", attempts)
+            self._db.executemany("INSERT OR IGNORE INTO publication_objects VALUES (?, ?, ?, ?)", rows)
+            self._db.executemany("INSERT OR IGNORE INTO publications VALUES (?, ?, ?, ?, ?, ?, ?)", published)
+
+    def chain(self, store: ImmutableArtifactBlobProvider, tip: ContentObjectRef) -> Chain:
+        """What the publication chain from ``tip`` holds, from its publications' summaries; a publication whose summary
+        a removal forgot is summarised again from ``store``."""
+        while gaps := self._query("""WITH RECURSIVE chain(publication, size) AS (
+                SELECT ?, ? UNION SELECT p.previous, p.previous_size FROM publications p
+                JOIN chain c ON p.publication = c.publication WHERE p.previous IS NOT NULL)
+            SELECT publication, size FROM chain WHERE publication NOT IN (SELECT publication FROM publications)""",
+            tip.sha256, tip.size_bytes,
+        ):
+            for gap in gaps:
+                self._summarise_chain(store, ContentObjectRef(gap))
+        objects: dict[str, int] = {}
+        receipts: list[ContentObjectRef] = []
+        for digest, size, kind in self._query("""WITH RECURSIVE chain(publication) AS (
+                SELECT ? UNION SELECT p.previous FROM publications p
+                JOIN chain c ON p.publication = c.publication WHERE p.previous IS NOT NULL),
+            nodes(node) AS (
+                SELECT publication FROM chain
+                UNION SELECT header FROM publications WHERE publication IN (SELECT publication FROM chain))
+            SELECT object, size, kind FROM publication_objects WHERE node IN nodes AND kind IN (0, 1)
+            UNION SELECT t.object, t.size, 0 FROM publication_objects o JOIN trees t ON t.tree = o.object
+            WHERE o.node IN nodes AND o.kind = 3""", tip.sha256,
+        ):
+            if kind == _RECEIPT:
+                receipts.append(ContentObjectRef((digest, size)))
+            else:
+                objects[digest] = size
+        return Chain(objects, tuple(receipts))
+
+    def publication(self, store: ImmutableArtifactBlobProvider, tip: ContentObjectRef) -> tuple[str, str]:
+        """The attempt and request of the publication at ``tip``."""
+        self._summarise_chain(store, tip)
+        ((attempt, request),) = self._query(
+            "SELECT a.attempt, a.request FROM publications p JOIN train_attempts a ON a.header = p.header "
+            "WHERE p.publication=?", tip.sha256,
+        )
+        return attempt, request
+
+    def publishers(self, store: str, manifest: str) -> frozenset[str]:
+        """The refs of ``store`` whose chains hold the publication of the checkpoint with transaction ``manifest``."""
+        return frozenset(row[0] for row in self._query("""WITH RECURSIVE later(publication) AS (
+                SELECT publication FROM publications WHERE manifest = ?
+                UNION SELECT p.publication FROM publications p JOIN later l ON p.previous = l.publication)
+            SELECT name FROM ref_objects WHERE store = ? AND kind = 2 AND object IN later""", manifest, store,
+        ))
 
     def cursor(self, key: str) -> Cursor | None:
         """The journal cursor the refs of the Store kept under ``key`` were last brought up to."""
@@ -540,8 +680,9 @@ class ReceiptSummaries:
                     (key, item.name, int(item.held), accepted, item.error, item.gap),
                 )
                 self._db.executemany("INSERT OR IGNORE INTO ref_objects VALUES (?, ?, ?, ?, ?)", [
-                    *((key, item.name, digest, size, 0) for digest, size in item.objects.items()),
-                    *((key, item.name, ref.sha256, ref.size_bytes, 1) for ref in item.receipts),
+                    *((key, item.name, digest, size, _OBJECT) for digest, size in item.objects.items()),
+                    *((key, item.name, ref.sha256, ref.size_bytes, _RECEIPT) for ref in item.receipts),
+                    *((key, item.name, ref.sha256, ref.size_bytes, _PUBLICATION) for ref in item.publications),
                 ])
                 if (retirement := item.retirement) is not None:
                     self._db.executemany("INSERT OR IGNORE INTO removed_attempts VALUES (?, ?, ?, ?)", [
@@ -561,30 +702,41 @@ class ReceiptSummaries:
             return None
         ((held, accepted, error, gap),) = rows
         objects: dict[str, int | None] = {}
-        receipts = []
-        for digest, size, receipt in self._query(
-            "SELECT object, size, receipt FROM ref_objects WHERE store=? AND name=?", store, name,
+        receipts, publications = [], []
+        for digest, size, kind in self._query(
+            "SELECT object, size, kind FROM ref_objects WHERE store=? AND name=?", store, name,
         ):
-            if receipt:
+            if kind == _RECEIPT:
                 receipts.append(ContentObjectRef((digest, size)))
+            elif kind == _PUBLICATION:
+                publications.append(ContentObjectRef((digest, size)))
             else:
                 objects[digest] = size
         return RefSummary(
             name, objects, tuple(receipts), bool(held),
-            None if accepted is None else datetime.fromisoformat(accepted), error, gap,
+            None if accepted is None else datetime.fromisoformat(accepted), error, gap, publications=tuple(publications),
         )
+
+    def ref_publications(self, store: str) -> dict[str, tuple[ContentObjectRef, ...]]:
+        """The newest publication of each Train chain each summarised ref of ``store`` holds, for those that hold any."""
+        found: dict[str, list[tuple[str, int]]] = {}
+        for name, digest, size in self._query(
+            "SELECT name, object, size FROM ref_objects WHERE store=? AND kind=2", store,
+        ):
+            found.setdefault(name, []).append((digest, size))
+        return {name: _refs(rows) for name, rows in found.items()}
 
     def attempt_receipts(self, store: str) -> dict[str, ContentObjectRef]:
         """Each attempt of ``store`` with an attempt ref, with the receipt it names."""
         return {name.removeprefix("attempts/"): ContentObjectRef((digest, size)) for name, digest, size in self._query(
-            "SELECT name, object, size FROM ref_objects WHERE store=? AND receipt=1 AND name >= 'attempts/' "
+            "SELECT name, object, size FROM ref_objects WHERE store=? AND kind=1 AND name >= 'attempts/' "
             "AND name < 'attempts0'", store,
         )}
 
     def unsummarised(self, store: str) -> dict[str, ContentObjectRef]:
         """Each receipt an attempt ref of ``store`` names that has no summary, by attempt."""
         return {name.removeprefix("attempts/"): ContentObjectRef((digest, size)) for name, digest, size in self._query(
-            "SELECT name, object, size FROM ref_objects WHERE store=? AND receipt=1 AND name >= 'attempts/' "
+            "SELECT name, object, size FROM ref_objects WHERE store=? AND kind=1 AND name >= 'attempts/' "
             "AND name < 'attempts0' AND object NOT IN (SELECT receipt FROM receipts)", store,
         )}
 
@@ -602,7 +754,7 @@ class ReceiptSummaries:
         """The receipts each summarised ref of ``store`` names as receipt roots, for those that name any."""
         found: dict[str, list[tuple[str, int]]] = {}
         for name, digest, size in self._query(
-            "SELECT name, object, size FROM ref_objects WHERE store=? AND receipt=1", store,
+            "SELECT name, object, size FROM ref_objects WHERE store=? AND kind=1", store,
         ):
             found.setdefault(name, []).append((digest, size))
         return {name: _refs(rows) for name, rows in found.items()}
@@ -653,10 +805,16 @@ class ReceiptSummaries:
             self._db.execute("BEGIN IMMEDIATE")
             gone = [row[0] for row in self._db.execute(
                 "SELECT receipt FROM receipts WHERE receipt IN (SELECT value FROM json_each(?)) "
-                "AND receipt NOT IN (SELECT object FROM ref_objects WHERE receipt=1)", (wanted,),
+                "AND receipt NOT IN (SELECT object FROM ref_objects WHERE kind=1)", (wanted,),
             )]
             for table in ("receipts", "objects", "producers", "outputs", "files", "files_made"):
                 self._db.executemany(f"DELETE FROM {table} WHERE receipt=?", [(receipt,) for receipt in gone])
+            for statement in (
+                "DELETE FROM publications WHERE publication IN (SELECT value FROM json_each(?))",
+                "DELETE FROM train_attempts WHERE header IN (SELECT value FROM json_each(?))",
+                "DELETE FROM publication_objects WHERE node IN (SELECT value FROM json_each(?))",
+            ):
+                self._db.execute(statement, (wanted,))
             for receipt in gone:
                 self._held.pop(receipt, None)
 
