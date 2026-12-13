@@ -302,6 +302,8 @@ def _request_id_rule():
     reads, not of every member of its role; a Best candidate is its reference. A request of format 4 states each
     member's key and labels, step labels digested over the role's members, and each Best candidate with its key,
     variant and row (`OldCandidate`)."""
+    from functools import cache, partial
+
     from feedbax.contracts._request_codec import decode, encode
     from feedbax.contracts.base import StrictModel, sha256_bytes
     from feedbax.contracts.canonical_json import canonical_json_v2_bytes
@@ -321,17 +323,8 @@ def _request_id_rule():
         row: str
         reference: dict
 
-    def replaced(value, ids):
-        if isinstance(value, str):
-            return ids.get(value, value)
-        if isinstance(value, list):
-            return [replaced(item, ids) for item in value]
-        if isinstance(value, dict):
-            return {key: replaced(item, ids) for key, item in value.items()}
-        return value
-
-    def stated(member: dict, ids, candidates: dict[str, str]) -> InputMember:
-        reference = replaced(member["reference"], ids)
+    def stated(member: dict, candidates: dict[str, str]) -> InputMember:
+        reference = member["reference"]
         if reference.get("$family") == "best_rank" and "group" in reference or any(
             "reference" in item for item in reference.get("candidates", ())
         ):
@@ -344,10 +337,10 @@ def _request_id_rule():
             decode(member | {"reference": reference}, InputMember, _identity_contract()["fields"]),
         )
 
-    def relabelled(members: list[InputMember]) -> list[InputMember]:
+    def relabelled(members: list[InputMember], changed: list[tuple[str, str]]) -> list[InputMember]:
         """The members a row reads with their step labels digested over those members alone (`_identified`), or
         without them when the row reads one operation output of one producer row (`_labelled`), whose members name
-        one request."""
+        one request. Each old value with its new one is added to ``changed``."""
         steps = [{name: label for name, label in member.labels.items() if name in STEP_LABELS} for member in members]
         if all("element" in labels for labels in steps) and len({
             getattr(member.reference, "request_id", None) for member in members
@@ -369,6 +362,7 @@ def _request_id_rule():
             digest = "members-" + sha256_bytes(canonical_json_v2_bytes(sorted(references)))
             taken[name, digest] = taken.get((name, digest), 0) + 1
             values[name, old] = digest if taken[name, digest] == 1 else f"{digest}-{taken[name, digest]}"
+            changed.append((old, values[name, old]))
         return [
             member.model_copy(update={"labels": member.labels | {
                 name: MemberLabel(value_id=values[name, label.value_id]) for name, label in labels.items()
@@ -377,13 +371,14 @@ def _request_id_rule():
         ]
 
     class Rule:
-        def restate(self, payload: dict, ids, read_document):
+        def restate(self, request: str, stored: bytes, payload: dict, read_document):
             kind, inputs, keys = payload["kind"], {}, {}
             candidates: dict[str, str] = {}
+            changed: list[tuple[str, str]] = []
             for role, members in payload["inputs"].items():
-                read = [stated(member, ids, candidates) for member in members]
+                read = [stated(member, candidates) for member in members]
                 if kind not in ("train", "evaluate"):
-                    read = relabelled(read)
+                    read = relabelled(read, changed)
                 new = given(kind, read)
                 inputs[role] = [encode(member, InputMember, _pins()) for member in new]
                 keys[role] = {old.get("key", "default"): member.key for old, member in zip(members, new, strict=True)}
@@ -397,18 +392,16 @@ def _request_id_rule():
                     keyed[request] = task
                 spec = spec | {"params": spec["params"] | {"best_variant_tasks": keyed}}
             data = canonical_json_v2_bytes({"schema": payload["schema"], "kind": kind, "inputs": inputs, "spec": spec})
-            if data != canonical_json_v2_bytes(payload) and kind not in ("train", "evaluate") and any(
-                name in STEP_LABELS for members in payload["inputs"].values() for member in members
-                for name in member.get("labels", {})
-            ):
-                return "its outputs state its inputs' step labels, which digest its producers' request ids"
-            return Restated(data, decode_request(data, read_document).id, keys)
+            decoded = cache(partial(decode_request, data, read_document))
+            # Equal bytes give an equal preimage under both rules, so a request the rule leaves as it is keeps its id.
+            new = request if data == stored else decoded().id
+            if kind in ("render", "report") and new != request:
+                return "its output is drawn, and states what it read under the ids before the conversion"
+            return Restated(data, new, keys, tuple(changed), decoded)
 
-        def effective(self, receipt: dict, request: bytes, read_document) -> str:
+        def effective(self, receipt: dict, request: Restated) -> str:
             success = Success.model_validate(receipt)
-            return effective_binding_id(
-                decode_request(request, read_document), success.inputs, excluded=success.excluded,
-            )
+            return effective_binding_id(request.decoded(), success.inputs, excluded=success.excluded)
 
     return Rule()
 
@@ -416,9 +409,9 @@ def _request_id_rule():
 def _restated_requests(store: ImmutableArtifactBlobProvider) -> None:
     """Step 5: every stored result is restated under the request id format 5's rule gives it (`_request_id_rule`).
 
-    Outputs are not touched; each old and new id is recorded in the Store (`request_restatement.RECORD_REF`). A light
-    result whose inputs carry step labels is left under its old id, since its outputs state those labels' values,
-    which digest its producers' old ids; so is every result that reads it. The next Run makes them again."""
+    A dataset output whose header states a step label's value, which digests its producers' ids, states the new value
+    with its arrays unchanged; no other output is touched, and a figure or Report whose id changes is left. Each old and
+    new id is recorded in the Store (`request_restatement.RECORD_REF`)."""
     from feedbax.persistence.request_restatement import restate_requests
     from feedbax.persistence.store_refs import ref_files
 

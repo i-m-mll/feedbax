@@ -20,7 +20,8 @@ from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from tests.support.journey import (
-    FORCE, Journey, Reference, Saved, authored, code_installed, install_code, project_id, relocate, run_reference, write_code,
+    FORCE, STEPS, Journey, Reference, Saved, authored, code_installed, dataset_media, install_code, made, project_id,
+    relocate, run_reference, write_code,
 )
 from tests.support.store_format import old_summaries, format_four, format_one, format_three
 
@@ -347,41 +348,112 @@ def _rewritten(journey: Journey, rewrite: Callable[[ImmutableArtifactBlobProvide
     assert held and _train_refs(journey.store) == held
 
 
+SUMMARY = {"step": "analyze", "element": "summarize", "product": "summary"}
+"""The summary of the stacked Analyze, whose header states its members' step labels."""
+SUMMARY_READERS = ("summary_train", "summary_synthesize", "summary_select", "summary_eval")
+
+
+def _summary_readers(definition: dict) -> None:
+    """Add a Train and a Synthesize that read the stacked Analyze's summary, an Analyze that selects from it, and an
+    Evaluate of the first Train's Model read only if its loss is finite."""
+    documents, steps = definition["documents"], definition["steps"]
+    train = deepcopy(steps["train"]) | {"label": "Trained on the summary", "inputs": {"summary": SUMMARY}}
+    train["base"]["inline"]["method"] = "journey_code.summary_read"
+    synthesize = deepcopy(steps["synthesize"]) | {"label": "Synthesized from the summary", "inputs": {"summary": SUMMARY}}
+    synthesize["base"]["inline"]["method"] = "journey_code.summary_synthesized"
+    documents["summary-select"] = {"label": "Summary select", "schema": documents["resp-analysis"]["schema"], "payload": {
+        "inputs": {"summary": {"kind": "dataset"}},
+        "operations": {"every": {
+            "label": "Every member", "operation": "feedbax.select", "inputs": {"dataset": {"input": "summary"}},
+            "params": {"dimension": "member", "selection": {"kind": "position"}},
+        }},
+    }}
+    steps |= {
+        "summary_train": train, "summary_synthesize": synthesize,
+        "summary_select": {
+            "label": "Summary selected", "kind": "analyze", "base": {"document": "summary-select"},
+            "inputs": {"summary": SUMMARY},
+        },
+        "summary_eval": deepcopy(steps["best"]) | {"label": "Finite", "inputs": {"subject": {
+            "step": "train", "checkpoint": "last", "where": {"rule": "train_loss < 1000000"},
+        }}},
+    }
+
+
+def add_summary_readers(journey: Journey) -> None:
+    """Add readers of the stacked Analyze's summary and an Evaluate of a Model read under a condition, then Run."""
+    journey.edit(_summary_readers)
+    journey.run()
+
+
 def run_converted(journey: Journey) -> None:
     """Run the project whose Store a release of the old rule for request ids wrote, after its conversion: the record
-    lists each converted request's old and new id, every Train, Evaluate and Synthesize the project asks for is a
-    converted request, and Run makes no Train, Synthesize or kept Evaluate again. It makes the light results the
-    conversion left, whose outputs state their producers' old ids, and the Evaluates' outputs they read that are not
-    kept. `feedbax store converted` lists as left those light results by kind, as many as Run makes of each, and no
-    Train."""
+    lists each converted request's old and new id, every request the project asks for but a figure or Report is a
+    converted request, and Run makes no Train, Synthesize, Analyze or kept Evaluate again; among them, when the project
+    has them, a Train and a Synthesize that read the stacked Analyze's summary, an Analyze that reads it, and an
+    Evaluate of a Model read under a condition. It makes the figures and Reports the conversion left, and the outputs
+    not kept that they read. `feedbax store converted` lists as left only those figures and Reports, as many as Run
+    makes of each."""
     from feedbax.persistence.request_restatement import read_conversion
 
     conversion = read_conversion(journey.store)
     assert any(old != new for old, new in conversion.ids.items()), conversion.ids
-    listed = journey.succeeds("result", "outputs", "train", "train_b", "train_c", "conditions", "best", "synthesize",
-                              "synth_eval")
-    asked = {result["request_id"] for result in listed["results"]}
+    readers = SUMMARY_READERS if _summary_readers in journey.edits else ()
+    listed = journey.succeeds("result", "outputs", *STEPS, *readers)
+    asked = {
+        result["request_id"] for result in listed["results"] if not result["request_id"].startswith(("render:", "report:"))
+    }
     assert asked <= set(conversion.ids.values()), asked - set(conversion.ids.values())
     submission = journey.run()
     outcomes = {job["id"]: job["state"] for job in journey.host.jobs()}
-    made = {
-        json.JSONDecoder().raw_decode(item["run_key"])[0][1]
-        for item in submission["items"] if item["disposition"] == "admitted" and outcomes[item["job_id"]] != "reused"
-    }
-    assert not made & {"train", "train_b", "train_c", "best", "synthesize"}, made
     requests = {job["id"]: job["request"] for job in journey.host.jobs()}
-    remade = Counter(
-        requests[item["job_id"]].partition(":")[0] for item in submission["items"]
-        if item["disposition"] == "admitted" and outcomes[item["job_id"]] != "reused"
-    )
+    remade = [
+        (json.JSONDecoder().raw_decode(item["run_key"])[0][1], requests[item["job_id"]].partition(":")[0])
+        for item in submission["items"] if item["disposition"] == "admitted" and outcomes[item["job_id"]] != "reused"
+    ]
+    assert {kind for _, kind in remade} <= {"render", "report", "evaluate"}, remade
+    assert {step for step, kind in remade if kind == "evaluate"} <= {"conditions", "synth_eval"}, remade
     left = journey.succeeds("store", "converted", ".")["left"]
     assert {item["request"] for item in left}.isdisjoint(conversion.ids), left
     assert Counter(item["request"].partition(":")[0] for item in left) == Counter(
-        {kind: count for kind, count in remade.items() if kind in ("analyze", "render", "report")}
+        kind for _, kind in remade if kind != "evaluate"
     ), (left, remade)
     code, text, err = journey.command("store", "converted", ".")
     assert code == 0 and text.splitlines()[0] == "The Store has been converted", (code, text, err)
-    assert made & {"conditions", "best", "synth_eval"} <= {"conditions", "synth_eval"}, made
+
+
+def remake_restated(journey: Journey) -> None:
+    """Make the stacked Analyze again, whose datasets the conversion restated to state its members' new step labels:
+    each dataset it makes is the one the conversion stated, byte for byte. Caught: a restated dataset differs from what
+    a run under the new rule writes, so its readers would find it changed and run again."""
+    from feedbax.persistence.array_container import open_array_container
+    from feedbax.persistence.request_restatement import STEP_LABEL_VALUE, _strings, read_conversion
+
+    restated = set(read_conversion(journey.store).ids.values())
+    requests = {
+        result["request_id"] for result in journey.succeeds("result", "outputs", "analyze")["results"]
+        if result["request_id"].startswith("analyze:")
+    }
+    assert requests and requests <= restated, requests - restated
+
+    def datasets() -> dict[tuple[str, str, str], set[str]]:
+        return {
+            key: {output.product.recorded.sha256 for output in outputs}
+            for key, outputs in made(journey.store).items() if key[0] in requests and all(map(dataset_media, outputs))
+        }
+
+    before = datasets()
+    stating = set()
+    for key, (digest,) in before.items():
+        (output,) = made(journey.store)[key]
+        with open_array_container(
+            journey.store.object_path(output.ref), expected_descriptor_sha256=output.product.descriptor["descriptor_sha256"],
+        ) as reader:
+            if any(map(STEP_LABEL_VALUE.fullmatch, _strings(reader.descriptor.metadata))):
+                stating.add(key)
+    assert stating, before
+    journey.run("analyze", again=True)
+    assert datasets() == before
 
 
 def run_until(journey: Journey) -> None:
@@ -698,7 +770,9 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "format 3 Store": lambda journey: _rewritten(journey, format_three),
     "format 4 Store": lambda journey: _rewritten(journey, format_four),
     "old summary Store": lambda journey: _rewritten(journey, old_summaries),
+    "add summary readers": add_summary_readers,
     "run converted": run_converted,
+    "remake restated": remake_restated,
     "run until": run_until,
     "again until": again_until,
     "again row fails": again_row_fails,
