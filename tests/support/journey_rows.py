@@ -182,16 +182,16 @@ def again_until(journey: Journey) -> None:
 
 
 def _held_reader(definition: dict) -> None:
-    """Add a reader of `held`, a not-kept Evaluate of the continued Train's checkpoint at its first update; the first
-    edit adds `held` too."""
+    """Add a reader of `held`, an Evaluate of the continued Train's checkpoint at update 0, which it saved before Run
+    Until stopped it, and which keeps what the not-kept Evaluate keeps; the first edit adds `held` too."""
     steps = definition["steps"]
     if "held" not in steps:
         held = deepcopy(steps["conditions"])
         held["label"] = "Held"
-        held["inputs"]["subject"] = {"step": "train_c", "checkpoint": {"at": 1}}
+        held["inputs"]["subject"] = {"step": "train_c", "checkpoint": {"at": 0}}
         del held["sweep"]["axes"]["model"]
         held.pop("keep_outputs", None)
-        steps["held"] = held | {"keep": False}
+        steps["held"] = held
     name = "held_read_b" if "held_read" in steps else "held_read"
     steps[name] = deepcopy(steps["resp"]) | {"label": name, "inputs": {"states": {"step": "held"}}}
 
