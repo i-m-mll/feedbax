@@ -330,22 +330,25 @@ def advance_train_job(
         else:
             attempt = held.publication.attempt
         _verify_added(store, header, added, last)
+        published = []
         for checkpoint in added:
-            previous = store.store_object(_canonical(TrainPublication(
-                attempt=attempt, previous=previous, checkpoint=checkpoint,
-            )))
+            publication = TrainPublication(attempt=attempt, previous=previous, checkpoint=checkpoint)
+            previous = store.store_object(_canonical(publication))
+            published.append((previous, publication))
         assert previous is not None
         if not store.compare_and_swap_ref(name, expected=current, replacement=_named(previous)):
             raise ValueError("Train attempt custody changed during its advance")
-    _record(store, previous, len(added))
+    _record(attempt, header, published)
     return previous
 
 
-def _record(store: ImmutableArtifactBlobProvider, tip: ContentObjectRef, added: int) -> None:
-    """Add a write of ``added`` publications ending at ``tip`` to the summaries record."""
+def _record(
+    header_ref: ContentObjectRef, header: TrainAttempt, published: Sequence[tuple[ContentObjectRef, TrainPublication]],
+) -> None:
+    """Index publications in the summaries record as they are written or collected."""
     from feedbax.persistence.receipt_summaries import ReceiptSummaries
 
-    ReceiptSummaries.studio().extend(store, tip, added)
+    ReceiptSummaries.studio().record(header_ref, header, published)
 
 
 @dataclass(frozen=True)
@@ -433,7 +436,10 @@ def admit_train_job(
         if additions.added and not store.compare_and_swap_ref(name, expected=current, replacement=_named(tip)):
             raise ValueError("Train attempt custody changed during its collection")
     if additions.added:
-        _record(store, tip, len(additions.added))
+        _record(
+            additions.newest.publication.attempt, additions.newest.header,
+            tuple((job.ref, job.publication) for job in additions.added),
+        )
     return additions.newest
 
 
