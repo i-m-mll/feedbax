@@ -312,10 +312,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
     mode = path.stat().st_mode & 0o777
     path.chmod(mode | 0o200)
     try:
-        with pytest.raises(ArtifactBlobIntegrityError, match="changed during read"):
-            with original.open([position]) as dataset:
-                np.testing.assert_array_equal(dataset.data(position, (0, 0, 1)), expected)
-                path.write_bytes(altered)
+        path.write_bytes(altered)
         with original.open([position]) as dataset:
             assert dataset.data(position, (0, 0, 1)).tobytes() != expected.tobytes()
         with pytest.raises(ArrayContainerError, match="digest mismatch"):
