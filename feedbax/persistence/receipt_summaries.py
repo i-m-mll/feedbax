@@ -96,7 +96,7 @@ CREATE INDEX IF NOT EXISTS ref_objects_by_object ON ref_objects(store, object);
 CREATE INDEX IF NOT EXISTS ref_objects_receipts ON ref_objects(store, name) WHERE kind = 1;
 CREATE TABLE IF NOT EXISTS publications (
     publication TEXT PRIMARY KEY, previous TEXT, previous_size INTEGER, header TEXT NOT NULL, manifest TEXT NOT NULL,
-    prefix TEXT, prefix_size INTEGER
+    prefix TEXT, prefix_size INTEGER, completed INTEGER NOT NULL
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS publications_by_previous ON publications(previous);
 CREATE INDEX IF NOT EXISTS publications_by_manifest ON publications(manifest);
@@ -540,10 +540,12 @@ class ReceiptSummaries:
             name, objects, receipts, names.held, names.accepted, gap=gap, retirement=retirement, publications=publications,
         )
 
-    def _summarise_chain(self, store: ImmutableArtifactBlobProvider, tip: ContentObjectRef) -> None:
+    def _summarise_chain(
+        self, store: ImmutableArtifactBlobProvider, tip: ContentObjectRef, *, limit: int | None = None,
+    ) -> None:
         """Summarise each publication of the lineage from ``tip`` back to the first one the record has, each by its
         digest with the publication before it (in its attempt, or the one its attempt resumed from), and each attempt
-        header once: what a chain adds is read once."""
+        header once: what a chain adds is read once. With ``limit``, nothing when more than ``limit`` are missing."""
         headers: dict[str, tuple[str, ContentObjectRef | None]] = {}
         attempts: list[tuple] = []
         rows: list[tuple[str, str, int, int]] = []
@@ -570,6 +572,8 @@ class ReceiptSummaries:
         pending = []
         ref: ContentObjectRef | None = tip
         while ref is not None and not self._query("SELECT 1 FROM publications WHERE publication=?", ref.sha256):
+            if limit is not None and len(pending) == limit:
+                return
             publication = read_publication_object(store, ref)
             attempt, resumed = header(publication.attempt)
             if publication.checkpoint.pointer.run_id != attempt:
@@ -598,17 +602,35 @@ class ReceiptSummaries:
                 ref.sha256, *((None, None) if previous is None else (previous.sha256, previous.size_bytes)),
                 publication.attempt.sha256, checkpoint.pointer.manifest_sha256,
                 *((None, None) if prefix is None else (prefix.sha256, prefix.size_bytes)),
+                checkpoint.pointer.completed_updates,
             ))
             before = prefix
         with self._lock, self._db:
             self._db.execute("BEGIN")
             self._db.executemany("INSERT OR IGNORE INTO train_attempts VALUES (?, ?, ?, ?, ?)", attempts)
             self._db.executemany("INSERT OR IGNORE INTO publication_objects VALUES (?, ?, ?, ?)", rows)
-            self._db.executemany("INSERT OR IGNORE INTO publications VALUES (?, ?, ?, ?, ?, ?, ?)", published)
+            self._db.executemany("INSERT OR IGNORE INTO publications VALUES (?, ?, ?, ?, ?, ?, ?, ?)", published)
 
-    def chain(self, store: ImmutableArtifactBlobProvider, tip: ContentObjectRef) -> Chain:
-        """What the publication chain from ``tip`` holds, from its publications' summaries; a publication whose summary
-        a removal forgot is summarised again from ``store``."""
+    def extend(self, store: ImmutableArtifactBlobProvider, tip: ContentObjectRef, added: int) -> None:
+        """Summarise a write of ``added`` publications ending at ``tip`` when the record has the publication they
+        follow, or they follow none; a record that lacks it catches up when the lineage is next read."""
+        self._summarise_chain(store, tip, limit=added)
+
+    def lineage(self, store: ImmutableArtifactBlobProvider, tip: ContentObjectRef) -> tuple[tuple[ContentObjectRef, int], ...]:
+        """Each publication of the lineage from ``tip``, newest first, with the update it saved, from the record; it
+        catches up from the newest publication it has, so its reads follow what was published since."""
+        self._complete(store, tip)
+        return tuple((ContentObjectRef((digest, size)), completed) for digest, size, completed in self._query(
+            """WITH RECURSIVE chain(publication, size, depth) AS (
+                SELECT ?, ?, 0 UNION ALL SELECT p.previous, p.previous_size, c.depth + 1 FROM publications p
+                JOIN chain c ON p.publication = c.publication WHERE p.previous IS NOT NULL)
+            SELECT c.publication, c.size, p.completed FROM chain c JOIN publications p ON p.publication = c.publication
+            ORDER BY c.depth""", tip.sha256, tip.size_bytes,
+        ))
+
+    def _complete(self, store: ImmutableArtifactBlobProvider, tip: ContentObjectRef) -> None:
+        """Summarise each publication of the lineage from ``tip`` the record lacks: those published since it last saw
+        the lineage, and any whose summary a removal forgot."""
         while gaps := self._query("""WITH RECURSIVE chain(publication, size) AS (
                 SELECT ?, ? UNION SELECT p.previous, p.previous_size FROM publications p
                 JOIN chain c ON p.publication = c.publication WHERE p.previous IS NOT NULL)
@@ -617,6 +639,10 @@ class ReceiptSummaries:
         ):
             for gap in gaps:
                 self._summarise_chain(store, ContentObjectRef(gap))
+
+    def chain(self, store: ImmutableArtifactBlobProvider, tip: ContentObjectRef) -> Chain:
+        """What the publication chain from ``tip`` holds, from its publications' summaries."""
+        self._complete(store, tip)
         objects: dict[str, int] = {}
         receipts: list[ContentObjectRef] = []
         for digest, size, kind in self._query("""WITH RECURSIVE chain(publication) AS (

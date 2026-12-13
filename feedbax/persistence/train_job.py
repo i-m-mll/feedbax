@@ -337,7 +337,15 @@ def advance_train_job(
         assert previous is not None
         if not store.compare_and_swap_ref(name, expected=current, replacement=_named(previous)):
             raise ValueError("Train attempt custody changed during its advance")
-        return previous
+    _record(store, previous, len(added))
+    return previous
+
+
+def _record(store: ImmutableArtifactBlobProvider, tip: ContentObjectRef, added: int) -> None:
+    """Add a write of ``added`` publications ending at ``tip`` to the summaries record."""
+    from feedbax.persistence.receipt_summaries import ReceiptSummaries
+
+    ReceiptSummaries.studio().extend(store, tip, added)
 
 
 @dataclass(frozen=True)
@@ -424,7 +432,9 @@ def admit_train_job(
         verify_additions(store, additions)
         if additions.added and not store.compare_and_swap_ref(name, expected=current, replacement=_named(tip)):
             raise ValueError("Train attempt custody changed during its collection")
-        return additions.newest
+    if additions.added:
+        _record(store, tip, len(additions.added))
+    return additions.newest
 
 
 def _verify_recovery(store: ImmutableArtifactBlobProvider, job: TrainJob) -> None:
