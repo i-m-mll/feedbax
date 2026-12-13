@@ -310,8 +310,14 @@ class Journey:
         return self.served
 
     def jobs(self, project: str | None = None) -> list[dict[str, Any]]:
-        """The Host's job rows, of ``project`` when one is named, as the JSON objects they are."""
-        return cast(list[dict[str, Any]], self.host.jobs(project=project))
+        """The Host's job rows, of ``project`` when one is named."""
+        return job_rows(self.host, project)
+
+    def settled(self, project: str) -> list[dict[str, Any]]:
+        """Wait for every job of ``project`` to end; its jobs."""
+        settled = wait_until(lambda: self._settled(project))
+        assert settled is not None
+        return settled[0]
 
     @property
     def store(self) -> ImmutableArtifactBlobProvider:
@@ -368,9 +374,7 @@ class Journey:
     def settle(self, project: str) -> list[dict]:
         """Wait for every job of ``project`` to end and require each to have succeeded or stopped with a checkpoint."""
         started = time.perf_counter()
-        settled = wait_until(lambda: self._settled(project))
-        assert settled is not None
-        (jobs,) = settled
+        jobs = self.settled(project)
         self.timed("jobs", started)
         failed = {
             job["request"]: job["outcome"] for job in jobs
@@ -442,6 +446,11 @@ class Reference:
             self.journey.save()
             self.journey.run()
             self._read()
+
+
+def job_rows(host: HostClient, project: str | None = None) -> list[dict[str, Any]]:
+    """``host``'s job rows, of ``project`` when one is named, as the JSON objects they are."""
+    return cast(list[dict[str, Any]], host.jobs(project=project))
 
 
 def authored(view: SuccessView, request: str) -> ContentObjectRef:

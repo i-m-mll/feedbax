@@ -13,7 +13,6 @@ import pytest
 
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.effective_success import SuccessView
-from tests.support.host import wait_until
 from tests.support.journey import FORCE, Journey, Reference, authored, project_id, relocate, run_reference
 from tests.support.store_format import format_one
 
@@ -228,7 +227,7 @@ def again_row_fails(journey: Journey) -> None:
         patch.setattr(evaluate_worker, "rollout_dataset", failing)
         submission = journey.succeeds("run", ".", ROW, "--start-long", "--again")
         assert "admitted" in {item["disposition"] for item in submission["items"]}, submission["items"]
-        jobs = wait_until(lambda: journey._settled(submission["project_id"]))[0]
+        jobs = journey.settled(submission["project_id"])
     failed = {job["id"] for job in jobs if job["state"] == "failed"}
     assert failed and all(job["request"].startswith("evaluate:") for job in jobs if job["id"] in failed)
     journey.failed |= failed
