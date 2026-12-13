@@ -315,3 +315,42 @@ def test_an_evaluate_and_a_train_whose_input_bytes_are_gone_end_unreadable(journ
     assert ended == {
         "evaluate": ("failed", "output_unreadable", train), "train": ("failed", "output_unreadable", train),
     }, ended
+
+
+def test_a_train_stopped_before_the_store_converts_resumes_after_it(workspace, reference):
+    """O3 of [issue:613d149]: the Host record of a Train stopped before its Store converted to publications still names
+    the old entry object, which no ref names after the conversion. Caught: a Resume reads that record and refuses or
+    resumes from something other than the newest publication of the stopped attempt."""
+    import sqlite3
+
+    from feedbax.contracts.canonical_json import canonical_json_v2_bytes
+    from feedbax.persistence.train_job import attempt_checkpoints, publications, read_named_train_job
+
+    journey = workspace((FRESH, "run until"))
+    (stopped,) = [job for job in journey.jobs() if job["data"]["label"] == "Continued"]
+    newest = read_named_train_job(journey.store, stopped["id"])
+    assert newest is not None
+    old = journey.store.store_object(canonical_json_v2_bytes({
+        "attempt": newest.attempt, "request": newest.request.model_dump(mode="json"),
+        "inputs": {name: [member.model_dump(mode="json") for member in members] for name, members in newest.inputs.items()},
+        "binding": newest.binding.model_dump(mode="json"),
+        "checkpoints": [checkpoint.model_dump(mode="json") for checkpoint in attempt_checkpoints(journey.store, newest)],
+    }))
+    root = journey.host.root
+    journey.stop()
+    with sqlite3.connect(root / "host.sqlite") as database:
+        database.execute(
+            "UPDATE jobs SET train_entry=? WHERE id=?", (json.dumps(old.model_dump(mode="json")), stopped["id"]),
+        )
+    journey.serve(root.relative_to(journey.root.resolve()).as_posix())
+    OPERATIONS["resume"](journey)
+    journey.deliver()
+    resumed = max(
+        (job for job in journey.jobs() if job["data"]["label"] == "Continued"), key=lambda job: job["submitted_at_ms"],
+    )
+    assert resumed["id"] != stopped["id"] and resumed["state"] == "succeeded", resumed["outcome"]
+    first = read_named_train_job(journey.store, resumed["id"])
+    assert first is not None
+    *_, start = (item for item in publications(journey.store, first.ref) if item.attempt == resumed["id"])
+    assert start.previous == newest.ref, "the continuation follows the stopped attempt's newest publication"
+    check(journey, reference)

@@ -29,7 +29,9 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evidence import read_result_evidence
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.ssh_store import SSHStoreConnection
-from feedbax.persistence.train_job import held_train_attempt, held_train_job_ref, read_train_job, train_lineage
+from feedbax.persistence.train_job import (
+    attempt_checkpoints, held_train_attempt, held_train_job_ref, read_train_job, train_lineage,
+)
 from feedbax.persistence.train_metrics import metric_segments, read_metric_prefix, train_metrics_ref
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.orchestration.venue_history import MACHINE_LOST
@@ -145,7 +147,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
         control = SuccessView(destination).read_owned_success(control_ref).receipt
         control_metrics = recorded_metrics(destination, control)
         final = read_train_job(destination, control_item.job_id, expected=control_entry)
-        assert [c.pointer.completed_updates for c in final.checkpoints] == [0, 16, 32, 48, 64]
+        assert [c.pointer.completed_updates for c in attempt_checkpoints(destination, final)] == [0, 16, 32, 48, 64]
         # The run's scene is its last frame on the machine, kept here when it was observed.
         assert (remote.venue_frame(str(control_item.job_id)) or {}).get("completed_updates") == 64
         assert train_lineage(destination, final.request.id, held_train_attempt(destination, final.request.id))[0] == final
@@ -286,8 +288,9 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
         assert entry_at(cut, 48)
         assert taken.sha256 == session.history.custody(request.id)[cut] == held_train_job_ref(destination, cut).sha256
         assert copies and not {ref.sha256 for ref in copies} & earlier, "a later sync moves no object of an earlier checkpoint"
-        advanced = read_train_job(destination, cut).checkpoints
-        assert advanced[:len(held.checkpoints)] == held.checkpoints, ([c.pointer.completed_updates for c in advanced], [c.pointer.completed_updates for c in held.checkpoints])
+        advanced = attempt_checkpoints(destination, read_train_job(destination, cut))
+        before = attempt_checkpoints(destination, held)
+        assert advanced[:len(before)] == before, ([c.pointer.completed_updates for c in advanced], [c.pointer.completed_updates for c in before])
 
         # The machine publishes once more, then stops answering while the provider still reports it on.
         released(48)

@@ -2,6 +2,7 @@
 
 from collections import Counter
 from dataclasses import replace
+import json
 import os
 from pathlib import Path
 import signal
@@ -13,7 +14,9 @@ from feedbax.host.job_completion import training_binding_path
 from feedbax.jobs import JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence import store_sync
-from feedbax.persistence.train_job import _closure, advance_train_job, read_train_job
+from feedbax.persistence.train_job import (
+    _named, advance_train_job, attempt_checkpoints, publications, read_named_train_job, read_train_job,
+)
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, wait_until
 from tests.support.publication_gate import publication_gate
@@ -66,7 +69,8 @@ def test_entry_names_every_publication_and_outlives_a_killed_worker(private_host
 
         def entry_of(current):
             ref = ContentObjectRef.model_validate(current["train_entry"])
-            return [checkpoint.pointer.model_dump(mode="json") for checkpoint in read_train_job(store, job_id, expected=ref).checkpoints]
+            job = read_train_job(store, job_id, expected=ref)
+            return [checkpoint.pointer.model_dump(mode="json") for checkpoint in attempt_checkpoints(store, job)]
 
         unwritable = publication(0)
         assert unwritable["state"] == "running"
@@ -89,30 +93,71 @@ def test_entry_names_every_publication_and_outlives_a_killed_worker(private_host
     assert entry_of(killed) == published
 
     held = read_train_job(store, job_id)
-    entry_ref = store.read_ref(f"jobs/{job_id}")
-    assert entry_ref is not None and held.binding.model_dump(mode="json") in entry_ref["roots"]
+    assert held.ref == ContentObjectRef.model_validate(killed["train_entry"])
     assert store.get_object(held.binding) == training_binding_path(Path(store.root), job_id).read_bytes()
+
+
+def _run(host, folders, reviewed, key, token) -> str:
+    (item,) = JobService(host, new_application_registry_bundle()).admit_plan(
+        folders, reviewed, run_keys=(key,), token=token,
+    ).items
+    assert item.job_id is not None, item.reason
+    row = wait_until(lambda: (found if (found := job_row(host, item.job_id)) and found["outcome"] is not None else None))
+    assert row["state"] == "succeeded", row["outcome"]
+    return item.job_id
+
+
+@pytest.mark.real_process("A real Train worker publishes the checkpoints whose publication is counted.")
+def test_a_publication_costs_the_same_however_many_the_store_holds(private_host, tmp_path, monkeypatch):
+    """Caught: publishing one checkpoint writes or reads in proportion to the checkpoints its attempt already holds,
+    or to the other attempts in the Store."""
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    reviewed, train, child = saved_chain(folders, updates=202, every=2)
+    job_id = _run(private_host, folders, reviewed, train, "publication-count")
+    store = ImmutableArtifactBlobProvider(reviewed.store_path)
+    newest = read_named_train_job(store, job_id)
+    assert newest is not None
+    chain = list(publications(store, newest.ref))[::-1]
+    assert len(chain) > 101
     name = f"jobs/{job_id}"
-    assert store.compare_and_swap_ref(name, expected=store.read_ref(name), replacement=None)
-    reads, refs = [], []
-    with monkeypatch.context() as counted:
-        calls = Counter()
-        for method in ("get_object", "get_tree", "verify_object"):
-            original = getattr(ImmutableArtifactBlobProvider, method)
+    calls: Counter = Counter()
 
-            def counting(*args, _method=method, _original=original, **kwargs):
-                calls[_method] += 1
-                return _original(*args, **kwargs)
+    def counted(method):
+        original = getattr(ImmutableArtifactBlobProvider, method)
 
-            counted.setattr(ImmutableArtifactBlobProvider, method, counting)
-        for count in range(1, len(held.checkpoints) + 1):
-            calls.clear()
-            refs.append(advance_train_job(store, held.model_copy(update={"checkpoints": held.checkpoints[:count]})))
-            reads.append(dict(calls))
-    read = [{method: calls[method] for method in ("get_object", "get_tree")} for calls in reads]
-    assert reads[2] and read[1] == read[2], "an advance reads every earlier checkpoint again"
-    assert refs[-1] == ContentObjectRef.model_validate(killed["train_entry"])
-    assert read_train_job(store, job_id) == held
+        def counting(self, *args, **kwargs):
+            calls[method] += 1
+            if method == "store_object":
+                data = args[0]
+                calls["bytes"] += len(data) if isinstance(data, bytes) else sum(len(chunk) for chunk in data)
+            if method == "compare_and_swap_ref":
+                calls["bytes"] += len(json.dumps(kwargs["replacement"]))
+            return original(self, *args, **kwargs)
+
+        return counting
+
+    def publish(held: int) -> dict:
+        """Publish the checkpoint after the first ``held``, as the Host does: read the newest, then advance."""
+        assert store.compare_and_swap_ref(name, expected=store.read_ref(name), replacement=_named(chain[held - 1].ref))
+        calls.clear()
+        with monkeypatch.context() as patched:
+            for method in ("get_object", "get_tree", "verify_object", "read_ref", "store_object", "compare_and_swap_ref"):
+                patched.setattr(ImmutableArtifactBlobProvider, method, counted(method))
+            current = read_named_train_job(store, job_id)
+            assert current is not None
+            assert advance_train_job(store, current, (chain[held].recovery,)) == chain[held].ref
+        return dict(calls)
+
+    few, many = publish(10), publish(100)
+    digits = len(str(chain[100].recovery.pointer.completed_updates)) - len(str(chain[10].recovery.pointer.completed_updates))
+    assert few["store_object"] == many["store_object"] == 1, (few, many)
+    assert many["bytes"] - few["bytes"] == digits, (few, many)
+    assert {**few, "bytes": 0} == {**many, "bytes": 0}, (few, many)
+    assert store.compare_and_swap_ref(name, expected=store.read_ref(name), replacement=_named(newest.ref))
+    _run(private_host, folders, folders.read_plan("saved-chain", revision=None), child, "other-attempt")
+    folders.close()
+    assert publish(10) == few, "a publication reads the other attempts in the Store"
 
 
 @pytest.mark.real_process("A real Train worker publishes the checkpoints whose collection is counted.")
@@ -128,8 +173,10 @@ def test_collecting_one_added_checkpoint_reads_no_held_checkpoint(private_host, 
     row = wait_until(lambda: (found if (found := job_row(private_host, job_id)) and found["outcome"] is not None else None))
     assert row["state"] == "succeeded", row["outcome"]
     store = ImmutableArtifactBlobProvider(reviewed.store_path)
-    entry = read_train_job(store, job_id)
-    assert len(entry.checkpoints) > 31
+    newest = read_named_train_job(store, job_id)
+    assert newest is not None
+    chain = list(publications(store, newest.ref))[::-1]
+    assert len(chain) > 31
     name = f"jobs/{job_id}"
     trees = Counter()
     get_tree = ImmutableArtifactBlobProvider.get_tree
@@ -139,14 +186,8 @@ def test_collecting_one_added_checkpoint_reads_no_held_checkpoint(private_host, 
         return get_tree(self, tree_ref)
 
     def collect(held_count):
-        held = entry.model_copy(update={"checkpoints": entry.checkpoints[:held_count]})
-        source = entry.model_copy(update={"checkpoints": entry.checkpoints[:held_count + 1]})
-        store.store_object(held._canonical_bytes())
-        ref = store.store_object(source._canonical_bytes())
-        assert store.compare_and_swap_ref(
-            name, expected=store.read_ref(name), replacement=_closure(store, ref, source).model_dump(mode="json"),
-        )
-        selection = store_sync._TrainSource(attempt=job_id, request_id=entry.request.id, held=held.object_ref)
+        assert store.compare_and_swap_ref(name, expected=store.read_ref(name), replacement=_named(chain[held_count].ref))
+        selection = store_sync._TrainSource(attempt=job_id, request_id=newest.request.id, held=chain[held_count - 1].ref)
         trees.clear()
         with monkeypatch.context() as counted, store._exclusive_lock(create=False):
             counted.setattr(ImmutableArtifactBlobProvider, "get_tree", counting)

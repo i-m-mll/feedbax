@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from feedbax.contracts.request_identity import DecodedRequest
     from feedbax.persistence.shared_build import SharedBuild
     from feedbax.execution.trial_resolution import ResolvedTrialExecution
-    from feedbax.persistence.train_job import TrainJobEntry
+    from feedbax.persistence.train_job import TrainJob
     from feedbax.application.bundle import ApplicationRegistryBundle
     from feedbax.contracts.trial_bindings import InputDriver
     from feedbax.training.methods import RegisteredTrainingMethod
@@ -213,8 +213,8 @@ def train_attempt_path(root: Path, run_id: str) -> Path:
     return root / "checkpoints" / run_id
 
 
-def read_collected_train_job(launch: ResolvedTrainBinding) -> TrainJobEntry:
-    """Resolve the authenticated recovery entry for this canonical Train launch."""
+def read_collected_train_job(launch: ResolvedTrainBinding) -> TrainJob:
+    """The authenticated newest publication of the collected attempt this canonical Train launch resumes."""
     from feedbax.persistence.train_job import read_train_job
 
     if launch.collected_resume is None:

@@ -59,7 +59,7 @@ if TYPE_CHECKING:
     from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
     from feedbax.contracts.effective_success import Success
     from feedbax.persistence.effective_success import SuccessView
-    from feedbax.persistence.train_job import TrainJobCheckpoint, TrainJobEntry
+    from feedbax.persistence.train_job import TrainStart
 
 
 class StorePublicationPending(Exception):
@@ -848,38 +848,33 @@ class Store:
                 return None
 
     def _advance_train_entry(self, row: sqlite3.Row) -> None:
-        """Advance the attempt's Store entry to name every checkpoint it has published.
+        """Publish to the Store each checkpoint the attempt published here after the newest the Store names for it.
 
         A failed write is recorded on the row and retried at the next publication or at the end.
         """
-        from feedbax.persistence.train_job import TrainJobCheckpoint, TrainJobEntry, advance_train_job
+        from feedbax.persistence.train_job import TrainJobCheckpoint, advance_train_job, read_named_train_job
 
         payload = json.loads(row["launch"])["payload"]
         view = self._success_view(payload["manifest_root"])
-        held = self.get(row["id"])["train_entry"]
         try:
-            base = (
-                TrainJobEntry.model_validate_json(view.store.get_object(ContentObjectRef.model_validate(json.loads(held))))
-                if held is not None else None
-            )
+            held = read_named_train_job(view.store, row["id"])
             added = tuple(
                 TrainJobCheckpoint.model_validate_json(raw) for (raw,) in self.db.execute(
                     """SELECT json_extract(data, '$.checkpoint_custody') FROM publications
                        WHERE job=? AND json_type(data, '$.checkpoint_custody') IS NOT NULL
-                       ORDER BY cursor LIMIT -1 OFFSET ?""",
-                    (row["id"], len(base.checkpoints) if base is not None else 0),
+                       AND json_extract(data, '$.checkpoint_custody.pointer.completed_updates') > ?
+                       ORDER BY cursor""",
+                    (row["id"], held.recovery.pointer.completed_updates if held is not None else -1),
                 )
             )
-            if not added:
+            if added:
+                ref = advance_train_job(
+                    view.store, held if held is not None else self._first_train_entry(row, payload, view), added,
+                )
+            elif held is not None:
+                ref = held.ref
+            else:
                 return
-            entry = (
-                TrainJobEntry(
-                    attempt=base.attempt, request=base.request, inputs=base.inputs, binding=base.binding,
-                    checkpoints=(*base.checkpoints, *added),
-                ) if base is not None
-                else self._first_train_entry(row, payload, view, added)
-            )
-            ref = advance_train_job(view.store, entry)
         except (OSError, ValueError, KeyError, TypeError) as error:
             self.db.execute(
                 "UPDATE jobs SET train_entry_error=? WHERE id=?",
@@ -891,27 +886,33 @@ class Store:
             (dump(ref.model_dump(mode="json")), row["id"]),
         )
 
-    def _first_train_entry(
-        self, row: sqlite3.Row, payload: dict, view: "SuccessView", checkpoints: "tuple[TrainJobCheckpoint, ...]",
-    ) -> "TrainJobEntry":
+    def _first_train_entry(self, row: sqlite3.Row, payload: dict, view: "SuccessView") -> "TrainStart":
+        """The attempt as its first publication names it, and the publication it resumed from: the newest of a
+        collected attempt it continues, or the one of the checkpoint it resumed from here."""
         from feedbax.host.job_completion import training_binding_path
         from feedbax.host.train_success import bind_train_inputs
-        from feedbax.persistence.train_job import TrainJobEntry, read_train_job_entry
+        from feedbax.persistence.train_job import TrainAttempt, TrainStart, published_at, read_train_job
 
         binding = payload["canonical_request"]
         request = RequestObject.model_validate({
             "id": row["request"], "object": binding["request"], "documents": binding["documents"],
         })
+        resumed = None
         if source := payload.get("collected_resume"):
-            original = read_train_job_entry(view.store, source)
+            original = read_train_job(view.store, source)
             if original.request != request:
                 raise ValueError("Collected Resume differs from its original Train request")
-            inputs = original.inputs
+            inputs, resumed = original.inputs, original.ref
         else:
             inputs = bind_train_inputs(
                 view, request, self._train_start(row), binding,
                 origins=self._train_origins(row),
             )
+            if (resume := payload.get("resume")) is not None:
+                pointer = resume["pointer"]
+                resumed = published_at(
+                    view.store, pointer["run_id"], pointer["transaction_id"], pointer["manifest_sha256"],
+                ).ref
         (raw,) = self.db.execute(
             """SELECT json_extract(data, '$.checkpoint_product') FROM publications
                WHERE job=? AND json_type(data, '$.checkpoint_custody') IS NOT NULL
@@ -925,7 +926,7 @@ class Store:
             if file["path"] == path.relative_to(payload["manifest_root"]).as_posix()
         )
         stored = view.store._store_file(path, sha256=product["binding_sha256"], size_bytes=size)
-        return TrainJobEntry(attempt=row["id"], request=request, inputs=inputs, binding=stored, checkpoints=checkpoints)
+        return TrainStart(TrainAttempt(attempt=row["id"], request=request, inputs=inputs, binding=stored), resumed)
 
     def _is_managed_launch(self, row: sqlite3.Row, entrypoint: str) -> bool:
         launch = json.loads(row["launch"])
@@ -2210,16 +2211,18 @@ class Store:
             for request in trains:
                 published = selection.publications(request)
                 job = selection.host_facts(request).jobs.get(request)
-                if job is None and not published.attempts:
+                last = published.last
+                if job is not None:
+                    producers[request] = list(job.produces or ())
+                elif last is not None:
+                    producers[request] = list(StoredTrainBinding.model_validate_json(
+                        view.store.get_object(last.binding),
+                    ).saved_updates(view.store))
+                else:
                     continue
-                producers[request] = list(
-                    job.produces if job is not None else StoredTrainBinding.model_validate_json(
-                        view.store.get_object(published.attempts[0].binding),
-                    ).saved_updates(view.store)
-                )
                 authored = view.authored_ref(request)
-                finished = job is None and authored is not None and view.read_receipt(authored).attempt == (
-                    published.attempts[0].attempt
+                finished = job is None and authored is not None and last is not None and (
+                    view.read_receipt(authored).attempt == last.attempt
                 )
                 (held if finished else retained)[request] = sorted(published.updates)
         differences = {}

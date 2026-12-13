@@ -22,7 +22,7 @@ from feedbax.persistence.completion import completion_checkpoint, completion_fil
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.receipt_content import success_content_objects
-from feedbax.persistence.train_job import TrainJobEntry
+from feedbax.persistence.train_job import TrainJob
 from feedbax.plugins.declarations import DistributionSource
 from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET
 from feedbax.persistence.train_metrics import read_metric_prefix, train_metric_product
@@ -30,7 +30,7 @@ from feedbax.persistence.train_metrics import read_metric_prefix, train_metric_p
 
 def publish_train_success(
     store_root: Path, attempt: str, request_id: str, launch: dict, outcome: dict,
-    start: ContentObjectRef | None, *, collected: TrainJobEntry | None = None,
+    start: ContentObjectRef | None, *, collected: TrainJob | None = None,
     target: AttemptTarget = LOCAL_TARGET,
     execution_evidence: ContentObjectRef | None = None,
     origins: Mapping[str, ContentObjectRef] | None = None,

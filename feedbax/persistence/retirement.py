@@ -595,14 +595,12 @@ def select_attempts(
 
 
 def _job_request(store: ImmutableArtifactBlobProvider, value: dict) -> str | None:
-    from feedbax.persistence.train_job import TrainJobEntry
+    from feedbax.persistence.train_job import named_publication, read_publication
 
     try:
-        closure = read_store_closure_ref(value)
-        entry = TrainJobEntry.model_validate_json(store.get_object(closure.roots[0]))  # type: ignore[arg-type]
+        return read_publication(store, named_publication(value)).request.id
     except (ValueError, OSError):
         return None
-    return entry.request.id
 
 
 # The plan

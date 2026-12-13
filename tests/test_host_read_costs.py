@@ -27,7 +27,7 @@ from feedbax.job_status import host_cursor
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.method_checkpoint import verify_method_checkpoint_content
-from feedbax.persistence.train_job import read_train_job_entry
+from feedbax.persistence.train_job import attempt_checkpoints, read_train_job
 from feedbax.project_folder import ProjectFolder
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.host import held_until_released, inline_job, token, wait_until
@@ -160,7 +160,7 @@ def test_a_replaced_checkpoint_object_is_noticed_by_the_next_read(collected, mon
     assert _snapshot(host, local, read)["checkpoint_differences"] == {}
     store = ImmutableArtifactBlobProvider(local.store_path)
     (checkpoint,) = (
-        checkpoint for checkpoint in read_train_job_entry(store, trains["long"]).checkpoints
+        checkpoint for checkpoint in attempt_checkpoints(store, read_train_job(store, trains["long"]))
         if checkpoint.pointer.completed_updates == 2
     )
     manifest = verify_method_checkpoint_content(store, checkpoint.pointer, checkpoint.content)
