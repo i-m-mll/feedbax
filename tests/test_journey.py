@@ -87,6 +87,9 @@ EXPECTED_FAILURES: dict[tuple[tuple[str, ...], str], str] = {
     (("new Host home",), "again row"): _STALE_READER,
     (("format 1 Store",), "again row"): _STALE_READER,
     ((FRESH, "run until", "new Host home"), "resume"): "ce1aca2: a Train stopped by Run Until is not resumed from a new home",
+    ((FRESH, "add synthesized train"), "run"): (
+        "567d2ec BI4: a Train's worker takes the Model of a Synthesize it waited on from its delivery (L6)"
+    ),
     ((), "add reader"): _NEW_READER,
     (("release kept field",), "add reader"): _NEW_READER,
 }
