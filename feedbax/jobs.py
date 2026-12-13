@@ -2085,7 +2085,8 @@ class JobService(PlanJobReader):
     def continuable(self, project: str, store: Path, job_id: str) -> ContinuableAttempt:
         """Train attempt ``job_id`` as a Resume continues it: this Host's job of ``project``, or else the entry
         ``store`` names for an attempt with no job here, collected from a machine or run under another Host home.
-        Refuses an attempt that is no Train, that has nothing to resume from, or that a Resume already continues."""
+        Refuses an attempt that is no Train, that has nothing to resume from, whose request has a result in ``store``, or
+        that a Resume already continues."""
         from feedbax.persistence.effective_success import SuccessView
         from feedbax.persistence.train_job import read_named_train_job
 
@@ -2105,6 +2106,8 @@ class JobService(PlanJobReader):
             if SuccessView(held).attempt_ref(job_id) is not None:
                 raise JobConflict("This run has no checkpoint to resume.")
             attempt = ContinuableAttempt(None, entry.request.id, None, entry.recovery.pointer.completed_updates)
+        if (result := SuccessView(ImmutableArtifactBlobProvider(store)).authored_ref(attempt.request)) is not None:
+            raise JobConflict(f"This run already has a result in the Store, receipt {result.sha256[:12]}; a result is not resumed.")
         if self.host.continuation(job_id) is not None:
             raise JobConflict("This run already has a continuation.")
         return attempt

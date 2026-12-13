@@ -1,6 +1,7 @@
 """Require every managed command to honor the shared CLI output contract."""
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -559,6 +560,33 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
     assert attempt().status.value == "succeeded"
     code, _, problems = call("resume", declaration, "train", "--json")
     assert code == 1 and problems[0].code == "cannot_resume"
+
+
+def test_resume_of_a_stopped_train_whose_request_has_a_result_here_is_refused_at_admission(
+    inline_host, tmp_path, backend_at,
+):
+    """Caught: between a success of a request and the next read that ends the stopped attempt's held record, a Resume
+    of that attempt was admitted and ran the request again."""
+    from feedbax.bin.project_commands import CommandBackend
+    from feedbax.jobs import JobConflict, resumed_run
+    from tests.support.host import ended
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    save_project(declaration.parent, managed_train_project(batches=15), name="managed")
+    state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+    code, out, _ = command(state, "run", declaration, "train", "--until", "5", "--json")
+    assert code == 0
+    stopped = StudioJobSubmission.model_validate_json(out).items[0].job_id
+    assert ended(inline_host, stopped)["state"] == "stopped"
+    code, out, _ = command(state, "run", declaration, "train", "--json")
+    assert code == 0
+    assert ended(inline_host, StudioJobSubmission.model_validate_json(out).items[0].job_id)["state"] == "succeeded"
+
+    view = CommandBackend(state, Path.cwd(), {}).read_project(declaration)
+    (key,) = [run.key for run in view.settled.plan.runs if run.kind == "train"]
+    with pytest.raises(JobConflict, match="already has a result in the Store"):
+        state.job_service.resume(resumed_run(view.settled, key), stopped, "late", guards=())
 
 
 def _listed_outputs(state, project, *addresses):
