@@ -174,11 +174,16 @@ def _installed(app: Path) -> dict | None:
 def _stop(app: Path, disposition: str, lock: int) -> dict | None:
     """Stop and unregister a release's service; the outcome if its jobs defer the stop."""
     try:
-        outcome = _service(app, "stop", disposition, "--wait", f"{STOP_WAIT:g}", lock=lock, limit=STOP_LIMIT)
+        outcome = _service(app, "stop", disposition, lock=lock, limit=STOP_LIMIT)
     except ServiceFailed as error:
-        if OLD_LAUNCHER_UNKNOWN not in str(error):
+        if DEADLINE_LAUNCHER_UNKNOWN in str(error):
+            outcome = _service(app, "stop", disposition, "--wait", f"{STOP_WAIT:g}", lock=lock, limit=STOP_LIMIT)
+        elif OLD_LAUNCHER_OWNER_HELD in str(error):
+            if _service(app, "health", "--wait", f"{START_GUARD:g}", limit=HEALTH_LIMIT)["status"] != "ready":
+                raise
+            outcome = _service(app, "stop", disposition, lock=lock, limit=STOP_LIMIT)
+        else:
             raise
-        outcome = _stop_with_old_launcher(app, disposition, lock)
     if outcome["status"] == "deferred":
         return outcome
     if outcome["status"] != "ready_to_stop":
@@ -188,24 +193,14 @@ def _stop(app: Path, disposition: str, lock: int) -> dict | None:
     return None
 
 
-# The launcher released before service states (develop at aab74387) wrote these to stderr; it cannot
-# change, and this path goes once no installed release predates it (issue 2c51d33).
-OLD_LAUNCHER_UNKNOWN = "Unknown Studio service operation"
-"""`service.rs` `cli`: its answer to `stop <disposition> --wait <seconds>`, before any lock or contact."""
+# Two earlier launchers stop otherwise, and their texts cannot change; each path goes once no installed release
+# predates the launcher that replaced it (issue 2c51d33).
+DEADLINE_LAUNCHER_UNKNOWN = "Unknown Studio service operation"
+"""`service.rs` `cli` from 9c7229e81d until E4d: its answer to `stop <disposition>`, which it accepted only with
+`--wait <seconds>`, a deadline on the whole stop."""
 OLD_LAUNCHER_OWNER_HELD = "another Studio service owns this instance"
-"""`feedbax/desktop/__main__.py` `_service_lock`, via `retire-host`: its stop met a service still starting."""
-
-
-def _stop_with_old_launcher(app: Path, disposition: str, lock: int) -> dict:
-    """Stop a service through a launcher that has no stop deadline and cannot stop a starting service."""
-    try:
-        return _service(app, "stop", disposition, lock=lock, limit=STOP_LIMIT)
-    except ServiceFailed as error:
-        if OLD_LAUNCHER_OWNER_HELD not in str(error):
-            raise
-        if _service(app, "health", "--wait", f"{START_GUARD:g}", limit=HEALTH_LIMIT)["status"] != "ready":
-            raise
-    return _service(app, "stop", disposition, lock=lock, limit=STOP_LIMIT)
+"""`feedbax/desktop/__main__.py` `_service_lock`, via `retire-host`, under the launcher released before service states
+(develop at aab74387): its stop met a service still starting."""
 
 
 def _bundle_hosts(app: Path) -> dict[int, str]:

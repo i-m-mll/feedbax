@@ -18,17 +18,17 @@ class Service:
 
     A release starts after `start_seconds[commit]` (0 by default), or never if it is in `crashing`, in
     which case each start writes to the service's stderr log and launchd relaunches it. A release's
-    launcher is the current one, whose `stop` requires a `--wait` deadline, unless its commit is in
-    `old_launchers`: the launcher of a release made before service states, whose `health` cannot tell
-    starting from absent and whose `stop` refuses `--wait` and fails on a service that is still starting,
-    with the texts it wrote at aab74387.
+    launcher is the current one, whose `stop` takes no deadline, unless its commit is in
+    `deadline_launchers`, whose `stop` requires a `--wait` deadline, or in `old_launchers`: the launcher of a
+    release made before service states, whose `health` cannot tell starting from absent and whose `stop`
+    refuses `--wait` and fails on a service that is still starting, with the texts it wrote at aab74387.
     """
 
     def __init__(self, installer, destination, control, logs):
         self.installer, self.destination, self.control, self.logs = installer, destination, control, logs
         self.verified: list[tuple[str, ...]] = []
         self.state, self.registered = "unavailable", False
-        self.start_seconds, self.crashing, self.old_launchers = {}, set(), set()
+        self.start_seconds, self.crashing, self.old_launchers, self.deadline_launchers = {}, set(), set(), set()
         self.homeless: set[str] = set()
         """Releases whose Service starts and whose home backend cannot: their wait reports `backend_failed`."""
         self.starts = []
@@ -72,12 +72,10 @@ class Service:
         if action == "stop":
             assert lock is not None and limit is not None
             waits = args[1:] != ()
-            if old and waits:
+            if waits != (commit in self.deadline_launchers):
                 raise self.installer.ServiceFailed(
                     f"`service stop {' '.join(args)}` exited with 1: Unknown Studio service operation",
                 )
-            if not old and not waits:
-                raise self.installer.ServiceFailed(f"`service stop {args[0]}` exited with 1: stop requires --wait")
             if waits:
                 assert args[1] == "--wait" and limit > float(args[2])
             if self.live_work and args[0] == "defer":
@@ -268,13 +266,13 @@ def test_replacement_refused_by_an_open_studio_can_be_retried(installation, tmp_
 
 
 @pytest.mark.parametrize("retiring", ["ready", "starting"])
-@pytest.mark.parametrize("launcher", ["current", "old"])
+@pytest.mark.parametrize("launcher", ["current", "deadline", "old"])
 def test_a_release_that_becomes_ready_late_installs(installation, tmp_path, launcher, retiring):
     """The new release starts after 41 s, as a freshly unpacked one did; the retiring one may itself be starting."""
     installer, app, control, unrelated, registrations, service, _ = installation
     releases = tmp_path / "releases"
-    if launcher == "old":
-        service.old_launchers.add("first")
+    if launcher != "current":
+        getattr(service, f"{launcher}_launchers").add("first")
     installer.install(_release(installer, releases, "first"), "defer")
     service.state = retiring
     service.start_seconds["second"] = 41
@@ -285,15 +283,15 @@ def test_a_release_that_becomes_ready_late_installs(installation, tmp_path, laun
     assert _settled(installer, app, control)
 
 
-@pytest.mark.parametrize("launcher", ["current", "old"])
+@pytest.mark.parametrize("launcher", ["current", "deadline", "old"])
 @pytest.mark.parametrize("previous", [True, False])
 def test_a_release_that_fails_to_start_leaves_the_previous_installation(installation, tmp_path, previous, launcher):
     """The failed release is still being relaunched when it is rolled back."""
     installer, app, control, unrelated, registrations, service, _ = installation
     releases = tmp_path / "releases"
     if previous:
-        if launcher == "old":
-            service.old_launchers.add("first")
+        if launcher != "current":
+            getattr(service, f"{launcher}_launchers").add("first")
         service.start_seconds["first"] = 41
         installer.install(_release(installer, releases, "first"), "defer")
     service.crashing.add("broken")
