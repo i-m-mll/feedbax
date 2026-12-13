@@ -32,7 +32,7 @@ from feedbax.contracts.studio_sets import (
 )
 
 from feedbax.planner.project_plan import RunKey
-from feedbax.web.services.project_folder import ProjectFolderInvalid
+from feedbax.project_location import ProjectFolderInvalid
 
 IN_TRIALS_PROBLEM = "This step uses the Set in trials, and this change applies only between runs."
 MISSING_PROBLEM = "The Model this step reads does not have this part."

@@ -29,7 +29,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.project_plan import compile_project
 from feedbax.contracts.refusal import Refused, RevisionChanged
 from feedbax.project_folder import resave_project_declaration
-from feedbax.project_folder import ProjectFolderLocation
+from feedbax.project_location import ProjectFolderLocation
 from feedbax.web.app import create_app
 from feedbax.host import HostClient
 from tests.support.refusals import written_refusals
@@ -288,7 +288,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         "run": (StudioJobSubmission, (str(declaration), "train", "--label", "explicit actor")),
         "describe": (AuthoringCatalog, ()),
     }
-    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store", "resume", "side-run", "result"}
+    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store", "resume", "side-run", "result", "jobs"}
 
     state = backend_at(projects, host=HostClient(host.root, interpreter=None))
 
@@ -369,7 +369,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
     assert not problems
     with TestClient(app) as client:
         folders = app.state.project_folders
-        opened = folders.open_native_selection(folders.select_native_document(declaration), declaration=declaration.name)
+        opened = folders.open_native_selection(folders.locations.document(declaration), declaration=declaration.name)
         assert opened.snapshot.project_id == submission.project_id
         studio_status = StudioSavedTrainRuns.model_validate(
             whole_train_runs(client, walkthrough.name, read_text_project_snapshot(walkthrough).revision),
@@ -690,6 +690,31 @@ def test_a_side_run_is_launched_listed_promoted_and_dismissed_from_the_command_l
     code, _, problems = call("side-run", "dismiss", other, "--project-dir", declaration, "--json")
     assert code == 2 and problems[0].code == "unknown_side_run"
 
+
+
+def test_a_finished_job_is_dismissed_from_the_command_line(inline_host, tmp_path, backend_at):
+    from feedbax.contracts.jobs import StudioActivityJob
+    from feedbax.host import HostClient
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    save_project(declaration.parent, managed_train_project(batches=10), name="managed")
+    state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+
+    def call(*args):
+        code, out, err = command(state, *args)
+        return code, out, written_refusals(err) if code else err
+
+    code, out, _ = call("run", declaration, "train", "--json")
+    assert code == 0
+    (item,) = StudioJobSubmission.model_validate_json(out).items
+    code, _, problems = call("jobs", "dismiss", item.job_id, "--project-dir", declaration, "--json")
+    assert code == 2 and problems[0].code == "job_conflict"
+    ended(inline_host, item.job_id)
+    code, out, _ = call("jobs", "dismiss", item.job_id, "--project-dir", declaration, "--json")
+    assert code == 0 and StudioActivityJob.model_validate_json(out).seen
+    code, _, problems = call("jobs", "dismiss", "no-such-job", "--project-dir", declaration, "--json")
+    assert (code, problems[0].code) == (2, "job_missing")
 
 
 def test_results_are_kept_stopped_recomputed_and_listed_from_the_command_line(

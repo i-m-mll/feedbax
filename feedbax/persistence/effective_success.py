@@ -67,7 +67,7 @@ from feedbax.persistence.evaluation_subject import (
     verify_evaluation_success_evidence,
 )
 from feedbax.persistence.store_damage import (
-    EVALUATION_DETAIL, KnownDamage, checking_explicitly, outstanding_digests, require_sound,
+    EVALUATION_DETAIL, KnownDamage, checking_explicitly, opening, outstanding_digests, require_sound,
 )
 
 if TYPE_CHECKING:
@@ -287,7 +287,8 @@ class SuccessView:
         products, occurrence = select_bound_products(request, reference, producer, items)
         newest = self.newest_products(origin, producer)
         for product in products:
-            verify_success_content(self.store, _named_product(newest, reference.role, product.name))
+            with opening(reference.request_id, f"{reference.role}/{product.name}"):
+                verify_success_content(self.store, _named_product(newest, reference.role, product.name))
         return tuple(
             BoundMember(
                 key=member.key,
@@ -317,7 +318,8 @@ class SuccessView:
 
         bound = []
         for item in read_result(self, origin).named(reference.role, items):
-            verify_success_content(self.store, item.product)
+            with opening(reference.request_id, f"{reference.role}/{item.product.name}"):
+                verify_success_content(self.store, item.product)
             bound.append(BoundMember(
                 key=key, content=item.product.recorded, descriptor=item.product.descriptor,
                 selection=Selection(receipt=item.holder, member=item.product.name),

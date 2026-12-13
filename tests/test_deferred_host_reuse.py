@@ -167,7 +167,8 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
         assert reserved["state"] == "reused"
         assert json.loads(reserved["outcome"])["retained_attempt"] == old_plot.id
         assert [row["id"] for row in store.ready()] == [dependent.id]
-        assert store.light_origins(store.get(dependent.id)) == {plot.id: retained.model_dump(mode="json")}
+        reader = store.get(dependent.id)
+        assert store.origins(reader, store.inputs(reader)) == {plot.id: retained}
         if action == "reuse":
             # An earlier release made the retained attempt's row as one collected from another Host; step 9 deletes
             # it, and its reader binds to the reservation's receipt.
@@ -177,17 +178,20 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
                 )
                 store.db.execute("DROP INDEX jobs_by_collected_resume")
                 store.db.execute("DROP INDEX jobs_by_store_state")
+                store.db.execute("ALTER TABLE session_stream DROP COLUMN root")
+                store.db.execute("DROP TABLE job_reads")
                 store.db.execute("PRAGMA user_version=8")
             store.db.close()
             store = Store(path)
             assert store.get(old_plot.id) is None and store.get(new_plot.id)["state"] == "reused"
-            assert store.light_origins(store.get(dependent.id)) == {plot.id: retained.model_dump(mode="json")}
+            reader = store.get(dependent.id)
+            assert store.origins(reader, store.inputs(reader)) == {plot.id: retained}
     elif action in {"rerun", "file_changed"}:
         assert [row["id"] for row in store.ready()] == [new_plot.id]
     else:
         assert reserved["state"] == ("stopped" if action == "stop" else "blocked")
         if action == "product_missing":
-            assert json.loads(reserved["outcome"])["error"]["code"] == "dependency_corrupt"
+            assert json.loads(reserved["outcome"])["error"]["code"] == "output_unreadable"
         assert store.get(dependent.id)["state"] == "blocked"
         assert store.ready() == []
     store.db.close()

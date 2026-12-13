@@ -8,7 +8,6 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
 from hmac import compare_digest, digest
-import os
 from pathlib import Path
 from secrets import token_bytes
 from threading import Lock
@@ -23,17 +22,15 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project import Differences, ProjectValueEdit, Sha256, apply_differences, diff
 from feedbax.contracts.project_inputs import ProjectName
-from feedbax.contracts.project_io import PROJECT_DECLARATION_SUFFIX, TextProject, TextProjectExternalInputs
+from feedbax.contracts.project_io import TextProject, TextProjectExternalInputs
 from feedbax.contracts.project_resolution import BaseReaders, RunKey
-from feedbax.contracts.refusal import ProjectFolderReplaced, ProjectMissing, Refused
 from feedbax.contracts.stored_model import StoredModelDocument, model_keyed_collection, model_member_order
 from feedbax.contracts.studio_project import StudioProjectDocument, StudioProjectSnapshot
 from feedbax.project_environment import PackageAvailability
 from feedbax.examples import ShippedExample
+from feedbax.project_location import ProjectFolderInvalid, ProjectFolderLocation
 from feedbax.project_folder import (
     ProjectFolder,
-    ProjectFolderLocation,
-    ProjectFolderInvalid as ProjectFolderInvalid,
     SettledProjectPlan as SettledProjectPlan,
     check_revision,
     model_edit_source,
@@ -73,8 +70,8 @@ class ProjectFolderService(ProjectFolder):
         journal: Journal | None = None,
     ) -> None:
         super().__init__(
-            root, registries, load_examples=load_examples, packages=packages, compile_cache=compile_cache,
-            journal=journal if journal is not None else backend_journal(),
+            root, registries, recorded_folders=recorded_folders, load_examples=load_examples, packages=packages,
+            compile_cache=compile_cache, journal=journal if journal is not None else backend_journal(),
         )
         self._model_undo_key = token_bytes(32)
         self.trial_views = TrialViews()
@@ -82,19 +79,6 @@ class ProjectFolderService(ProjectFolder):
         """Each compiled step's share of its plan structure, for the event connections."""
         self._task_choice_problems: OrderedDict[tuple[object, ...], tuple[Problem, ...]] = OrderedDict()
         self._task_choice_lock = Lock()
-        self._recorded_folders = recorded_folders
-
-    def _folder(self, project_id: str) -> ProjectFolderLocation:
-        try:
-            return super()._folder(project_id)
-        except Refused as refused:
-            if not isinstance(refused.refusals[0], ProjectMissing):
-                raise
-            location = next((found for found in self._recorded_folders() if found.project_id == project_id), None)
-            if location is None:
-                raise
-            self._remember_location(location)
-            return location
 
     def task_choice_problems(
         self, key: tuple[object, ...], prepare: Callable[[], tuple[Problem, ...]],
@@ -115,36 +99,8 @@ class ProjectFolderService(ProjectFolder):
     def open_native_folder(
         self, folder: Path, expected_inode: int | None = None,
     ) -> tuple[StudioProjectDocument, ProjectFolderLocation]:
-        location = self.select_native_folder(folder, expected_inode)
+        location = self.locations.folder(folder, expected_inode)
         return self.open_native_selection(location), location
-
-    def select_native_document(self, file: Path, expected_inode: int | None = None) -> ProjectFolderLocation:
-        if not file.is_absolute() or ".." in file.parts or not file.name.endswith(PROJECT_DECLARATION_SUFFIX):
-            raise ProjectFolderInvalid("Choose a .feedbax project declaration.")
-        return self.select_native_folder(file.parent, expected_inode)
-
-    def select_native_folder(
-        self, folder: Path, expected_inode: int | None = None,
-    ) -> ProjectFolderLocation:
-        if not folder.is_absolute() or ".." in folder.parts:
-            raise ProjectFolderInvalid("Choose an absolute Studio project folder.")
-        try:
-            path = folder.parent.resolve(strict=True) / folder.name
-        except FileNotFoundError as error:
-            raise Refused(ProjectMissing(project=folder.name)) from error
-        except (OSError, RuntimeError, ValueError) as error:
-            raise ProjectFolderInvalid(str(error)) from error
-        location = ProjectFolderLocation.selected(path)
-        if location.path == self.root:
-            raise ProjectFolderInvalid("Choose an individual Studio project folder.")
-        if expected_inode is not None and location.inode != expected_inode:
-            raise Refused(ProjectFolderReplaced())
-        if not os.access(location.path, os.R_OK | os.W_OK | os.X_OK):
-            raise ProjectFolderInvalid("The selected project folder must be readable and writable.")
-        return location
-
-    def select_native_id(self, project_id: str) -> ProjectFolderLocation:
-        return self._folder(project_id)
 
     def open_native_selection(
         self, location: ProjectFolderLocation, *, declaration: str | None = None, exact: bool = False,
@@ -157,16 +113,16 @@ class ProjectFolderService(ProjectFolder):
         """The project in ``folder`` as its files are now, read through the folder's state: a file unchanged since
         this process last read it is not read again."""
         return self._read_authored_snapshot(
-            self.select_native_folder(folder), revision=None, declaration=declaration, exact=True,
+            self.locations.folder(folder), revision=None, declaration=declaration, exact=True,
         )
 
     def saved_plan(self, text: TextProject, *, publish_models: bool) -> SettledProjectPlan:
         """The plan of every step of ``text``, a revision read from its folder, from the project's compile session.
         Unless ``publish_models``, it publishes no Loaded Model to the Store."""
-        return self._compile(self.select_native_folder(text.root), text, publish_models=publish_models)
+        return self._compile(self.locations.folder(text.root), text, publish_models=publish_models)
 
     def open_native_id(self, project_id: str) -> tuple[StudioProjectDocument, ProjectFolderLocation]:
-        location = self.select_native_id(project_id)
+        location = self.locations.named(project_id)
         return self.open_native_selection(location), location
 
     def _base_readers(self, location: ProjectFolderLocation, text: TextProject) -> BaseReaders:

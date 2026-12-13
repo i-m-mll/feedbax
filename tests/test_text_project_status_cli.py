@@ -251,7 +251,7 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(inline_host, tm
     )
     after_failure = compare(JobStatus.SUCCEEDED)
     assert after_failure.result is not None
-    assert after_failure.reason == "Training stopped at the loss guard."
+    assert after_failure.reason is None
     attempts.pop()
 
     step_path = root / "steps/train.json"

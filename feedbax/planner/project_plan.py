@@ -749,6 +749,9 @@ class PlannedElement:
     keep: bool = field(default=True, compare=False, kw_only=True)
     """Whether the Store keeps an operation's output: the operation's own setting, else its step's. A figure or table
     is always kept. It is no part of what the element computes or reads, so it does not take part in equality."""
+    unopened: Mapping[str, Mapping[str, str]] = field(default_factory=dict, kw_only=True)
+    """For each output that restricts an input, each field upstream of that input, with its label, that its job does
+    not open: the output does not hold it, and a reader that names it is refused."""
 
     @property
     def stack_key(self) -> str:

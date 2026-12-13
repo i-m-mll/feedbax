@@ -55,7 +55,7 @@ def _table_over_members(tmp_path: Path) -> tuple[Path, Path]:
     )
     payload, bindings = tmp_path / "delivery.json", tmp_path / "bindings.json"
     payload.write_text(delivery.model_dump_json())
-    bindings.write_text(json.dumps({"bindings": [], "origins": origins}))
+    bindings.write_text(json.dumps({"kind": "light", "model": None, "origins": origins}))
     return payload, bindings
 
 
@@ -85,8 +85,8 @@ def test_an_analyze_over_more_members_than_the_inherited_open_file_limit_succeed
         assert receive(control, MAX_RPC_BYTES)["kind"] == "ready"
         control.sendall(encode({
             "job_id": "attempt", "argv": ["python"], "startup_log": str(startup),
-            "paths": paths | {"input": str(payload), "completion_bindings": str(bindings)},
-            "completion_bindings_sha256": sha256(bindings.read_bytes()).hexdigest(),
+            "paths": paths | {"input": str(payload), "bound_inputs": str(bindings)},
+            "bound_inputs_sha256": sha256(bindings.read_bytes()).hexdigest(),
         }))
         with os.fdopen(report, "rb") as reports:
             reports.readline()

@@ -41,7 +41,7 @@ from feedbax.contracts.window import window_offset_expression
 from feedbax.studio.authoring_sweeps import FieldSweeps, SweepTarget
 from feedbax.studio.numeric_fields import NumericField, prepare_numeric_field
 from feedbax.studio.selection import StoredEdit
-from feedbax.web.services.project_folder import ProjectFolderInvalid
+from feedbax.project_location import ProjectFolderInvalid
 
 type FieldPath = tuple[str, ...]
 """A path into a document's payload that names a member of a list of identified items by its id."""

@@ -54,7 +54,8 @@ from feedbax.web.services.axis_values import axis_values
 from feedbax.web.services.value_sources import PlanSourceNames
 from feedbax.web.services.evaluate_sources import read_evaluate_model
 from feedbax.web.services.model_projection import selected_model
-from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
+from feedbax.web.services.project_folder import ProjectFolderService
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.contracts.set_document import read_set
 from feedbax.web.services.trial_scope import (
     SelectedValue, value_model, evaluation_document_write, model_content_edits, scoped_file, selected_value, selection_scope, source_value_file, variant_file,

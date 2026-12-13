@@ -6,11 +6,23 @@ that fixes the issue turns the row on."""
 from __future__ import annotations
 
 
-import pytest
+import json
+import os
+from pathlib import Path
+from typing import Any, cast
 
+import pytest
+from fastapi.testclient import TestClient
+
+from feedbax.host import HostClient
+from feedbax.persistence import artifact_custody
 from feedbax.persistence.effective_success import SuccessView
-from tests.support.journey import FORCE, Journey, check, project_id
-from tests.support.journey_rows import FRESH, OPERATIONS, PEEK, PEEK_AGAIN, READER, ROW, _unpeek
+from feedbax.persistence.store_format import STORE_FORMAT, store_format
+from tests.support.host import wait_until
+from tests.support.inline_host import InlineExecutor, deliveries_held, inline_host_at
+from tests.support.journey import FORCE, STEPS, Journey, authored, check, copy_folder, job_rows, project_id
+from tests.support.store_format import format_two
+from tests.support.journey_rows import FRESH, OPERATIONS, PEEK, PEEK_AGAIN, READER, ROW, _unpeek, state_group
 
 pytest_plugins = ["tests.support.journey_rows"]
 pytestmark = pytest.mark.workers
@@ -22,6 +34,7 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     ((), "again resp"),
     ((), "edit figure"),
     ((), "add reader"),
+    ((), "add select figure"),
     ((), "stop keeping and keep"),
     ((), "keep field"),
     ((), "release"),
@@ -57,7 +70,11 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     ((FRESH, "run until", "restart Host"), "resume"),
     ((FRESH, "run until", "new Host home"), "resume"),
     ((FRESH, "run until"), "collect"),
+    ((FRESH, "run until", "add reader of the held checkpoint"), "add reader of the held checkpoint"),
+    (("again resp, waiting",), "release"),
+    ((FRESH, "run until", "add Evaluate of the held checkpoint, waiting", "collect"), "retire train"),
     ((), "again until"),
+    (("again row fails",), "status"),
 ]
 
 _NEW_READER = "2d88dd2: a new reader of a not-kept field makes the other readers run again"
@@ -70,7 +87,7 @@ EXPECTED_FAILURES: dict[tuple[tuple[str, ...], str], str] = {
 
 
 def _row(state: tuple[str, ...], operation: str):
-    marks = []
+    marks = state_group(state)
     if (state, operation) in EXPECTED_FAILURES:
         marks.append(pytest.mark.xfail(strict=True, reason=EXPECTED_FAILURES[state, operation]))
     return pytest.param(state, operation, marks=marks, id=" > ".join((*state, operation)))
@@ -80,10 +97,9 @@ def _row(state: tuple[str, ...], operation: str):
 def test_an_operation_in_a_state_leaves_every_result_readable_and_equal_to_the_reference(
     workspace, reference, state, operation,
 ):
-    fresh = state[:1] == (FRESH,)
-    journey = workspace(fresh)
-    for step in (*state[fresh:], operation):
-        OPERATIONS[step](journey)
+    journey = workspace(state)
+    OPERATIONS[operation](journey)
+    journey.deliver()
     check(journey, reference)
 
 
@@ -101,7 +117,7 @@ def _attempts(journey: Journey, request: str) -> dict[str, tuple[int, bool]]:
 def _bound(journey: Journey, reader: str, producer: str) -> set[str]:
     """The attempts of ``producer`` whose receipts the result of ``reader`` names as holding what it read."""
     view = SuccessView(journey.store)
-    receipt = view.read_receipt(view.authored_ref(reader))
+    receipt = view.read_receipt(authored(view, reader))
     return {
         view.read_receipt(member.selection.receipt).attempt
         for members in receipt.inputs.values() for member in members
@@ -150,7 +166,7 @@ def _activity(journey: Journey) -> tuple[set[tuple[str, str]], dict, set[str]]:
     snapshot = journey.host.jobs_snapshot(project=project_id(journey.folder), live_store_id=key, held_store=key)
     plan = journey.succeeds("store", "gc", ".", "--keep", "none")
     return (
-        {(job["id"], job["state"]) for job in snapshot["jobs"]},
+        {(str(job["id"]), str(job["state"])) for job in cast(list[dict[str, Any]], snapshot["jobs"])},
         {name: plan[name] for name in ("due", "waiting", "frees")},
         {binding.job for binding in journey.host.bindings(key)},
     )
@@ -170,3 +186,125 @@ def test_a_copy_of_the_project_run_at_the_same_home_shares_nothing_with_it(journ
     assert _activity(journey) == before
     check(copy, reference)
     check(journey, reference)
+
+
+class _Watched(InlineExecutor):
+    """An inline executor that records each worker it is asked to start and each signal it is asked to send."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked: list[str] = []
+
+    def start(self, profile: dict, directory: Path, token: str, control) -> int:
+        self.asked.append("start")
+        return super().start(profile, directory, token, control)
+
+    def signal(self, worker: int, token: str, *, escalate: bool) -> tuple[bool, str | None]:
+        self.asked.append("signal")
+        return super().signal(worker, token, escalate=escalate)
+
+
+def _live(journey: Journey) -> tuple[dict[str, str]] | None:
+    """The live jobs of the journey's Host by state, once one has a worker and one waits in the queue."""
+    states = {str(job["id"]): str(job["state"]) for job in journey.jobs() if job["outcome"] is None}
+    working = {state for state in states.values() if state in ("assigned", "running")}
+    return (states,) if working and "queued" in states.values() else None
+
+
+def test_a_copy_of_the_home_runs_nothing(journey, reference, tmp_path):
+    """[issue:e7a6742]: the owner copies a home whose Host has a job with a worker and a queued job to another path,
+    and starts the copy's Host while the original's runs. Caught: the copy starts or signals a worker, leaves a job
+    that might run (into the original's Store, which its record names), or answers a cursor of the original's Host;
+    or the original's jobs do not run to their end."""
+    project = project_id(journey.folder)
+    copy_root = tmp_path / "copied-home"
+    watched = _Watched()
+    with deliveries_held():
+        journey.succeeds("run", ".", *STEPS, "--again", "--start-long")
+        waited = wait_until(lambda: _live(journey))
+        assert waited is not None
+        (live,) = waited
+        copy_folder(journey.host.root, copy_root)
+        cursor = journey.host.events(None)["cursor"]
+        with inline_host_at(copy_root, executor=lambda: watched) as copy:
+            copied = {job["id"]: job for job in job_rows(copy)}
+            ended = {job: (copied[job]["state"], (copied[job]["outcome"] or {}).get("error")) for job in live}
+            assert all(
+                state == "failed" and error is not None and error["code"] == "admitted_elsewhere" for state, error in ended.values()
+            ), ended
+            assert copy.events(cursor).get("read_again")
+        assert watched.asked == [], watched.asked
+    jobs = {job["id"]: job for job in journey.settle(project)}
+    assert all(jobs[job]["state"] == "succeeded" for job in live), {job: jobs[job]["state"] for job in live}
+    check(journey, reference)
+
+
+def _listing(root: Path) -> dict[str, tuple[int, int, int] | bytes]:
+    """Every file under ``root`` with its mode, size and modification time, and ``store.json``'s bytes."""
+    found: dict[str, tuple[int, int, int] | bytes] = {"store.json": (root / "store.json").read_bytes()}
+    for directory, _, names in os.walk(root):
+        for name in names:
+            info = os.lstat(path := os.path.join(directory, name))
+            found[os.path.relpath(path, root)] = (info.st_mode, info.st_size, info.st_mtime_ns)
+    return found
+
+
+def test_a_copied_home_lists_a_store_below_the_format_as_not_known_and_changes_nothing(journey, reference, tmp_path):
+    """[issue:e49168b]: the owner's Store is one format below the code, and a copy of the Host's home, whose record
+    names that Store's path, is started and its job list read, as a rehearsal of the owner's does. Caught: the job list
+    converts the Store, records damage in it or gives it an id, or shows its results as done or damaged; or the
+    project's own open no longer converts it."""
+    journey.stop()
+    store = journey.store
+    format_two(store)
+    artifact_custody._opened.discard(store.root)
+    before = _listing(store.root)
+    copy_folder(journey.root / "host", journey.root / "host-copy")
+    journey.serve("host-copy")
+    from feedbax.web.app import create_app
+
+    states = {job["id"]: job["state"] for job in journey.host.jobs()}
+    app = create_app(
+        projects_dir=tmp_path / "nothing", automatic_run="off", host=HostClient(journey.host.root, interpreter=None),
+    )
+    with TestClient(app) as client:
+        response = client.get("/api/jobs")
+    assert response.status_code == 200, response.text
+    statuses = {row["job_id"]: row["status"] for row in response.json()["jobs"]}
+    assert _listing(store.root) == before
+    finished = {job: statuses[job] for job, state in states.items() if state in ("succeeded", "reused")}
+    assert finished and set(finished.values()) == {"not_known"}, finished
+    journey.serve("host")
+    check(journey, reference)
+    assert store_format(json.loads((store.root / "store.json").read_bytes())) == STORE_FORMAT
+
+
+def test_an_evaluate_and_a_train_whose_input_bytes_are_gone_end_unreadable(journey):
+    """Caught: the worker of an Evaluate of a Train, or of a Train started from its checkpoint, whose Model's bytes
+    leave the Store after the job was assigned ends it with an exception's text rather than `output_unreadable`
+    naming the Train."""
+    from feedbax.persistence.receipt_content import success_content_objects
+
+    view = SuccessView(journey.store)
+    (train,) = {
+        job["request"] for job in journey.host.jobs()
+        if json.JSONDecoder().raw_decode(job["data"]["run_key"])[0][1] == "train"
+    }
+    (model,) = view.read_receipt(authored(view, train)).products["checkpoint"]
+    with deliveries_held():
+        submission = journey.succeeds("run", ".", ROW, "train_c", "--again", "--start-long")
+        admitted = {item["job_id"] for item in submission["items"] if item["disposition"] == "admitted"}
+        assert len(admitted) == 2, submission["items"]
+        wait_until(lambda: any(
+            job["state"] in ("assigned", "running") for job in journey.host.jobs() if job["id"] in admitted
+        ) or None)
+        for ref in success_content_objects(journey.store, model):
+            journey.store.object_path(ref).unlink(missing_ok=True)
+    (jobs,) = wait_until(lambda: journey._settled(submission["project_id"]))
+    ended = {
+        job["request"].split(":")[0]: (job["state"], job["outcome"]["error"]["code"], job["outcome"]["error"].get("producer"))
+        for job in jobs if job["id"] in admitted
+    }
+    assert ended == {
+        "evaluate": ("failed", "output_unreadable", train), "train": ("failed", "output_unreadable", train),
+    }, ended

@@ -262,12 +262,13 @@ def test_a_queued_readers_producer_is_retired_only_once_the_reader_has_succeeded
     """Caught: a job that waits to read a result not holding it, so that a retirement removes the result before the
     job starts; or a reader that has succeeded still holding it."""
     from feedbax.host.bindings import bindings
+    from feedbax.host.protocol import LIGHT_ENTRYPOINT
     from feedbax.host.store import Store
 
     store = _store(stores, stores.rerun, tmp_path)
     producer = SuccessView(store).read_attempt(stores.attempts["render-0"])
     host = Store(tmp_path / "host.sqlite")
-    launch = {"payload": {
+    launch = {"warm_entrypoint": LIGHT_ENTRYPOINT, "payload": {
         "request": producer.receipt.request.model_dump(mode="json"),
         "retained": {producer.receipt.request.id: producer.ref.model_dump(mode="json")},
     }}

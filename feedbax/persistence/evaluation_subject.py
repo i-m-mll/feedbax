@@ -23,8 +23,9 @@ from feedbax.contracts.request_refs import (
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec, EvaluationRequestSpec
 from feedbax.contracts.rollout import ROLLOUT_TYPE, STATES_SCHEMA, ResolvedRolloutMember, RolloutParameters
 from feedbax.contracts.jobs import JobReceipt
+from feedbax.contracts.job_inputs import SynthesizedSubjectBinding
 from feedbax.persistence.canonical_evaluate import (
-    EvaluationManifestRead, SynthesizedSubjectBinding, evaluation_manifest_id, read_evaluation_manifest,
+    EvaluationManifestRead, evaluation_manifest_id, read_evaluation_manifest,
     read_resolved_evaluation,
     states_products, summary_ref, verified_imported_subject, verify_initial_rollout, verify_rollout_selection,
     verify_rollout_trial_axis, verify_synthesized_rollout,

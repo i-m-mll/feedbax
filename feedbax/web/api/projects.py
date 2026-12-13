@@ -72,10 +72,8 @@ from feedbax.contracts.studio_scene import (
 )
 from feedbax.contracts.studio_field import ModelFieldRequest, ModelFieldResponse, TrainFieldRequest, TrainFieldResponse
 from feedbax.web.services.job_activity import studio_cursor
-from feedbax.web.services.project_folder import (
-    ProjectFolderInvalid,
-    revision_changed,
-)
+from feedbax.web.services.project_folder import revision_changed
+from feedbax.project_location import ProjectFolderInvalid
 
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])

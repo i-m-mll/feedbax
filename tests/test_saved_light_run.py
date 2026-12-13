@@ -316,15 +316,13 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
             catalog = response.json()
             states = catalog["states"]["variables"] | catalog["states"]["coordinates"]
             offered = catalog["figure_inputs"]["states"]["fields"]
-            selected = catalog["operation_outputs"]["selected"]["dataset"]
-            products = selected["variables"] | selected["coordinates"]
             size = "/v1/task/variable/size"
             expected = {
                 field: f"{reach_signal['label']} / {hold_signal['label']}",
                 size: f"{reach_variables['size']['label']} / {hold_variables['size']['label']}",
                 "/v1/task/variable/shared": "Shared pace",
             }
-            for fields in (states, offered, products):
+            for fields in (states, offered):
                 assert {name: fields[name]["label"] for name in expected} == expected
             for setting, name in (("variable", field), ("by", size)):
                 choices = catalog["choices"]["summary"][setting]["choices"]
@@ -419,6 +417,35 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(inline_host, tmp_pa
     assert redefined.settled.plan.row(train).request_id != read.settled.plan.row(train).request_id
     (new_edge,) = redefined.window_map().edges
     assert not new_edge.settled
+
+
+def test_an_admission_with_every_optional_member_admitted_again_by_its_token_returns_its_first(
+    inline_host, tmp_path, monkeypatch,
+):
+    """Mistake: a machine whose admission ended without a reply admits it again by its token, and the command it
+    records the second time differs in a member the first recorded, so the token is refused as another action's."""
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    jobs = JobService(inline_host, new_application_registry_bundle())
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    definition = saved_light_definition()
+    definition["steps"]["train"]["base"]["inline"]["training_config"].update(n_batches=2, checkpoints=[{"every": 1}])
+    save_project(folders.root / "members", Project.model_validate(definition))
+    settled = folders.read_plan("members", revision=None)
+    train = RunKey("default", "train", "default")
+
+    def admit():
+        return jobs.admit_plan(
+            folders, settled, run_keys=(train, RunKey("default", "analyze", "default")), token=token("members"),
+            again=(train,), until=2,
+        )
+
+    first = admit()
+    (record,) = inline_host.submissions(token=token("members"))
+    assert {"again", "selected_runs", "until"} <= record["record"]["command"].keys()
+    assert admit() == first
+    admitted = {item.job_id for item in first.items if item.job_id is not None}
+    assert {row["id"] for row in inline_host.jobs()} == admitted
+    wait_until(lambda: all(job_row(inline_host, job)["outcome"] is not None for job in admitted))
 
 
 def test_an_invalid_upstream_refuses_only_its_own_branch(inline_host, tmp_path, monkeypatch):

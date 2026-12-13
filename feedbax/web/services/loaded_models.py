@@ -21,7 +21,7 @@ from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.refusal import (
     AttemptNotOfRow, AuthoredFileExists, CheckpointUnavailable, Place, Refused,
 )
-from feedbax.project_folder import ProjectFolderInvalid
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.project_model_assets import (
     ModelAssetError, composed_loaded_model_projection, read_pinned_project_model, stage_project_archive,
 )

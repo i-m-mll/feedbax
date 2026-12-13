@@ -103,8 +103,7 @@ def _preview(app: ASGIApp, path: Path) -> ASGIApp:
 
 
 def log_config() -> dict:
-    """uvicorn's logging, with each line stamped with its time and process, since the Service and its backends share
-    one log."""
+    """uvicorn's logging, with each line stamped with its time and process."""
     from uvicorn.config import LOGGING_CONFIG
 
     formatters = {

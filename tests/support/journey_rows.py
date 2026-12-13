@@ -4,15 +4,20 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
+from copy import deepcopy
 import fcntl
+import hashlib
+import shutil
 import json
 from pathlib import Path
 
 import pytest
 
+import feedbax
+
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.effective_success import SuccessView
-from tests.support.journey import FORCE, Journey, Reference, project_id, relocate, run_reference
+from tests.support.journey import FORCE, Journey, Reference, Saved, authored, project_id, relocate, run_reference
 from tests.support.store_format import format_one
 
 ROW = "conditions@mass=nominal--model=default"
@@ -86,6 +91,41 @@ def add_reader(journey: Journey) -> None:
     assert admitted <= {"conditions", "peek"}, admitted
 
 
+def _selected(definition: dict) -> None:
+    """Add `selected`, an Analyze that reads the heavy runs of the not-kept Evaluate by a `where` rule, restricts them
+    to their first condition with a select, and draws a field of the select's output that the select opens."""
+    documents = definition["documents"]
+    documents["selected-analysis"] = {"label": "Selected", "schema": documents["resp-analysis"]["schema"], "payload": {
+        "inputs": {"states": {"kind": "dataset"}},
+        "operations": {"first": {
+            "label": "First condition", "operation": "feedbax.select", "inputs": {"dataset": {"input": "states"}},
+            "params": {"dimension": "condition", "selection": {"kind": "position", "to": 1}},
+        }},
+        "views": {"totals": {"label": "Totals", "inputs": {"states": {"element": "first", "product": "dataset"}}, "figure": {
+            "data": ["states"], "layout": {"panel": {"row": 1, "col": 1}}, "layers": {"total": {
+                "role": "states", "panel": "panel", "mark": "points", "group": ["member", "checkpoint"],
+                "encode": {"x": "condition", "y": "objective/total"},
+            }},
+        }}},
+    }}
+    definition["steps"]["selected"] = {
+        "label": "Selected", "kind": "analyze", "base": {"document": "selected-analysis"},
+        "inputs": {"states": [{"step": "conditions", "where": {"rule": "mass=heavy"}}]},
+    }
+
+
+def add_select_figure(journey: Journey) -> None:
+    """Add a figure over a select of the not-kept Evaluate's runs chosen by a `where` rule, naming a field the select
+    opens: Run makes the select and the figure, and each job succeeds."""
+    journey.edit(_selected)
+    submission = journey.run()
+    admitted = {
+        json.JSONDecoder().raw_decode(item["run_key"])[0][1]
+        for item in submission["items"] if item["disposition"] == "admitted"
+    }
+    assert "selected" in admitted, admitted
+
+
 def stop_keeping_and_keep(journey: Journey) -> None:
     journey.succeeds("result", "stop-keeping", "resp/align")
     journey.succeeds("result", "keep", "resp/align")
@@ -123,7 +163,7 @@ def open_figure(journey: Journey) -> None:
 
         def replay():
             view = SuccessView(journey.store)
-            job = view.read_receipt(view.authored_ref(request)).attempt
+            job = view.read_receipt(authored(view, request)).attempt
             return client.post(f"{api}/evaluate-replay", json={
                 "revision": revision, "key": key, "job_id": job, "show": {"kind": "trials"},
             })
@@ -165,7 +205,7 @@ def format_one_store(journey: Journey) -> None:
 def run_until(journey: Journey) -> None:
     """Run everything, stopping the continued Train at its first update with a checkpoint."""
     journey.run(until=1)
-    (train,) = [job for job in journey.host.jobs() if job["data"]["label"] == "Continued"]
+    (train,) = [job for job in journey.jobs() if job["data"]["label"] == "Continued"]
     assert train["state"] == "stopped" and train["checkpoint"]["completed_updates"] == 1, train
 
 
@@ -173,25 +213,100 @@ def again_until(journey: Journey) -> None:
     """Run the finished continued Train again to its first update, stopping it there with a checkpoint."""
     journey.run("train_c", again=True, until=1)
     train = max(
-        (job for job in journey.host.jobs() if job["data"]["label"] == "Continued"), key=lambda job: job["submitted_at_ms"],
+        (job for job in journey.jobs() if job["data"]["label"] == "Continued"), key=lambda job: job["submitted_at_ms"],
     )
     assert train["state"] == "stopped" and train["checkpoint"]["completed_updates"] == 1, (
         train["state"], train["checkpoint"] and train["checkpoint"]["completed_updates"],
     )
 
 
+def again_row_fails(journey: Journey) -> None:
+    """Run the not-kept Evaluate's row again with its rollout failing: the row's earlier result stays its result."""
+    from feedbax.host import evaluate_worker
+
+    def failing(*args, **kwargs):
+        raise RuntimeError("Failing on purpose.")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(evaluate_worker, "rollout_dataset", failing)
+        submission = journey.succeeds("run", ".", ROW, "--start-long", "--again")
+        assert "admitted" in {item["disposition"] for item in submission["items"]}, submission["items"]
+        jobs = journey.settled(submission["project_id"])
+    failed = {job["id"] for job in jobs if job["state"] == "failed"}
+    assert failed and all(job["request"].startswith("evaluate:") for job in jobs if job["id"] in failed)
+    journey.failed |= failed
+
+
+def status(journey: Journey) -> None:
+    """Read the saved status: a succeeded row's reason is its own result's, and no other attempt's."""
+    code, out, err = journey.command("status", ".")
+    assert code == 0, (out, err)
+    header, *rows = out.splitlines()
+    assert header.split("\t") == ["ADDRESS", "ROW", "STATE", "REASON"]
+    reasons = {address: reason for address, _, state, reason in (row.split("\t", 3) for row in rows) if state == "succeeded"}
+    assert ROW.split("@")[0] in " ".join(reasons) and not {key: value for key, value in reasons.items() if value}, reasons
+
+
+
+
+def _held_evaluate(definition: dict) -> None:
+    """Add `held`, an Evaluate of the continued Train's checkpoint at update 0, which it saved before Run Until stopped
+    it, and which keeps what the not-kept Evaluate keeps."""
+    steps = definition["steps"]
+    if "held" not in steps:
+        held = deepcopy(steps["conditions"])
+        held["label"] = "Held"
+        held["inputs"]["subject"] = {"step": "train_c", "checkpoint": {"at": 0}}
+        del held["sweep"]["axes"]["model"]
+        held.pop("keep_outputs", None)
+        steps["held"] = held
+
+
+def _held_reader(definition: dict) -> None:
+    """Add a reader of `held`; the first edit adds `held` too."""
+    _held_evaluate(definition)
+    steps = definition["steps"]
+    name = "held_read_b" if "held_read" in steps else "held_read"
+    steps[name] = deepcopy(steps["resp"]) | {"label": name, "inputs": {"states": {"step": "held"}}}
+
+
+def add_held_reader(journey: Journey) -> None:
+    """Add a reader of a not-kept Evaluate of a Train's held checkpoint, then Run. Added a second time, the Evaluate
+    is reserved for its new reader, which pins the held checkpoints, and runs again for it."""
+    journey.edit(_held_reader)
+    journey.run()
+
+
+def add_held_evaluate_waiting(journey: Journey) -> None:
+    """Add the Evaluate of the stopped Train's held checkpoint and submit it alone, its jobs waiting to start: they pin
+    the held checkpoints, since the Train is not run."""
+    journey.edit(_held_evaluate)
+    journey.submit_waiting("held")
+
+
+def retire_train(journey: Journey) -> None:
+    """Retire the continued Train's result, which a waiting Evaluate of its held checkpoint reads: refused, or applied
+    with the checkpoints that job reads still held."""
+    (request,) = {result["request_id"] for result in journey.succeeds("result", "outputs", "train_c")["results"]}
+    code, plan, err = journey.json("store", "retire", ".", "--request", request)
+    assert code in (0, 2) and (code == 0) == (not plan.get("refusals")), (code, plan, err)
+    if not plan.get("refusals"):
+        journey.succeeds("store", "retire", ".", "--request", request, "--apply", plan["plan"] if "plan" in plan else plan["id"], "--reason", "journey")
+
+
 def resume(journey: Journey) -> None:
     journey.succeeds("resume", ".", "train_c")
-    journey.settle(journey.host.jobs()[-1]["project"])
+    journey.settle(journey.jobs()[-1]["project"])
 
 
-OPERATIONS: dict[str, Callable[[Journey], None]] = {
+OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "run": lambda journey: journey.run(),
     "again row": lambda journey: journey.run(ROW, again=True),
     "again train": lambda journey: journey.run("train", again=True),
     "again resp": lambda journey: journey.run("resp", again=True),
     "edit figure": edit_figure,
     "add reader": add_reader,
+    "add select figure": add_select_figure,
     "stop keeping and keep": stop_keeping_and_keep,
     "keep field": keep_field,
     "release": release,
@@ -204,33 +319,66 @@ OPERATIONS: dict[str, Callable[[Journey], None]] = {
     "format 1 Store": format_one_store,
     "run until": run_until,
     "again until": again_until,
+    "again row fails": again_row_fails,
+    "status": status,
     "resume": resume,
+    "add reader of the held checkpoint": add_held_reader,
+    "add Evaluate of the held checkpoint, waiting": add_held_evaluate_waiting,
+    "again resp, waiting": lambda journey: journey.submit_waiting("resp", again=True),
+    "retire train": retire_train,
 }
 
+_CODE = (Path(feedbax.__file__).parent, Path(__file__).parent, Path(__file__).parents[2] / "uv.lock")
+
+
+def code_digest() -> str:
+    """The digest of what a journey's first runs read: the first-party code with its data, the test support that
+    writes and runs the project, and the locked environment."""
+    digest = hashlib.sha256()
+    for root in _CODE:
+        files = [root] if root.is_file() else sorted(
+            path for path in root.rglob("*") if path.is_file() and "__pycache__" not in path.parts
+        )
+        for path in files:
+            digest.update(str(path.relative_to(root.parent)).encode() + b"\0" + path.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+FIRST_RUNS: dict[str, Callable[[Journey], object]] = {
+    "first-run": lambda journey: journey.run(),
+    "first-run-until": lambda journey: OPERATIONS["run until"](journey),
+}
+"""The first Runs of the project before any Run that rows start from: everything, and everything to the first update."""
+
+
 @pytest.fixture(scope="session")
-def snapshots(tmp_path_factory, worker_id) -> dict[str, tuple[Path, str]]:
-    """The reference after its first run, and the project after its first Run on its first Host, each with its
-    project's id there. The first worker of the session to ask makes them; every row works on a copy."""
-    base = tmp_path_factory.getbasetemp()
-    root = (base.parent if worker_id != "master" else base) / "journey-snapshots"
-    root.mkdir(exist_ok=True)
-    with (root / "lock").open("w") as lock, pytest.MonkeyPatch.context() as patch:
+def snapshots(request) -> dict[str, Saved]:
+    """The reference after its first run, and the project after each of its `FIRST_RUNS` on its first Host. They are kept in
+    pytest's cache folder under the digest of the code they read, which only the same code reads; one entry is kept,
+    and deleting it changes nothing but time. The first worker to ask makes them; every row works on a copy."""
+    cache = Path(request.config.cache.mkdir("journey"))
+    key = code_digest()
+    entry = cache / key
+    with (cache / "lock").open("w") as lock, pytest.MonkeyPatch.context() as patch:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        made = root / "made.json"
-        if not made.exists():
+        if not (entry / "made.json").exists():
+            for stale in cache.iterdir():
+                if stale.is_dir():
+                    shutil.rmtree(stale)
             patch.setenv("JAX_PLATFORMS", "cpu")
             patch.setenv("JAX_ENABLE_X64", "0")
-            run_reference(root / "reference")
-            with ExitStack() as stack:
-                journey = Journey(root / "first-run", kept=False, stack=stack)
-                journey.save()
-                journey.serve("host")
-                journey.run()
-            made.write_text(json.dumps({
-                name: project_id(root / name / "projects" / "journey") for name in ("reference", "first-run")
+            run_reference(entry / "reference")
+            for name, first in FIRST_RUNS.items():
+                with ExitStack() as stack:
+                    journey = Journey(entry / name, kept=False, stack=stack)
+                    journey.save()
+                    journey.serve("host")
+                    first(journey)
+            (entry / "made.json").write_text(json.dumps({
+                name: project_id(entry / name / "projects" / "journey") for name in ("reference", *FIRST_RUNS)
             }))
-        ids = json.loads(made.read_text())
-    return {name: (root / name, project) for name, project in ids.items()}
+        ids = json.loads((entry / "made.json").read_text())
+    return {name: Saved(entry / name, project, "host", [], 0, set()) for name, project in ids.items()}
 
 
 @pytest.fixture(scope="session")
@@ -239,38 +387,61 @@ def reference(snapshots, tmp_path_factory) -> Iterator[Reference]:
         patch.setenv("JAX_PLATFORMS", "cpu")
         patch.setenv("JAX_ENABLE_X64", "0")
         root = tmp_path_factory.mktemp("reference") / "copy"
-        relocate(*snapshots["reference"][:1], root, snapshots["reference"][1])
+        saved = snapshots["reference"]
+        relocate(saved.root, root, saved.project)
         yield Reference(root, stack)
 
 
-@pytest.fixture
-def first_run(snapshots) -> tuple[Path, str]:
-    return snapshots["first-run"]
+@pytest.fixture(scope="session")
+def states(snapshots, tmp_path_factory) -> Iterator[dict[tuple[str, ...], Saved]]:
+    """Each state a row starts from, made once by this worker from the first Run and kept for the rows that start
+    there, which run on this worker (`state_group`)."""
+    kept: dict[tuple[str, ...], Saved] = {(): snapshots["first-run"], (FRESH, "run until"): snapshots["first-run-until"]}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("JAX_PLATFORMS", "cpu")
+        patch.setenv("JAX_ENABLE_X64", "0")
+        yield kept
+
+
+def state_group(state: tuple[str, ...]) -> list[pytest.MarkDecorator]:
+    """The marks that send the rows starting from ``state`` to one worker, which makes the state once for them."""
+    return [] if state in ((), (FRESH,)) else [pytest.mark.xdist_group(" > ".join(state))]
 
 
 @pytest.fixture
-def workspace(first_run, tmp_path, monkeypatch) -> Iterator[Callable[[bool], Journey]]:
-    """Begin a row: the project after its first Run, served by the Host that ran it; or, ``fresh``, the project before
-    any Run, on a Host of its own."""
-    snapshot, project = first_run
+def workspace(states, tmp_path_factory, tmp_path, monkeypatch) -> Iterator[Callable[[tuple[str, ...]], Journey]]:
+    """Begin a row on a copy of the journey after ``state``'s operations: those after the first Run, or with
+    ``FRESH`` first, those on the project before any Run, on a Host of its own."""
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    work = tmp_path / "work"
     with ExitStack() as stack:
 
-        def begin(fresh: bool) -> Journey:
-            journey = Journey(work, kept=False, stack=stack)
-            if fresh:
+        def make(state: tuple[str, ...]) -> Saved:
+            """``state``, made from the state before its last operation."""
+            if state not in states:
+                with ExitStack() as building:
+                    root = tmp_path_factory.mktemp("state")
+                    if state == (FRESH,):
+                        journey = Journey(root, kept=False, stack=building)
+                        journey.save()
+                        journey.serve("host")
+                    else:
+                        journey = make(state[:-1]).begin(root / "copy", building)
+                        OPERATIONS[state[-1]](journey)
+                    states[state] = journey.saved()
+            return states[state]
+
+        def begin(state: tuple[str, ...]) -> Journey:
+            if state == (FRESH,):
+                journey = Journey(tmp_path / "work", kept=False, stack=stack)
                 journey.save()
-            else:
-                relocate(snapshot, work, project)
-            journey.serve("host")
-            assert fresh or journey.host.jobs(project=project_id(journey.folder)), "the Host knows the copy's jobs"
-            return journey
+                journey.serve("host")
+                return journey
+            return make(state).begin(tmp_path / "work", stack)
 
         yield begin
 
 
 @pytest.fixture
 def journey(workspace) -> Journey:
-    return workspace(False)
+    return workspace(())

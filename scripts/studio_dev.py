@@ -38,7 +38,7 @@ from feedbax.host.source import host_source
 from feedbax.project_environment import (
     ENVIRONMENT_VARIABLE, EnvironmentFailure, StudioFeedbax, StudioRuntime, environment_root, project_environment,
 )
-from feedbax.project_folder import ProjectFolderLocation
+from feedbax.project_location import ProjectFolderLocation
 from feedbax.web import launcher
 from feedbax.web.origin import frontend_origins
 from feedbax.web.serve import STUDIO_APP

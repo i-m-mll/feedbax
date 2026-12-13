@@ -141,7 +141,9 @@ def test_a_job_admitted_before_the_store_key_authenticates_its_store_after_it(tm
         db.execute("UPDATE jobs SET store_id=?", (stored,))
         db.execute("INSERT INTO held_outputs VALUES (?,?,'states','force',?,?,1)", (stored, REQUEST, job.id, "0" * 64))
         db.execute("INSERT INTO viewer_holds VALUES (?,?,0)", (stored, "evaluate:" + "b" * 64))
-        db.execute(f"PRAGMA user_version={ladder.VERSION - 1}")
+        db.execute("ALTER TABLE session_stream DROP COLUMN root")
+        db.execute("DROP TABLE job_reads")
+        db.execute(f"PRAGMA user_version={ladder.STEPS.index(ladder._step_13)}")
 
     host = Store(database)
     with closing(host.db):

@@ -14,6 +14,7 @@ import sqlite3
 import stat
 import time
 import traceback
+from typing import Any, cast
 
 import numpy as np
 from fastapi.testclient import TestClient
@@ -32,7 +33,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
 from tests.support.commands import command_on, local_command
 from tests.support.host import wait_until
-from tests.support.inline_host import inline_host_at
+from tests.support.inline_host import deliveries_held, inline_host_at
 from tests.support.list_inputs import two_model_definition
 from tests.support.map_dims import MASSES
 from tests.support.saved_project import save_project
@@ -221,7 +222,7 @@ def dataset_media(output: Made) -> bool:
 type Edit = Callable[[dict], None]
 
 
-def _copy(source: Path, target: Path) -> None:
+def copy_folder(source: Path, target: Path) -> None:
     """Copy ``source`` to ``target`` as new files, leaving out sockets, which a Host makes anew. A copied file takes the
     time it is written: one that kept its original's time could reuse a removed file's inode and look unchanged to a
     reader that remembers what it read at the same path."""
@@ -233,16 +234,18 @@ def _copy(source: Path, target: Path) -> None:
 
 
 def project_id(folder: Path) -> str:
-    from feedbax.project_folder import ProjectFolderLocation
+    from feedbax.project_location import ProjectFolderLocation
 
     return ProjectFolderLocation.selected(folder).project_id
 
 
 def relocate(source: Path, target: Path, project: str) -> None:
     """Copy the journey ``source``, whose project's id is ``project``, to ``target``, as the same project on the same
-    Host: the Host's records name the project by its folder's id and its Store by its path and its key, which a copy
-    changes with its path and inode."""
-    _copy(source, target)
+    Host: the Host's records name the project by its folder's id, its Store by its path and its key, and the place the
+    record was made, all of which a copy changes with its path and inode. This stands for the owner's own home, made
+    once and reused for speed; an owner's copy of a home keeps the old place and is another Host's history
+    (`test_a_copy_of_the_home_runs_nothing`)."""
+    copy_folder(source, target)
     moved = project_id(target / "projects" / "journey")
     results = Path("projects", "journey", "results")
     stored = ImmutableArtifactBlobProvider(target / results).read_stored_id()
@@ -251,7 +254,12 @@ def relocate(source: Path, target: Path, project: str) -> None:
         (str(source.resolve()), str(target.resolve())), (project, moved),
         (store_key(stored, source / results), store_key(stored, target / results)),
     )
-    with closing(sqlite3.connect(target / "host" / "host.sqlite")) as database, database:
+    for host in sorted(target.glob("host*/host.sqlite")):
+        _rename(host, renames)
+
+
+def _rename(host: Path, renames: Sequence[tuple[str, str]]) -> None:
+    with closing(sqlite3.connect(host)) as database, database:
         for (table,) in database.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
             for column in database.execute(f"PRAGMA table_info('{table}')").fetchall():
                 if column[2].upper() != "TEXT":
@@ -272,10 +280,15 @@ class Journey:
     stack: ExitStack
     name: str = "journey"
     edits: list[Edit] = field(default_factory=list)
-    host: HostClient | None = None
+    served: HostClient | None = None
+    """The Host the commands reach now, if one is served."""
     host_scope: ExitStack | None = None
     homes: int = 0
     timings: dict[str, float] = field(default_factory=dict)
+    failed: set[str] = field(default_factory=set)
+    """The jobs the journey made fail on purpose, which `settle` does not require to succeed."""
+    waiting: tuple[ExitStack, str] | None = None
+    """The held deliveries and the project of a submission whose jobs wait to start (`submit_waiting`)."""
 
     @property
     def projects(self) -> Path:
@@ -288,10 +301,27 @@ class Journey:
     def copy(self, name: str) -> "Journey":
         """A copy of the project folder, with its Store, as the owner copies it beside the original: another project,
         with the same edits, reaching the same Host."""
-        _copy(self.folder, self.projects / name)
+        copy_folder(self.folder, self.projects / name)
         return Journey(
-            self.root, kept=self.kept, stack=self.stack, name=name, edits=list(self.edits), host=self.host,
+            self.root, kept=self.kept, stack=self.stack, name=name, edits=list(self.edits), served=self.served,
         )
+
+    @property
+    def host(self) -> HostClient:
+        """The Host the commands reach now."""
+        if self.served is None:
+            raise AssertionError("No Host is served")
+        return self.served
+
+    def jobs(self, project: str | None = None) -> list[dict[str, Any]]:
+        """The Host's job rows, of ``project`` when one is named."""
+        return job_rows(self.host, project)
+
+    def settled(self, project: str) -> list[dict[str, Any]]:
+        """Wait for every job of ``project`` to end; its jobs."""
+        settled = wait_until(lambda: self._settled(project))
+        assert settled is not None
+        return settled[0]
 
     @property
     def store(self) -> ImmutableArtifactBlobProvider:
@@ -316,7 +346,6 @@ class Journey:
     def command(self, *argv: str) -> tuple[int, str, str]:
         """The exit code, standard output and standard error of ``feedbax <argv>`` run on the project. A command that
         raises fails the test with the exception's text and without its frames, which hold the readers it opened."""
-        assert self.host is not None
         started = time.perf_counter()
         raised = None
         try:
@@ -346,22 +375,40 @@ class Journey:
         self.settle(submission["project_id"])
         return submission
 
+    def submit_waiting(self, *selectors: str, again: bool = False) -> None:
+        """Submit ``selectors`` as `run` does, with every delivery held, so that the admitted jobs wait to start until
+        `deliver`."""
+        assert self.waiting is None
+        held = ExitStack()
+        held.enter_context(deliveries_held())
+        self.stack.callback(held.close)
+        submission = self.succeeds("run", ".", *selectors, "--start-long", *(["--again"] if again else []))
+        assert "admitted" in {item["disposition"] for item in submission["items"]}, submission["items"]
+        self.waiting = held, submission["project_id"]
+
+    def deliver(self) -> None:
+        """Let the jobs `submit_waiting` held start, and settle them."""
+        if self.waiting is not None:
+            held, project = self.waiting
+            self.waiting = None
+            held.close()
+            self.settle(project)
+
     def settle(self, project: str) -> list[dict]:
         """Wait for every job of ``project`` to end and require each to have succeeded or stopped with a checkpoint."""
-        assert self.host is not None
         started = time.perf_counter()
-        (jobs,) = wait_until(lambda: self._settled(project))
+        jobs = self.settled(project)
         self.timed("jobs", started)
         failed = {
             job["request"]: job["outcome"] for job in jobs
             if job["state"] not in ("succeeded", "reused", "not_chosen") and not (job["state"] == "stopped" and job["checkpoint"])
+            and job["id"] not in self.failed
         }
         assert not failed, failed
         return jobs
 
     def _settled(self, project: str) -> tuple[list[dict]] | None:
-        assert self.host is not None
-        jobs = self.host.jobs(project=project)
+        jobs = self.jobs(project)
         return (jobs,) if all(job["outcome"] for job in jobs) else None
 
     def serve(self, name: str) -> None:
@@ -370,7 +417,7 @@ class Journey:
         if self.host_scope is not None:
             self.host_scope.close()
         self.host_scope = self.stack.enter_context(ExitStack())
-        self.host = self.host_scope.enter_context(inline_host_at((self.root / name).resolve()))
+        self.served = self.host_scope.enter_context(inline_host_at((self.root / name).resolve()))
         self.timed("host", started)
 
     def new_home(self) -> None:
@@ -378,7 +425,6 @@ class Journey:
         self.serve(f"host-{self.homes}")
 
     def restart(self) -> None:
-        assert self.host is not None
         self.serve(self.host.root.relative_to(self.root.resolve()).as_posix())
 
     @contextmanager
@@ -386,7 +432,6 @@ class Journey:
         """A client of a backend of the project's folder on its own client of the Host, as a Studio window reaches it."""
         from feedbax.web.app import create_app
 
-        assert self.host is not None
         app = create_app(projects_dir=self.projects, automatic_run="off", host=HostClient(self.host.root, interpreter=None))
         with TestClient(app) as client:
             yield client
@@ -394,7 +439,39 @@ class Journey:
     def stop(self) -> None:
         if self.host_scope is not None:
             self.host_scope.close()
-        self.host_scope = self.host = None
+        self.host_scope = self.served = None
+
+    def saved(self) -> Saved:
+        """Stop the Host and keep the journey as it stands at ``root``, for `Saved.begin` to copy."""
+        assert self.served is not None
+        host = self.served.root.relative_to(self.root.resolve()).as_posix()
+        self.stop()
+        return Saved(
+            self.root, project_id(self.folder), host, list(self.edits), self.homes, set(self.failed),
+        )
+
+
+@dataclass(frozen=True)
+class Saved:
+    """A journey kept as it stood after some operations, with its Host stopped: each row that starts there begins on
+    a copy."""
+
+    root: Path
+    project: str
+    host: str
+    edits: list[Edit]
+    homes: int
+    failed: set[str]
+
+    def begin(self, root: Path, stack: ExitStack) -> Journey:
+        """A copy at ``root``, served by the copy of the Host that served the original."""
+        relocate(self.root, root, self.project)
+        journey = Journey(
+            root, kept=False, stack=stack, edits=list(self.edits), homes=self.homes, failed=set(self.failed),
+        )
+        journey.serve(self.host)
+        assert self.host != "host" or journey.jobs(project_id(journey.folder)), "the Host knows the copy's jobs"
+        return journey
 
 
 class Reference:
@@ -424,6 +501,19 @@ class Reference:
             self.journey.save()
             self.journey.run()
             self._read()
+
+
+def job_rows(host: HostClient, project: str | None = None) -> list[dict[str, Any]]:
+    """``host``'s job rows, of ``project`` when one is named, as the JSON objects they are."""
+    return cast(list[dict[str, Any]], host.jobs(project=project))
+
+
+def authored(view: SuccessView, request: str) -> ContentObjectRef:
+    """The receipt of ``request``'s authored result, which it must have."""
+    ref = view.authored_ref(request)
+    if ref is None:
+        raise AssertionError(f"{request} has no result")
+    return ref
 
 
 def run_reference(root: Path) -> None:

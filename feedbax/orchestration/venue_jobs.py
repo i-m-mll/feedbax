@@ -42,12 +42,12 @@ from feedbax.planner.compile_session import StepAt
 from feedbax.project_environment import WorkerRuntime
 from feedbax.orchestration.session import Nonempty, SessionError, SessionModel
 from feedbax.orchestration.session_jobs import Delegation, admit_saved_delegation
+from feedbax.orchestration.venue_admissions import Unanswered, admissions, answer, call_path
 from feedbax.persistence.ssh_store import RemoteStore, SSHStoreConnection
 from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.application.composition import load_application
-from feedbax.project_folder import (
-    ProjectFolderLocation, SavedPlanMemo, SettledProjectPlan, _folder_lock, compile_saved_project,
-)
+from feedbax.project_folder import SavedPlanMemo, SettledProjectPlan, _folder_lock, compile_saved_project
+from feedbax.project_location import ProjectFolderLocation
 
 
 _PROJECT_NAME = TypeAdapter(ProjectName)
@@ -87,19 +87,29 @@ class VenueJobs:
         root = PurePosixPath(self.stores_root) / _PROJECT_NAME.validate_python(project_id)
         return RemoteStore(root, self.connection, python=str(self.python))
 
-    def admit(
-        self, request: Delegation, *, token: str, access: SessionAccess, placement: SessionTarget,
-    ) -> StudioJobSubmission:
-        argv = [
-            "env", *(f"{key}={value}" for key, value in (self.worker_environment or {}).items()),
+    def start(self, request: Delegation, *, token: str, access: SessionAccess, placement: SessionTarget) -> None:
+        """Start the admission of ``request`` as ``token`` on the venue, unless one is running; `reply` reads it."""
+        environment = ["env", *(f"{key}={value}" for key, value in (self.worker_environment or {}).items())]
+        serve = [
             str(self.python), "-B", "-m", "feedbax.orchestration.venue_jobs", str(self.cwd),
-            str(self.host_root), str(self.projects_root), str(self.stores_root),
+            str(self.host_root), str(self.projects_root), str(self.stores_root), token,
         ]
         call = _Admission(delegation=request, token=token, access=access, placement=placement)
-        reply = strict_json_loads(self.connection.run(argv, call.model_dump_json().encode()))
+        self.connection.run(
+            [*environment, *self._admissions(token), "--", *serve], call.model_dump_json().encode(),
+        )
+
+    def reply(self, token: str) -> StudioJobSubmission | Unanswered:
+        """The submission the admission of ``token`` recorded; or whether it is running, or ended without a reply."""
+        reply = strict_json_loads(self.connection.run(self._admissions(token), b""))
         if "error" in reply:
             raise failure(reply["error"])
-        return StudioJobSubmission.model_validate(reply["value"])
+        if "value" in reply:
+            return StudioJobSubmission.model_validate(reply["value"])
+        return reply["state"]
+
+    def _admissions(self, token: str) -> list[str]:
+        return [str(self.python), "-B", "-m", "feedbax.orchestration.venue_admissions", str(self.projects_root), token]
 
 
 def _stage_snapshot(root: Path, request: Delegation) -> ProjectFolderLocation:
@@ -205,9 +215,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("cwd", "host_root", "projects_root", "stores_root"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("token")
     args = parser.parse_args()
+    directory = admissions(args.projects_root)
     try:
-        call = strict_model_validate_json(_Admission, sys.stdin.buffer.read())
+        call = strict_model_validate_json(_Admission, call_path(directory, args.token).read_bytes())
+        if call.token != args.token:
+            raise SessionError("The admission differs from its token.")
         result = _serve(args, call)
         reply = {"value": result.model_dump(mode="json")}
     except Refused as refused:
@@ -218,7 +232,7 @@ def main() -> None:
         reply = refused_reply(Refused(SessionRefused(detail=str(error))))
     except Exception as error:
         reply = defect_reply(error, "a venue admission")
-    print(json.dumps(reply))
+    answer(directory, args.token, json.dumps(reply).encode())
 
 
 if __name__ == "__main__":

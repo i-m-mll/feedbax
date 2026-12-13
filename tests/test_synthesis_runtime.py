@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from feedbax.builtins.synthesis import ConstantParametersSettings, constant_parameters
+from feedbax.contracts.job_inputs import delivered
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.effective_success import success_content_ref
@@ -29,7 +30,8 @@ from feedbax.jobs import JobService
 from feedbax.persistence.array_container import decode_array_container
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView, store_request
-from feedbax.persistence.canonical_evaluate import SynthesizedSubjectBinding, verify_synthesized_rollout
+from feedbax.contracts.job_inputs import SynthesizedSubjectBinding
+from feedbax.persistence.canonical_evaluate import verify_synthesized_rollout
 from feedbax.persistence.model_tree import MODEL_CHECKPOINT_STORE, read_model_tree
 from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
@@ -392,7 +394,8 @@ def test_analyze_reads_a_declared_synthesis_dataset(tmp_path, monkeypatch):
             project_id="test", manifest_root=store.root, request=source_object,
             declaration=light_jobs.AdmittedDeclaration.of(provider), produces={"model": True, "diagnostic": True},
         ).model_dump(mode="json"),
-        "synthesized", source_id, {}, products, provider=asdict(provider.source),
+        "synthesized", source_id, delivered({"kind": "light", "model": None, "origins": {}}), products,
+        provider=asdict(provider.source),
     )
     assert set(products) == {"model", "diagnostic"}
 

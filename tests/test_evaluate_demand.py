@@ -55,11 +55,11 @@ def _evaluate(jobs: dict[str, dict]) -> dict:
     return job
 
 
-def test_a_reader_of_fields_its_evaluate_does_not_keep_runs_it_again_for_them_alone(inline_host, tmp_path, monkeypatch):
+def test_a_reader_of_fields_its_evaluate_does_not_keep_runs_it_again_for_them_alone(own_host, tmp_path, monkeypatch):
     """Caught: a reader of a field its Evaluate does not keep is refused; the Evaluate is reused without the field;
     its later attempt writes the kept fields again or keeps the reader's; the reader cannot bind the fields of both
     attempts, or is not current once it has."""
-    with _demand(tmp_path, inline_host, monkeypatch) as session:
+    with _demand(tmp_path, own_host, monkeypatch) as session:
         first_ref, first = _receipt(session, _evaluate(session.submit("first", steps=("baseline",))))
         kept = {product.name for product in first.products["states"]}
         assert any(name.startswith(TASK) for name in kept) and all(
@@ -85,11 +85,11 @@ def test_a_reader_of_fields_its_evaluate_does_not_keep_runs_it_again_for_them_al
 
 
 def test_a_results_kept_outputs_stay_held_when_the_readers_that_caused_a_later_attempt_are_no_longer_stated(
-    inline_host, tmp_path, monkeypatch,
+    own_host, tmp_path, monkeypatch,
 ):
     """Caught: an earlier attempt of a current result collected because a later attempt made other outputs; status
     listing as kept an output collection has removed."""
-    with _demand(tmp_path, inline_host, monkeypatch) as session:
+    with _demand(tmp_path, own_host, monkeypatch) as session:
         evaluate = _evaluate(session.submit("first", steps=("baseline",)))
         readers = session.submit("readers")
         request = evaluate["request"]
@@ -125,7 +125,7 @@ def test_a_results_kept_outputs_stay_held_when_the_readers_that_caused_a_later_a
         assert {evaluate["id"], later["id"]} <= {item.attempt for item in unstated.due}, unstated
 
 
-def test_a_later_attempt_is_charged_to_the_volumes_only_what_it_makes(inline_host, tmp_path, monkeypatch):
+def test_a_later_attempt_is_charged_to_the_volumes_only_what_it_makes(own_host, tmp_path, monkeypatch):
     """Caught: a later attempt of an Evaluate counted against the Store's volume at every output its step keeps, though
     it writes again only ``summary``; or the outputs it makes for its readers and does not keep counted against neither
     volume."""
@@ -134,7 +134,7 @@ def test_a_later_attempt_is_charged_to_the_volumes_only_what_it_makes(inline_hos
     taken: list[tuple[tuple[object, int], ...]] = []
     take = job_service._VolumeSpace.take
     monkeypatch.setattr(job_service._VolumeSpace, "take", lambda self, *sizes: taken.append(sizes) or take(self, *sizes))
-    with _demand(tmp_path, inline_host, monkeypatch) as session:
+    with _demand(tmp_path, own_host, monkeypatch) as session:
         session.submit("first", steps=("baseline",))
         ((_, first_kept), (_, first_held)) = taken[-1]
         taken.clear()
@@ -143,13 +143,13 @@ def test_a_later_attempt_is_charged_to_the_volumes_only_what_it_makes(inline_hos
     assert first_held == 0 and later_kept < first_kept and later_held > 0, (first_kept, later_kept, later_held)
 
 
-def test_a_reader_whose_evaluate_ends_without_its_field_ends_with_that_problem(inline_host, tmp_path, monkeypatch):
+def test_a_reader_whose_evaluate_ends_without_its_field_ends_with_that_problem(own_host, tmp_path, monkeypatch):
     """Caught: a reader whose Evaluate succeeded without a field it names stays queued, or fails as if its input were
     damaged."""
     from feedbax import jobs as job_service
     from feedbax.contracts.outputs import SUMMARY, Custody
 
-    with _demand(tmp_path, inline_host, monkeypatch) as session:
+    with _demand(tmp_path, own_host, monkeypatch) as session:
         session.submit("first", steps=("baseline",))
         monkeypatch.setattr(job_service, "_later_attempt", lambda *_: {SUMMARY: Custody.KEPT.stored})
         jobs = session.submit("readers")
@@ -158,13 +158,13 @@ def test_a_reader_whose_evaluate_ends_without_its_field_ends_with_that_problem(i
         assert (reader["state"], reader["outcome"]["error"]["code"]) == ("blocked", "producer_ended_without"), reader
 
 
-def test_an_automatic_run_of_readers_of_a_field_not_held_admits_nothing(inline_host, tmp_path, monkeypatch):
+def test_an_automatic_run_of_readers_of_a_field_not_held_admits_nothing(own_host, tmp_path, monkeypatch):
     """Caught: an automatic run admits a reader of an Evaluate's field that no attempt keeps and the Host no longer
     holds, so it fails in its worker, or starts the Evaluate's later attempt; or the reader of that reader is sent to
     the Host with an edge to a run it never admitted, which refuses the whole submission."""
     from feedbax.jobs import JobService
 
-    with _demand(tmp_path, inline_host, monkeypatch) as session:
+    with _demand(tmp_path, own_host, monkeypatch) as session:
         session.submit("first", steps=("baseline",))
         jobs = session.submit("readers")
         assert {job["state"] for job in jobs.values()} == {"succeeded"}, jobs
@@ -208,12 +208,12 @@ def _reader_admission_calls(tmp_path, monkeypatch, host, *, kept: bool, others: 
 
 
 def test_admitting_readers_of_fields_an_evaluate_does_not_keep_calls_the_host_as_often_as_of_kept_ones(
-    inline_host, tmp_path, monkeypatch,
+    own_host, tmp_path, monkeypatch,
 ):
     """Caught: deciding what an Evaluate makes for its readers, or whether it must run again for them, calls the Host
     more often than reusing it would, or as often as the rest of the project or the Evaluate's history."""
     def calls(name: str, **sizes) -> Counter[str]:
-        return _reader_admission_calls(tmp_path / name, monkeypatch, inline_host, **sizes)
+        return _reader_admission_calls(tmp_path / name, monkeypatch, own_host, **sizes)
 
     base = calls("kept", kept=True)
     assert calls("not-kept", kept=False) == base, base
@@ -223,7 +223,7 @@ def test_admitting_readers_of_fields_an_evaluate_does_not_keep_calls_the_host_as
 
 
 def test_replay_of_an_evaluate_whose_positions_are_not_kept_answers_not_kept_until_recompute_result_makes_them(
-    inline_host, tmp_path, monkeypatch,
+    own_host, tmp_path, monkeypatch,
 ):
     """Caught: replay of an Evaluate whose positions are not kept fails as damage instead of answering not kept;
     Recompute Result on an Evaluate run starts nothing, keeps the positions in the Store, writes the kept outputs again
@@ -232,7 +232,7 @@ def test_replay_of_an_evaluate_whose_positions_are_not_kept_answers_not_kept_unt
     from feedbax.host import held_outputs
 
     key = {"variant": "default", "step": "baseline", "row": "default"}
-    with _demand(tmp_path, inline_host, monkeypatch) as session:
+    with _demand(tmp_path, own_host, monkeypatch) as session:
         evaluate = _evaluate(session.submit("first", steps=("baseline",)))
         api = f"/api/projects/{session.project}"
         revision = session.client.get(api).json()["revision"]
@@ -289,7 +289,7 @@ def test_replay_of_an_evaluate_whose_positions_are_not_kept_answers_not_kept_unt
 
 
 def test_a_figure_on_its_trial_clock_reads_each_evaluate_output_from_the_attempt_that_made_it(
-    inline_host, tmp_path, monkeypatch,
+    own_host, tmp_path, monkeypatch,
 ):
     """Caught: a figure drawn on its trial clock reads ``summary`` and the clock's fields from the receipt of one bound
     item, so an output an earlier attempt of the Evaluate's result made is missing and the clock cannot be read."""
@@ -300,7 +300,7 @@ def test_a_figure_on_its_trial_clock_reads_each_evaluate_output_from_the_attempt
 
     definition = _keeping_task_fields()
     definition["steps"]["baseline"]["keep_outputs"] |= dict.fromkeys(EPOCH_FIELDS, True)
-    with _session(tmp_path, inline_host, monkeypatch, "figure", definition=definition) as session:
+    with _session(tmp_path, own_host, monkeypatch, "figure", definition=definition) as session:
         first_ref, _ = _receipt(session, _evaluate(session.submit("first", steps=("baseline",))))
         definition["steps"]["baseline"]["keep_outputs"]["/v1/model/"] = True
         save_project(tmp_path / session.project, Project.model_validate(definition))
@@ -325,7 +325,7 @@ POSITION = "/v1/model/state/plant/effector~1position"
     ((POSITION,), EPOCH_FIELDS),
 ], ids=["positions", "clock"])
 def test_a_figures_mean_over_outputs_not_kept_answers_not_kept_until_recompute_result_makes_them_held(
-    inline_host, tmp_path, monkeypatch, kept, released,
+    own_host, tmp_path, monkeypatch, kept, released,
 ):
     """Caught: a figure's Mean read after its job released an Evaluate output it reads (a bound position, or a field of
     its trial clock) fails as a conflict or with the worker's text instead of answering not kept; Recompute Result on
@@ -347,7 +347,7 @@ def test_a_figures_mean_over_outputs_not_kept_answers_not_kept_until_recompute_r
             }}},
         },
     }}
-    with _session(tmp_path, inline_host, monkeypatch, "figure-mean", definition=definition) as session:
+    with _session(tmp_path, own_host, monkeypatch, "figure-mean", definition=definition) as session:
         api = f"/api/projects/{session.project}"
         revision = session.client.get(api).json()["revision"]
         jobs = session.submit("first")
@@ -381,7 +381,7 @@ def test_a_figures_mean_over_outputs_not_kept_answers_not_kept_until_recompute_r
 
 
 def test_a_figure_on_the_trial_clock_has_its_evaluate_make_the_clock_fields_it_does_not_keep(
-    inline_host, tmp_path, monkeypatch,
+    own_host, tmp_path, monkeypatch,
 ):
     """Caught: no reader names the fields a figure's trial clock reads (the epoch fields and the Task variables of each
     trial), so an Evaluate that keeps nothing never makes them and the figure cannot be drawn under Mean; or every
@@ -399,7 +399,7 @@ def test_a_figure_on_the_trial_clock_has_its_evaluate_make_the_clock_fields_it_d
             }}},
         },
     }}
-    with _session(tmp_path, inline_host, monkeypatch, "clock", definition=definition) as session:
+    with _session(tmp_path, own_host, monkeypatch, "clock", definition=definition) as session:
         def made(jobs: dict[str, dict]) -> set[str]:
             _, receipt = _receipt(session, _evaluate(jobs))
             return {product.name for product in receipt.products["states"] if isinstance(product, NotKeptProduct)}

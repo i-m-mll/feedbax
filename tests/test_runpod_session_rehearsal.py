@@ -92,9 +92,9 @@ os.chdir({str(login)!r})
 os.environ["UV_OFFLINE"] = "true"
 os.environ.pop("PYTHONPATH", None)
 os.environ.pop("PYTHONDONTWRITEBYTECODE", None)
-if "feedbax.orchestration.venue_jobs" in forwarded and Path({str(lost_reply)!r}).exists():
+if "feedbax.orchestration.venue_admissions" in forwarded and "--" in forwarded and Path({str(lost_reply)!r}).exists():
     result = subprocess.run(forwarded, input=sys.stdin.buffer.read(), capture_output=True, check=True)
-    assert b'"value"' in result.stdout
+    assert b'"running"' in result.stdout
     Path({str(lost_reply)!r}).unlink()
     sys.exit(74)
 os.execvp(forwarded[0], forwarded)
