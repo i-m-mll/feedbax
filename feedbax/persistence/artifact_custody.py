@@ -192,6 +192,12 @@ def _validate_explicit_root(root: object) -> Path:
 
 
 def _file_state(file_stat: os.stat_result) -> tuple[int, ...]:
+    """What a witness of a write sees: the file's identity and its times and permission bits.
+
+    A moved time or mode means the bytes may have been written since the witness looked. The verified-object
+    record, the damage record and checks of a writer's own source file use it; a reader holding an object uses
+    `_held_file`.
+    """
     return (
         file_stat.st_dev,
         file_stat.st_ino,
@@ -200,6 +206,23 @@ def _file_state(file_stat: os.stat_result) -> tuple[int, ...]:
         file_stat.st_size,
         file_stat.st_mtime_ns,
         file_stat.st_ctime_ns,
+    )
+
+
+def _held_file(file_stat: os.stat_result) -> tuple[int, ...]:
+    """What a reader holding an object may rely on from open to close: the path names the same regular file
+    (device, inode) with one link and the same size, and its bytes are those of its digest.
+
+    Not its times or permission bits. A publication of an object already in the Store sets its modification
+    time to now, so the grace period protects it until a root names it, and removes write permission from an
+    object found writable; both move the change time, and neither changes the bytes.
+    """
+    return (
+        file_stat.st_dev,
+        file_stat.st_ino,
+        stat.S_IFMT(file_stat.st_mode),
+        file_stat.st_nlink,
+        file_stat.st_size,
     )
 
 
@@ -510,7 +533,7 @@ def _stage_blob(
             )
             after = os.fstat(final_descriptor)
             path_stat = os.stat(destination.name, dir_fd=parent_descriptor, follow_symlinks=False)
-            if _file_state(before) != _file_state(after) or _file_state(path_stat) != _file_state(after):
+            if _held_file(before) != _held_file(after) or _held_file(path_stat) != _held_file(after):
                 raise ArtifactBlobIntegrityError(
                     f"canonical blob identity changed during publication: {destination}"
                 )
@@ -526,7 +549,7 @@ def _stage_blob(
                     raise error
                 on_corrupt(error)
                 incumbent = os.stat(destination.name, dir_fd=parent_descriptor, follow_symlinks=False)
-                if _file_state(incumbent) != _file_state(after):
+                if _held_file(incumbent) != _held_file(after):
                     raise ArtifactBlobIntegrityError(f"corrupt occupant changed before replacement: {destination}")
                 os.replace(
                     temporary_name, destination.name,
@@ -534,7 +557,7 @@ def _stage_blob(
                 )
                 installed = True
                 after = os.fstat(temporary_descriptor)
-                if _file_state(os.stat(destination.name, dir_fd=parent_descriptor, follow_symlinks=False)) != _file_state(after):
+                if _held_file(os.stat(destination.name, dir_fd=parent_descriptor, follow_symlinks=False)) != _held_file(after):
                     raise ArtifactBlobIntegrityError(f"verified replacement changed during publication: {destination}")
             _recheck_directory_chain(records)
             if installed:
@@ -741,7 +764,7 @@ def _open_blob_for_read(
             )
         yield file_descriptor
         file_stat_after = os.fstat(file_descriptor)
-        if _file_state(file_stat_before) != _file_state(file_stat_after):
+        if _held_file(file_stat_before) != _held_file(file_stat_after):
             raise ArtifactBlobIntegrityError(
                 f"canonical artifact identity changed during read: {target}"
             )
@@ -750,7 +773,7 @@ def _open_blob_for_read(
             dir_fd=parent_descriptor,
             follow_symlinks=False,
         )
-        if _file_state(path_stat_before) != _file_state(path_stat_after):
+        if _held_file(path_stat_before) != _held_file(path_stat_after):
             raise ArtifactBlobIntegrityError(
                 f"canonical artifact path changed during read: {target}"
             )

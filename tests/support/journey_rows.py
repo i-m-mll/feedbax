@@ -157,6 +157,41 @@ def add_select_figure(journey: Journey) -> None:
     assert "selected" in admitted, admitted
 
 
+def _identity_selects(definition: dict) -> None:
+    """Add `same`, an Analyze of `resp`'s kept `align/velocity` with two chained selects that choose every condition,
+    the second reading the first's dataset."""
+    documents = definition["documents"]
+    every = {"dimension": "condition", "selection": {"kind": "position"}}
+    documents["same-analysis"] = {"label": "Same", "schema": documents["resp-analysis"]["schema"], "payload": {
+        "inputs": {"states": {"kind": "dataset"}},
+        "operations": {
+            "first": {"label": "First", "operation": "feedbax.select", "inputs": {"dataset": {"input": "states"}}, "params": every},
+            "second": {
+                "label": "Second", "operation": "feedbax.select",
+                "inputs": {"dataset": {"element": "first", "product": "dataset"}}, "params": every,
+            },
+        },
+    }}
+    definition["steps"]["same"] = {
+        "label": "Same", "kind": "analyze", "base": {"document": "same-analysis"},
+        "inputs": {"states": {"step": "resp", "element": "align", "product": "velocity"}},
+    }
+
+
+def add_identity_select(journey: Journey) -> None:
+    """Add an Analyze whose second select reads the dataset of a first select that chose everything, so its output is
+    byte-identical to the dataset it holds open while it publishes: Run admits `same`, and its jobs succeed.
+    Caught: publishing an object already in the Store fails the reader of it with "canonical artifact identity changed
+    during read"."""
+    journey.edit(_identity_selects)
+    submission = journey.run()
+    admitted = {
+        json.JSONDecoder().raw_decode(item["run_key"])[0][1]
+        for item in submission["items"] if item["disposition"] == "admitted"
+    }
+    assert "same" in admitted, admitted
+
+
 def stop_keeping_and_keep(journey: Journey) -> None:
     journey.succeeds("result", "stop-keeping", "resp/align")
     journey.succeeds("result", "keep", "resp/align")
@@ -365,6 +400,7 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "add reader": add_reader,
     "add subject": add_subject,
     "add select figure": add_select_figure,
+    "add identity select": add_identity_select,
     "stop keeping and keep": stop_keeping_and_keep,
     "keep field": keep_field,
     "release": release,

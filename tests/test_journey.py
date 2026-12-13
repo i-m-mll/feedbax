@@ -1,11 +1,15 @@
 """The owner's operations, each applied in a state the owner reaches, on a project shaped like the owner's, followed
 by the five checks of `tests.support.journey.check`: what is listed opens, and every value is what one run of the
 project with everything kept makes. A row that fails on develop is an expected failure naming its issue; the lane
-that fixes the issue turns the row on."""
+that fixes the issue turns the row on.
+
+The file runs in 60 s warm at 4 workers, in-process ([issue:dad0e56] comment 4422c3f4, point 8). A run that hangs
+dumps every thread's stack after 150 s ([issue:5f999b6])."""
 
 from __future__ import annotations
 
 
+import faulthandler
 import json
 import os
 from pathlib import Path
@@ -27,6 +31,15 @@ from tests.support.journey_rows import FRESH, OPERATIONS, PEEK, PEEK_AGAIN, READ
 pytest_plugins = ["tests.support.journey_rows"]
 pytestmark = pytest.mark.workers
 
+HANG_SECONDS = 150
+
+
+@pytest.fixture(autouse=True)
+def _dump_stacks_on_hang():
+    faulthandler.dump_traceback_later(HANG_SECONDS)
+    yield
+    faulthandler.cancel_dump_traceback_later()
+
 ROWS: list[tuple[tuple[str, ...], str]] = [
     ((), "run"),
     ((), "again row"),
@@ -36,6 +49,7 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     ((), "add reader"),
     ((), "add subject"),
     ((), "add select figure"),
+    ((), "add identity select"),
     ((), "stop keeping and keep"),
     ((), "keep field"),
     ((), "release"),
