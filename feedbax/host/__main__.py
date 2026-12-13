@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import signal
 import sys
 from contextlib import suppress
@@ -25,8 +26,13 @@ async def run(root: Path, *, required_expiry_ms: int | None = None, lock: int | 
     assert current is not None
     loop.add_signal_handler(signal.SIGTERM, current.cancel)
     loop.add_signal_handler(signal.SIGINT, current.cancel)
+    host = Host(root, required_expiry_ms=required_expiry_ms, lock=lock)
+    # `Host.run` releases its lock as its loop ends, before this process exits. A second descriptor of the same lock,
+    # never closed, holds the root until the process is gone, so a client that reads no Host at the root finds no Host
+    # process there either.
+    os.dup(host.lock.fileno())
     with suppress(asyncio.CancelledError):
-        await Host(root, required_expiry_ms=required_expiry_ms, lock=lock).run()
+        await host.run()
 
 
 def attach(root: Path, *, start_host: bool) -> None:
