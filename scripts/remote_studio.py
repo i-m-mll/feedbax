@@ -27,8 +27,10 @@ from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import ProjectConfiguration, dump_text_project
 from feedbax.desktop.connection import Window
 from feedbax.examples import load_shipped_projects
+from feedbax.home import HOME_VARIABLE
 
 if TYPE_CHECKING:
+    from feedbax.desktop.release import AddressedHome
     from feedbax.contracts.jobs import RunPodMachine
     from feedbax.orchestration.session import ProviderResource
 
@@ -505,17 +507,39 @@ def signals_tear_down(run: TearsDown) -> Iterator[None]:
 
 # The installed Studio and its RunPod account
 
-def runpod_machines(targets: Sequence[str], *, check: Callable[[str, RunPodMachine], None]) -> Machines:
+def add_home_arguments(parser: argparse.ArgumentParser) -> None:
+    """The Studio home a script acts on, which it must name: a script never defaults to the installed one."""
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--home", type=Path, help="a Studio home that has its own Service, such as a private one under test")
+    group.add_argument("--installed", action="store_true",
+                       help="the installed Studio: its real RunPod account, controller and spend")
+
+
+def studio_home(arguments: argparse.Namespace) -> AddressedHome:
+    """The home ``--home`` or ``--installed`` names."""
+    from feedbax.desktop.release import addressed_home
+
+    home = addressed_home(arguments.home)
+    if arguments.installed and not home.installed:
+        raise StudioFailed(f"--installed names the installed Studio, but {HOME_VARIABLE} names {home.paths.instance_root}.")
+    return home
+
+
+def runpod_machines(
+    home: AddressedHome, targets: Sequence[str], *, check: Callable[[str, RunPodMachine], None],
+) -> Machines:
     """The RunPod account, the machines ``targets`` and the session records of the installed Studio, read as Studio
-    reads them; ``check`` refuses a machine the caller cannot use."""
+    reads them; ``check`` refuses a machine the caller cannot use. The account's key belongs to the installed Studio,
+    so ``home`` must be it."""
     from feedbax.desktop.machines import read_machines
-    from feedbax.desktop.release import AppPaths
     from feedbax.desktop.remote_runs import runpod_credentials, runpod_root, studio_ssh_identity
     from feedbax.orchestration.runpod import SubprocessRunPodTransport
     from feedbax.orchestration.runpod_session_provider import RunPodAcquisition
     from feedbax.persistence.ssh_store import SSHStoreConnection
 
-    paths = AppPaths.resolve()
+    if not home.installed:
+        raise StudioFailed("RunPod machines are the installed Studio's: use --installed.")
+    paths = home.paths
     added = read_machines(paths.settings).machines
     for target in targets:
         if (machine := added.get(target)) is None:
@@ -571,11 +595,3 @@ def commit_argument(value: str) -> str:
     if not re.fullmatch(r"[0-9a-f]{7,40}", value):
         raise argparse.ArgumentTypeError("a commit of 7 to 40 lowercase hex digits")
     return value
-
-
-
-
-def installed_control() -> Path:
-    from feedbax.desktop.release import AppPaths
-
-    return AppPaths.resolve().service_socket
