@@ -11,6 +11,7 @@ import pytest
 from feedbax.contracts.refusal import Refused
 from feedbax.host import AdmissionItem, Job, Launch
 from feedbax.host.protocol import TRAINING_ENTRYPOINT
+from feedbax.host import ladder
 from feedbax.host.ladder import _BEFORE_LADDER
 from feedbax.host.store import Store, dump
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -123,3 +124,32 @@ def test_checkpoint_export_refuses_replacement_store_at_the_same_path(tmp_path):
         with pytest.raises(Refused, match="belongs to a different Store") as refused:
             host.checkpoint_for_export(**export)
         assert refused.value.refusals[0].code == "checkpoint_unreadable"
+
+
+def test_a_job_admitted_before_the_store_key_authenticates_its_store_after_it(tmp_path):
+    """A Host record from before Stores were keyed by path keyed its jobs by the stored id. Caught: after the ladder
+    step, the job's Store no longer authenticates (its completion is refused as another Store's), a second folder no
+    longer attaches to it, or a held output loses its producer's Store."""
+    store = ImmutableArtifactBlobProvider(tmp_path / "results")
+    stored = store.ensure_stored_id()
+    database = tmp_path / "host.sqlite3"
+    host = Store(database)
+    job = train("train", "folder", tmp_path, store)
+    with closing(host.db):
+        assert admit(host, job)["disposition"] == "admitted"
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("UPDATE jobs SET store_id=?", (stored,))
+        db.execute("INSERT INTO held_outputs VALUES (?,?,'states','force',?,?,1)", (stored, REQUEST, job.id, "0" * 64))
+        db.execute("INSERT INTO viewer_holds VALUES (?,?,0)", (stored, "evaluate:" + "b" * 64))
+        db.execute(f"PRAGMA user_version={ladder.VERSION - 1}")
+
+    host = Store(database)
+    with closing(host.db):
+        assert [tuple(row) for row in host.db.execute("SELECT store_id FROM jobs")] == [(store.store_id,)]
+        assert [tuple(row) for row in host.db.execute("SELECT store_id FROM held_outputs")] == [(store.store_id,)]
+        assert host.db.execute("SELECT count(*) FROM viewer_holds").fetchone()[0] == 0
+        export = {"job_id": job.id, "project": job.project, "manifest_root": str(store.root), "update": 1}
+        assert host.checkpoint_for_export(**export) is None
+        other = train("other", "folder-b", tmp_path / "b", store)
+        attached = admit(host, other)
+        assert (attached["job_id"], attached["disposition"]) == (job.id, "attached")

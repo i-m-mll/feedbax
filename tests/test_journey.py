@@ -145,3 +145,33 @@ def test_a_reader_added_after_a_run_again_binds_the_newest_attempt(journey, refe
     (made_for_it,) = latest.keys() - again.keys()
     assert _bound(journey, reader, producer) == {made_for_it}, (first, again, latest)
     check(journey, reference)
+
+
+def _activity(journey: Journey) -> tuple[set[tuple[str, str]], dict, set[str]]:
+    """What the original project shows of the Host and its Store: its job list with the live jobs of its Store, the
+    plan of a collection that keeps no past result, and the jobs that hold anything in its Store."""
+    key = journey.store.store_id
+    snapshot = journey.host.jobs_snapshot(project=project_id(journey.folder), live_store_id=key, held_store=key)
+    plan = journey.succeeds("store", "gc", ".", "--keep", "none")
+    return (
+        {(job["id"], job["state"]) for job in snapshot["jobs"]},
+        {name: plan[name] for name in ("due", "waiting", "frees")},
+        {binding.job for binding in journey.host.bindings(key)},
+    )
+
+
+@pytest.mark.xdist_group(f"journey-{(len(ROWS) + 2) % SHARDS}")
+def test_a_copy_of_the_project_run_at_the_same_home_shares_nothing_with_it(journey, reference):
+    """[issue:a98bd38]: the owner copies the project folder with its Store beside the original and runs in the copy, on
+    the same Host. Caught: the copy's jobs show in the original's job list, its stopped Train holds results in the
+    original's Store, or the original's collection plan changes."""
+    before = _activity(journey)
+    copy = journey.copy("copy")
+    assert project_id(copy.folder) != project_id(journey.folder)
+    assert copy.store.store_id != journey.store.store_id
+    copy.run("train_c", again=True, until=1)
+    stopped = [job for job in copy.host.jobs(project=project_id(copy.folder)) if job["state"] == "stopped"]
+    assert stopped and all(job["checkpoint"] for job in stopped), stopped
+    assert _activity(journey) == before
+    check(copy, reference)
+    check(journey, reference)

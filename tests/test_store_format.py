@@ -115,7 +115,7 @@ def test_a_store_written_with_the_success_index_is_converted_once_when_opened(tm
     (store.root / "retention").mkdir()
     (store.root / "retention" / "index.json").write_bytes(b'{"roots":[]}')
     objects = _objects(store.root)
-    store_id = store.read_store_id()
+    store_id = store.read_stored_id()
 
     converted = _reopened(store.root)
     assert _refs(store.root) == expected
@@ -144,7 +144,7 @@ def test_a_store_a_later_release_wrote_is_refused(tmp_path):
     """Caught: a Store in a format this release does not know opened as if it were its own."""
     store, _ = _results(tmp_path)
     before = _refs(store.root)
-    _store_document(store, {"format": 4, "id": store.read_store_id()})
+    _store_document(store, {"format": 4, "id": store.read_stored_id()})
     with pytest.raises(StoreFormatError, match="format 4"):
         _reopened(store.root)
     assert _refs(store.root) == before
