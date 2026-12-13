@@ -473,6 +473,7 @@ def test_shutdown_ends_the_host_with_its_live_jobs_and_workers(tmp_path):
 def test_a_host_that_holds_its_root_before_binding_its_address_is_waited_for(tmp_path, monkeypatch):
     """A retirement asked of a Host that holds its root and has not bound its address waits for its answer."""
     import math
+    from feedbax import process_state
     from feedbax.host.daemon import Host
     from tests.support.inline_host import InlineExecutor
 
@@ -484,10 +485,14 @@ def test_a_host_that_holds_its_root_before_binding_its_address_is_waited_for(tmp
     def retire() -> str:
         return client.retire_runtime(runtime, release, "defer")["status"]
 
+    reads = []
+    read = process_state.read
+    monkeypatch.setattr(process_state, "read", lambda *args: reads.append(args) or read(*args))
+
     async def scenario() -> str:
         host = Host(client.root, idle_exit_seconds=math.inf, executor=InlineExecutor())
         asked = asyncio.create_task(asyncio.to_thread(retire))
-        await asyncio.sleep(0.2)
+        await wait_until_async(lambda: len(reads) >= 3)  # the client reads the Host as starting, and waits
         assert not asked.done()
         serving = asyncio.create_task(host.run())
         try:
@@ -928,7 +933,7 @@ def test_a_request_a_stopping_host_refused_is_sent_once_more_to_the_host_after_i
         stopping.close()
         following.close()
         for thread in threads:
-            thread.join(1)
+            thread.join(HANG_SECONDS)
         client.address.unlink(missing_ok=True)
 
 

@@ -11,7 +11,7 @@ import shutil
 import socket
 import sys
 import tempfile
-import time
+import threading
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -24,12 +24,14 @@ from feedbax.desktop.transport import ScriptedWindows
 from feedbax.host import HostClient
 from feedbax.host import client as client_module
 from feedbax.host import daemon
+from tests.support.hang import HANG_SECONDS, hold_until
 from tests.support.inline_host import inline_host_at
 
 _SILENCE = 0.5
 """The Host's silence limit in these tests, `HANG_SECONDS` in the product."""
-_BUSY = 3 * _SILENCE
-"""How long the Host writes, then settles, in each phase: longer than any limit the stop has."""
+_BEYOND = 10
+"""The Service's signs of life, each `_SILENCE / 5` apart, that each phase of the Host's work outlasts: twice the
+silence limit."""
 
 
 def test_a_stop_whose_host_writes_and_settles_for_longer_than_any_limit_completes(tmp_path, monkeypatch):
@@ -40,30 +42,36 @@ def test_a_stop_whose_host_writes_and_settles_for_longer_than_any_limit_complete
     runtime = Path(os.path.realpath(sys.executable))
     release = runtime.parent.parent
     monkeypatch.setenv("FEEDBAX_DESKTOP_RELEASE_ROOT", str(release))
-    retire, begun = daemon.Host._retire, 0.0
+    retire, line = daemon.Host._retire, transport_module._line
+    written, settled = threading.Event(), threading.Event()
+    alive = []
 
-    def slow(self, *args, **kwargs):
-        elapsed = time.monotonic() - begun
-        if elapsed < _BUSY:
-            time.sleep(_BUSY)
-        if time.monotonic() - begun < 2 * _BUSY:
+    def counted(state: dict) -> bytes:
+        if set(state) == {"seconds"}:
+            alive.append(state)
+            if len(alive) % _BEYOND == 0:
+                (settled if written.is_set() else written).set()
+        return line(state)
+
+    def gated(self, *args, **kwargs):
+        hold_until(written.is_set, "the Host's write")
+        if not settled.is_set():
             return {"status": "settling", "jobs": ["settling"]}
         return retire(self, *args, **kwargs)
 
-    monkeypatch.setattr(daemon.Host, "_retire", slow)
+    monkeypatch.setattr(transport_module, "_line", counted)
+    monkeypatch.setattr(daemon.Host, "_retire", gated)
     with inline_host_at(tmp_path / "host") as host:
         app = FastAPI()
         server = SimpleNamespace(should_exit=False)
         service = ServiceRuntime(runtime, Path("uv"), None, release, None)
         _register_stop(app, server, ScriptedWindows(), Retirement(HostClient(host.root, interpreter=None), service))
-        begun = time.monotonic()
         with TestClient(app) as control:
             answer = control.post("/_desktop/stop", json={"disposition": "checkpoint"})
         lines = [json.loads(line) for line in answer.text.splitlines()]
-    assert time.monotonic() - begun >= 2 * _BUSY
     *repeats, result = lines
     assert result == {"status": "ready_to_stop", "disposition": "checkpoint"}
-    assert repeats and all(set(line) == {"seconds"} for line in repeats)
+    assert len(repeats) >= 2 * _BEYOND and all(set(line) == {"seconds"} for line in repeats)
     assert server.should_exit
 
 
@@ -85,14 +93,18 @@ def test_a_stop_whose_host_is_silent_ends_refused(tmp_path, monkeypatch):
             server = SimpleNamespace(should_exit=False)
             service = ServiceRuntime(runtime, Path("uv"), None, runtime.parent.parent, None)
             _register_stop(app, server, ScriptedWindows(), Retirement(host, service))
-            begun = time.monotonic()
+            answers = []
             with TestClient(app) as control:
-                answer = control.post("/_desktop/stop", json={"disposition": "checkpoint"})
+                stopping = threading.Thread(
+                    target=lambda: answers.append(control.post("/_desktop/stop", json={"disposition": "checkpoint"})),
+                )
+                stopping.start()
+                stopping.join(HANG_SECONDS)
     finally:
         os.close(lock)
         shutil.rmtree(root)
-    assert time.monotonic() - begun < 10 * _SILENCE
-    result = json.loads(answer.text.splitlines()[-1])
+    assert answers, "the stop still waits on a Host that has been silent past the hang limit"
+    result = json.loads(answers[0].text.splitlines()[-1])
     assert result["status"] == "refused"
     assert [refusal["code"] for refusal in result["refusals"]] == ["host_unanswered"]
     assert not server.should_exit

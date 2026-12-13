@@ -24,7 +24,7 @@ from feedbax.contracts.jobs import JobStatus, StudioJobSubmission
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_refs import RequestId
-from feedbax.contracts.strict_json import strict_model_validate_json
+from feedbax.contracts.strict_json import strict_json_loads, strict_model_validate_json, strict_validate_json
 from feedbax.host.plan_history import plan_run_key
 from feedbax.host import logs as host_logs
 from feedbax.host.protocol import LIVE_STATES, EventPage, HostCursor, StopMode
@@ -338,7 +338,7 @@ def _visible(
     if submission_json is not None:
         submission = strict_model_validate_json(StudioJobSubmission, submission_json)
         items = {item.run_key: item for item in submission.items}
-    ended = set(_ROWS.validate_json(ended_json))
+    ended = set(strict_validate_json(_ROWS, ended_json))
     rows = []
     for key, request_id in zip(delegated.run_keys, delegated.request_ids, strict=True):
         if key in ended:
@@ -435,9 +435,10 @@ class ApprovedSessionRuns:
         ).fetchall()
         requests: list[RequestId] = []
         for failed, run_keys, request_ids, ended_json in rows:
-            ended = _ROWS.validate_json(ended_json)
+            ended = strict_validate_json(_ROWS, ended_json)
             more = [
-                (key, request) for key, request in zip(_ROWS.validate_json(run_keys), json.loads(request_ids), strict=True)
+                (key, request)
+                for key, request in zip(strict_validate_json(_ROWS, run_keys), strict_json_loads(request_ids), strict=True)
                 if key in keys and key not in ended
             ]
             if more:
