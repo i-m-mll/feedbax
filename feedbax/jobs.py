@@ -3270,11 +3270,21 @@ def _verify_evaluate_receipt(attempt: Mapping[str, Any], success: Success) -> No
         raise JobConflict("Evaluate observation differs from its exact Store receipt.")
 
 
+@dataclass(frozen=True, slots=True)
+class CustodyTaken:
+    """What taking custody of one attempt left in the destination Store."""
+
+    ref: ContentObjectRef
+    held_beside: bool = False
+    """The attempt succeeded but its request's result here is another: the attempt is held and that result stays."""
+
+
 def take_custody(
     source: StoreEndpoint, attempt: Mapping[str, Any], *, project: str, store: Path,
     progress: Callable[[StoreTransferProgress], None] | None = None,
-) -> ContentObjectRef:
-    """Copy and verify one attempt's content into ``store``, returning what was taken; it reads no project and no registry.
+) -> CustodyTaken:
+    """Copy and verify one attempt's content into ``store``, returning what was taken and whether a succeeded attempt
+    is held beside the result here; it reads no project and no registry.
 
     A live Train is taken at the source's current entry, which can be newer than the observed one. A succeeded Train
     also brings its final entry, so ``store`` holds every checkpoint it published. The destination Store answers what
@@ -3292,11 +3302,11 @@ def take_custody(
     destination = ImmutableArtifactBlobProvider(store)
     if state != "succeeded":
         if state not in _LIVE_STATES and held_train_job_ref(destination, attempt_id) == ref:
-            return ref
-        return collect_train_job(
+            return CustodyTaken(ref)
+        return CustodyTaken(collect_train_job(
             source, destination, attempt=attempt_id, request_id=request_id,
             expected=None if state in _LIVE_STATES else ref, progress=progress,
-        ).object_ref
+        ).object_ref)
     view = SuccessView(destination)
     held = view.attempt_ref(attempt_id)
     if held is None:
@@ -3317,7 +3327,7 @@ def take_custody(
         final = ContentObjectRef.model_validate(entry)
         if held_train_job_ref(destination, attempt_id) != final:
             collect_train_job(source, destination, attempt=attempt_id, request_id=request_id, expected=final, progress=progress)
-    return ref
+    return CustodyTaken(ref, held_beside=view.authored_ref(request_id) != ref)
 
 
 def _require_train_continuation(success: Success) -> None:
