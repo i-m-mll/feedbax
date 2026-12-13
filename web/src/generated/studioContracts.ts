@@ -1903,6 +1903,18 @@ export type MatrixCompositionDelta = {
   "schema_version"?: string | null;
 };
 
+export type MeanClockUnmatched = {
+  "code": "mean_clock_unmatched";
+  "at"?: Place;
+  "trial": string;
+};
+
+export type MeanEpochOutsideSamples = {
+  "code": "mean_epoch_outside_samples";
+  "at"?: Place;
+  "trial": string;
+};
+
 export type Member = "variable" | "epoch" | "signal";
 
 export type MemberExposed = boolean;
@@ -2963,7 +2975,7 @@ export type Reduction = "mean" | "sum" | "last" | "max";
 
 export type Reference = StepReference | RunReference | OmittedReference | DocumentInputReference | FollowedReference;
 
-export type Refusal = ValueMissing | ValueWrongType | ValueNotAbove | ValueBelowMinimum | ValueNotBelow | ValueAboveMaximum | ValueNotOneOf | TextTooLong | TextTooShort | TooManyItems | TooFewItems | ValueNotExpected | ValueNotValid | MissingStep | StepCycle | MissingDocument | DocumentCycle | BadPointer | BadReference | MissingAuthority | BadExternalContent | InvalidPayload | AuthoredGraphVariation | InvalidDelta | InvalidSweep | UnknownRow | UnboundRequired | UnknownSchema | InvalidDocument | UnsupportedPlan | ModelsDiffer | BlockedInput | MissingPackage | PackageUnavailable | ExpressionParse | ExpressionUnknownName | ExpressionDuplicateName | ExpressionUnknownFunction | ExpressionPluginMissing | ExpressionArity | ExpressionTypeMismatch | ExpressionUnitMismatch | ExpressionLevelTooFine | ExpressionOutOfScope | ExpressionCycle | ExpressionUnboundedLength | ExpressionLengthBudget | ExpressionMissingLimit | ExpressionListCount | ExpressionStructure | CannotRunRequest | CheckpointMisfit | SetFieldInvalid | ModelOwnerUnsupported | UndeclaredMetric | CheckpointReplicatesDiffer | CheckpointMethodNeeded | CheckpointStateMismatch | ModelHasNoComponents | ObjectiveHasNoEnabledTerms | SetNeedsTask | InputNotKept | NotReproducible | ResultsUnread | StatusUnavailable | ProjectInvalid | InvalidProjectInput | JobConflicted | RuleRefused | ProjectFileUnavailable | RevisionChanged | RunsUnconfirmed | TrialViewUnavailable | ModelEditRefusal | UnknownRun | AmbiguousRun | SideRunKind | SideRunPath | SideRunIsARow | StepChanged | SideRunLive | UnknownSideRun | UnknownResult | NotAnOperation | ReadByHeavyStep | ReleaseRefused | UnknownCommand | InvalidArguments | AdmissionRejected | NoteWithoutSet | AgainWithoutRuns | UnknownAddress | AddressNamesNothing | KeepOfRow | NothingToRecompute | NotATrainRun | NoAttemptToResume | CannotResume | RetirementRefused | RetirementOfKept | UnknownSelector | PackagesUnloadable | StoreCheckRefused | ObjectInTrash | StoreRefused | StudioNotRunning | ServiceFailed | LockStale | SyncFailed | NoFeedbax | FeedbaxDiffers | RunningServiceDiffers | ProjectFolderGone | BackendFailed | BackendExited | ServiceStopping | StudioUnreachable | TicketWaiting | ProtocolDiffers | CommandFailed | ProducerHasNoResult | UpdateNotSaved | NoSuchOutput | ProducerChanged | OutputUnreadable | CheckoutRemoved | ProjectMissing | ProjectFolderReplaced | AuthoredFileMissing | AuthoredFileExists | JobMissing | FolderBusy | FolderRefused | FolderNotListed | JobActivityStopped | ProviderNotAnswering | SessionRefused | AdmissionLost | MachineQuoteUnapproved | MachineApprovalUnavailable | ReplayStartAfterBoundary | PlanHasNoStep | PlanHasNoRun | ComponentMissing | HelpNotEditable | HelpEditRefused | ReplayRefused | AttemptNotOfRow | CheckpointUnavailable | DatasetFieldMissing | ProducerEndedWithout | NoSpace | BackendUnavailable | WindowMustReconnect | DesktopUnauthorised | NoScriptedWindows | TicketNeedsOneChoice | PreferencesTooLarge | LastSeenTooLarge | ActivityReleaseDiffers | StopModeUnknown | ServiceAlreadyStopping | AdmittedByEarlierRelease | AdmittedElsewhere | AdmissionChanged | RunAlreadyResumed | AttemptAlreadyRunning | CollectedAttemptUnreadable | StoreUnreadable | CheckpointUnreadable | RetainedAttemptElsewhere | CollectionDiffers | VenueExpired | VenueInitialized | VenueUninitialized | VenueFenceUnreadable | VenueFenced | VenueClosing | VenueNotClosing | VenueBusy | RuntimeStopping | RuntimeOwnedElsewhere | AcceleratorUnavailable | RootHeld | ProtocolVersionDiffers | RunRecordNewer | RunRecordUnconvertible | RunRecordUnconverted | RunRecordDiskFull | MessageTooLarge | HostDidNotStart | HostDisconnected | HostUnanswered | HostClientClosed | OutcomeUnknown | HostSourceDiffers | OutputNotKept | SelectionValueMissing | FileRevisionUnavailable;
+export type Refusal = ValueMissing | ValueWrongType | ValueNotAbove | ValueBelowMinimum | ValueNotBelow | ValueAboveMaximum | ValueNotOneOf | TextTooLong | TextTooShort | TooManyItems | TooFewItems | ValueNotExpected | ValueNotValid | MissingStep | StepCycle | MissingDocument | DocumentCycle | BadPointer | BadReference | MissingAuthority | BadExternalContent | InvalidPayload | AuthoredGraphVariation | InvalidDelta | InvalidSweep | UnknownRow | UnboundRequired | UnknownSchema | InvalidDocument | UnsupportedPlan | ModelsDiffer | BlockedInput | MissingPackage | PackageUnavailable | ExpressionParse | ExpressionUnknownName | ExpressionDuplicateName | ExpressionUnknownFunction | ExpressionPluginMissing | ExpressionArity | ExpressionTypeMismatch | ExpressionUnitMismatch | ExpressionLevelTooFine | ExpressionOutOfScope | ExpressionCycle | ExpressionUnboundedLength | ExpressionLengthBudget | ExpressionMissingLimit | ExpressionListCount | ExpressionStructure | CannotRunRequest | CheckpointMisfit | SetFieldInvalid | ModelOwnerUnsupported | UndeclaredMetric | CheckpointReplicatesDiffer | CheckpointMethodNeeded | CheckpointStateMismatch | ModelHasNoComponents | ObjectiveHasNoEnabledTerms | SetNeedsTask | InputNotKept | NotReproducible | ResultsUnread | StatusUnavailable | ProjectInvalid | InvalidProjectInput | JobConflicted | RuleRefused | ProjectFileUnavailable | RevisionChanged | RunsUnconfirmed | TrialViewUnavailable | ModelEditRefusal | UnknownRun | AmbiguousRun | SideRunKind | SideRunPath | SideRunIsARow | StepChanged | SideRunLive | UnknownSideRun | UnknownResult | NotAnOperation | ReadByHeavyStep | ReleaseRefused | UnknownCommand | InvalidArguments | AdmissionRejected | NoteWithoutSet | AgainWithoutRuns | UnknownAddress | AddressNamesNothing | KeepOfRow | NothingToRecompute | NotATrainRun | NoAttemptToResume | CannotResume | RetirementRefused | RetirementOfKept | UnknownSelector | PackagesUnloadable | StoreCheckRefused | ObjectInTrash | StoreRefused | StudioNotRunning | ServiceFailed | LockStale | SyncFailed | NoFeedbax | FeedbaxDiffers | RunningServiceDiffers | ProjectFolderGone | BackendFailed | BackendExited | ServiceStopping | StudioUnreachable | TicketWaiting | ProtocolDiffers | CommandFailed | ProducerHasNoResult | UpdateNotSaved | NoSuchOutput | ProducerChanged | MeanClockUnmatched | MeanEpochOutsideSamples | OutputUnreadable | CheckoutRemoved | ProjectMissing | ProjectFolderReplaced | AuthoredFileMissing | AuthoredFileExists | JobMissing | FolderBusy | FolderRefused | FolderNotListed | JobActivityStopped | ProviderNotAnswering | SessionRefused | AdmissionLost | MachineQuoteUnapproved | MachineApprovalUnavailable | ReplayStartAfterBoundary | PlanHasNoStep | PlanHasNoRun | ComponentMissing | HelpNotEditable | HelpEditRefused | ReplayRefused | AttemptNotOfRow | CheckpointUnavailable | DatasetFieldMissing | ProducerEndedWithout | NoSpace | BackendUnavailable | WindowMustReconnect | DesktopUnauthorised | NoScriptedWindows | TicketNeedsOneChoice | PreferencesTooLarge | LastSeenTooLarge | ActivityReleaseDiffers | StopModeUnknown | ServiceAlreadyStopping | AdmittedByEarlierRelease | AdmittedElsewhere | AdmissionChanged | RunAlreadyResumed | AttemptAlreadyRunning | CollectedAttemptUnreadable | StoreUnreadable | CheckpointUnreadable | RetainedAttemptElsewhere | CollectionDiffers | VenueExpired | VenueInitialized | VenueUninitialized | VenueFenceUnreadable | VenueFenced | VenueClosing | VenueNotClosing | VenueBusy | RuntimeStopping | RuntimeOwnedElsewhere | AcceleratorUnavailable | RootHeld | ProtocolVersionDiffers | RunRecordNewer | RunRecordUnconvertible | RunRecordUnconverted | RunRecordDiskFull | MessageTooLarge | HostDidNotStart | HostDisconnected | HostUnanswered | HostClientClosed | OutcomeUnknown | HostSourceDiffers | OutputNotKept | SelectionValueMissing | FileRevisionUnavailable;
 
 export type RegisteredComponent = {
   "kind": "definition";
@@ -9326,6 +9338,20 @@ export const refusalTexts = {
       "producer": "key"
     }
   },
+  "mean_clock_unmatched": {
+    "kind": "refused",
+    "template": "Mean needs one recorded clock for trial {trial}; the runs the figure reads have none or several.",
+    "slots": {
+      "trial": "name"
+    }
+  },
+  "mean_epoch_outside_samples": {
+    "kind": "refused",
+    "template": "Mean cannot align trial {trial}: an epoch recorded for it lies outside its samples.",
+    "slots": {
+      "trial": "name"
+    }
+  },
   "output_unreadable": {
     "kind": "refused",
     "template": "The saved {output} cannot be read.",
@@ -9906,6 +9932,8 @@ export const refusalContracts = {
   "update_not_saved": "UpdateNotSaved",
   "no_such_output": "NoSuchOutput",
   "producer_changed": "ProducerChanged",
+  "mean_clock_unmatched": "MeanClockUnmatched",
+  "mean_epoch_outside_samples": "MeanEpochOutsideSamples",
   "output_unreadable": "OutputUnreadable",
   "checkout_removed": "CheckoutRemoved",
   "project_missing": "ProjectMissing",
@@ -13023,6 +13051,22 @@ export const MatrixCompositionDeltaSchema: z.ZodType<MatrixCompositionDelta> = z
   }).strict()
 );
 
+export const MeanClockUnmatchedSchema: z.ZodType<MeanClockUnmatched> = z.lazy(() =>
+  z.object({
+    "code": z.literal("mean_clock_unmatched"),
+    "at": PlaceSchema.optional(),
+    "trial": z.string(),
+  }).strict()
+);
+
+export const MeanEpochOutsideSamplesSchema: z.ZodType<MeanEpochOutsideSamples> = z.lazy(() =>
+  z.object({
+    "code": z.literal("mean_epoch_outside_samples"),
+    "at": PlaceSchema.optional(),
+    "trial": z.string(),
+  }).strict()
+);
+
 export const MemberSchema: z.ZodType<Member> = z.lazy(() =>
   z.union([z.literal("variable"), z.literal("epoch"), z.literal("signal")])
 );
@@ -14442,7 +14486,7 @@ export const ReferenceSchema: z.ZodType<Reference> = z.lazy(() =>
 );
 
 export const RefusalSchema: z.ZodType<Refusal> = z.lazy(() =>
-  z.union([ValueMissingSchema, ValueWrongTypeSchema, ValueNotAboveSchema, ValueBelowMinimumSchema, ValueNotBelowSchema, ValueAboveMaximumSchema, ValueNotOneOfSchema, TextTooLongSchema, TextTooShortSchema, TooManyItemsSchema, TooFewItemsSchema, ValueNotExpectedSchema, ValueNotValidSchema, MissingStepSchema, StepCycleSchema, MissingDocumentSchema, DocumentCycleSchema, BadPointerSchema, BadReferenceSchema, MissingAuthoritySchema, BadExternalContentSchema, InvalidPayloadSchema, AuthoredGraphVariationSchema, InvalidDeltaSchema, InvalidSweepSchema, UnknownRowSchema, UnboundRequiredSchema, UnknownSchemaSchema, InvalidDocumentSchema, UnsupportedPlanSchema, ModelsDifferSchema, BlockedInputSchema, MissingPackageSchema, PackageUnavailableSchema, ExpressionParseSchema, ExpressionUnknownNameSchema, ExpressionDuplicateNameSchema, ExpressionUnknownFunctionSchema, ExpressionPluginMissingSchema, ExpressionAritySchema, ExpressionTypeMismatchSchema, ExpressionUnitMismatchSchema, ExpressionLevelTooFineSchema, ExpressionOutOfScopeSchema, ExpressionCycleSchema, ExpressionUnboundedLengthSchema, ExpressionLengthBudgetSchema, ExpressionMissingLimitSchema, ExpressionListCountSchema, ExpressionStructureSchema, CannotRunRequestSchema, CheckpointMisfitSchema, SetFieldInvalidSchema, ModelOwnerUnsupportedSchema, UndeclaredMetricSchema, CheckpointReplicatesDifferSchema, CheckpointMethodNeededSchema, CheckpointStateMismatchSchema, ModelHasNoComponentsSchema, ObjectiveHasNoEnabledTermsSchema, SetNeedsTaskSchema, InputNotKeptSchema, NotReproducibleSchema, ResultsUnreadSchema, StatusUnavailableSchema, ProjectInvalidSchema, InvalidProjectInputSchema, JobConflictedSchema, RuleRefusedSchema, ProjectFileUnavailableSchema, RevisionChangedSchema, RunsUnconfirmedSchema, TrialViewUnavailableSchema, ModelEditRefusalSchema, UnknownRunSchema, AmbiguousRunSchema, SideRunKindSchema, SideRunPathSchema, SideRunIsARowSchema, StepChangedSchema, SideRunLiveSchema, UnknownSideRunSchema, UnknownResultSchema, NotAnOperationSchema, ReadByHeavyStepSchema, ReleaseRefusedSchema, UnknownCommandSchema, InvalidArgumentsSchema, AdmissionRejectedSchema, NoteWithoutSetSchema, AgainWithoutRunsSchema, UnknownAddressSchema, AddressNamesNothingSchema, KeepOfRowSchema, NothingToRecomputeSchema, NotATrainRunSchema, NoAttemptToResumeSchema, CannotResumeSchema, RetirementRefusedSchema, RetirementOfKeptSchema, UnknownSelectorSchema, PackagesUnloadableSchema, StoreCheckRefusedSchema, ObjectInTrashSchema, StoreRefusedSchema, StudioNotRunningSchema, ServiceFailedSchema, LockStaleSchema, SyncFailedSchema, NoFeedbaxSchema, FeedbaxDiffersSchema, RunningServiceDiffersSchema, ProjectFolderGoneSchema, BackendFailedSchema, BackendExitedSchema, ServiceStoppingSchema, StudioUnreachableSchema, TicketWaitingSchema, ProtocolDiffersSchema, CommandFailedSchema, ProducerHasNoResultSchema, UpdateNotSavedSchema, NoSuchOutputSchema, ProducerChangedSchema, OutputUnreadableSchema, CheckoutRemovedSchema, ProjectMissingSchema, ProjectFolderReplacedSchema, AuthoredFileMissingSchema, AuthoredFileExistsSchema, JobMissingSchema, FolderBusySchema, FolderRefusedSchema, FolderNotListedSchema, JobActivityStoppedSchema, ProviderNotAnsweringSchema, SessionRefusedSchema, AdmissionLostSchema, MachineQuoteUnapprovedSchema, MachineApprovalUnavailableSchema, ReplayStartAfterBoundarySchema, PlanHasNoStepSchema, PlanHasNoRunSchema, ComponentMissingSchema, HelpNotEditableSchema, HelpEditRefusedSchema, ReplayRefusedSchema, AttemptNotOfRowSchema, CheckpointUnavailableSchema, DatasetFieldMissingSchema, ProducerEndedWithoutSchema, NoSpaceSchema, BackendUnavailableSchema, WindowMustReconnectSchema, DesktopUnauthorisedSchema, NoScriptedWindowsSchema, TicketNeedsOneChoiceSchema, PreferencesTooLargeSchema, LastSeenTooLargeSchema, ActivityReleaseDiffersSchema, StopModeUnknownSchema, ServiceAlreadyStoppingSchema, AdmittedByEarlierReleaseSchema, AdmittedElsewhereSchema, AdmissionChangedSchema, RunAlreadyResumedSchema, AttemptAlreadyRunningSchema, CollectedAttemptUnreadableSchema, StoreUnreadableSchema, CheckpointUnreadableSchema, RetainedAttemptElsewhereSchema, CollectionDiffersSchema, VenueExpiredSchema, VenueInitializedSchema, VenueUninitializedSchema, VenueFenceUnreadableSchema, VenueFencedSchema, VenueClosingSchema, VenueNotClosingSchema, VenueBusySchema, RuntimeStoppingSchema, RuntimeOwnedElsewhereSchema, AcceleratorUnavailableSchema, RootHeldSchema, ProtocolVersionDiffersSchema, RunRecordNewerSchema, RunRecordUnconvertibleSchema, RunRecordUnconvertedSchema, RunRecordDiskFullSchema, MessageTooLargeSchema, HostDidNotStartSchema, HostDisconnectedSchema, HostUnansweredSchema, HostClientClosedSchema, OutcomeUnknownSchema, HostSourceDiffersSchema, OutputNotKeptSchema, SelectionValueMissingSchema, FileRevisionUnavailableSchema])
+  z.union([ValueMissingSchema, ValueWrongTypeSchema, ValueNotAboveSchema, ValueBelowMinimumSchema, ValueNotBelowSchema, ValueAboveMaximumSchema, ValueNotOneOfSchema, TextTooLongSchema, TextTooShortSchema, TooManyItemsSchema, TooFewItemsSchema, ValueNotExpectedSchema, ValueNotValidSchema, MissingStepSchema, StepCycleSchema, MissingDocumentSchema, DocumentCycleSchema, BadPointerSchema, BadReferenceSchema, MissingAuthoritySchema, BadExternalContentSchema, InvalidPayloadSchema, AuthoredGraphVariationSchema, InvalidDeltaSchema, InvalidSweepSchema, UnknownRowSchema, UnboundRequiredSchema, UnknownSchemaSchema, InvalidDocumentSchema, UnsupportedPlanSchema, ModelsDifferSchema, BlockedInputSchema, MissingPackageSchema, PackageUnavailableSchema, ExpressionParseSchema, ExpressionUnknownNameSchema, ExpressionDuplicateNameSchema, ExpressionUnknownFunctionSchema, ExpressionPluginMissingSchema, ExpressionAritySchema, ExpressionTypeMismatchSchema, ExpressionUnitMismatchSchema, ExpressionLevelTooFineSchema, ExpressionOutOfScopeSchema, ExpressionCycleSchema, ExpressionUnboundedLengthSchema, ExpressionLengthBudgetSchema, ExpressionMissingLimitSchema, ExpressionListCountSchema, ExpressionStructureSchema, CannotRunRequestSchema, CheckpointMisfitSchema, SetFieldInvalidSchema, ModelOwnerUnsupportedSchema, UndeclaredMetricSchema, CheckpointReplicatesDifferSchema, CheckpointMethodNeededSchema, CheckpointStateMismatchSchema, ModelHasNoComponentsSchema, ObjectiveHasNoEnabledTermsSchema, SetNeedsTaskSchema, InputNotKeptSchema, NotReproducibleSchema, ResultsUnreadSchema, StatusUnavailableSchema, ProjectInvalidSchema, InvalidProjectInputSchema, JobConflictedSchema, RuleRefusedSchema, ProjectFileUnavailableSchema, RevisionChangedSchema, RunsUnconfirmedSchema, TrialViewUnavailableSchema, ModelEditRefusalSchema, UnknownRunSchema, AmbiguousRunSchema, SideRunKindSchema, SideRunPathSchema, SideRunIsARowSchema, StepChangedSchema, SideRunLiveSchema, UnknownSideRunSchema, UnknownResultSchema, NotAnOperationSchema, ReadByHeavyStepSchema, ReleaseRefusedSchema, UnknownCommandSchema, InvalidArgumentsSchema, AdmissionRejectedSchema, NoteWithoutSetSchema, AgainWithoutRunsSchema, UnknownAddressSchema, AddressNamesNothingSchema, KeepOfRowSchema, NothingToRecomputeSchema, NotATrainRunSchema, NoAttemptToResumeSchema, CannotResumeSchema, RetirementRefusedSchema, RetirementOfKeptSchema, UnknownSelectorSchema, PackagesUnloadableSchema, StoreCheckRefusedSchema, ObjectInTrashSchema, StoreRefusedSchema, StudioNotRunningSchema, ServiceFailedSchema, LockStaleSchema, SyncFailedSchema, NoFeedbaxSchema, FeedbaxDiffersSchema, RunningServiceDiffersSchema, ProjectFolderGoneSchema, BackendFailedSchema, BackendExitedSchema, ServiceStoppingSchema, StudioUnreachableSchema, TicketWaitingSchema, ProtocolDiffersSchema, CommandFailedSchema, ProducerHasNoResultSchema, UpdateNotSavedSchema, NoSuchOutputSchema, ProducerChangedSchema, MeanClockUnmatchedSchema, MeanEpochOutsideSamplesSchema, OutputUnreadableSchema, CheckoutRemovedSchema, ProjectMissingSchema, ProjectFolderReplacedSchema, AuthoredFileMissingSchema, AuthoredFileExistsSchema, JobMissingSchema, FolderBusySchema, FolderRefusedSchema, FolderNotListedSchema, JobActivityStoppedSchema, ProviderNotAnsweringSchema, SessionRefusedSchema, AdmissionLostSchema, MachineQuoteUnapprovedSchema, MachineApprovalUnavailableSchema, ReplayStartAfterBoundarySchema, PlanHasNoStepSchema, PlanHasNoRunSchema, ComponentMissingSchema, HelpNotEditableSchema, HelpEditRefusedSchema, ReplayRefusedSchema, AttemptNotOfRowSchema, CheckpointUnavailableSchema, DatasetFieldMissingSchema, ProducerEndedWithoutSchema, NoSpaceSchema, BackendUnavailableSchema, WindowMustReconnectSchema, DesktopUnauthorisedSchema, NoScriptedWindowsSchema, TicketNeedsOneChoiceSchema, PreferencesTooLargeSchema, LastSeenTooLargeSchema, ActivityReleaseDiffersSchema, StopModeUnknownSchema, ServiceAlreadyStoppingSchema, AdmittedByEarlierReleaseSchema, AdmittedElsewhereSchema, AdmissionChangedSchema, RunAlreadyResumedSchema, AttemptAlreadyRunningSchema, CollectedAttemptUnreadableSchema, StoreUnreadableSchema, CheckpointUnreadableSchema, RetainedAttemptElsewhereSchema, CollectionDiffersSchema, VenueExpiredSchema, VenueInitializedSchema, VenueUninitializedSchema, VenueFenceUnreadableSchema, VenueFencedSchema, VenueClosingSchema, VenueNotClosingSchema, VenueBusySchema, RuntimeStoppingSchema, RuntimeOwnedElsewhereSchema, AcceleratorUnavailableSchema, RootHeldSchema, ProtocolVersionDiffersSchema, RunRecordNewerSchema, RunRecordUnconvertibleSchema, RunRecordUnconvertedSchema, RunRecordDiskFullSchema, MessageTooLargeSchema, HostDidNotStartSchema, HostDisconnectedSchema, HostUnansweredSchema, HostClientClosedSchema, OutcomeUnknownSchema, HostSourceDiffersSchema, OutputNotKeptSchema, SelectionValueMissingSchema, FileRevisionUnavailableSchema])
 );
 
 export const RegisteredComponentSchema: z.ZodType<RegisteredComponent> = z.lazy(() =>
@@ -21840,6 +21884,8 @@ export interface ContractTypeMap {
   ManualCombination: ManualCombination;
   Marker: Marker;
   MatrixCompositionDelta: MatrixCompositionDelta;
+  MeanClockUnmatched: MeanClockUnmatched;
+  MeanEpochOutsideSamples: MeanEpochOutsideSamples;
   Member: Member;
   MemberExposed: MemberExposed;
   MemberFamily: MemberFamily;
@@ -23156,6 +23202,8 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ManualCombination: ManualCombinationSchema,
   Marker: MarkerSchema,
   MatrixCompositionDelta: MatrixCompositionDeltaSchema,
+  MeanClockUnmatched: MeanClockUnmatchedSchema,
+  MeanEpochOutsideSamples: MeanEpochOutsideSamplesSchema,
   Member: MemberSchema,
   MemberExposed: MemberExposedSchema,
   MemberFamily: MemberFamilySchema,
