@@ -424,8 +424,14 @@ def input_member_write(binding: InputBinding | None, member: str, write: PatchVa
     return written if isinstance(binding, list) else written[0]
 
 
+def _taken_axes(sweep: Sweep) -> Iterator[Axis]:
+    """The sweep's axes, without those a step of its chain did not take."""
+    untaken = sweep.untaken_axes
+    yield from (axis for name, axis in sweep.axes.items() if axis is not None and name not in untaken)
+
+
 def _patch_sets(sweep: Sweep) -> Iterator[PatchSet]:
-    for axis in sweep.axes.values():
+    for axis in _taken_axes(sweep):
         if isinstance(axis, NamedAxis):
             yield from (value for value in axis.values.values() if value is not None)
     yield from (row for row in sweep.rows.values() if row is not None)
@@ -433,13 +439,14 @@ def _patch_sets(sweep: Sweep) -> Iterator[PatchSet]:
 
 
 def patched_bindings(sweep: Sweep | None) -> Iterator[tuple[str, InputBinding]]:
-    """Each input binding the sweep's values, rows and exceptions set, with its role; an invalid one is left to Plan."""
+    """Each input binding the sweep's taken axes, its rows and its exceptions set, with its role; an invalid one is left
+    to Plan."""
     if sweep is None:
         return
     writes: list[tuple[str, PatchValue]] = []
     for patches in _patch_sets(sweep):
         writes.extend((path, write) for path, write in patches.patches.items() if write is not None)
-    for axis in sweep.axes.values():
+    for axis in _taken_axes(sweep):
         if isinstance(axis, ListedAxis):
             writes.extend((axis.path, SetValue(value=value)) for value in axis.values)
     for path, write in writes:
