@@ -18,22 +18,33 @@ from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
-from feedbax.persistence.store_damage import require_sound
+from feedbax.persistence.store_damage import Unreadable, require_sound
+from feedbax.contracts.job_inputs import JobInputs, delivered
+from feedbax.contracts.refusal import Refused
 
 
 class CompletionFileError(ValueError):
     """A pinned completion file is absent, malformed or changed."""
 
 
-def read_completion_bindings() -> dict:
-    """Read the binding sidecar authenticated by this Host delivery."""
-    pinned = current_delivery().completion_bindings
+def read_bound_inputs() -> JobInputs:
+    """The job's inputs as the Host bound them for this delivery, authenticated by the delivery's digest."""
+    pinned = current_delivery().bound_inputs
     if pinned is None:
-        raise CompletionFileError("This Host delivery has no completion bindings.")
+        raise CompletionFileError("This Host delivery has no bound inputs.")
     raw = pinned.path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != pinned.sha256:
-        raise CompletionFileError("Host completion binding changed after assignment.")
-    return strict_json_loads(raw)
+        raise CompletionFileError("The Host's bound inputs changed after assignment.")
+    try:
+        return delivered(strict_json_loads(raw))
+    except (ValueError, TypeError, KeyError) as error:
+        raise CompletionFileError(str(error)) from error
+
+
+def refused_error(refused: Refused | Unreadable) -> dict:
+    """A job's error for the first refusal of ``refused``: its code, its parameters and its text."""
+    refusal = refused.refusal if isinstance(refused, Unreadable) else refused.refusals[0]
+    return refusal.model_dump(mode="json") | {"message": refusal.text()}
 
 
 def completion_checkpoint(root: Path, checkpoint: dict) -> PublishedTrainingCheckpoint:

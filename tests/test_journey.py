@@ -281,3 +281,34 @@ def test_a_copied_home_lists_a_store_below_the_format_as_not_known_and_changes_n
     journey.serve("host")
     check(journey, reference)
     assert store_format(json.loads((store.root / "store.json").read_bytes())) == STORE_FORMAT
+
+
+def test_an_evaluate_and_a_train_whose_input_bytes_are_gone_end_unreadable(journey):
+    """Caught: the worker of an Evaluate of a Train, or of a Train started from its checkpoint, whose Model's bytes
+    leave the Store after the job was assigned ends it with an exception's text rather than `output_unreadable`
+    naming the Train."""
+    from feedbax.persistence.receipt_content import success_content_objects
+
+    view = SuccessView(journey.store)
+    (train,) = {
+        job["request"] for job in journey.host.jobs()
+        if json.JSONDecoder().raw_decode(job["data"]["run_key"])[0][1] == "train"
+    }
+    (model,) = view.read_receipt(authored(view, train)).products["checkpoint"]
+    with deliveries_held():
+        submission = journey.succeeds("run", ".", ROW, "train_c", "--again", "--start-long")
+        admitted = {item["job_id"] for item in submission["items"] if item["disposition"] == "admitted"}
+        assert len(admitted) == 2, submission["items"]
+        wait_until(lambda: any(
+            job["state"] in ("assigned", "running") for job in journey.host.jobs() if job["id"] in admitted
+        ) or None)
+        for ref in success_content_objects(journey.store, model):
+            journey.store.object_path(ref).unlink(missing_ok=True)
+    (jobs,) = wait_until(lambda: journey._settled(submission["project_id"]))
+    ended = {
+        job["request"].split(":")[0]: (job["state"], job["outcome"]["error"]["code"], job["outcome"]["error"].get("producer"))
+        for job in jobs if job["id"] in admitted
+    }
+    assert ended == {
+        "evaluate": ("failed", "output_unreadable", train), "train": ("failed", "output_unreadable", train),
+    }, ended

@@ -19,7 +19,7 @@ from pydantic import TypeAdapter
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import LightOrigins
 from feedbax.contracts.execution_target import attempt_target
-from feedbax.contracts.request_refs import BestRank
+from feedbax.contracts.job_inputs import Edge, Pinned, subject_binding
 from feedbax.persistence.checkpoint_selection import CheckpointSelection
 from feedbax.persistence.outputs import launch_checkpoint, read_result
 from feedbax.host.live_evaluate import PLACEMENT_EVENT
@@ -29,7 +29,7 @@ from feedbax.host.protocol import MANAGED_ENTRYPOINTS
 from feedbax.host.records import DeferredReuse
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
-from feedbax.persistence.store_damage import inspect_without_recording
+from feedbax.persistence.store_damage import Unreadable, inspect_without_recording
 from feedbax.validity.admission import decide_validity, validity_reason
 from feedbax.validity.project_admission import (
     current_input_differences, file_differences, is_long, is_quick, request_kind, reuse_disposition,
@@ -261,6 +261,9 @@ class DeferredAdmissions:
             if self.store.exclude_empty_light(row, origins):
                 return
             equal = self._equal_inputs(row, published, view, origins, bindings)
+        except Unreadable as unreadable:
+            self._block(row, unreadable.refusal.code, unreadable.refusal.text())
+            return
         except _UNAVAILABLE as error:
             self._block(row, "dependency_corrupt", str(error))
             return
@@ -293,18 +296,14 @@ class DeferredAdmissions:
                 self._block_unconfirmed(row, validity_reason(validity) or "its result is out of date")
 
     def _input_authority(self, row: sqlite3.Row, view: SuccessView) -> tuple[LightOrigins, list[dict]]:
-        """The result each input of a reservation reads, its model's included, and its model's bindings, checked."""
+        """The result each input of a reservation reads, its model's included, and the binding of its model as an
+        Evaluate pins it or the Host bound it on an edge, checked."""
         inputs = self.store.inputs(row)
         origins = self.store.origins(row, inputs, model=True)
-        bindings = self.store.subject(row, inputs)
-        self.store.verify_completion_bindings(row, json.loads(row["launch"]), bindings)
-        for binding in bindings:
-            if "best_rank" in binding:
-                from feedbax.persistence.canonical_evaluate import best_bound_rank
-
-                rank = BestRank.model_validate(json.loads(row["launch"])["payload"]["canonical_request"]["checkpoint"])
-                best_bound_rank(rank, binding, store=view.store)
-        return origins, bindings
+        delivered = self.store.delivered(row, inputs)
+        self.store.verify_delivered(row, delivered)
+        bound = inputs.kind == "evaluate" or isinstance(inputs.model, Edge) and inputs.model.completion
+        return origins, [subject_binding(delivered)] if bound and isinstance(delivered.model, Pinned) else []
 
     @staticmethod
     def _equal_inputs(

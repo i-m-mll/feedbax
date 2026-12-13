@@ -23,6 +23,7 @@ from pathlib import Path
 
 from feedbax._secure_fs import directory_operation
 from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts import job_inputs
 from feedbax.contracts.execution_target import HostRuntime
 from feedbax.contracts.refusal import (
     AcceleratorUnavailable, CollectionDiffers, MessageTooLarge, ProtocolVersionDiffers, Refused, RootHeld, RunRecordDiskFull,
@@ -32,7 +33,8 @@ from feedbax.host.errors import defect_reply, refused_reply
 from feedbax.host import frames, jax_cache, live_evaluate, logs, memory
 from feedbax.persistence.checkpoint_selection import CheckpointSelection
 from feedbax.persistence.outputs import launch_checkpoint
-from feedbax.persistence.completion import CompletionFileError
+from feedbax.persistence.completion import CompletionFileError, refused_error
+from feedbax.persistence.store_damage import Unreadable
 from feedbax.host.io import OWNER_ENV, encode, private_directory, socket_path, write_json
 from feedbax.host.executor import Executor, ProcessExecutor
 from feedbax.host.platform import FileChanges, ProcessExit, local_filesystem
@@ -651,26 +653,24 @@ class Host:
         key, profile = self._profile(launch, row["slot"], self._runtime(json.loads(row["data"])))
         if "light_affinity" in profile and self._light_busy(key):
             return
-        origins = None
-        model_subject = None
+        delivered = ended = None
         try:
             inputs = self.store.inputs(row)
-            bindings = [dict(binding) for binding in inputs.bindings]
-            if inputs.kind == "light":
-                origins = self.store.origins(row, inputs)
-                if self.store.exclude_empty_light(row, origins):
+            if inputs.kind is not None:
+                delivered = self.store.delivered(row, inputs)
+                if inputs.kind == "light" and self.store.exclude_empty_light(row, delivered.origins):
                     return
-            elif inputs.kind == "train":
-                origins = self.store.origins(row, inputs) or None
-            ended = self.store.ended_without(row, origins) if origins is not None else None
-            subject = self.store.subject(row, inputs)
-            self.store.verify_completion_bindings(row, launch, subject)
-            model_subject = next((binding["model_subject"] for binding in subject if "model_subject" in binding), None)
+                ended = self.store.ended_without(row, delivered.origins)
+                self.store.verify_delivered(row, delivered)
         except CompletionFileError as error:
             with self.store.db:
                 self.store.finished(
                     row, failure("dependency_corrupt", str(error), outcome="blocked")
                 )
+            return
+        except Unreadable as unreadable:
+            with self.store.db:
+                self.store.finished(row, {"outcome": "blocked", "error": refused_error(unreadable)})
             return
         if ended is not None:
             with self.store.db:
@@ -711,18 +711,12 @@ class Host:
         paths["scratch"].mkdir(parents=True, exist_ok=True)
         paths["held"] = self.store.held.root
         write_json(paths["input"], launch["payload"])
-        completion_bindings_sha256 = None
-        if bindings or origins is not None or model_subject is not None:
-            paths["completion_bindings"] = paths["directory"] / "completion-bindings.json"
-            delivery_bindings: JsonObject = {"bindings": bindings}
-            if origins is not None:
-                delivery_bindings["origins"] = {
-                    producer: origin.model_dump(mode="json") for producer, origin in origins.items()
-                }
-            if model_subject is not None:
-                delivery_bindings["model_subject"] = model_subject
-            completion_bindings_sha256 = hashlib.sha256(encode(delivery_bindings)).hexdigest()
-            write_json(paths["completion_bindings"], delivery_bindings)
+        bound_inputs_sha256 = None
+        if delivered is not None:
+            paths["bound_inputs"] = paths["directory"] / "bound-inputs.json"
+            bound_inputs = job_inputs.delivery(delivered)
+            bound_inputs_sha256 = hashlib.sha256(encode(bound_inputs)).hexdigest()
+            write_json(paths["bound_inputs"], bound_inputs)
         live_evaluate_sha256 = None
         owner = live_evaluate.choose_evaluation(self.store.db, row) if row["request"].startswith("train:") else None
         if owner is not None:
@@ -774,7 +768,7 @@ class Host:
                 "project_root": launch.get("project_root"),
                 "environment_root": launch.get("environment_root"),
                 "entrypoint": launch["warm_entrypoint"],
-                "completion_bindings_sha256": completion_bindings_sha256,
+                "bound_inputs_sha256": bound_inputs_sha256,
                 "live_evaluate_sha256": live_evaluate_sha256,
                 "startup_log": str(worker.profile_dir / "startup.log"),
                 "expires_at": self.session.state.expires_at if self.session is not None else None,

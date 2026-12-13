@@ -50,14 +50,14 @@ from feedbax.dataset import Dataset
 from feedbax.contracts.member_stack import labelled_members
 from feedbax.dataset_sweep import dataset_entries, stack_dataset_members, stack_updates
 from feedbax.persistence.checkpoint_publication import checkpoint_series_members
-from feedbax.persistence.completion import read_completion_bindings
+from feedbax.persistence.completion import read_bound_inputs, refused_error
+from feedbax.persistence.store_damage import Unreadable, opening
 from feedbax.execution.trial_clock import TrialClockRecord
 from feedbax.host.io import append
 from feedbax.host.model_checkpoint_input import bind_managed_inputs
 from feedbax.host.light_jobs import (
     LightDeclaration,
-    LightCompletionBindings,
-    bound_checkpoints,
+    checkpoint_input,
     LightDelivery,
     dataset_member,
     report_artifacts,
@@ -85,14 +85,26 @@ def _open_input(
     store: ImmutableArtifactBlobProvider, member: BoundMember, stack: ExitStack,
     held: ImmutableArtifactBlobProvider | None = None,
 ) -> Dataset:
-    if member.content.media_type == TRAIN_METRIC_HISTORY_MEDIA_TYPE:
-        return stack.enter_context(open_metric_dataset(store, member.content))
-    if not member.kept:
-        if held is None:
-            raise ValueError(f"Input {member.key!r} is not kept, and this delivery has no held outputs to read it from.")
-        assert member.selection is not None
-        return _open_held(store, held, member.selection, dataset_member(member), stack)
-    return stack.enter_context(open_stored_dataset(store, dataset_member(member)))
+    """The dataset ``member`` reads: refused as `output_unreadable` when the Store's bytes of it are gone, and as
+    `output_not_kept` when it is not kept and the Host's held bytes are gone."""
+    with ExitStack() as reading:
+        if member.kept and member.selection is not None:
+            reading.enter_context(opening(*_output(store, member.selection)))
+        if member.content.media_type == TRAIN_METRIC_HISTORY_MEDIA_TYPE:
+            return stack.enter_context(open_metric_dataset(store, member.content))
+        if not member.kept:
+            if held is None:
+                raise ValueError(f"Input {member.key!r} is not kept, and this delivery has no held outputs to read it from.")
+            assert member.selection is not None
+            return _open_held(store, held, member.selection, dataset_member(member), stack)
+        return stack.enter_context(open_stored_dataset(store, dataset_member(member)))
+
+
+def _output(store: ImmutableArtifactBlobProvider, selection: Selection) -> tuple[str, str]:
+    """The producer request and ``role/member`` of the output ``selection`` reads."""
+    producer = SuccessView(store).read_receipt(selection.receipt)
+    (role,) = {role for role, items in producer.products.items() if any(item.name == selection.member for item in items)}
+    return producer.request.id, f"{role}/{selection.member}"
 
 
 def _open_held(
@@ -104,11 +116,8 @@ def _open_held(
     try:
         return stack.enter_context(open_stored_dataset(held, ref))
     except FileNotFoundError as error:
-        producer = SuccessView(store).read_receipt(selection.receipt)
-        (role,) = {role for role, items in producer.products.items() if any(item.name == selection.member for item in items)}
-        raise Refused(OutputNotKept(
-            producer=producer.request.id, outputs=(f"{role}/{selection.member}",),
-        )) from error
+        producer, output = _output(store, selection)
+        raise Refused(OutputNotKept(producer=producer, outputs=(output,))) from error
 
 
 def _open_member(
@@ -507,7 +516,7 @@ def main(_argv: list[str]) -> int:
     log = current.event_log
     payload = current.input.read_bytes()
     delivery = LightDelivery.model_validate(strict_json_loads(payload))
-    exact = LightCompletionBindings.model_validate(read_completion_bindings())
+    inputs = read_bound_inputs()
     store = ImmutableArtifactBlobProvider(delivery.manifest_root)
     view = SuccessView(store)
     request = view.read_request(delivery.request)
@@ -520,9 +529,9 @@ def main(_argv: list[str]) -> int:
         assert delivery.declaration is not None
         delivery.declaration.require_resolved(operation)
     try:
-        checkpoints, closure = bound_checkpoints(delivery, exact.bindings)
+        checkpoints, closure = checkpoint_input(inputs)
         _, bindings, _ = bind_managed_inputs(
-            view, delivery.request, origins=exact.origins, checkpoints=checkpoints, closure=closure,
+            view, delivery.request, origins=inputs.origins, checkpoints=checkpoints, closure=closure,
             items=delivery.items,
         )
         progress.phase("running")
@@ -536,6 +545,9 @@ def main(_argv: list[str]) -> int:
         return 0
     except OperationRefused as error:
         append(log, "result", {"outcome": "failed", "error": error.refused.error()}, sync=True)
+        return 1
+    except (Refused, Unreadable) as error:
+        append(log, "result", {"outcome": "failed", "error": refused_error(error)}, sync=True)
         return 1
     except OmittedDatasetField as error:
         append(log, "result", {"outcome": "failed", "error": {

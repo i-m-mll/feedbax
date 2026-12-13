@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple, assert_never
 from uuid import uuid4
 
 from pydantic import TypeAdapter
@@ -16,7 +16,7 @@ from pydantic import TypeAdapter
 from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import (
-    EmptyInputExclusion, ExcludedProduct, HeldTrainSubject, MetricExclusion, NotKeptProduct, Products,
+    CheckpointPublicationSource, EmptyInputExclusion, ExcludedProduct, HeldTrainSubject, MetricExclusion, NotKeptProduct, Products,
     RequestObject, TerminalTrainSubject, excluded_inputs,
 )
 from feedbax.contracts.refusal import (
@@ -41,7 +41,7 @@ from feedbax.persistence.completion import (
 )
 from feedbax.contracts.job_inputs import (
     Content, Edge, EdgeRow, Excluded, Held, Input, JobInputs, Members, Origin, Pinned, Ranked as RankedInput, Start, Synthesized, SynthesizedSubjectBinding,
-    Terminal, Whole, pinned_origin,
+    Terminal, Whole, model_fields, model_selection, pinned_origin, subject_binding,
 )
 from feedbax.host.deferred_reuse import DeferredAdmissions
 from feedbax.host.bindings import DISMISSED_PREFIX, bindings, inputs as job_inputs, job_inputs as inputs_of, may_run, reads
@@ -51,7 +51,7 @@ from feedbax.host import memory
 from feedbax.contracts.outputs import makes_not_kept
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostCursor, MalformedCall, can_resume_attempt
 from feedbax.host.records import TerminalReuse
-from feedbax.persistence.store_damage import inspect_without_recording
+from feedbax.persistence.store_damage import Unreadable, inspect_without_recording, opening
 
 if TYPE_CHECKING:
     from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
@@ -817,7 +817,7 @@ class Store:
         collected = read_train_job(self._success_view(root).store, payload["collected_resume"]) if payload.get("collected_resume") else None
         ref = publish_train_success(
             root, row["id"], row["request"], payload, outcome,
-            self._train_start(row, payload) if collected is None else None, collected=collected,
+            self._train_start(row) if collected is None else None, collected=collected,
             target=attempt_target(json.loads(row["data"]).get("target")),
             execution_evidence=self._execution_evidence(outcome),
             origins=self._train_origins(row) if collected is None else None,
@@ -829,18 +829,14 @@ class Store:
         assert all(isinstance(origin, ContentObjectRef) for origin in origins.values())
         return dict(origins) or None  # type: ignore[arg-type]
 
-    def _train_start(self, row: sqlite3.Row, payload: dict) -> ContentObjectRef | None:
-        """The receipt of the predecessor whose last checkpoint a Train attempt started from, as the binding it
-        recorded names it; None for one that started from no Train."""
-        from feedbax.host.job_completion import read_stored_training_binding
-
-        (digest,) = self.db.execute("SELECT binding_sha256 FROM jobs WHERE id=?", (row["id"],)).fetchone()
-        if digest is None:
-            raise ValueError("The Train attempt recorded no binding")
-        root = Path(payload["manifest_root"])
-        stored = read_stored_training_binding(root, row["id"], digest)
-        start = stored.launch(self._success_view(root).store).canonical_request.start
-        return start.receipt if start is not None else None
+    def _train_start(self, row: sqlite3.Row) -> ContentObjectRef | None:
+        """The receipt of the predecessor whose last checkpoint a Train attempt started from, as its delivered inputs
+        name it; None for one that started from no Train."""
+        match self._delivered_model(row, self.inputs(row)):
+            case Pinned(_, Start(start)):
+                return start.receipt
+            case _:
+                return None
 
     def _advance_train_entry(self, row: sqlite3.Row) -> None:
         """Advance the attempt's Store entry to name every checkpoint it has published.
@@ -904,7 +900,7 @@ class Store:
             inputs = original.inputs
         else:
             inputs = bind_train_inputs(
-                view, request, self._train_start(row, payload), binding,
+                view, request, self._train_start(row), binding,
                 origins=self._train_origins(row),
             )
         (raw,) = self.db.execute(
@@ -934,7 +930,7 @@ class Store:
 
         launch = json.loads(row["launch"])
         payload = launch["payload"]
-        (binding,) = self.subject(row, self.inputs(row)) or ({},)
+        binding = subject_binding(self.delivered(row))
         ref = publish_evaluate_success(
             attempt=row["id"], request_id=row["request"], project=row["project"],
             payload=payload, receipt=outcome["receipt"], binding=binding,
@@ -964,8 +960,7 @@ class Store:
         payload = json.loads(row["launch"])["payload"]
         scratch = self.scratch(row) if self.scratch is not None else None
         ref = publish_light_success(
-            payload, row["id"], row["request"], self.origins(row, inputs := self.inputs(row)), outcome["products"],
-            checkpoint_bindings=tuple(dict(binding) for binding in inputs.bindings),
+            payload, row["id"], row["request"], self.delivered(row), outcome["products"],
             provider=outcome.get("provider"),
             target=attempt_target(json.loads(row["data"]).get("target")),
             execution_evidence=self._execution_evidence(outcome),
@@ -1230,6 +1225,8 @@ class Store:
                 item.producer: origin for item in items
                 if isinstance(item, Edge | Pinned | Excluded) and (origin := self._origin(row, item, view)) is not None
             }
+        except Unreadable:
+            raise
         except (ValueError, TypeError, KeyError, OSError) as error:
             raise CompletionFileError(str(error)) from error
 
@@ -1251,23 +1248,63 @@ class Store:
             case _:
                 return pinned_origin(item)
 
-    def subject(self, row: sqlite3.Row, inputs: JobInputs) -> list[dict]:
-        """The bindings of a job's model as its launch pins it or the Host bound it: an Evaluate's terminal Model,
-        held checkpoints or synthesized Model, else the binding of each satisfied completion edge. An Evaluate of a
-        loaded Model, a pinned Train start and a light job's pinned checkpoints have none."""
-        match inputs.model:
-            case Pinned(_, Terminal(pin)):
-                return [{"terminal": pin.model_dump(mode="json")}]
-            case Pinned(_, Held(pin)):
-                return [{"held": pin.model_dump(mode="json")}]
-            case Pinned(_, Synthesized(receipt, key)) if key is not None:
-                return [{"model_subject": SynthesizedSubjectBinding(receipt=receipt, key=key).model_dump(mode="json")}]
-            case Edge(_, job, False) if inputs.kind == "evaluate":
-                return [{"model_subject": self._synthesized(row, job).model_dump(mode="json")}]
-        bound = [dict(binding) for binding in inputs.bindings]
-        if inputs.kind == "evaluate" and isinstance(inputs.model, Edge | RankedInput) and len(bound) != 1:
-            raise CompletionFileError("An Evaluate has no single bound subject.")
-        return bound
+    def delivered(self, row: sqlite3.Row, inputs: JobInputs | None = None) -> JobInputs:
+        """The job's inputs as its worker opens them and its publication records them: each edge read as the pin it
+        became. A completion edge reads as what the Host bound on it, a Train's as the start that binding names; an
+        edge to a Synthesize as its Model; any other edge as its producer's result or stated absence."""
+        inputs = self.inputs(row) if inputs is None else inputs
+        return JobInputs(inputs.kind, self._delivered_model(row, inputs), {
+            producer: Pinned(producer, Whole(origin)) if isinstance(origin, ContentObjectRef) else Excluded(producer, origin)
+            for producer, origin in self.origins(row, inputs).items()
+        })
+
+    def _delivered_model(self, row: sqlite3.Row, inputs: JobInputs) -> Content | Pinned | None:
+        payload = json.loads(row["launch"])["payload"]
+        try:
+            match inputs.model:
+                case None | Content() | Pinned():
+                    return inputs.model
+                case Edge(producer, job, completion, bound) if completion:
+                    if bound is None:
+                        raise ValueError("The job's checkpoint input is not bound.")
+                    selection = model_selection(bound)
+                    if inputs.kind == "train":
+                        from feedbax.persistence.train_start import store_train_start
+
+                        if not isinstance(selection, Terminal):
+                            raise ValueError("A Train starts from its predecessor's last checkpoint.")
+                        reference = ProductRef.model_validate(payload["canonical_request"]["checkpoint"])
+                        view = self._success_view(payload["manifest_root"])
+                        with opening(producer, reference.role):
+                            return Pinned(producer, Start(store_train_start(view, selection.subject, reference)))
+                    return Pinned(producer, selection)
+                case Edge(producer, job) if inputs.kind == "evaluate":
+                    synthesized = self._synthesized(row, job)
+                    return Pinned(producer, Synthesized(synthesized.receipt, synthesized.key))
+                case Edge(producer, job):
+                    source = self.get(job)
+                    view = self._success_view(payload["manifest_root"])
+                    if source is None or not self._shares_scope(source, row["project"], view.store.read_store_id()):
+                        raise ValueError("The job's Model input's producer is missing or in another Store.")
+                    return Pinned(producer, Synthesized(ContentObjectRef.model_validate(self._light_result(view, source))))
+                case RankedInput(edges):
+                    bound = [edge.bound for edge in edges if edge.bound is not None]
+                    if len(bound) != 1:
+                        raise ValueError("An Evaluate has no single bound subject.")
+                    (binding,) = bound
+                    rank = BestRank.model_validate(payload["canonical_request"]["checkpoint"])
+                    from feedbax.persistence.canonical_evaluate import best_bound_rank
+
+                    winner = rank.candidates[best_bound_rank(rank, dict(binding))].reference.request_id
+                    return Pinned(winner, model_selection(binding))
+                case Excluded():
+                    raise ValueError("A job's model is not an exclusion.")
+                case _:
+                    assert_never(inputs.model)
+        except Unreadable:
+            raise
+        except (ValueError, TypeError, KeyError, OSError) as error:
+            raise CompletionFileError(str(error)) from error
 
     def _synthesized(self, row: sqlite3.Row, job: str) -> SynthesizedSubjectBinding:
         """The Model an Evaluate reads from the Synthesize job ``job``: its result's receipt and the Model's key."""
@@ -1289,7 +1326,7 @@ class Store:
     def ended_without(self, row: sqlite3.Row, origins: Mapping[str, Origin]) -> ProducerEndedWithout | None:
         """Whether a reader's producer ended without an item the reader names: each item a light job's or a Train's
         dataset input names is looked up through the resolver in the attempts of the result its origin names."""
-        from feedbax.persistence.outputs import named_item
+        from feedbax.persistence.outputs import read_result
 
         launch = json.loads(row["launch"])
         payload = launch["payload"]
@@ -1309,10 +1346,11 @@ class Store:
             view = self._success_view(payload["manifest_root"])
             for producer, (role, names) in reads.items():
                 if isinstance(ref := origins.get(producer), ContentObjectRef):
-                    receipt = view.read_receipt(ref)
-                    if missing := sorted(name for name in names if named_item(view, ref, receipt, role, name) is None):
+                    reading = read_result(view, ref)
+                    if missing := sorted(name for name in names if reading.item(role, name) is None):
                         return ProducerEndedWithout(
-                            producer=producer, job=receipt.attempt, outputs=tuple(f"{role}/{name}" for name in missing),
+                            producer=producer, job=reading.receipt.attempt,
+                            outputs=tuple(f"{role}/{name}" for name in missing),
                         )
         except (ValueError, TypeError, KeyError, OSError) as error:
             raise CompletionFileError(str(error)) from error
@@ -3313,64 +3351,57 @@ class Store:
             "live_evaluation_points": live_evaluate.selected_points(self.db, job["id"], walked["members"]),
         }
 
-    def verify_completion_bindings(self, row: sqlite3.Row, launch: dict, bindings: list[dict]) -> None:
-        """Authenticate ``bindings``, the job's `input_bindings`, against the Store."""
+    def verify_delivered(self, row: sqlite3.Row, inputs: JobInputs) -> None:
+        """Authenticate the model of ``inputs``, the job's `delivered` inputs, against the Store: a Train's terminal
+        Model as its reader's rule asks, and each checkpoint's content, refused as `output_unreadable` when its bytes
+        are gone. A start was verified when the Host read it."""
+        from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
+        from feedbax.persistence.evaluation_subject import read_terminal_train_subject
+        from feedbax.persistence.receipt_content import verify_success_content
         from feedbax.persistence.train_metrics import passes_final_metric_condition
 
-        payload = launch["payload"]
-        request = payload.get("canonical_request") or {}
-        if bindings and (root := payload.get("manifest_root")) is not None:
-            self._require_completion_store(row, root)
-        for binding in bindings:
-            if "model_subject" in binding:
-                continue
-            checkpoint = request.get("checkpoint")
-            if isinstance(checkpoint, dict) and checkpoint.get("kind") == "conditional":
-                view = self._success_view(payload["manifest_root"])
-                try:
-                    if "terminal" not in binding:
-                        raise ValueError("A conditional checkpoint's binding names no final Train result.")
-                    producer = view.read_receipt(TerminalTrainSubject.model_validate(binding["terminal"]).receipt)
-                    if not passes_final_metric_condition(view.store, producer, ConditionalProduct.model_validate(checkpoint)):
-                        raise ValueError("The producer's final metrics do not meet the rule.")
-                except (OSError, TypeError, KeyError, ValueError) as error:
-                    raise CompletionFileError(str(error)) from error
-            if "held" in binding or "checkpoints" in binding:
-                from feedbax.contracts.effective_success import BoundMember
-                from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
-                from feedbax.persistence.receipt_content import verify_success_content
+        if not isinstance(model := inputs.model, Pinned):
+            return
+        payload = json.loads(row["launch"])["payload"]
+        self._require_completion_store(row, payload["manifest_root"])
+        view = self._success_view(payload["manifest_root"])
+        store = view.store
 
-                try:
-                    if "held" in binding:
-                        pin = HeldTrainSubject.model_validate(binding["held"])
-                        sources = [(publication, pin.producer) for publication in pin.checkpoints]
-                    else:
-                        evidence = [BoundMember.model_validate(item).checkpoint_model for item in binding["checkpoints"]]
-                        if None in evidence:
+        def checkpoint(publication: CheckpointPublicationSource, producer: RequestObject) -> None:
+            with opening(model.producer, f"checkpoint/{publication.pointer.completed_updates}"):
+                manifest, _ = read_retained_checkpoint(store, publication, producer)
+                verify_success_content(store, model_product(manifest))
+
+        try:
+            match model.selection:
+                case Terminal(pin, ranking):
+                    rule = (payload.get("canonical_request") or {}).get("checkpoint")
+                    if ranking is not None:
+                        from feedbax.persistence.canonical_evaluate import best_bound_rank
+
+                        best_bound_rank(BestRank.model_validate(rule), model_fields(model.selection), store=store)
+                    if isinstance(rule, dict) and rule.get("kind") == "conditional":
+                        producer = view.read_receipt(pin.receipt)
+                        if not passes_final_metric_condition(store, producer, ConditionalProduct.model_validate(rule)):
+                            raise ValueError("The producer's final metrics do not meet the rule.")
+                    with opening(model.producer, "checkpoint"):
+                        read_terminal_train_subject(store, pin, model.producer)
+                case Held(pin):
+                    for publication in pin.checkpoints:
+                        checkpoint(publication, pin.producer)
+                case Members(members):
+                    for member in members:
+                        if member.checkpoint_model is None:
                             raise ValueError("A checkpoint member has no publication")
-                        sources = [(item.publication, item.producer) for item in evidence]
-                    store = self._success_view(payload["manifest_root"]).store
-                    for publication, producer in sources:
-                        manifest, _ = read_retained_checkpoint(store, publication, producer)
-                        verify_success_content(store, model_product(manifest))
-                except (OSError, TypeError, ValueError, KeyError) as error:
-                    raise CompletionFileError(str(error)) from error
-            elif "terminal" in binding:
-                from feedbax.persistence.canonical_evaluate import exact_evaluation_subject
-                from feedbax.persistence.evaluation_subject import read_terminal_train_subject
-
-                try:
-                    store = self._success_view(payload["manifest_root"]).store
-                    reader = launch_checkpoint(row["request"], payload)
-                    producer = (
-                        exact_evaluation_subject(reader[1], binding, store=store).request_id
-                        if reader is not None and isinstance(reader[1], BestRank) else request["checkpoint"]["request_id"]
-                    )
-                    read_terminal_train_subject(store, TerminalTrainSubject.model_validate(binding["terminal"]), producer)
-                except (OSError, TypeError, ValueError, KeyError) as error:
-                    raise CompletionFileError(str(error)) from error
-            else:
-                raise CompletionFileError("The binding names no Train subject.")
+                        checkpoint(member.checkpoint_model.publication, member.checkpoint_model.producer)
+                case Start() | Synthesized() | Whole():
+                    pass
+                case _:
+                    assert_never(model.selection)
+        except Unreadable:
+            raise
+        except (OSError, TypeError, ValueError, KeyError) as error:
+            raise CompletionFileError(str(error)) from error
 
     def ready(self) -> list[sqlite3.Row]:
         """The queued jobs to start now, in each slot up to its capacity: first the jobs that read a held output, last
