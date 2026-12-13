@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from feedbax.home import WEB_DATA_VARIABLE
-from feedbax.project_folder import ProjectFolderLocation
+from feedbax.project_location import ProjectFolderLocation
 from feedbax.web.app import create_app
 
 
@@ -22,7 +22,7 @@ def open_in_place(tmp_path: Path, folder: Path):
 
 
 def project_id(client: TestClient) -> str:
-    (location,) = client.app.state.project_folders._recorded_folders()
+    (location,) = client.app.state.project_folders.locations._recorded()
     return location.project_id
 
 

@@ -29,7 +29,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.project_plan import compile_project
 from feedbax.contracts.refusal import Refused, RevisionChanged
 from feedbax.project_folder import resave_project_declaration
-from feedbax.project_folder import ProjectFolderLocation
+from feedbax.project_location import ProjectFolderLocation
 from feedbax.web.app import create_app
 from feedbax.host import HostClient
 from tests.support.refusals import written_refusals
@@ -369,7 +369,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
     assert not problems
     with TestClient(app) as client:
         folders = app.state.project_folders
-        opened = folders.open_native_selection(folders.select_native_document(declaration), declaration=declaration.name)
+        opened = folders.open_native_selection(folders.locations.document(declaration), declaration=declaration.name)
         assert opened.snapshot.project_id == submission.project_id
         studio_status = StudioSavedTrainRuns.model_validate(
             whole_train_runs(client, walkthrough.name, read_text_project_snapshot(walkthrough).revision),

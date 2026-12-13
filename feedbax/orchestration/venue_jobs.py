@@ -46,9 +46,8 @@ from feedbax.orchestration.venue_admissions import Unanswered, admissions, answe
 from feedbax.persistence.ssh_store import RemoteStore, SSHStoreConnection
 from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.application.composition import load_application
-from feedbax.project_folder import (
-    ProjectFolderLocation, SavedPlanMemo, SettledProjectPlan, _folder_lock, compile_saved_project,
-)
+from feedbax.project_folder import SavedPlanMemo, SettledProjectPlan, _folder_lock, compile_saved_project
+from feedbax.project_location import ProjectFolderLocation
 
 
 _PROJECT_NAME = TypeAdapter(ProjectName)

@@ -24,7 +24,8 @@ from feedbax.contracts.studio_scope import StudioStoreChoice
 from feedbax.studio.selection import StoredEdit
 from feedbax.web.services.authored_scope import choose_authored_store, choose_prepared_edit, preview_plan
 from feedbax.web.services.axis_values import axis_values
-from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService, preview_authored_files
+from feedbax.web.services.project_folder import ProjectFolderService, preview_authored_files
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.web.services.store_choice import EditStore
 from feedbax.web.services.trial_scope import file_value, reached_steps, row_exception_file, variant_file
 

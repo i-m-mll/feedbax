@@ -18,7 +18,8 @@ from feedbax.contracts.stored_model import model_member_order
 from feedbax.planner.project_plan import ProjectPlan
 from feedbax.studio.selection import StoredEdit
 from feedbax.web.services.authored_scope import choose_authored_store, edited_authored_rows, preview_plan
-from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
+from feedbax.web.services.project_folder import ProjectFolderService
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.project_folder import revision_changed
 from feedbax.web.services.store_choice import EditStore, all_readers_store
 from feedbax.web.services.trial_scope import (

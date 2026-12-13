@@ -258,7 +258,7 @@ def test_replacement_after_grant_lookup_cannot_receive_a_write(tmp_path, monkeyp
     origin = {"Origin": transport.endpoint.origin}
     assert browser.post("/_desktop/exchange", headers={**origin, "X-Feedbax-Ticket": ticket}).status_code == 204
     moved = tmp_path / "moved"
-    lookup = folders._folder
+    lookup = folders.locations.named
 
     def replace_after_lookup(project_id):
         grant = lookup(project_id)
@@ -266,7 +266,7 @@ def test_replacement_after_grant_lookup_cannot_receive_a_write(tmp_path, monkeyp
         write_train(repo)
         return grant
 
-    monkeypatch.setattr(folders, "_folder", replace_after_lookup)
+    monkeypatch.setattr(folders.locations, "named", replace_after_lookup)
     response = browser.post(
         f"/api/projects/{before.project_id}/rename",
         json={"revision": before.revision, "name": "changed"},

@@ -15,7 +15,8 @@ from feedbax.contracts.step_kinds import STEP_KINDS
 from feedbax.contracts.studio_authoring import StudioTrainStartEdit, StudioTrainStartRequest
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch
 from feedbax.studio.step_differences import difference_patches
-from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
+from feedbax.web.services.project_folder import ProjectFolderService
+from feedbax.project_location import ProjectFolderInvalid
 
 _POLICY = "checkpoint_initialization"
 _LAYER = "trial-authoring"

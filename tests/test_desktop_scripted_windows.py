@@ -110,10 +110,10 @@ def test_a_scripted_ticket_that_does_not_open_leaves_no_window(tmp_path, opening
     """Mistake: a script whose window was refused, or whose opening raised, still defers every deploy."""
     windows = ScriptedWindows()
     transport, _ = _service(Runtime(), windows)
-    folders = SimpleNamespace(select_native_folder=lambda *_: (_ for _ in ()).throw(
+    locations = SimpleNamespace(folder=lambda *_: (_ for _ in ()).throw(
         FileNotFoundError("gone") if opening == "refused" else RuntimeError("defect"),
     ))
-    transport.app.state.project_folders = folders
+    transport.app.state.project_folders = SimpleNamespace(locations=locations)
     body = {"project_folder": str(tmp_path / "missing"), "client": {"name": "script.py", "pid": 4242}}
     with _control(transport) as control:
         if opening == "refused":

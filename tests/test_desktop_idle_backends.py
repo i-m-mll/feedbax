@@ -26,7 +26,7 @@ from feedbax.host import HostClient
 from feedbax.host.python import same_python_argv
 from feedbax.process_state import Use
 from feedbax.project_environment import UvProject, environment_root
-from feedbax.project_folder import ProjectFolderLocation
+from feedbax.project_location import ProjectFolderLocation
 from tests.support.environment_project import environment_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until

@@ -27,7 +27,7 @@ from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.project_io import PROJECT_DECLARATION_SUFFIX, locate_text_project
 from feedbax.desktop.control import CONTROL_ROUTE, TICKET_CODES, Endpoint, ticket_state
 from feedbax.process_state import Use
-from feedbax.project_folder import ProjectFolderInvalid, ProjectFolderLocation
+from feedbax.project_location import ProjectFolderInvalid, ProjectFolderLocation
 from feedbax.contracts.refusal import (
     DesktopUnauthorised, NoScriptedWindows, ProjectFolderGone, ProjectInvalid, Refused, ServiceStopping,
     TicketNeedsOneChoice, WindowMustReconnect,
@@ -277,28 +277,28 @@ class DesktopTransport:
             if request.activity:
                 yield await admit(ready(_SpecialWindow.ACTIVITY))
                 return
-            folders = self.app.state.project_folders
+            locations = self.app.state.project_folders.locations
             declaration = None
             if request.project_folder is not None:
                 location = await run_in_threadpool(
-                    folders.select_native_folder, request.project_folder, request.folder_inode,
+                    locations.folder, request.project_folder, request.folder_inode,
                 )
             elif request.project_file is not None:
                 location = await run_in_threadpool(
-                    folders.select_native_document, request.project_file, request.folder_inode,
+                    locations.document, request.project_file, request.folder_inode,
                 )
                 declaration = request.project_file.name
             elif request.project_path is not None:
                 if not request.project_path.is_absolute():
                     raise ProjectFolderInvalid("Name a project by an absolute path.")
                 root, declaration = await run_in_threadpool(locate_text_project, request.project_path)
-                location = await run_in_threadpool(folders.select_native_folder, root)
+                location = await run_in_threadpool(locations.folder, root)
             elif request.project_id is not None:
                 routed = backends.location(request.project_id) if backends is not None else None
                 if routed is None:
-                    location = await run_in_threadpool(folders.select_native_id, request.project_id)
+                    location = await run_in_threadpool(locations.named, request.project_id)
                 else:
-                    location = await run_in_threadpool(folders.select_native_folder, routed.path, routed.inode)
+                    location = await run_in_threadpool(locations.folder, routed.path, routed.inode)
             else:
                 yield await admit(ready(_SpecialWindow.START))
                 return
@@ -343,10 +343,10 @@ class DesktopTransport:
                     return
 
             yield {"state": "starting"}
-            await run_in_threadpool(folders.open_native_selection, location, declaration=path.name)
+            await run_in_threadpool(self.app.state.project_folders.open_native_selection, location, declaration=path.name)
             if is_stopping():
                 raise Refused(ServiceStopping())
-            if rebind_arrangement is not None and location.path.parent == folders.root:
+            if rebind_arrangement is not None and location.path.parent == locations.root:
                 await run_in_threadpool(rebind_arrangement, project_id, location)
             yield await admit(lambda: ready(project_id)() | identified | {"declaration": str(path)})
 
@@ -395,7 +395,7 @@ class DesktopTransport:
                 return await run_in_threadpool(backends.represented, request.generation, request.model_dump(mode="json"))
             try:
                 path = await run_in_threadpool(
-                    self.app.state.project_folders.represented_declaration,
+                    self.app.state.project_folders.locations.represented_declaration,
                     request.project_id, request.folder_inode,
                 )
             except (OSError, ValueError, Refused):

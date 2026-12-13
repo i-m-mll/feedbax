@@ -8,7 +8,7 @@ import sys
 from fastapi.testclient import TestClient
 
 from feedbax.desktop.release import AppPaths
-from feedbax.project_folder import ProjectFolderLocation
+from feedbax.project_location import ProjectFolderLocation
 from feedbax.web.app import create_app
 from scripts.studio_dev import backend_runtime
 from tests.support.checked_runs import whole_train_runs

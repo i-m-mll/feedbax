@@ -96,7 +96,8 @@ from feedbax.web.services.evaluate_sources import (
     _document_changes, _read_changed_model, authored_pinned_model, evaluate_subject, evaluate_value_source,
 )
 from feedbax.web.services.pinned_model_labels import pinned_model_labels
-from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
+from feedbax.web.services.project_folder import ProjectFolderService
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.execution.trial_record import SetChoices
 from feedbax.web.services.set_authoring import prepare_set_entry_task, set_entry_member_count, trial_set_choices, trial_set_fields
 from feedbax.web.services.trial_views import PreparedTrialView, TrialExpressionField

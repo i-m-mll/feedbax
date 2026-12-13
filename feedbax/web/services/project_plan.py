@@ -186,7 +186,6 @@ from feedbax.jobs import (
     JobConflict,
     job_missing,
     StoreReads,
-    host_absent,
     JobService,
     PlanRunAdmission,
     SideRunAdmission,
@@ -198,6 +197,7 @@ from feedbax.jobs import (
     saved_request_status,
     stream_events,
 )
+from feedbax.job_status import host_absent
 from feedbax.orchestration.session import SessionError
 from feedbax.orchestration.session_jobs import ApprovedRowStatus
 from feedbax.project_folder import KEPT_COMPILE_SESSIONS, PlanProgress, SavedProjectPlans
@@ -217,7 +217,8 @@ from feedbax.web.services.axis_values import gather_axes
 from feedbax.web.services.set_authoring import trial_set_choices
 from feedbax.web.services.job_activity import HostEvent, JobActivity
 from feedbax.web.services.kept_statuses import KeptStatuses
-from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService, SettledProjectPlan
+from feedbax.web.services.project_folder import ProjectFolderService, SettledProjectPlan
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.project_members import figure_role_names
 
 if TYPE_CHECKING:

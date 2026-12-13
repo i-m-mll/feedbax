@@ -21,7 +21,7 @@ from feedbax.host.io import OWNER_ENV
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evidence import read_result_provenance
-from feedbax.project_folder import ProjectFolderLocation
+from feedbax.project_location import ProjectFolderLocation
 from tests.support.checked_runs import checked_train_runs
 from tests.support.environment_project import (
     COMPONENT, OPERATION, PACKAGE_SOURCE, analysis_step, environment_project, trained_project,

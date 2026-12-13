@@ -11,7 +11,7 @@ from feedbax.contracts.expression_site import ExpressionPartSite, project_expres
 from feedbax.contracts.expression_values import Expression, Site
 from feedbax.contracts.project_resolution import RunKey
 from feedbax.contracts.studio_trials import StudioTrialExpressionMenuRequest
-from feedbax.project_folder import ProjectFolderInvalid
+from feedbax.project_location import ProjectFolderInvalid
 
 
 @dataclass(frozen=True)

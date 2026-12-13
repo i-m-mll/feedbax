@@ -8,7 +8,7 @@ from feedbax.contracts.project import Project
 from feedbax.desktop.control import Endpoint
 from feedbax.desktop.preferences import register_preferences
 from feedbax.desktop.transport import DesktopTransport
-from feedbax.project_folder import ProjectFolderLocation
+from feedbax.project_location import ProjectFolderLocation
 from feedbax.web.app import create_app
 from tests.support.desktop_project_open import ticket_result
 from tests.support.saved_project import save_project

@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from starlette.types import ASGIApp
 
     from feedbax.host import HostClient
-    from feedbax.project_folder import ProjectFolderLocation
+    from feedbax.project_location import ProjectFolderLocation
     from feedbax.web.services.remote_runs import RemoteRunsOwner
 
 
@@ -41,7 +41,7 @@ def desktop_app() -> ASGIApp:
     from feedbax.desktop.transport import DesktopTransport
     from feedbax.host import HostClient
     from feedbax.process_state import Use
-    from feedbax.project_folder import ProjectFolderLocation
+    from feedbax.project_location import ProjectFolderLocation
     from feedbax.web.app import create_studio_app
 
     from feedbax.desktop.remote_control import RemoteRunsClient

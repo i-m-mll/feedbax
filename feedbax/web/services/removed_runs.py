@@ -4,7 +4,8 @@ from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.jobs import StudioSavedTrainKey
 from feedbax.web.services.authored_scope import preview_plan
 from feedbax.contracts.studio_removed_runs import StudioRemovedRuns, StudioRemovedRunsRequest
-from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService, preview_authored_files
+from feedbax.web.services.project_folder import ProjectFolderService, preview_authored_files
+from feedbax.project_location import ProjectFolderInvalid
 
 
 def removed_runs(folders: ProjectFolderService, project_id: str, body: StudioRemovedRunsRequest) -> StudioRemovedRuns:
