@@ -915,13 +915,16 @@ class ProjectFolderGone(Refusal, code="not_found", text="The project folder was 
 
 
 class BackendFailed(Refusal, code="backend_failed", text="The project could not start.", kind="unavailable"):
-    pass
+    log: Name | None = absent()
+    """The file the backend wrote its output to, when one was started."""
 
 
 class BackendExited(Refusal, code="backend_exited", text="The project's backend stopped.", kind="unavailable"):
-    status: int | None = absent()
-    log: Name | None = absent()
-    """The file the backend wrote its output to, when it wrote one."""
+    """A backend that had answered exited."""
+
+    status: int
+    log: Name
+    """The file the backend wrote its output to."""
 
 
 class ServiceStopping(Refusal, code="stopping", text="The Studio service is stopping.", kind="unavailable"):

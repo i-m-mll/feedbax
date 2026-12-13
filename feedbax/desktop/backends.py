@@ -2,20 +2,20 @@
 
 from __future__ import annotations
 
-import fcntl
 import http.client
 import logging
 import os
 import secrets
 import shutil
 import socket
-import stat
 import subprocess
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 from threading import Event, Lock, Thread
 
@@ -40,6 +40,8 @@ from feedbax.project_folder import ProjectFolderLocation
 
 
 _LOG = logging.getLogger("uvicorn.error")
+KEPT_LOGS = 5
+"""How many of an environment's backend logs remain: the newest."""
 
 
 class OpenedFolder(StrictModel):
@@ -76,7 +78,11 @@ class _Backend:
     control: Path
     record: BackendRecord
     process: BackendProcess
+    log: Path
+    """The file the backend writes its standard output and error to."""
     lock: Lock = field(default_factory=Lock)
+    answered: bool = False
+    """Whether the backend has answered a ticket: until it does, its exit is a failure to start."""
     closed: Refused | None = None
     calls: set[socket.socket] = field(default_factory=set)
     """The ticket calls waiting on the backend, which closing it shuts down."""
@@ -108,7 +114,10 @@ class _Backend:
 
         try:
             try:
-                return call_ticket(self.control, selected, timeout=None, connected=connected)
+                ready = call_ticket(self.control, selected, timeout=None, connected=connected)
+                with self.lock:
+                    self.answered = True
+                return ready
             except (OSError, http.client.HTTPException, ValueError, KeyError, Refused) as error:
                 with self.lock:
                     closed = self.closed
@@ -117,7 +126,7 @@ class _Backend:
                 if isinstance(error, Refused):
                     raise
                 _LOG.warning("Project backend ticket failed: %s", error)
-                raise Refused(BackendFailed()) from error
+                raise Refused(BackendFailed(log=str(self.log))) from error
             finally:
                 with self.lock:
                     self.calls.difference_update(held)
@@ -168,16 +177,16 @@ def _again(refusal: Refused) -> Refused:
     return Refused(*refusal.refusals)
 
 
-def _error_log() -> Path | None:
-    """The file this process's standard error writes to, which its backends inherit; None when it is not a file."""
-    try:
-        if not stat.S_ISREG(os.fstat(2).st_mode):
-            return None
-        if hasattr(fcntl, "F_GETPATH"):
-            return Path(os.fsdecode(fcntl.fcntl(2, fcntl.F_GETPATH, bytes(1024)).rstrip(b"\0")))
-        return Path(os.readlink("/proc/self/fd/2"))
-    except OSError:
-        return None
+def _new_log(paths: AppPaths, root: Path, port: int) -> Path:
+    """A new, empty log for a backend of the environment at ``root``, in Studio's own folder, after which only the
+    newest ``KEPT_LOGS`` of that environment's logs remain."""
+    folder = paths.logs / "backends" / f"{root.name}-{sha256(os.fsencode(root)).hexdigest()[:12]}"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    log = folder / f"{datetime.now(UTC):%Y%m%dT%H%M%S%fZ}-b{port}.log"
+    log.touch(mode=0o600, exist_ok=False)
+    for earlier in sorted(folder.glob("*.log"))[:-KEPT_LOGS]:
+        earlier.unlink(missing_ok=True)
+    return log
 
 
 def _call(control: Path, action: str, body: dict, *, timeout: float) -> dict:
@@ -206,7 +215,6 @@ class Backends:
         self._runtime = runtime
         self.feedbax = StudioFeedbax(host_source(), runtime.feedbax_project)
         self._supervisor = BackendSupervisor[_Backend]()
-        self._log = _error_log()
         # Every backend ends with the Service that started it, so an earlier Service's backends have no files.
         for earlier in (paths.cache / "tmp").glob("b[0-9]*"):
             shutil.rmtree(earlier)
@@ -280,7 +288,7 @@ class Backends:
                     ready = backend.ticket(location, declaration)
                 if ready["source"]["sha256"] != environment.source["sha256"]:
                     _LOG.warning("The restarted backend of %s started from other Feedbax source.", root)
-                    raise Refused(BackendFailed())
+                    raise Refused(BackendFailed(log=str(backend.log)))
             return ready
         finally:
             gate.release()
@@ -317,6 +325,8 @@ class Backends:
                     shutil.rmtree(temporary)
 
             scope.callback(clear_temporary)
+            # One log for the backend, which a restart after a signal appends to.
+            log = _new_log(self._paths, root, endpoint.port)
 
             def spawn() -> subprocess.Popen:
                 fd, private_fd = listener.fileno(), channel.fileno()
@@ -324,25 +334,31 @@ class Backends:
                 temporary.mkdir(mode=0o700, parents=True)
                 env = os.environ | {ENVIRONMENT_VARIABLE: str(environment.root), "TMPDIR": str(temporary)}
                 env.pop("FEEDBAX_DESKTOP_RELEASE_ROOT", None)
-                return subprocess.Popen(
-                    python_argv(
-                        str(environment.interpreter), "-I",
-                        "-m", "feedbax.desktop.serve", "--fd", str(fd), "--owner", str(os.getpid()),
-                        "--desktop-record", str(record_path), "--control-fd", str(private_fd),
-                    ),
-                    env=env, cwd=environment.root, pass_fds=(fd, private_fd), process_group=0,
-                )
+                with log.open("ab") as output:
+                    return subprocess.Popen(
+                        python_argv(
+                            str(environment.interpreter), "-I",
+                            "-m", "feedbax.desktop.serve", "--fd", str(fd), "--owner", str(os.getpid()),
+                            "--desktop-record", str(record_path), "--control-fd", str(private_fd),
+                        ),
+                        env=env, cwd=environment.root, pass_fds=(fd, private_fd), process_group=0,
+                        stdout=output, stderr=subprocess.STDOUT,
+                    )
 
             process = BackendProcess(spawn, str(environment.root))
             scope.callback(process.close)
-            backend = _Backend(scope.pop_all(), record_path, control, record, process)
-            self._supervisor.watch(
-                root, process, f"studio-backend-{endpoint.port}",
-                before_exit=lambda result: backend.close(
-                    Refused(BackendExited(status=result, **({"log": str(self._log)} if self._log is not None else {})))
-                    if isinstance(result, int) else Refused(BackendFailed())
-                ),
-            )
+            backend = _Backend(scope.pop_all(), record_path, control, record, process, log)
+
+            def exited(result: int | Exception) -> None:
+                with backend.lock:
+                    answered = backend.answered
+                _LOG.warning("The backend of %s wrote its output to %s.", root, log)
+                backend.close(Refused(
+                    BackendExited(status=result, log=str(log)) if answered and isinstance(result, int)
+                    else BackendFailed(log=str(log))
+                ))
+
+            self._supervisor.watch(root, process, f"studio-backend-{endpoint.port}", before_exit=exited)
             Thread(
                 target=self._end_when_unused, args=(root, backend), name=f"studio-backend-{endpoint.port}-use",
                 daemon=True,

@@ -324,13 +324,14 @@ export type AxisValueRuns = {
 export type BackendExited = {
   "code": "backend_exited";
   "at"?: Place;
-  "status"?: number | null;
-  "log"?: string | null;
+  "status": number;
+  "log": string;
 };
 
 export type BackendFailed = {
   "code": "backend_failed";
   "at"?: Place;
+  "log"?: string | null;
 };
 
 export type BackendUnavailable = {
@@ -9234,7 +9235,9 @@ export const refusalTexts = {
   "backend_failed": {
     "kind": "unavailable",
     "template": "The project could not start.",
-    "slots": {}
+    "slots": {
+      "log": "name"
+    }
   },
   "backend_exited": {
     "kind": "unavailable",
@@ -10895,8 +10898,8 @@ export const BackendExitedSchema: z.ZodType<BackendExited> = z.lazy(() =>
   z.object({
     "code": z.literal("backend_exited"),
     "at": PlaceSchema.optional(),
-    "status": z.union([z.number().int().safe(), z.null()]).optional(),
-    "log": z.union([z.string(), z.null()]).optional(),
+    "status": z.number().int().safe(),
+    "log": z.string(),
   }).strict()
 );
 
@@ -10904,6 +10907,7 @@ export const BackendFailedSchema: z.ZodType<BackendFailed> = z.lazy(() =>
   z.object({
     "code": z.literal("backend_failed"),
     "at": PlaceSchema.optional(),
+    "log": z.union([z.string(), z.null()]).optional(),
   }).strict()
 );
 

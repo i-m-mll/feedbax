@@ -177,8 +177,9 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
         supervisor.close()
 
 
-def test_a_ticket_waits_for_a_starting_backend_until_it_exits_and_then_names_its_status(tmp_path, studio_root, monkeypatch):
-    """Caught: a ticket gives up on a backend that is still starting, or says only that it failed when it exited."""
+def test_a_ticket_waits_for_a_starting_backend_until_it_exits_and_then_says_it_failed(tmp_path, studio_root, monkeypatch):
+    """Caught: a ticket gives up on a backend that is still starting, or calls a backend that never answered one that
+    stopped."""
     paths = AppPaths.resolve(instance_root=studio_root)
     paths.control.mkdir(parents=True, mode=0o700)
     release = ServiceRuntime(Path(sys.executable), tmp_path / "uv", None, tmp_path, None)
@@ -231,8 +232,9 @@ def test_a_ticket_waits_for_a_starting_backend_until_it_exits_and_then_names_its
         waiting.join(HANG_SECONDS)
         (refused,) = outcome
         assert isinstance(refused, Refused)
-        (exited,) = refused.refusals
-        assert (exited.code, exited.status) == ("backend_exited", 3)
+        (failed,) = refused.refusals
+        assert failed.code == "backend_failed"
+        assert Path(failed.log).is_file()
     finally:
         exits.set()
         waiting.join(HANG_SECONDS)
