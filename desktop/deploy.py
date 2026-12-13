@@ -47,6 +47,10 @@ SIGNING_TEAM = "5N6K6Y3R5N"
 UV_PINS = "feedbax/desktop/venue_release.py"
 JOB_RECHECK_SECONDS = 60
 STALE_FIXTURE_SECONDS = 86400
+ACCEPTANCE_FIXTURE = "deploy"
+DECLARED_FIXTURES = frozenset({ACCEPTANCE_FIXTURE, f"{ACCEPTANCE_FIXTURE}-old", f"{ACCEPTANCE_FIXTURE}-repository"})
+"""The folders of the deploy's fixture cache that this code uses: the deploy acceptance fixture's state, the
+release of the earlier packaging it installs first, and the repository whose develop it deploys."""
 BUILD_LIMIT = 5400
 """A build without a base and with a cold Cargo target; measured 200 s."""
 ENVIRONMENT_LIMIT = 600
@@ -61,6 +65,18 @@ BUILDING = ".studio-package-"
 def state(fixture: str | None = None) -> Path:
     root = Path.home() / ".cache" / "feedbax-deploy"
     return root if fixture is None else root / "fixtures" / fixture
+
+
+def remove_undeclared_fixture_states() -> None:
+    """Remove each folder of the deploy's fixture cache that is not in `DECLARED_FIXTURES` and whose fixture is not
+    installed."""
+    folder = state() / "fixtures"
+    if not folder.is_dir():
+        return
+    kept = DECLARED_FIXTURES | {fixture.name for fixture in installed_fixtures()}
+    for entry in folder.iterdir():
+        if entry.name not in kept:
+            discard(entry)
 
 
 @dataclass(frozen=True)
@@ -157,14 +173,20 @@ def _numerical_manifest(checkout: Path, cache: Path) -> Path:
 def _uv_binary(cache: Path, pins: dict[str, str], target: str, digest: str) -> Path:
     version = pins["UV_VERSION"]
     binary = cache / "uv" / version / target / "uv"
-    if binary.is_file() and sha256(binary) == digest:
-        return binary
+    if not (binary.is_file() and sha256(binary) == digest):
+        _download_uv(binary, pins["UV_URL"].format(version=version, target=target), version, target, digest)
+    for other in (cache / "uv").iterdir():
+        if other.name != version:
+            discard(other)
+    return binary
+
+
+def _download_uv(binary: Path, url: str, version: str, target: str, digest: str) -> None:
     binary.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=binary.parent) as directory:
         archive = Path(directory) / "uv.tar.gz"
         subprocess.run(
-            ["/usr/bin/curl", "--fail", "--location", "--silent", "--show-error", "--output", archive,
-             pins["UV_URL"].format(version=version, target=target)],
+            ["/usr/bin/curl", "--fail", "--location", "--silent", "--show-error", "--output", archive, url],
             check=True, timeout=600,
         )
         with tarfile.open(archive) as package:
@@ -173,7 +195,6 @@ def _uv_binary(cache: Path, pins: dict[str, str], target: str, digest: str) -> P
         if sha256(extracted) != digest:
             raise RuntimeError(f"the uv {version} release does not match the qualified {target} binary")
         extracted.replace(binary)
-    return binary
 
 
 @dataclass(frozen=True)
@@ -496,6 +517,7 @@ def main() -> None:
         return
     if args.fixture is None:
         _warn_stale_fixtures()
+        remove_undeclared_fixture_states()
     machine = Effects(deploy.state, args.fixture)
     outcome = post_merge.serve(
         deploy, post_merge.repository(here), _notifying(machine, lambda run: reconcile(run, machine)),
