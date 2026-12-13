@@ -75,6 +75,7 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     (("release kept field",), "open figure"),
     ((), "read figure mean"),
     (("release kept field",), "add reader"),
+    (("release",), "read figure mean"),
     (("new Host home",), "again row"),
     (("new Host home",), "again train"),
     (("new Host home",), "edit figure"),

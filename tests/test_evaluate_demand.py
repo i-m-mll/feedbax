@@ -404,3 +404,51 @@ def test_a_figure_on_the_trial_clock_draws_under_mean_with_no_output_of_its_eval
             "job_id": figure["id"], "mean": {"align": "move"},
         })
         assert drawn.status_code == 200, drawn.text
+
+
+def test_a_figures_mean_over_an_old_form_summary_whose_clock_outputs_are_neither_kept_nor_held_answers_not_kept_naming_the_evaluate(
+    own_host, tmp_path, monkeypatch,
+):
+    """Caught: a figure's Mean over an Evaluate whose ``summary`` was written before it held the trial clock, and
+    whose clock outputs the Store does not keep and the Host does not hold, is refused as a conflict with the worker's
+    text, or as damage, instead of `output_not_kept` naming the Evaluate whose row is to run again. The old form is the
+    descriptor of ``summary`` without the clock: its clock is then the outputs `clock_fields` names."""
+    from feedbax.host import light_worker
+    from feedbax.persistence import evaluation_trial_records
+
+    definition = _definition(True)
+    definition["steps"]["baseline"] |= {"keep": False, "keep_outputs": {POSITION: True}}
+    definition["documents"]["velocity-analysis"]["payload"]["views"] = {"path": {
+        "label": "Path", "inputs": {"states": {"input": "states"}}, "figure": {
+            "data": ["states"], "layout": {"path": {"row": 1, "col": 1}},
+            "layers": {"path": {"role": "states", "panel": "path", "mark": "line", "group": ["condition", "trial"], "encode": {
+                "x": "state_time",
+                "y": {"variable": POSITION, "select": {"xy": {"index": 0}}},
+            }}},
+        },
+    }}
+
+    def old_form(summary):
+        clockless = summary.model_copy(update={
+            "variables": {key: field for key, field in summary.variables.items() if key not in EPOCH_FIELDS},
+        })
+        return evaluation_trial_records.clock_fields(clockless)
+
+    with _session(tmp_path, own_host, monkeypatch, "old-clock", definition=definition) as session:
+        jobs = session.submit("on-clock")
+        evaluate = _evaluate(jobs)["request"]
+        (figure,) = (job for request, job in jobs.items() if request.startswith("render:"))
+        api = f"/api/projects/{session.project}"
+
+        def mean():
+            return session.client.post(f"{api}/figures/mean", json={
+                "revision": session.client.get(api).json()["revision"], "job_id": figure["id"], "mean": {"align": "move"},
+            })
+
+        assert mean().status_code == 200
+        monkeypatch.setattr(light_worker, "clock_fields", old_form)
+        refused = mean()
+        assert refused.status_code == 422, refused.text
+        (not_kept,) = refused.json()["refusals"]
+        assert (not_kept["code"], not_kept["producer"]) == ("output_not_kept", evaluate), not_kept
+        assert {output.removeprefix("states/") for output in not_kept["outputs"]} <= set(EPOCH_FIELDS), not_kept

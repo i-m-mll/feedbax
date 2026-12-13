@@ -203,7 +203,7 @@ from feedbax.project_folder import KEPT_COMPILE_SESSIONS, PlanProgress, SavedPro
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.outputs import read_result
-from feedbax.persistence.store_damage import inspect_without_recording
+from feedbax.persistence.store_damage import Unreadable, inspect_without_recording
 from feedbax.result_accounts import UNREAD, EvaluationDetail, ResultView, store_followed
 from feedbax.persistence.canonical_evaluate import (
     EvaluationResult, decode_evaluation_request, decode_rollout_request, read_evaluation_objective,
@@ -2582,6 +2582,8 @@ class ProjectPlanService:
             )
         except CannotRun as error:
             raise ProjectFolderInvalid(str(error)) from error
+        except Unreadable as error:
+            raise Refused(error.refusal) from error
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict(f"The saved figure could not be drawn on this clock. {diagnostic_detail(error)}") from error
 
