@@ -1,6 +1,6 @@
-"""Which requests' outputs a job that may still run reads, and what those jobs name in their Store.
+"""Which requests' results a job that may still run names, and what those jobs name in their Store.
 
-`JobInputs.reads` is written once, at admission, into the Host table `job_reads` (`record_reads`); the held-output
+`JobInputs.named`, the producers a job reads or whose stated absence it reads, is written once, at admission, into the Host table `job_reads` (`record_reads`); the held-output
 release, the order of ready jobs, the jobs a retirement reads and the readers of a reservation join it through
 `readers`, and the Store's collection reads it through `bindings`. A job's rows end with the job (`forget_reads`):
 when it succeeds, is reused, is blocked or is not chosen, when it is dismissed, and when a later attempt of its request
@@ -38,10 +38,11 @@ def readers(request: str, reader: str = "reader") -> str:
 
 
 def record_reads(db: sqlite3.Connection, job: str, request: str, launch: dict[str, Any]) -> None:
-    """Write the requests the job ``job`` reads (`JobInputs.reads`) into `job_reads`, once its edges are written."""
+    """Write the requests whose results the job ``job`` names (`JobInputs.named`) into `job_reads`, once its edges are
+    written."""
     db.executemany(
         "INSERT INTO job_reads(job, request, store_id) SELECT ?, ?, store_id FROM jobs WHERE id = ?",
-        [(job, read, job) for read in sorted(inputs(db, job, request, launch).reads)],
+        [(job, read, job) for read in sorted(inputs(db, job, request, launch).named)],
     )
 
 

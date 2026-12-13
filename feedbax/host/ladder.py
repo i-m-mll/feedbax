@@ -846,7 +846,7 @@ def _step_15(db: sqlite3.Connection) -> None:
     for job, request, launch in jobs:
         db.executemany(
             "INSERT INTO job_reads(job, request) VALUES (?, ?)",
-            [(job, read) for read in sorted(inputs(db, job, request, json.loads(launch)).reads)],
+            [(job, read) for read in sorted(inputs(db, job, request, json.loads(launch)).named)],
         )
     _log.info("Host database: recorded what %d jobs that may still run read.", len(jobs))
 

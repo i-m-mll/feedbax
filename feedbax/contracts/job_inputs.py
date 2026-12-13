@@ -328,6 +328,12 @@ class JobInputs:
         return frozenset(item.producer for item in self.all() if isinstance(item, Edge | Pinned))
 
     @property
+    def named(self) -> frozenset[RequestId]:
+        """The producers whose results the inputs name: each one the job reads, and each one whose stated absence it
+        reads (an exclusion), whose objects a later run of the job reads again."""
+        return self.reads | {item.producer for item in self.all() if isinstance(item, Excluded)}
+
+    @property
     def origins(self) -> dict[RequestId, Origin]:
         """What the inputs other than the model state of their producers' results without asking the Host."""
         return {

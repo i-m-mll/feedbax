@@ -8,11 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from feedbax.contracts.job_inputs import Edge, encode
+from feedbax.contracts.effective_success import ExcludedProduct
+from feedbax.contracts.job_inputs import Edge, Excluded, JobInputs, encode
 from feedbax.host.bindings import bindings, forget_superseded, record_reads
 from feedbax.host.protocol import LIGHT_ENTRYPOINT
 from feedbax.host.store import Store
-from tests.support.job_inputs_table import OWN, ROWS, Row, evaluate_request, payload_of
+from tests.support.job_inputs_table import EXCLUDED, OTHER, OWN, ROWS, Row, evaluate_request, payload_of
 
 
 def _reader(row: Row) -> tuple[str, dict]:
@@ -51,7 +52,8 @@ def test_a_waiting_job_is_recorded_as_reading_each_producer_until_it_succeeds(tm
                 ("reader", edge.parent, edge.completion, json.dumps(edge.binding) if edge.binding is not None else None),
             )
         record_reads(store.db, "reader", request, launch)
-    assert {request for (request,) in store.db.execute("SELECT request FROM job_reads WHERE job='reader'")} == row.reads
+    excluded = {producer for producer, origin in row.origins.items() if isinstance(origin, ExcludedProduct)}
+    assert {request for (request,) in store.db.execute("SELECT request FROM job_reads WHERE job='reader'")} == row.reads | excluded
 
     with store.db:
         store.finished(store.get("reader"), {"outcome": "succeeded"})
@@ -110,3 +112,27 @@ def test_a_later_attempt_or_a_dismissal_ends_the_reads_of_an_attempt_that_ended(
         store.finished(store.get("third"), {"outcome": "failed"})
     _attempt(store, "fourth")
     assert _readers(store) == {"fourth"}
+
+
+def test_a_failed_reader_of_an_exclusion_alone_holds_what_the_exclusion_names(tmp_path):
+    """Caught: a light job that may run again and whose only input is a producer's stated absence dropped from the
+    Store's collection roots, so that the excluded request and the Train receipt that excluded it can be collected."""
+    store = Store(tmp_path / "host.sqlite")
+    request, launch = "analyze:" + "e" * 64, {
+        "warm_entrypoint": LIGHT_ENTRYPOINT,
+        "payload": {
+            "request": {"id": "analyze:" + "e" * 64, "object": ["e" * 64, 3], "documents": []},
+            "manifest_root": str(tmp_path / "results"),
+        } | encode("light", JobInputs("light", None, {OTHER: Excluded(OTHER, EXCLUDED)})).fields,
+    }
+    with store.db:
+        store.db.execute(
+            "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
+            ("reader", "p", "store", request, json.dumps(launch), "light", "{}", "queued"),
+        )
+        record_reads(store.db, "reader", request, launch)
+        store.finished(store.get("reader"), {"outcome": "failed"})
+    (held,) = bindings(store.db, "store")
+    assert held.job == "reader"
+    assert EXCLUDED.cause.train in held.receipts
+    assert EXCLUDED.request.object.sha256 in {item.object.sha256 for item in held.requests}
