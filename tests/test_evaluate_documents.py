@@ -19,21 +19,21 @@ from tests.support.application_registry import application_registries
 # Request identities for the shipped point-mass fixture, with Model defaults filled and keyed Task trials.
 # These witnesses hold the same changes expressed on the Evaluate step or in its Model and Task documents.
 FEE = "train:52d8987cbf9cea9e6706ab37025a8b6d00c1063bd6f73cef8ba46ba0d1f6feec"
-DEFAULT = "evaluate:3df75616b37814c3233353cf9894dfe2adad20aff59a26d1edda606a29a26cd3"
-FIELD_CHANGED = "evaluate:dc3a7deaeae779907c839bf1db85118a46619a36c9c68cb51dc139954f0989b5"
-ATTACHMENT_ADDED = "evaluate:0d3043d5b9f990e0f1faac92d60f5e812f2d2e359a78a04aa8ddbf1ea706084a"
+DEFAULT = "evaluate:9b08b1399117f5c5ff73b05a937ae72dd6f8f24c30f6d847f17347a79943e080"
+FIELD_CHANGED = "evaluate:b99026aa87bd0662b19df421727068e36fe9dccb78d4ddc30c9a8d44ef27bd4f"
+ATTACHMENT_ADDED = "evaluate:8e91d6e1ad2aec2c018cf968564584b0e8aeb85c5d6703d8af0136c9af878043"
 # The replacement Task now pairs target_pos by stable ID without a generated override.
-FEWER_CONDITIONS = "evaluate:727af35b67c5ab15a0df5de0dab320288d9ad8efc74b5786f250f2e4f251794e"
+FEWER_CONDITIONS = "evaluate:a1f4e0298f52f28c32f5b9917efb41ca2c687df8eefddb0267a1dfdccefe47a9"
 SWEPT_PUSHED = (
     ("trained==347a995705cde9b16ee3a665dede47e6594d0c1158f3809255731f622a8fbe30",
-     "evaluate:7cb0a3e667b77c0646b03a5627ff43e48af489d3ad5bfc4ad8658d33edc30de8"),
+     "evaluate:c07305b306552361f7cf9960bf13517b0a3a2500b0778f9c9f22de170fe8a85a"),
     ("trained==abb0ffe5124ac74b8d431462660c668b987dd969c5bf76fc07a20894a2b46eea",
-     "evaluate:24148d02532f18d50f7c43d46fe783b4acd63dcf74557ea7143858df38e023b6"),
+     "evaluate:0fef02af72a7215bacc20f41d6989971d80f2357e8f3c9e4fad8e14275a1f1ec"),
 )
 NEAREST_SHARED = {
     "fee": "train:f917ec7c972f5c6905bb219c09b774bc7cf919de5cd19b0a9e6654c16ddf20bc",
     "other": FEE,
-    "check": "evaluate:ea6b877594456e10f4360a3a55ab5c2d5734679bd064b867dfd76d2419e53f99",
+    "check": "evaluate:0fef02af72a7215bacc20f41d6989971d80f2357e8f3c9e4fad8e14275a1f1ec",
 }
 UNPAIRED_TASK = "Model input 'target_pos' needs a Task signal."
 

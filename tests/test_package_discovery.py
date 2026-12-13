@@ -130,7 +130,7 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
     )
     spec = AnalysisRequestSpec(analysis_type=_ANALYSIS, params={"increments": [3, 4], "unit": "test"})
     request = store_request(store, encode_request(spec, {
-        "source": (InputMember(key="source", reference=ProductRef(request_id=producer.id, role="source")),),
+        "source": (InputMember(reference=ProductRef(request_id=producer.id, role="source")),),
     }))
     declaration = declaration or AdmittedDeclaration.of(load_application().bundle.operations.resolve(_ANALYSIS))
     delivery = LightDelivery(

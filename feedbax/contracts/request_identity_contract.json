@@ -1396,7 +1396,9 @@
       }
     },
     "feedbax.contracts.request_refs.InputMember": {
-      "key": {},
+      "key": {
+        "absent": "default"
+      },
       "labels": {
         "absent": {}
       },

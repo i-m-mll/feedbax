@@ -92,7 +92,7 @@ def test_host_admits_a_light_job_with_edges_without_importing_jax(tmp_path, monk
                     "encode": {"x": "time", "y": "value"}}],
     })
     plot = store_request(blobs, encode_request(RenderRequestSpec(document=figures), {
-        "series": (InputMember(key="data", reference=ProductRef(request_id=series.id, role="series")),),
+        "series": (InputMember(reference=ProductRef(request_id=series.id, role="series")),),
     }))
 
     def job(attempt, request, parent=None, declaration=None):

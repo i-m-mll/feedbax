@@ -33,7 +33,7 @@ from feedbax.contracts.outputs import SUMMARY, Custody, custody, joins_items
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import DecodedRequest
 from feedbax.contracts.model_input import read_document_input
-from feedbax.contracts.request_refs import ContentRef, by_member
+from feedbax.contracts.request_refs import ContentRef, by_member, reads_alone
 from feedbax.contracts.rollout import CannotRun
 from feedbax.contracts.request_specs import (
     AnalysisRequestSpec,
@@ -147,7 +147,7 @@ def _dataset_inputs(
         inputs = [
             (labelled[key], _open_member(store, items, stack, held)) for key, items in by_member(members).items()
         ]
-        if len(inputs) == 1 and not inputs[0][0].coordinates:
+        if reads_alone(request.kind, request.inputs[role]):
             ((_, datasets[role]),) = inputs
         else:
             names = input_names.get(role) or DatasetInputNames()

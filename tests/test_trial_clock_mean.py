@@ -231,7 +231,7 @@ def test_saved_figure_mean_uses_the_same_aligned_sample_reference(unequal_epochs
     from feedbax.contracts.effective_success import BoundMember
     from feedbax.contracts.figure_document import FigureDocument
     from feedbax.contracts.request_identity import decode_request, encode_request
-    from feedbax.contracts.request_refs import InputMember, ProductRef
+    from feedbax.contracts.request_refs import ALONE_KEY, InputMember, ProductRef
     from feedbax.contracts.request_specs import RenderRequestSpec
     from feedbax.contracts.studio_figure import FigureTaskNames
     from feedbax.host.light_worker import _figure_recorded_dataset, render_saved_figure
@@ -259,11 +259,11 @@ def test_saved_figure_mean_uses_the_same_aligned_sample_reference(unequal_epochs
     store = ImmutableArtifactBlobProvider(tmp_path)
     ref = publish_dataset(store, unequal_epochs)
     encoded = encode_request(RenderRequestSpec(document=document), {"states": (InputMember(
-        key="states", reference=ProductRef(request_id="evaluate:" + "a" * 64, role="states"),
+        reference=ProductRef(request_id="evaluate:" + "a" * 64, role="states"),
     ),)})
     request = decode_request(encoded.data, encoded.documents.__getitem__)
     bindings = {"states": (BoundMember(
-        key="states", content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
+        key=ALONE_KEY, content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
         descriptor={"descriptor_sha256": ref.descriptor_sha256},
     ),)}
     plain = json.loads(render_saved_figure(store, request, bindings))

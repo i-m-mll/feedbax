@@ -98,12 +98,9 @@ def validate_identity_transition(old: dict, new: dict, *, migrations: Collection
                 or (active_untagged is not None and active_untagged not in active_families)
             ):
                 raise ValueError(f"Identity family discriminator changed: {model}.{name}")
-            if _absent(prior) != _absent(active):
-                if (
-                    "absent" not in prior
-                    or "absent" in active
-                    or (model, name, canonical_json_v2_bytes(prior["absent"])) not in new_values
-                ):
+            # A field that was required gains an absent value freely: no stored request omits it.
+            if "absent" in prior and _absent(prior) != _absent(active):
+                if "absent" in active or (model, name, canonical_json_v2_bytes(prior["absent"])) not in new_values:
                     raise ValueError(f"Identity absent value changed: {model}.{name}")
             accepted = {canonical_json_v2_bytes(value) for value in active.get("values", [])}
             for value in prior.get("values", []):

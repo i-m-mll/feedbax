@@ -55,11 +55,11 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
                     "encode": {"x": "time", "y": "value"}}],
     })
     plot = store_request(blobs, encode_request(RenderRequestSpec(document=figures), {
-        "series": (InputMember(key="data", reference=ProductRef(request_id=series.id, role="series")),),
+        "series": (InputMember(reference=ProductRef(request_id=series.id, role="series")),),
     }))
     report = store_request(blobs, encode_request(
         ReportRequestSpec(document=ReportDocument(title="Report", blocks=(ReportFigure(figure="plot"),))),
-        {"plot": (InputMember(key="figure", reference=ProductRef(request_id=plot.id, role="figure")),)},
+        {"plot": (InputMember(reference=ProductRef(request_id=plot.id, role="figure")),)},
     ))
     data = publish_dataset(blobs, Dataset.from_arrays(
         {"value": Variable(np.array([2.0, 3.0]), ("time",))},

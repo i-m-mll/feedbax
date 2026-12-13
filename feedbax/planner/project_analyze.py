@@ -70,7 +70,7 @@ from feedbax.contracts.request_identity import EncodedRequest, encode_request
 from feedbax.contracts.project_sweep import (
     STEP_IDENTITY_COORDINATES, SweepInputMember, differing_labels, entry_coordinates, sweep_value_name,
 )
-from feedbax.contracts.request_refs import InputMember, MemberLabel, ProductRef, UpdateSeriesMember
+from feedbax.contracts.request_refs import InputMember, MemberLabel, ProductRef, UpdateSeriesMember, given
 from feedbax.contracts.dataset_selectors import TASK_VARIABLE_SELECTORS, setting_members
 from feedbax.contracts.rollout_dataset import UPDATE, UPDATE_COORDINATE, trial_variable_key
 from feedbax.contracts.request_specs import (
@@ -707,10 +707,10 @@ class _Lowerer:
             spec = spec.model_copy(update={"names": {
                 label: printed_names(values) for label, values in sorted(names.items()) if label in printed
             }})
-        encoded = encode_request(
-            spec, {role: tuple(binding.request_member for binding in bindings) for role, bindings in inputs.items()}
-        )
         kind = "analyze" if isinstance(spec, AnalysisRequestSpec) else "render"
+        encoded = encode_request(spec, {
+            role: given(kind, tuple(binding.request_member for binding in bindings)) for role, bindings in inputs.items()
+        })
         self.elements.setdefault(name, []).append(PlannedElement(
             ElementKey(self.key, name, member),
             kind,

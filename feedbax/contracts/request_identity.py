@@ -36,6 +36,7 @@ from feedbax.contracts.request_refs import (
     EffectiveBindingId,
     EffectiveInputs,
     by_member,
+    given,
     InputMember,
     ProductRef,
     RequestId,
@@ -207,29 +208,22 @@ def generate_identity_fields() -> dict[str, Any]:
     return describe_models(roots)
 
 
-def _validated_inputs(inputs: RequestInputs) -> RequestInputs:
+def _validated_inputs(kind: RequestKind, inputs: RequestInputs) -> RequestInputs:
     groups = _INPUTS.validate_python(inputs)
     for role, members in groups.items():
         if not members:
             raise ValueError(f"Input role {role!r} must have at least one member")
         if len({member.key for member in members}) != len(members):
             raise ValueError(f"Duplicate input key in role {role!r}")
+        if given(kind, members) != members:
+            raise ValueError(f"Input role {role!r} states more than its reader is given")
     return groups
 
 
-def request_id(
-    kind: RequestKind, spec: dict[str, Any], inputs: RequestInputs, *, storage_schema: str = _STORAGE_SCHEMA,
-) -> RequestId:
-    """Hash an already normalized spec projection and the resolved input references."""
-    if kind not in REQUEST_KINDS:
-        raise ValueError(f"Unknown request kind: {kind!r}")
-    preimage = _request_preimage(kind, spec, inputs, storage_schema)
-    return kind + ":" + sha256_bytes(canonical_json_v2_bytes(preimage))
-
-
-def _member_labels(member: InputMember) -> dict[str, Any]:
-    """A member's labels, which decide how a stacked input is laid out and so are part of what is computed."""
-    return member.model_dump(mode="json", include={"labels"})
+def _member_identity(member: InputMember) -> dict[str, Any]:
+    """A member's key, unless it is read alone, and its labels, which decide how a stacked input is laid out and so
+    are part of what is computed."""
+    return member.model_dump(mode="json", include={"key", "labels"})
 
 
 def _request_preimage(
@@ -239,7 +233,6 @@ def _request_preimage(
     references = {
         role: [
             {
-                "key": member.key,
                 "reference": (
                     (
                         {"sha256": member.reference.sha256, "tree": True}
@@ -249,11 +242,11 @@ def _request_preimage(
                     if isinstance(member.reference, ContentRef)
                     else encode(member.reference, type(member.reference), pins)
                 ),
-                **_member_labels(member),
+                **_member_identity(member),
             }
             for member in members
         ]
-        for role, members in _validated_inputs(inputs).items()
+        for role, members in _validated_inputs(kind, inputs).items()
     }
     preimage = {"identity": _IDENTITY, "kind": kind, "spec": spec, "inputs": references}
     if storage_schema != _STORAGE_SCHEMA:
@@ -354,7 +347,7 @@ def encode_request(
         canonical_trial = spec.trial_documents.without_task_labels()
         if canonical_trial is not spec.trial_documents:
             spec = spec.model_copy(update={"trial_documents": canonical_trial})
-    inputs = _validated_inputs(inputs)
+    inputs = _validated_inputs(kind, inputs)
     pins = _pins()
     reused = {}
     reused_members: dict[tuple[str, ...], _EncodedMember] = {}
@@ -491,6 +484,7 @@ def _restore_request(
     ):
         raise ValueError("Invalid stored request input groups")
     inputs = _validated_inputs(
+        kind,
         {
             role: tuple(decode(member, InputMember, fields) for member in group)
             for role, group in input_groups.items()
@@ -613,7 +607,7 @@ def effective_binding_id(
                     "key": member.key,
                     "content": member.content.model_dump(mode="json"),
                     "descriptor": member.descriptor,
-                    **_member_labels(sources[role][member.key]),
+                    **sources[role][member.key].model_dump(mode="json", include={"labels"}),
                 }
                 for member in members
             ]

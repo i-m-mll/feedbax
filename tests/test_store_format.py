@@ -61,7 +61,7 @@ def _results(tmp_path: Path) -> tuple[ImmutableArtifactBlobProvider, dict[str, P
     being made current, and one imported from a packet."""
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
     producer = _publish(store, "producer", "producer-01")
-    member = InputMember(key="data", reference=ProductRef(request_id=producer.receipt.request.id, role="report"))
+    member = InputMember(reference=ProductRef(request_id=producer.receipt.request.id, role="report"))
     reader = _publish(store, "reader", "reader-01", {"data": (member,)})
     request = store_request(store, encode_request(report_request("reader"), {"data": (member,)}))
     product = _product(store, "rerun")

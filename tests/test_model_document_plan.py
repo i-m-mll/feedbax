@@ -1585,8 +1585,8 @@ def test_an_evaluate_attachment_for_selected_runs_changes_only_their_request(tmp
 
 
 # Equivalent stored edits retain these managed requests with key-based external Model ports.
-_VARIANT_WIRE = "evaluate:9639be2fd8770cf032a7055146cfed2018d865dbddc07f8cd031d1eeed9e8805"
-_VARIANT_FIELD = "evaluate:a24a3598edd4ec0128bf40247db6cba2095d73b6054dc5ebcf0db4f925759da6"
+_VARIANT_WIRE = "evaluate:042370058610b0a7094b912499ed40a02eb1f8b5b9a4a088239202cd47204459"
+_VARIANT_FIELD = "evaluate:43b93e43567b27d2891f1568bcc5f5707d680cdb96ec5a65d11ddf08c2d28453"
 
 
 @pytest.mark.parametrize(("operation", "expected"), [
