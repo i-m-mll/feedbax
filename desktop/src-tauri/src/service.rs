@@ -1068,6 +1068,7 @@ pub fn cli(args: &[String]) -> Result<()> {
         }
         ("registration", []) => json!({"status": release.registration_status()}),
         ("paths", []) => release.call("paths", &[], None)?,
+        ("live-sessions", []) => release.call("live-sessions", &[], None)?,
         ("health", []) => Control::new(&release, &release.paths()?)?.state()?.report(),
         ("health", ["--wait", guard]) => {
             let control = Control::new(&release, &release.paths()?)?;

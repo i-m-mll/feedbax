@@ -382,7 +382,7 @@ def main() -> None:
     instance = parser.add_mutually_exclusive_group(required=True)
     instance.add_argument("--contents", type=Path, help="the installed release's Contents")
     instance.add_argument("--home", type=Path, help="serve this home with this interpreter's own resources")
-    parser.add_argument("action", choices=("serve", "paths", "retire-host"))
+    parser.add_argument("action", choices=("serve", "paths", "live-sessions", "retire-host"))
     parser.add_argument("--frontend", type=Path, help="with --home, the built Studio to serve")
     parser.add_argument("--disposition", choices=("defer", "checkpoint", "force", "interrupt"), default="defer")
     parser.add_argument("--owner-fd", type=int)
@@ -420,6 +420,12 @@ def main() -> None:
             "storage_id": list(storage_id),
             "release": release.digest,
         }))
+        return
+    if args.action == "live-sessions":
+        from feedbax.orchestration.session import recorded_live_sessions
+
+        live = recorded_live_sessions(paths.runpod_controller)
+        print(json.dumps({"sessions": [str(session.request.id) for session in live]}))
         return
     if args.action == "retire-host":
         try:

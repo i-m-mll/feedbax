@@ -207,6 +207,14 @@ def _installed(app: Path) -> dict | None:
     return _identity(_installed_release(app)) if app.exists() else None
 
 
+def _live_sessions(app: Path, disposition: str) -> dict | None:
+    """The outcome that defers an install or uninstall while the controller of the home of the release at ``app``
+    records a remote session that is not closed, whatever ``disposition`` says: it is about this Mac's jobs, and a
+    release that replaces the one a machine runs may not read or collect what that machine makes."""
+    sessions = _service(app, "live-sessions")["sessions"]
+    return {"status": "deferred", "disposition": disposition, "jobs": {"remote": sessions}} if sessions else None
+
+
 def _stop(app: Path, disposition: str, lock: int) -> dict | None:
     """Stop and unregister a release's service; the outcome if its jobs defer the stop."""
     try:
@@ -474,6 +482,8 @@ def _install(release: Path, disposition: str) -> dict:
             if blocked is not None:
                 return blocked
         old = _installed(destination)
+        if (live := _live_sessions(staged, disposition)) is not None:
+            return live
         if old is not None:
             if _requirement(destination) != _requirement(staged):
                 raise ValueError("the release's designated requirement differs from the installed release's")
@@ -641,6 +651,8 @@ def _uninstall(destination: Path, release: dict, control: Path, disposition: str
     with _installation(control) as lock:
         if (control / "installation.json").exists():
             raise RuntimeError("recover the interrupted installation before uninstalling")
+        if (live := _live_sessions(destination, disposition)) is not None:
+            return live
         _require_closed_gui(destination)
         blocked = _stop(destination, disposition, lock)
         if blocked is not None:
