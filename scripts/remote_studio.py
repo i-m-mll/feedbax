@@ -231,15 +231,19 @@ class Studio:
             project, "POST", f"/api/projects/{project}/jobs/{job_id}/resume", 202, json={"run": run, "token": token},
         )["job_id"]
 
+    def _activity(self, project: str) -> dict:
+        """The Activity of This Mac and of the machines, read as a window that shows the machines reads it."""
+        return self._call(project, "GET", "/api/jobs", params={"project": project, "machines": True})
+
     def jobs(self, project: str) -> list[dict]:
-        return self._call(project, "GET", "/api/jobs", params={"project": project})["jobs"]
+        return self._activity(project)["jobs"]
 
     def job(self, project: str, job_id: str) -> dict | None:
         return next((job for job in self.jobs(project) if job["job_id"] == job_id), None)
 
     def spending(self, project: str) -> dict | None:
         """How machine spending is approved, and in budget mode what is spent and held."""
-        return self._call(project, "GET", "/api/jobs", params={"project": project}).get("spending")
+        return self._activity(project).get("spending")
 
     def sessions(self, project: str) -> dict[UUID, dict]:
         """The app's machines, as the window of ``project`` lists them."""
