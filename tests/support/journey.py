@@ -1,0 +1,446 @@
+"""The journey test's project, shaped like the owner's, and what its Stores record of each output."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager as ContextManager, ExitStack, closing
+from dataclasses import dataclass, field
+import json
+import os
+import re
+from pathlib import Path
+import shutil
+import sqlite3
+import stat
+import time
+import traceback
+
+import numpy as np
+from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
+from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
+from feedbax.dataset import Dataset
+from feedbax.contracts.effective_success import NotKeptProduct, ReceiptProduct
+from feedbax.contracts.project import Project
+from feedbax.examples import load_shipped_projects
+from feedbax.host import HostClient
+from feedbax.host.light_jobs import dataset_member
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.dataset import open_stored_dataset
+from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.train_metric_dataset import open_metric_dataset
+from tests.support.commands import command_on, local_command
+from tests.support.host import wait_until
+from tests.support.inline_host import inline_host_at
+from tests.support.list_inputs import two_model_definition
+from tests.support.map_dims import MASSES
+from tests.support.saved_project import save_project
+
+TARGET = "/v1/task/output/target_pos"
+FORCE = "/v1/model/state/plant/effector~1force"
+STEPS = ("train", "train_b", "train_c", "conditions", "resp", "analyze", "synthesize", "synth_eval", "synth_read")
+
+
+def journey_definition(*, kept: bool) -> dict:
+    """The chain of the owner's test bank: two Trains and a third, two updates long, that starts from the first's
+    checkpoint; an Evaluate of the first Train and one row of the second over a mass axis that keeps only the target
+    unless ``kept``; an Analyze swept over that Evaluate's
+    subjects; an Analyze that reads it, with a figure, and a Report of that figure. Beside it, a Synthesize whose
+    Evaluate keeps nothing unless ``kept``, and an Analyze that reads that Evaluate."""
+    definition = two_model_definition(MASSES)
+    documents, steps = definition["documents"], definition["steps"]
+    del steps["conditions_b"]
+    for train in ("train", "train_b"):
+        steps[train]["base"]["inline"]["training_config"]["n_batches"] = 1
+    steps["train_c"] = {
+        "label": "Continued", "kind": "train", "base": {"step": "train"},
+        "deltas": [{"layer_id": "continued", "patches": [
+            {"path": "checkpoint_initialization", "value": "initialize_from", "op": "add"},
+            {"path": "training_config.n_batches", "value": 2},
+        ]}],
+        "inputs": {"checkpoint": {"step": "train", "checkpoint": "last"}},
+    }
+    analysis = documents["velocity-analysis"]["payload"]
+    align = analysis["operations"].pop("align")
+    documents["resp-analysis"] = {"label": "Resp", "schema": documents["velocity-analysis"]["schema"], "payload": {
+        "inputs": {"states": {"kind": "dataset"}},
+        "operations": {"align": align | {"inputs": {"states": {"input": "states"}}}},
+    }}
+    steps["resp"] = {
+        "label": "Resp", "kind": "analyze", "base": {"document": "resp-analysis"},
+        "inputs": {"states": {"step": "conditions"}},
+        "sweep": {"axes": {"network": {"label": "Network", "input": "states"}}},
+    }
+    analysis["operations"]["summarize"]["inputs"]["dataset"] = {"input": "states"}
+    steps["analyze"]["inputs"]["states"] = {"step": "resp", "element": "align", "product": "velocity"}
+    shipped = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
+    task = shipped["documents"]["simple-reaches-task"]
+    authored = task["payload"]["validation_trials"]
+    task["payload"]["validation_trials"] = {"left": authored["trial-1"], "right": authored["trial-2"]}
+    task["payload"]["fixed_steps"] = 8
+    task["payload"]["epochs"]["move"]["end"]["length"] = "8 st"
+    documents |= {
+        "point-mass": shipped["documents"]["point-mass"], "synth-task": task,
+        "synth-objective": shipped["documents"]["simple-reaches-objective"],
+    }
+    steps["synthesize"] = {"label": "Synthesize", "kind": "synthesize", "base": {"inline": {
+        "model": {"document": "point-mass"}, "task": {"document": "synth-task"},
+        "objective": {"document": "synth-objective"}, "method": "feedbax.constant_parameters",
+    }}}
+    steps["synth_eval"] = {
+        "label": "Synthesized", "kind": "evaluate",
+        "base": {"inline": {"evaluation_type": "feedbax.rollout", "params": {
+            "seed": 17, "trial_policy": "paired", "variation": [], "trial_set": {"kind": "every_condition"},
+        }, "trial_documents": {"task": {"document": "synth-task"}}}},
+        "inputs": {"subject": {"step": "synthesize"}},
+    }
+    steps["synth_read"] = {
+        "label": "Synthesized response", "kind": "analyze", "base": {"document": "resp-analysis"},
+        "inputs": {"states": {"step": "synth_eval"}},
+    }
+    if not kept:
+        steps["conditions"] |= {"keep": False, "keep_outputs": {TARGET: True}}
+        steps["synth_eval"]["keep"] = False
+    return definition
+
+
+type OutputKey = tuple[str, str, str]
+"""A request, an output's role and its item's name."""
+
+
+@dataclass(frozen=True)
+class Made:
+    """One output as a receipt in ``store`` records it."""
+
+    store: ImmutableArtifactBlobProvider
+    product: ReceiptProduct
+    attempt: str
+
+    @property
+    def ref(self) -> ContentObjectRef:
+        return ContentObjectRef((self.product.recorded.sha256, self.product.recorded.size))
+
+    @property
+    def kept(self) -> bool:
+        return not isinstance(self.product, NotKeptProduct)
+
+    def opens(self) -> bool:
+        """Whether the Store holds the output's bytes and they read whole."""
+        if not self.store.holds(self.ref):
+            return False
+        if dataset_media(self):
+            with open_stored_dataset(self.store, dataset_member(self.product), verify=True) as data:
+                for name in (*data.descriptor.variables, *data.descriptor.coords):
+                    data.data(name)
+        else:
+            self.store.verify_object(self.ref)
+        return True
+
+
+def made(store: ImmutableArtifactBlobProvider) -> dict[OutputKey, list[Made]]:
+    """Every output each receipt in ``store`` records, kept or not."""
+    view = SuccessView(store)
+    found: dict[OutputKey, list[Made]] = {}
+    for attempt, ref in view.attempt_refs().items():
+        receipt = view.read_receipt(ref)
+        for role, items in receipt.products.items():
+            for item in items:
+                found.setdefault((receipt.request.id, role, item.name), []).append(Made(store, item, attempt))
+    return found
+
+
+def same_values(output: Made, reference: Made) -> bool:
+    """Whether ``output`` holds what ``reference`` holds: the same bytes, or the same values once what records how
+    it was made is set aside. A run that records fewer fields writes a summary indexed by fewer dimensions, so a
+    dataset is compared by each variable and each coordinate its variables use, and a Train's metrics so whatever
+    segments a resume left them in; a figure names the jobs it was drawn from, so a figure or a Report holding one
+    is compared without those names."""
+    if output.product.recorded.sha256 == reference.product.recorded.sha256:
+        return True
+    if not (output.kept and reference.store.holds(reference.ref)):
+        return False
+    if dataset_media(output) and dataset_media(reference):
+        return _same_datasets(output, reference, lambda made: open_stored_dataset(made.store, dataset_member(made.product)))
+    if output.product.recorded.media_type == reference.product.recorded.media_type == TRAIN_METRIC_HISTORY_MEDIA_TYPE:
+        return _same_datasets(output, reference, lambda made: open_metric_dataset(made.store, made.product.recorded))
+    return _content(output.store, output.ref, output.product.recorded.tree) == _content(
+        reference.store, reference.ref, reference.product.recorded.tree,
+    )
+
+
+_DIGEST = re.compile(rb"[0-9a-f]{64}")
+
+
+def _content(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, tree: bool) -> object:
+    """An output's content without the jobs a figure names, and, in a tree, without the digests that name its files."""
+    data = store.object_path(ref).read_bytes()
+    if tree:
+        listing = json.loads(data)
+        return sorted(
+            (_DIGEST.sub(b"-", item["relative_path"].encode()), _content(store, ContentObjectRef(tuple(item["object"])), False))
+            for item in listing["files"]
+        )
+    try:
+        return _without_jobs(json.loads(data))
+    except ValueError:
+        return _DIGEST.sub(b"-", data)
+
+
+def _without_jobs(value: object) -> object:
+    if isinstance(value, dict):
+        return {key: _without_jobs(item) for key, item in value.items() if key != "job_id"}
+    if isinstance(value, list):
+        return [_without_jobs(item) for item in value]
+    return value
+
+
+def _same_datasets(output: Made, reference: Made, open_dataset: Callable[[Made], ContextManager[Dataset]]) -> bool:
+    with open_dataset(output) as mine, open_dataset(reference) as theirs:
+        ours, expected = mine.descriptor, theirs.descriptor
+        used = {dim for name in ours.variables for dim in ours.variables[name].dims}
+        coords = [name for name, field in ours.coords.items() if set(field.dims) <= used]
+        if ours.variables.keys() != expected.variables.keys() or not set(coords) <= expected.coords.keys():
+            return False
+        return all(
+            _equal(np.asarray(mine.data(name)), np.asarray(theirs.data(name)))
+            for name in (*ours.variables, *coords)
+        )
+
+
+def _equal(left: np.ndarray, right: np.ndarray) -> bool:
+    return np.array_equal(left, right, equal_nan=left.dtype.kind in "fc")
+
+
+def dataset_media(output: Made) -> bool:
+    return output.product.recorded.media_type == DATASET_MEDIA_TYPE
+
+
+type Edit = Callable[[dict], None]
+
+
+def _copy(source: Path, target: Path) -> None:
+    """Copy ``source`` to ``target`` as new files, leaving out sockets, which a Host makes anew. A copied file takes the
+    time it is written: one that kept its original's time could reuse a removed file's inode and look unchanged to a
+    reader that remembers what it read at the same path."""
+
+    def sockets(directory: str, names: list[str]) -> list[str]:
+        return [name for name in names if stat.S_ISSOCK(os.lstat(os.path.join(directory, name)).st_mode)]
+
+    shutil.copytree(source, target, symlinks=True, ignore=sockets, copy_function=shutil.copy)
+
+
+def project_id(folder: Path) -> str:
+    from feedbax.project_folder import ProjectFolderLocation
+
+    return ProjectFolderLocation.selected(folder).project_id
+
+
+def relocate(source: Path, target: Path, project: str) -> None:
+    """Copy the journey ``source``, whose project's id is ``project``, to ``target``, as the same project on the same
+    Host: the Host's records name the project by its folder's id, which a copy changes with its path and inode, and
+    its Store by its path."""
+    _copy(source, target)
+    moved = project_id(target / "projects" / "journey")
+    renames = ((str(source.resolve()), str(target.resolve())), (project, moved))
+    with closing(sqlite3.connect(target / "host" / "host.sqlite")) as database, database:
+        for (table,) in database.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
+            for column in database.execute(f"PRAGMA table_info('{table}')").fetchall():
+                if column[2].upper() != "TEXT":
+                    continue
+                for old, new in renames:
+                    database.execute(
+                        f'UPDATE "{table}" SET "{column[1]}" = replace("{column[1]}", ?, ?) '
+                        f'WHERE instr("{column[1]}", ?) > 0', (old, new, old),
+                    )
+
+
+@dataclass
+class Journey:
+    """A saved project under ``root`` and the Host its commands reach now, at a root under ``root`` too."""
+
+    root: Path
+    kept: bool
+    stack: ExitStack
+    edits: list[Edit] = field(default_factory=list)
+    host: HostClient | None = None
+    host_scope: ExitStack | None = None
+    homes: int = 0
+    timings: dict[str, float] = field(default_factory=dict)
+
+    @property
+    def projects(self) -> Path:
+        return self.root / "projects"
+
+    @property
+    def folder(self) -> Path:
+        return self.projects / "journey"
+
+    @property
+    def store(self) -> ImmutableArtifactBlobProvider:
+        return ImmutableArtifactBlobProvider(self.folder / "results")
+
+    def timed(self, name: str, started: float) -> None:
+        self.timings[name] = self.timings.get(name, 0.0) + time.perf_counter() - started
+
+    def save(self) -> None:
+        """Write the project with every edit made so far, as the owner's editor leaves it."""
+        definition = journey_definition(kept=self.kept)
+        for edit in self.edits:
+            edit(definition)
+        for directory in ("steps", "documents"):
+            shutil.rmtree(self.folder / directory, ignore_errors=True)
+        save_project(self.folder, Project.model_validate(definition))
+
+    def edit(self, edit: Edit) -> None:
+        self.edits.append(edit)
+        self.save()
+
+    def command(self, *argv: str) -> tuple[int, str, str]:
+        """The exit code, standard output and standard error of ``feedbax <argv>`` run on the project. A command that
+        raises fails the test with the exception's text and without its frames, which hold the readers it opened."""
+        assert self.host is not None
+        started = time.perf_counter()
+        raised = None
+        try:
+            return command_on(self.host, self.projects, *argv, cwd=self.folder)
+        except Exception as error:
+            raised = "".join(traceback.format_exception_only(error)).strip()
+        finally:
+            self.timed(" ".join(argv[:2]) if argv[0] in ("store", "result") else argv[0], started)
+        raise AssertionError(f"feedbax {' '.join(argv)} raised {raised}")
+
+    def json(self, *argv: str) -> tuple[int, dict, str]:
+        """``command`` with ``--json``: its exit code, its output read as JSON, and its standard error."""
+        code, out, err = self.command(*argv, "--json")
+        return code, json.loads(out) if out.strip() else {}, err
+
+    def succeeds(self, *argv: str) -> dict:
+        code, out, err = self.json(*argv)
+        assert code == 0, (argv, code, err, out)
+        return out
+
+    def run(self, *selectors: str, again: bool = False, until: int | None = None) -> dict:
+        """Run ``selectors`` (every row when none), wait for every job of the project to end and require each to
+        succeed; the submission."""
+        options = [*(["--again"] if again else []), *(["--until", str(until)] if until else [])]
+        submission = self.succeeds("run", ".", *selectors, "--start-long", *options)
+        assert not [item for item in submission["items"] if item["disposition"] == "rejected"], submission["items"]
+        self.settle(submission["project_id"])
+        return submission
+
+    def settle(self, project: str) -> list[dict]:
+        """Wait for every job of ``project`` to end and require each to have succeeded or stopped with a checkpoint."""
+        assert self.host is not None
+        started = time.perf_counter()
+        (jobs,) = wait_until(lambda: self._settled(project))
+        self.timed("jobs", started)
+        failed = {
+            job["request"]: job["outcome"] for job in jobs
+            if job["state"] not in ("succeeded", "reused", "not_chosen") and not (job["state"] == "stopped" and job["checkpoint"])
+        }
+        assert not failed, failed
+        return jobs
+
+    def _settled(self, project: str) -> tuple[list[dict]] | None:
+        assert self.host is not None
+        jobs = self.host.jobs(project=project)
+        return (jobs,) if all(job["outcome"] for job in jobs) else None
+
+    def serve(self, name: str) -> None:
+        """Serve the Host root ``name``, ending the Host served before."""
+        started = time.perf_counter()
+        if self.host_scope is not None:
+            self.host_scope.close()
+        self.host_scope = self.stack.enter_context(ExitStack())
+        self.host = self.host_scope.enter_context(inline_host_at((self.root / name).resolve()))
+        self.timed("host", started)
+
+    def new_home(self) -> None:
+        self.homes += 1
+        self.serve(f"host-{self.homes}")
+
+    def restart(self) -> None:
+        assert self.host is not None
+        self.serve(self.host.root.relative_to(self.root.resolve()).as_posix())
+
+    def stop(self) -> None:
+        if self.host_scope is not None:
+            self.host_scope.close()
+        self.host_scope = self.host = None
+
+
+class Reference:
+    """What one run of the project with everything kept, on one Host, records of each output: the project as each
+    sequence of edits leaves it, each request run once in one Store."""
+
+    def __init__(self, root: Path, stack: ExitStack):
+        self.journey = Journey(root, kept=True, stack=stack)
+        self.journey.save()
+        self.journey.serve("host")
+        self.journey.run()
+        self.outputs: dict[OutputKey, Made] = {}
+        self.seen: set[tuple[Edit, ...]] = set()
+        self._read()
+
+    def _read(self) -> None:
+        for key, outputs in made(self.journey.store).items():
+            assert len(outputs) == 1 and outputs[0].kept, (key, outputs)
+            self.outputs[key] = outputs[0]
+
+    def cover(self, edits: Sequence[Edit]) -> None:
+        """Add what the project records as each of ``edits`` in turn leaves it."""
+        for count in range(1, len(edits) + 1):
+            if (done := tuple(edits[:count])) in self.seen:
+                continue
+            self.seen.add(done)
+            self.journey.edits = list(done)
+            self.journey.save()
+            self.journey.run()
+            self._read()
+
+
+def check(journey: Journey, reference: Reference) -> None:
+    """The five checks, after an operation that damaged nothing.
+
+    1. A Run of everything admits or reuses each row and every job it starts succeeds; a second Run reuses everything.
+    2. Every output listed kept opens; every one listed not kept is so recorded.
+    3. Nothing listed kept is held only by past results that a collection keeping none would remove.
+    4. Check reports nothing.
+    5. Every stored value equals the reference's.
+    """
+    started = time.perf_counter()
+    reference.cover(journey.edits)
+    journey.run()
+    submission = journey.run()
+    admitted = [item["run_key"] for item in submission["items"] if item["disposition"] != "reused"]
+    assert not admitted, ("1: a second Run reuses everything", admitted)
+    stored = made(journey.store)
+    differ = {
+        key: [(output.attempt, output.kept, output.product.recorded.sha256[:12]) for output in outputs]
+        for key, outputs in stored.items()
+        if key not in reference.outputs or not all(same_values(output, reference.outputs[key]) for output in outputs)
+    }
+    assert not differ, ("5: stored values differ from the reference's", {
+        key: (made, reference.outputs[key].product.recorded.sha256[:12] if key in reference.outputs else None)
+        for key, made in differ.items()
+    })
+    listed = journey.succeeds("result", "outputs", *STEPS)
+    kept: dict[OutputKey, list[Made]] = {}
+    for result in listed["results"]:
+        for output in result["outputs"]:
+            key = (result["request_id"], output["role"], output["name"])
+            if output["custody"] == "kept":
+                kept[key] = [each for each in stored.get(key, ()) if each.kept and each.opens()]
+                assert kept[key], ("2: listed kept and opens from no receipt", result["address"], output["name"])
+            else:
+                assert any(not each.kept for each in stored.get(key, ())), (
+                    "2: listed not kept and recorded kept", result["address"], output["name"],
+                )
+    plan = journey.succeeds("store", "gc", ".", "--keep", "none")
+    due = {item["attempt"] for item in plan["due"]}
+    lost = [key for key, outputs in kept.items() if {each.attempt for each in outputs} <= due]
+    assert not lost, ("3: listed kept and held only by results due", lost)
+    code, out, err = local_command("check", journey.folder, "--json")
+    report = json.loads(out)
+    assert code == 0 and not report["findings"], ("4: check reports nothing", code, report, err)
+    journey.timed("checks", started)
