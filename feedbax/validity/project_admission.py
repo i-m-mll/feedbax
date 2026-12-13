@@ -254,7 +254,7 @@ def current_input_differences(
     authenticate_origins: bool = False,
 ) -> tuple[InputDifference, ...]:
     from feedbax.persistence.metric_exclusion import exclusion_objects
-    from feedbax.persistence.outputs import named_items
+    from feedbax.persistence.outputs import read_result
 
     decoded = view.read_request(receipt.request)
     differences = []
@@ -311,7 +311,7 @@ def current_input_differences(
                     try:
                         producer = view.read_receipt(origin)
                         products = (
-                            tuple(product for _, product in named_items(view, origin, producer, reference.role, named))
+                            tuple(item.product for item in read_result(view, origin).named(reference.role, named))
                             if named is not None else select_bound_products(decoded, reference, producer)[0]
                         )
                         selected = tuple((product.recorded, product.descriptor) for product in products)

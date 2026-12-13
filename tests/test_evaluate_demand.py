@@ -11,7 +11,7 @@ from feedbax.contracts.rollout_dataset import EPOCH_FIELDS
 from feedbax.persistence.collection import apply_collection
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.liveness import Days, plan_collection
-from feedbax.persistence.outputs import Bound, InStore, Names, Read, listed_outputs, resolve
+from feedbax.persistence.outputs import Bound, InStore, Names, Read, read_result, resolve
 from feedbax.persistence.receipt_content import success_content_objects
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
 from tests.support.held_outputs import Session, _definition, _session
@@ -100,7 +100,7 @@ def test_a_results_kept_outputs_stay_held_when_the_readers_that_caused_a_later_a
         view = SuccessView(store)
         current = view.authored_ref(request)
         assert current is not None
-        listed = listed_outputs(view, current)
+        listed = list(read_result(view, current).items())
 
         summaries = ReceiptSummaries(None)
         plan = plan_collection(store, stated={request}, keep=Days(0), now=later_on, summaries=summaries)
@@ -113,11 +113,11 @@ def test_a_results_kept_outputs_stay_held_when_the_readers_that_caused_a_later_a
         )
 
         view = SuccessView(store)
-        assert listed_outputs(view, current) == listed
-        kept = [output for output in listed if output.custody == "kept"]
-        assert any(output.name.startswith(TASK) for output in kept), listed
+        assert list(read_result(view, current).items()) == listed
+        kept = [output for output in listed if output.state == "kept"]
+        assert any(output.product.name.startswith(TASK) for output in kept), listed
         for output in kept:
-            (bound,) = resolve(Read(request, output.role, Names((output.name,))), view)
+            (bound,) = resolve(Read(request, output.role, Names((output.product.name,))), view)
             assert isinstance(bound, Bound) and isinstance(bound.where, InStore), (output, bound)
             assert all(store.object_path(ref).exists() for ref in success_content_objects(store, bound.content)), output
 

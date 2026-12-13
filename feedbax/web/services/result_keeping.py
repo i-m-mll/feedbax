@@ -21,7 +21,7 @@ from typing import Literal
 from pydantic import JsonValue
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.effective_success import NotKeptProduct
+from feedbax.contracts.effective_success import ReceiptProduct
 from feedbax.contracts.figure_document import FigureDocument
 from feedbax.contracts.jobs import StudioJobSubmission, StudioSubmissionActor
 from feedbax.contracts.outputs import EVALUATE_STATES, SUMMARY, Custody, custody, marked_entry
@@ -39,7 +39,7 @@ from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.jobs import JobService, host_absent, run_label
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.persistence.outputs import HostFacts, attempts_of, listed_outputs
+from feedbax.persistence.outputs import HostFacts, read_result
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
 from feedbax.persistence.retirement import Release, Released, RetirementRecord, kept_outputs
 from feedbax.planner.project_plan import (
@@ -567,18 +567,12 @@ class ResultKeeping:
         ref = view.authored_ref(request)
         if ref is None:
             return False
-        seen: set[str] = set()
-        made: dict[str, dict[tuple[str, str], NotKeptProduct]] = {}
+        made: dict[str, dict[tuple[str, str], ReceiptProduct]] = {}
         newest: dict[str, ContentObjectRef] = {}
-        for holder, receipt in attempts_of(view, ref, view.read_receipt(ref)):
-            newest.setdefault(receipt.attempt, holder)
-            for role, members in receipt.products.items():
-                for product in members:
-                    if product.name in seen:
-                        continue
-                    seen.add(product.name)
-                    if isinstance(product, NotKeptProduct) and chosen(product.name):
-                        made.setdefault(receipt.attempt, {})[role, product.name] = product
+        for item in read_result(view, ref).items():
+            if item.state != "kept" and chosen(item.product.name):
+                newest[item.attempt] = item.holder
+                made.setdefault(item.attempt, {})[item.role, item.product.name] = item.product
         if not made:
             return False
         try:
@@ -743,12 +737,11 @@ class ResultKeeping:
             outputs: list[StudioResultOutput] = []
             if (ref := current.get(node.request_id)) is not None:
                 reads = _reads(plan, key)
-                for item in listed_outputs(view, ref, facts):
-                    readers = {
-                        step for role, names, step in reads if role == item.role and (not names or item.name in names)
-                    }
+                for item in read_result(view, ref, facts).items():
+                    name = item.product.name
+                    readers = {step for role, names, step in reads if role == item.role and (not names or name in names)}
                     outputs.append(StudioResultOutput(
-                        role=item.role, name=item.name, size_bytes=item.size, custody=item.custody,
+                        role=item.role, name=name, size_bytes=item.product.recorded.size, custody=item.state,
                         read_by=sorted(readers),
                     ))
             found.append(ResultOutputs(key, node.request_id, tuple(outputs)))

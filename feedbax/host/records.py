@@ -61,8 +61,8 @@ class HeldRequests(TypedDict):
     """What a Host holds for one Store of the outputs Stores do not keep: a request's entry changes only with an event
     of that request."""
 
-    requests: dict[str, int]
-    """The size of each output held for one Store, by producer request."""
+    requests: dict[str, dict[str, int]]
+    """The outputs held for one Store, by producer request: each one's size by its digest."""
 
 
 class HeldState(HeldRequests):

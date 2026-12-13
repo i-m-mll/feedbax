@@ -68,7 +68,7 @@ from feedbax.persistence.evidence import release_staged, stage_outputs
 from feedbax.persistence.dataset import encode_dataset, hold_dataset, open_stored_dataset, publish_dataset, publish_encoded
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.persistence.outputs import named_item
+from feedbax.persistence.outputs import read_result
 from feedbax.persistence.evaluation_trial_records import clock_fields, read_trial_clock, read_trial_layout
 from feedbax.plot.dataset_figure import render as render_figure
 from feedbax.plot.figure_trial_clock import FigureRecordedDataset
@@ -178,16 +178,16 @@ def _recorded_figure_trials(
     opened: dict[tuple[str, ...], Dataset] = {}
 
     def open_made(producer: str, holders: Iterable[ContentObjectRef], name: str) -> Dataset:
-        """Output ``name`` of ``producer``'s result whose attempts the figure bound items of, as the newest that made
-        it holds it; refused as `output_not_kept` when none made it."""
+        """Output ``name`` of ``producer``'s result whose attempts the figure bound items of, as the reading of the
+        newest that made it states it; refused as `output_not_kept` when none made it."""
         for holder in holders:
-            if (found := named_item(success, holder, success.read_receipt(holder), "states", name)) is not None:
-                found_in, product = found
-                if isinstance(product, Product):
-                    return stack.enter_context(open_stored_dataset(success.store, dataset_member(product)))
+            if (item := read_result(success, holder).item("states", name)) is not None:
+                if item.state == "kept":
+                    return stack.enter_context(open_stored_dataset(success.store, dataset_member(item.product)))
                 if held is None:
                     raise ValueError(f"Output {name!r} is not kept, and this read has no held outputs to read it from.")
-                return _open_held(success.store, held, Selection(receipt=found_in, member=name), dataset_member(product), stack)
+                selection = Selection(receipt=item.holder, member=name)
+                return _open_held(success.store, held, selection, dataset_member(item.product), stack)
         raise Refused(OutputNotKept(producer=producer, outputs=(f"states/{name}",)))
 
     def recorded(

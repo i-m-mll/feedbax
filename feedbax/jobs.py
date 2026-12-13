@@ -78,8 +78,8 @@ from feedbax.contracts.request_identity import DecodedRequest, decode_request
 from feedbax.contracts.receipt_validity import InputDifference, ReceiptValidity, VersionNotice
 from feedbax.contracts.outputs import SUMMARY, Custody, Produces, custody
 from feedbax.contracts.effective_success import (
-    BoundMember, EvaluationClosure, EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion, NotKeptProduct,
-    Product, TerminalTrainSubject,
+    BoundMember, EvaluationClosure, EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion,
+    TerminalTrainSubject,
 )
 from feedbax.contracts.request_refs import (
     BatchMember, BatchSetMember, BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, RequestId, RequestKind,
@@ -103,7 +103,7 @@ from feedbax.contracts.refusal import NoSuchOutput, ProducerHasNoResult, Refusal
 from feedbax.contracts.dataset import OutputNotKept
 from feedbax.persistence.outputs import (
     HostFacts, Last, Names, Pending, Read, Updates, can_still_publish, checkpoint_members, checkpoint_pin, checkpoint_read,
-    launch_checkpoint, resolve, series_gaps,
+    launch_checkpoint, read_result, resolve, series_gaps,
 )
 from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.result_accounts import (
@@ -410,8 +410,14 @@ class PlanJobAttempts:
     """The checkpoint coordinates each Train producer published on its way to success, once no attempt of it is live."""
     retained_checkpoints: Mapping[RequestId, tuple[int, ...]] = field(default_factory=dict)
     by_address: Mapping[str, tuple[PlanJobAttempt, ...]] = field(default_factory=dict)
-    held: Mapping[RequestId, int] = field(default_factory=dict)
-    """The size of each output the Host holds for the Store, by producer request, for the requests this evidence read."""
+    held: Mapping[RequestId, Mapping[str, int]] = field(default_factory=dict)
+    """The outputs the Host holds for the Store, by producer request, for the requests this evidence read: each one's
+    size by its digest."""
+
+    @property
+    def held_facts(self) -> HostFacts:
+        """What the Host holds, as the reading of a result takes it."""
+        return HostFacts(scratch=frozenset(digest for held in self.held.values() for digest in held))
 
     def joined(self, later: PlanJobAttempts) -> PlanJobAttempts:
         """This evidence of some requests with ``later``'s of others: where both name one, ``later``'s. What the Host
@@ -1642,7 +1648,7 @@ class JobService(PlanJobReader):
             raise
         return HeldObjects(
             ImmutableArtifactBlobProvider(self.host.root / HELD_DIRECTORY),
-            frozenset(Path(path).name for path in held.get("states", {}).values()),
+            HostFacts(scratch=frozenset(Path(path).name for path in held.get("states", {}).values())),
         )
 
     def _held_facts(self, project: str, store: Path, request: RequestId) -> HeldObjects | None:
@@ -1659,7 +1665,7 @@ class JobService(PlanJobReader):
             if host_absent(error):
                 return None
             raise
-        return HeldObjects(ImmutableArtifactBlobProvider(self.host.root / HELD_DIRECTORY), facts.scratch)
+        return HeldObjects(ImmutableArtifactBlobProvider(self.host.root / HELD_DIRECTORY), facts)
 
     def _training_item(
         self,
@@ -2005,7 +2011,7 @@ class JobService(PlanJobReader):
                         reusable = "it has not made an output its readers read"
                     if candidate.id in demand and isinstance(reusable, PublishedSuccess):
                         reusable = self._on_demand(reusable, attempts, policy)
-                    if automatic and isinstance(reusable, DeferredReuse) and _not_kept(view.read_receipt(reusable.receipt)):
+                    if automatic and isinstance(reusable, DeferredReuse) and read_result(view, reusable.receipt).not_kept():
                         # Whether the output is still held is known only when the Host settles the reservation; if
                         # it is not, a run is demanded, and an automatic admission starts only quick runs.
                         reusable = self._reservation(reusable.attempt, reusable.receipt, "automatic")
@@ -2045,7 +2051,7 @@ class JobService(PlanJobReader):
                         needs_confirmation[unconfirmed[candidate.run_key]] = stale
                     decided.append(candidate)
                     decisions[candidate.id] = (snapshot["cursor"] if eligible else None, reusable)
-            demand_now = _demanded(candidates, decided, reused)
+            demand_now = _demanded(candidates, decided, reused, view)
             unreadable_now = _unreadable_producers(candidates, decided, reused, view)
             if demand_now <= demand and unreadable_now <= unreadable:
                 break
@@ -2874,27 +2880,27 @@ def _later_attempt(
     produces: Produces, result: PublishedSuccess, view: ResultView, viewed: Collection[str] = (),
     host: HostFacts | None = None,
 ) -> dict[str, bool | None] | None:
-    """What a later attempt of an Evaluate's ``result`` makes when its attempts have not made every output ``produces``
-    names (`_unmade`); None when they have, an output the Host may hold included. An output a window shows, one of
+    """What a later attempt of an Evaluate's ``result`` makes when its reading lacks an output ``produces`` names
+    (`_unmade`); None when it has each, an output the Host may hold included. An output a window shows, one of
     ``viewed``, counts as made not kept only while ``host`` holds it: no reader waits on a reservation for it."""
     if not produces:
         return None
-    from feedbax.persistence.outputs import attempts_of
-
     kept: set[str] = set()
     held: set[str] = set()
-    for _, attempt in attempts_of(view, result.ref, result.receipt):
-        for product in attempt.products.get("states", ()):
-            if isinstance(product, Product):
-                kept.add(product.name)
-            elif product.name not in viewed or host is not None and product.recorded.sha256 in host.scratch:
-                held.add(product.name)
+
+    def unmade() -> dict[str, bool | None] | None:
         left = _unmade(produces, kept)
-        if all(
-            name == SUMMARY or name in held or custody(left, name) is Custody.NOT_MADE for name in left
-        ):
+        made = all(name == SUMMARY or name in held or custody(left, name) is Custody.NOT_MADE for name in left)
+        return None if made else left
+
+    for item in read_result(view, result.ref, host).items("states"):
+        if item.state == "kept":
+            kept.add(item.product.name)
+        elif item.product.name not in viewed or item.state == "held":
+            held.add(item.product.name)
+        if unmade() is None:
             return None
-    return left
+    return unmade()
 
 
 def _unresolved_input(
@@ -2923,17 +2929,13 @@ def _unresolved_input(
     return None
 
 
-def _not_kept(receipt: Success) -> bool:
-    return any(isinstance(product, NotKeptProduct) for items in receipt.products.values() for product in items)
-
-
 def _demanded(
     candidates: Sequence[AdmissionItem | _Candidate], decided: Sequence[AdmissionItem | _Candidate],
-    reused: Mapping[str, PublishedSuccess],
+    reused: Mapping[str, PublishedSuccess], view: ResultView,
 ) -> set[str]:
-    """The reused producers, by candidate id, whose output is not kept and which a run admitted to execute or to settle
-    later reads."""
-    not_kept = {job_id for job_id, result in reused.items() if _not_kept(result.receipt)}
+    """The reused producers, by candidate id, whose result has an output the Store does not keep and which a run
+    admitted to execute or to settle later reads."""
+    not_kept = {job_id for job_id, result in reused.items() if read_result(view, result.ref).not_kept()}
     admitted = {candidate.id for candidate in decided if isinstance(candidate, _Candidate)}
     return {
         edge.job_id
@@ -3570,18 +3572,11 @@ def _evaluation_result(
         raise Refused(detail)
     if isinstance(detail, str):
         raise JobConflict(f"The completed Evaluate receipt cannot be authenticated: {detail}")
-    from feedbax.host.light_jobs import dataset_member
-    from feedbax.persistence.outputs import result_items
-
     (subject,) = success.inputs["subject"]
     return EvaluationResult(
         view.store.root, success.attempt, success.request.id, standing.receipt,
         manifest_object=manifest, subject_input=subject,
-        earlier=lambda: MappingProxyType({
-            name: (dataset_member(product), isinstance(product, Product))
-            for name, (holder, product) in result_items(view, standing.ref, success, "states").items()
-            if holder != standing.ref
-        }),
+        reading=lambda facts: read_result(view, standing.ref, facts),
         held=lambda: held(view.store, success.request.id),
     )
 

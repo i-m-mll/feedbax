@@ -110,6 +110,38 @@ def release_target(journey: Journey) -> None:
     _apply(journey, ("store", "retire", ".", "--not-kept"), "--reason", "journey")
 
 
+def open_figure(journey: Journey) -> None:
+    """Open the trial replay of the not-kept Evaluate's row, which draws its Task outputs where it can read them: one
+    the Store does not keep and the Host does not hold is never opened as kept. When what it must draw is not kept,
+    it is refused as not kept; Recompute Result makes it again, and the replay then draws."""
+    step, row = ROW.split("@")
+    key = {"variant": "default", "step": step, "row": row}
+    (request,) = {
+        result["request_id"] for result in journey.succeeds("result", "outputs", step)["results"] if result["address"] == ROW
+    }
+    with journey.api() as client:
+        api = f"/api/projects/{project_id(journey.folder)}"
+        revision = client.get(api).json()["revision"]
+
+        def replay():
+            view = SuccessView(journey.store)
+            job = view.read_receipt(view.authored_ref(request)).attempt
+            return client.post(f"{api}/evaluate-replay", json={
+                "revision": revision, "key": key, "job_id": job, "show": {"kind": "trials"},
+            })
+
+        shown = replay()
+        if shown.status_code == 422:
+            assert [refusal["code"] for refusal in shown.json()["refusals"]] == ["output_not_kept"], shown.text
+            recomputed = client.post(f"{api}/result-keeping/recompute", json={
+                "revision": revision, "token": "journey", "key": key, "request_ids": [request],
+            })
+            assert recomputed.status_code == 202, recomputed.text
+            journey.settle(project_id(journey.folder))
+            shown = replay()
+        assert shown.status_code == 200, shown.text
+
+
 def collect(journey: Journey) -> None:
     """Apply a collection that keeps no past result, and empty the trash."""
     _apply(journey, ("store", "gc", ".", "--keep", "none"))
@@ -166,6 +198,7 @@ OPERATIONS: dict[str, Callable[[Journey], None]] = {
     "keep field": keep_field,
     "release": release,
     "release kept field": release_target,
+    "open figure": open_figure,
     "collect": collect,
     "retire": retire,
     "restart Host": Journey.restart,
@@ -201,6 +234,8 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     (("release kept field",), "again row"),
     (("release kept field",), "new Host home"),
     (("release kept field",), "collect"),
+    (("release kept field",), "open figure"),
+    (("release kept field",), "add reader"),
     (("new Host home",), "again row"),
     (("new Host home",), "again train"),
     (("new Host home",), "edit figure"),
@@ -220,16 +255,17 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
 ]
 
 _STALE_READER = "60d2fcc: Run after Run Again of a not-kept Evaluate row fails its reader"
+_NEW_READER = "2d88dd2: a new reader of a not-kept field makes the other readers run again"
 EXPECTED_FAILURES: dict[tuple[tuple[str, ...], str], str] = {
+    ((FRESH, "run until", "new Host home"), "resume"): "ce1aca2: a Train stopped by Run Until is not resumed from a new home",
+    ((), "add reader"): _NEW_READER,
     ((), "again row"): _STALE_READER,
     (("again row",), "collect"): _STALE_READER,
     (("again row",), "new Host home"): _STALE_READER,
     (("release kept field",), "again row"): _STALE_READER,
     (("new Host home",), "again row"): _STALE_READER,
     (("format 1 Store",), "again row"): _STALE_READER,
-    (("again row",), "release kept field"): "dbe5055: Run raises UncommittedReceipt after Run Again then release",
-    ((FRESH, "run until", "new Host home"), "resume"): "ce1aca2: a Train stopped by Run Until is not resumed from a new home",
-    ((), "add reader"): "2d88dd2: a new reader of a not-kept field makes the other readers run again",
+    (("release kept field",), "add reader"): _NEW_READER,
 }
 """Each row that fails on develop, with its issue."""
 

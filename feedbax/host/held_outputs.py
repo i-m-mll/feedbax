@@ -48,17 +48,17 @@ _NEEDED = f"({_READ} OR {_VIEWED})"
 
 
 def held_state(db: sqlite3.Connection, store_id: str) -> dict:
-    """What the Host holds, as a plan read and an admission see it: the size of the outputs it holds for the Store
-    `store_id`, by producer request; the bytes of every held object; and of those, the bytes of the objects a run that
+    """What the Host holds, as a plan read and an admission see it: the outputs it holds for the Store `store_id`, by
+    producer request, each one's size by its digest; the bytes of every held object; and of those, the bytes of the objects a run that
     ended without success needs, which Dismiss would free. Bytes a viewer holds count only among the held."""
-    requests: dict[str, int] = {}
+    requests: dict[str, dict[str, int]] = {}
     sizes: dict[str, int] = {}
     failed: set[str] = set()
     for held_store, request, digest, size, read_failed in db.execute(
         f"SELECT store_id, request, sha256, size, {_READ_FAILED} FROM held_outputs held"
     ):
         if held_store == store_id:
-            requests[request] = requests.get(request, 0) + size
+            requests.setdefault(request, {})[digest] = size
         sizes[digest] = size
         if read_failed:
             failed.add(digest)

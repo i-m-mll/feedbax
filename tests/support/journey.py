@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from contextlib import AbstractContextManager as ContextManager, ExitStack, closing
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager as ContextManager, ExitStack, closing, contextmanager
 from dataclasses import dataclass, field
 import json
 import os
@@ -16,6 +16,7 @@ import time
 import traceback
 
 import numpy as np
+from fastapi.testclient import TestClient
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
 from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
@@ -362,6 +363,16 @@ class Journey:
     def restart(self) -> None:
         assert self.host is not None
         self.serve(self.host.root.relative_to(self.root.resolve()).as_posix())
+
+    @contextmanager
+    def api(self) -> Iterator[TestClient]:
+        """A client of a backend of the project's folder on its own client of the Host, as a Studio window reaches it."""
+        from feedbax.web.app import create_app
+
+        assert self.host is not None
+        app = create_app(projects_dir=self.projects, automatic_run="off", host=HostClient(self.host.root, interpreter=None))
+        with TestClient(app) as client:
+            yield client
 
     def stop(self) -> None:
         if self.host_scope is not None:
