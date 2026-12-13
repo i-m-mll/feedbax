@@ -26,7 +26,7 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts import job_inputs
 from feedbax.contracts.execution_target import HostRuntime
 from feedbax.contracts.refusal import (
-    AcceleratorUnavailable, CollectionDiffers, MessageTooLarge, ProtocolVersionDiffers, Refused, RootHeld, RunRecordDiskFull,
+    AcceleratorUnavailable, CheckoutRemoved, CollectionDiffers, MessageTooLarge, ProtocolVersionDiffers, Refused, RootHeld, RunRecordDiskFull,
     RuntimeOwnedElsewhere, RuntimeStopping, VenueBusy, VenueExpired, VenueFenceUnreadable, VenueUninitialized,
 )
 from feedbax.host.errors import defect_reply, refused_reply
@@ -91,6 +91,14 @@ class Worker:
 
 def failure(code: str, message: str, *, outcome: str = "failed") -> dict:
     return {"outcome": outcome, "error": {"code": code, "message": message}}
+
+
+def _missing_checkout(profile: dict) -> str | None:
+    """The working directory or interpreter of a worker profile that no longer exists, the directory first."""
+    cwd, interpreter = profile["cwd"], profile["interpreter"]
+    if cwd is not None and not os.path.isdir(cwd):
+        return cwd
+    return interpreter if shutil.which(interpreter) is None else None
 
 
 def _log_failure(future: Future) -> None:
@@ -698,6 +706,10 @@ class Host:
         if worker is None and candidates:
             return
         if worker is None:
+            if (gone := _missing_checkout(profile)) is not None:
+                with self.store.db:
+                    self.store.finished(row, {"outcome": "failed", "error": refused_error(Refused(CheckoutRemoved(path=gone)))})
+                return
             try:
                 worker = self._spawn(key, profile)
             except OSError as error:

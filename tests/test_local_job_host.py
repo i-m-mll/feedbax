@@ -144,6 +144,28 @@ with open(os.environ["FEEDBAX_HOST_EVENT_LOG"], "a") as stream:
     assert failed["outcome"]["error"]["code"] == "worker_event_protocol"
 
 
+@pytest.mark.parametrize("removed", ["cwd", "interpreter"])
+def test_a_job_whose_checkout_is_gone_fails_naming_it_and_its_dependents_point_to_it(local_host, tmp_path, removed):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    interpreter = tmp_path / "python-gone"
+    job = run_job("queued", "")
+    launch = (
+        replace(job.launch, cwd=str(checkout)) if removed == "cwd"
+        else replace(job.launch, argv=(str(interpreter), "-c", ""), warm_entrypoint=minimal_worker.ENTRYPOINT)
+    )
+    queued = replace(job, launch=launch)
+    dependent = run_job("dependent", "", edges=(Edge(queued.id),))
+    shutil.rmtree(checkout) if removed == "cwd" else None
+    admit(local_host, "removed", dependent, queued)
+    failed = wait_until(lambda: job_row(local_host, queued.id, "failed"))
+    assert failed["outcome"]["error"]["code"] == "checkout_removed"
+    assert failed["outcome"]["error"]["path"] == (str(checkout) if removed == "cwd" else str(interpreter))
+    blocked = wait_until(lambda: job_row(local_host, dependent.id, "blocked"))
+    assert blocked["outcome"]["error"]["code"] == "dependency_ended"
+    assert blocked["outcome"]["error"]["prerequisite"] == queued.id
+
+
 @pytest.mark.parametrize("stop_first", [False, True])
 def test_completion_edges_are_bound_to_one_attempt(local_host, tmp_path, stop_first):
     """Exercise real daemon scheduling with controlled worker events."""

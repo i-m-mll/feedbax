@@ -254,10 +254,15 @@ INSERT INTO session_stream VALUES (1, NULL, lower(hex(randomblob(16))), NULL);
 """
 """The Host database at `ladder.VERSION`, which a new database is created from."""
 
-DEPENDENCY_ENDED = {
-    "outcome": "blocked",
-    "error": {"code": "dependency_ended", "message": "A prerequisite ended before satisfying this job."},
-}
+def dependency_ended(prerequisite: str) -> dict:
+    """The outcome of a job blocked because the job `prerequisite` ended without satisfying it."""
+    return {
+        "outcome": "blocked",
+        "error": {
+            "code": "dependency_ended", "message": "A prerequisite ended before satisfying this job.",
+            "prerequisite": prerequisite,
+        },
+    }
 
 
 JOB_ID = re.compile(r"[a-zA-Z0-9_-]{1,128}")
@@ -653,7 +658,7 @@ class Store:
                     {"" if through_completions else "AND NOT edges.authenticated_completion"}""",
                 (parent,),
             ).fetchall()
-            pending.extend((row["id"], True) for row in waiting if self._finish(row, DEPENDENCY_ENDED))
+            pending.extend((row["id"], True) for row in waiting if self._finish(row, dependency_ended(parent)))
 
     def _finish(self, row: sqlite3.Row, outcome: dict) -> bool:
         checkpoint = outcome.get("checkpoint")
@@ -1924,11 +1929,12 @@ class Store:
             )
 
     def _block_if_dependency_ended(self, job_id: str) -> None:
-        if self.db.execute(
-            f"""SELECT 1 FROM edges e JOIN jobs parent ON parent.id=e.parent
+        ended = self.db.execute(
+            f"""SELECT e.parent FROM edges e JOIN jobs parent ON parent.id=e.parent
                 WHERE e.job=? AND NOT e.satisfied AND NOT e.authenticated_completion AND parent.state IN {TERMINAL}""",
             (job_id,),
-        ).fetchone() is not None and self._finish(row := self.get(job_id), DEPENDENCY_ENDED):
+        ).fetchone()
+        if ended is not None and self._finish(row := self.get(job_id), dependency_ended(ended["parent"])):
             self._block_dependents(row["id"], completions=True)
 
     def _bind_edges(self, job: dict, aliases: dict[str, str]) -> None:

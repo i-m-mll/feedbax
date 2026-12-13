@@ -987,6 +987,10 @@ class OutputUnreadable(Refusal, code="output_unreadable", text="The saved {outpu
     output: Name
 
 
+class CheckoutRemoved(Refusal, code="checkout_removed", text="The checkout {path} that queued this run is gone."):
+    path: Name
+
+
 class ProjectMissing(Refusal, code="project_missing", text="The project does not exist."):
     project: Key
 
