@@ -306,12 +306,17 @@ def test_temporary_root_cleanup_refuses_missing_ownership_marker(tmp_path: Path)
     shutil.rmtree(owned_root)
 
 
-def test_auto_workers_and_native_threads_have_explicit_budgets(monkeypatch) -> None:
+def test_auto_workers_and_native_threads_have_explicit_budgets(monkeypatch, tmp_path) -> None:
     full_suite = load_full_suite_module()
     monkeypatch.setattr(full_suite.os, "cpu_count", lambda: 14)
     monkeypatch.delenv("FEEDBAX_TEST_AUTO_WORKERS", raising=False)
     admitted = tomllib.loads((Path(__file__).resolve().parents[1] / "admit.toml").read_text())["want"]
     assert full_suite.auto_worker_count() == min(admitted, 14)
+    few, many = tmp_path / "test_few.py", tmp_path / "test_many.py"
+    few.write_text("def test_one():\n    pass\n")
+    many.write_text("import pytest\n\npytestmark = pytest.mark.workers\n")
+    assert full_suite.auto_worker_count([few]) == 0
+    assert full_suite.auto_worker_count([few, many]) == min(admitted, 14)
     monkeypatch.setenv("FEEDBAX_TEST_AUTO_WORKERS", "2")
     assert full_suite.auto_worker_count() == 2
     monkeypatch.setenv("FEEDBAX_TEST_AUTO_WORKERS", "99")

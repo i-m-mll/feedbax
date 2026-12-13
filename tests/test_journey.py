@@ -13,6 +13,7 @@ from tests.support.journey import FORCE, Journey, check
 from tests.support.journey_rows import FRESH, OPERATIONS, PEEK, PEEK_AGAIN, READER, ROW, _unpeek
 
 pytest_plugins = ["tests.support.journey_rows"]
+pytestmark = pytest.mark.workers
 
 ROWS: list[tuple[tuple[str, ...], str]] = [
     ((), "run"),
@@ -72,19 +73,14 @@ EXPECTED_FAILURES: dict[tuple[tuple[str, ...], str], str] = {
 """Each row that fails on develop, with its issue."""
 
 
-SHARDS = 4
-"""How many workers share the rows: each computes the reference and the first Run once, so more cost more than they
-save."""
-
-
-def _row(index: int, state: tuple[str, ...], operation: str):
-    marks = [pytest.mark.xdist_group(f"journey-{index % SHARDS}")]
+def _row(state: tuple[str, ...], operation: str):
+    marks = []
     if (state, operation) in EXPECTED_FAILURES:
         marks.append(pytest.mark.xfail(strict=True, reason=EXPECTED_FAILURES[state, operation]))
     return pytest.param(state, operation, marks=marks, id=" > ".join((*state, operation)))
 
 
-@pytest.mark.parametrize(("state", "operation"), [_row(index, *row) for index, row in enumerate(ROWS)])
+@pytest.mark.parametrize(("state", "operation"), [_row(*row) for row in ROWS])
 def test_an_operation_in_a_state_leaves_every_result_readable_and_equal_to_the_reference(
     workspace, reference, state, operation,
 ):
@@ -121,9 +117,7 @@ def _keep_force(definition: dict) -> None:
     definition["steps"]["conditions"].setdefault("keep_outputs", {})[FORCE] = True
 
 
-@pytest.mark.parametrize("kept", [
-    pytest.param(kept, marks=pytest.mark.xdist_group(f"journey-{(len(ROWS) + kept) % SHARDS}")) for kept in (False, True)
-])
+@pytest.mark.parametrize("kept", [False, True])
 def test_a_reader_added_after_a_run_again_binds_the_newest_attempt(journey, reference, kept):
     """71d83ec0's Run Again candidate: an Evaluate row makes a field, not kept unless ``kept``, for a reader; with no
     reader of that field, the row runs again (with the reader of its other fields), and the new attempt does not make

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
+import fcntl
 import json
 from pathlib import Path
 
 import pytest
 
 from feedbax.persistence import artifact_custody
-from tests.support.journey import FORCE, Journey, Reference, project_id, relocate
+from tests.support.journey import FORCE, Journey, Reference, project_id, relocate, run_reference
 from tests.support.store_format import format_one
 
 ROW = "conditions@mass=nominal--model=default"
@@ -172,27 +173,45 @@ OPERATIONS: dict[str, Callable[[Journey], None]] = {
     "resume": resume,
 }
 
-@pytest.fixture(scope="module")
-def reference(tmp_path_factory) -> Iterator[Reference]:
+@pytest.fixture(scope="session")
+def snapshots(tmp_path_factory, worker_id) -> dict[str, tuple[Path, str]]:
+    """The reference after its first run, and the project after its first Run on its first Host, each with its
+    project's id there. The first worker of the session to ask makes them; every row works on a copy."""
+    base = tmp_path_factory.getbasetemp()
+    root = (base.parent if worker_id != "master" else base) / "journey-snapshots"
+    root.mkdir(exist_ok=True)
+    with (root / "lock").open("w") as lock, pytest.MonkeyPatch.context() as patch:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        made = root / "made.json"
+        if not made.exists():
+            patch.setenv("JAX_PLATFORMS", "cpu")
+            patch.setenv("JAX_ENABLE_X64", "0")
+            run_reference(root / "reference")
+            with ExitStack() as stack:
+                journey = Journey(root / "first-run", kept=False, stack=stack)
+                journey.save()
+                journey.serve("host")
+                journey.run()
+            made.write_text(json.dumps({
+                name: project_id(root / name / "projects" / "journey") for name in ("reference", "first-run")
+            }))
+        ids = json.loads(made.read_text())
+    return {name: (root / name, project) for name, project in ids.items()}
+
+
+@pytest.fixture(scope="session")
+def reference(snapshots, tmp_path_factory) -> Iterator[Reference]:
     with pytest.MonkeyPatch.context() as patch, ExitStack() as stack:
         patch.setenv("JAX_PLATFORMS", "cpu")
         patch.setenv("JAX_ENABLE_X64", "0")
-        yield Reference(tmp_path_factory.mktemp("reference"), stack)
+        root = tmp_path_factory.mktemp("reference") / "copy"
+        relocate(*snapshots["reference"][:1], root, snapshots["reference"][1])
+        yield Reference(root, stack)
 
 
-@pytest.fixture(scope="module")
-def first_run(tmp_path_factory, reference) -> tuple[Path, str]:
-    """The project after its first Run on its first Host, and the project's id there; each row works on a copy."""
-    root = tmp_path_factory.mktemp("journey") / "first-run"
-    with pytest.MonkeyPatch.context() as patch, ExitStack() as stack:
-        patch.setenv("JAX_PLATFORMS", "cpu")
-        patch.setenv("JAX_ENABLE_X64", "0")
-        journey = Journey(root, kept=False, stack=stack)
-        journey.save()
-        journey.serve("host")
-        journey.run()
-        journey.stop()
-    return root, project_id(journey.folder)
+@pytest.fixture
+def first_run(snapshots) -> tuple[Path, str]:
+    return snapshots["first-run"]
 
 
 @pytest.fixture

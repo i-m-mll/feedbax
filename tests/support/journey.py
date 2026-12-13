@@ -379,10 +379,9 @@ class Reference:
     sequence of edits leaves it, each request run once in one Store."""
 
     def __init__(self, root: Path, stack: ExitStack):
+        """The reference whose first run is already at ``root``; `run_reference` makes one."""
         self.journey = Journey(root, kept=True, stack=stack)
-        self.journey.save()
         self.journey.serve("host")
-        self.journey.run()
         self.outputs: dict[OutputKey, Made] = {}
         self.seen: set[tuple[Edit, ...]] = set()
         self._read()
@@ -404,6 +403,15 @@ class Reference:
             self._read()
 
 
+def run_reference(root: Path) -> None:
+    """Run the project with everything kept once on its own Host at ``root``, and stop the Host."""
+    with ExitStack() as stack:
+        journey = Journey(root, kept=True, stack=stack)
+        journey.save()
+        journey.serve("host")
+        journey.run()
+
+
 def check(journey: Journey, reference: Reference) -> None:
     """The five checks, after an operation that damaged nothing.
 
@@ -415,10 +423,11 @@ def check(journey: Journey, reference: Reference) -> None:
     """
     started = time.perf_counter()
     reference.cover(journey.edits)
-    journey.run()
     submission = journey.run()
-    admitted = [item["run_key"] for item in submission["items"] if item["disposition"] != "reused"]
-    assert not admitted, ("1: a second Run reuses everything", admitted)
+    if any(item["disposition"] != "reused" for item in submission["items"]):
+        submission = journey.run()
+        admitted = [item["run_key"] for item in submission["items"] if item["disposition"] != "reused"]
+        assert not admitted, ("1: a second Run reuses everything", admitted)
     stored = made(journey.store)
     differ = {
         key: [(output.attempt, output.kept, output.product.recorded.sha256[:12]) for output in outputs]

@@ -33,6 +33,7 @@ NATIVE_THREAD_ENV_VARS = (
 AUTO_WORKER_ENV = "FEEDBAX_TEST_AUTO_WORKERS"
 ADMIT_TOML = Path(__file__).resolve().parents[1] / "admit.toml"
 SERIAL_FILE_LIMIT = 2
+WORKERS_MARK = "pytest.mark.workers"
 DEFAULT_NATIVE_THREADS = 1
 TEMP_ROOT_MARKER = ".feedbax-full-suite-owner"
 # A command-line `-m` overrides the deselection in `addopts`, so each expression states whether `distribution` runs:
@@ -165,12 +166,16 @@ def auto_worker_count(selection: Sequence[Path] | None = ()) -> int:
     """Workers Feedbax wants on an idle machine for a session, bounded independently of the core count.
 
     `selection` is the paths the session names (empty for the whole suite), or None for a session
-    that runs no tests. A session of one or two test files runs in the pytest process: workers would
-    each import the suite's dependencies for a few tests.
+    that runs no tests. A session of one or two test files runs in the pytest process, as workers
+    would each import the suite's dependencies for a few tests, unless one of them is marked
+    `workers`: many slow tests that need workers whichever way they are selected.
     """
     if selection is None:
         return 0
-    if names_only_files(selection) and len(set(selection)) <= SERIAL_FILE_LIMIT:
+    if (
+        names_only_files(selection) and len(set(selection)) <= SERIAL_FILE_LIMIT
+        and not any(WORKERS_MARK in path.read_text(encoding="utf-8") for path in selection)
+    ):
         return 0
     requested = int(os.environ.get(AUTO_WORKER_ENV) or admit_cost()["want"])
     if requested < 1:

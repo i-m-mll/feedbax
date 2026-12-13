@@ -155,6 +155,7 @@ markers = [
     "real_process(sentence): a test that starts a real Host, job worker, Studio server or other fresh process, or reads the real clock; the sentence says what must really happen",
     "timed(sentence): a test that compares a measured time with a budget, run last and one at a time, in place of `real_process`; the sentence says what must really happen",
     "optional_mjx: MJX simulation and integration tests run only when explicitly selected",
+    "workers: a module of many slow tests, which a run that names only its file still gives workers",
 ]
 
 [tool.ruff]
