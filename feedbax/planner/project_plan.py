@@ -162,7 +162,6 @@ from feedbax.contracts.project_sweep import (
     input_binding_write,
     input_member_write,
     input_target,
-    set_field_patches,
     model_field_target,
     sweep_patch,
 )
@@ -172,8 +171,8 @@ from feedbax.contracts.project_sources import (
 from feedbax.contracts.report_document import ReportDocument, ReportFigure, ReportTable
 from feedbax.contracts.table_document import TABLE_ROLE, TableDocument, TablePort
 from feedbax.contracts.set_document import (
-    MODELS_DIFFER, ModelsDiffer, SetProblem, document_subject_model, model_slot, resolve_set_axes, step_model,
-    trial_model_path,
+    MODELS_DIFFER, ModelsDiffer, SetProblem, document_subject_model, model_slot, reference_model, resolve_set_axes,
+    step_model, trial_model_path,
 )
 from feedbax.contracts.request_identity import EncodedRequest, RequestDocumentMemo
 from feedbax.contracts.request_refs import (
@@ -666,7 +665,9 @@ def _expression_refusal(problem: Problem, path: str) -> Refusal:
 
 
 def _diagnostic_refusal(problem: ProjectDiagnostic) -> Refusal:
-    """A diagnostic's refusal at its path, under its own code."""
+    """A diagnostic's refusal at its path: the one it states, else one under its own code."""
+    if problem.stated is not None:
+        return problem.stated.model_copy(update={"at": _at(problem.path)})
     return declared_refusals()[problem.code](detail=problem.detail, at=_at(problem.path))
 
 
@@ -2664,18 +2665,6 @@ def _set_placement(problem: Problem, origins: SetOrigins | None) -> str | None:
     if role == "task" and origins and len(path) > 1 and (place := origins.get((path[0], path[1]))):
         return pointer(place)
     return None
-
-
-def _evaluate_set_problem(key: RunKey, error: SetFieldProblem) -> ProjectDiagnostic:
-    path = ("set_fields", error.axis)
-    if error.condition:
-        path = (*path, "condition")
-    elif error.entry is not None:
-        path = (*path, "entries", error.entry, *error.member_path)
-    return ProjectDiagnostic(
-        ResolutionCode.INVALID_PAYLOAD, pointer(path), str(error), key.step, row=key.row, variant=key.variant,
-        document=error.set_name,
-    )
 
 
 def _set_problems(problems: Iterable[RunProblem], origins: SetOrigins) -> tuple[RunProblem, ...]:
@@ -5087,12 +5076,7 @@ class _Compiler:
                         )
                     except (SetFieldProblem, ValidationError) as error:
                         if isinstance(error, SetFieldProblem):
-                            place = ("set_fields", error.axis)
-                            if error.condition:
-                                place = (*place, "condition")
-                            elif error.entry is not None:
-                                place = (*place, "entries", error.entry, *error.member_path)
-                            problem = RunProblem(refusal_codes.SetFieldInvalid(detail=str(error), at=_at(pointer(place))))
+                            problem = RunProblem(self.set_field_invalid(key, authored_model.document, error))
                         else:
                             problem = RunProblem(refusal_codes.SetNeedsTask(at=_at("/task" if flat else "/trial_documents/task")))
                         return _LoweredRow(
@@ -5563,10 +5547,13 @@ class _Compiler:
         followed = frozenset()
         replica_ids = ()
         pinned = None
+        model_document = None
         try:
             if resolved.payload.get("evaluation_type") != ROLLOUT_TYPE:
                 raise ValueError("An initial Model subject requires a rollout Evaluate")
             subject_ref = resolved.inputs["subject"]
+            model_document = reference_model(subject_ref, documents.get)
+            model_document = model_document[0] if model_document is not None else None
             payload, differences = _model_differences(resolved.payload)
             subject_document = resolved.input_documents["subject"]
             if isinstance(subject_ref, LoadedModelReference):
@@ -5763,9 +5750,8 @@ class _Compiler:
                 task_variable_labels=labels,
             ), inputs
         except SetFieldProblem as error:
-            problem = _evaluate_set_problem(key, error)
             return _LoweredRow(
-                None, (), problems=(RunProblem(refusal_codes.SetFieldInvalid(detail=problem.detail, at=_at(problem.path))),),
+                None, (), problems=(RunProblem(self.set_field_invalid(key, model_document, error)),),
                 document_ids=document_ids, document_uses=document_uses,
                 pinned_model=pinned,
                 followed_documents=followed,
@@ -6087,6 +6073,18 @@ class _Compiler:
             )
         return spec
 
+    def set_field_invalid(self, key: RunKey, model: str | None, error: SetFieldProblem) -> refusal_codes.SetFieldInvalid:
+        """The refusal of a run's use of a Set in trials, at the Set's use, naming ``model``, the Model document the
+        run was checked against; a run's Model without a document is named by its step."""
+        place = ("set_fields", error.axis)
+        if error.condition:
+            place = (*place, "condition")
+        elif error.entry is not None:
+            place = (*place, "entries", error.entry, *error.member_path)
+        project = self.variants[key.variant]
+        name = member_name(project.documents, model) if model is not None else member_name(project.steps, key.step)
+        return refusal_codes.SetFieldInvalid(model=name, detail=str(error), at=_at(pointer(place)))
+
     def evaluate_model_variation(
         self, key: RunKey, payload: Payload, settings: RolloutSettings, source: ModelDocument, evaluated: ModelDocument,
         differences: tuple[ModelDifference, ...], task: TaskSource,
@@ -6233,7 +6231,11 @@ class _Compiler:
                 raise ValueError(issue.message)
             return stripped, attached.set_origins, settings
         except SetFieldProblem as error:
-            return _EvaluatePayload(None, (_evaluate_set_problem(key, error),))
+            refusal = self.set_field_invalid(key, model_source.document if model_source is not None else None, error)
+            return _EvaluatePayload(None, (ProjectDiagnostic(
+                ResolutionCode.INVALID_PAYLOAD, refusal.at.path or "", refusal.detail, key.step, row=key.row,
+                variant=key.variant, document=error.set_name, stated=refusal,
+            ),))
         except ModelCompilationProblem as error:
             return _EvaluatePayload(None, tuple(
                 _model_difference_problem(key, document, problem.address, problem.reason,
@@ -7150,11 +7152,13 @@ class _Compiler:
         return tuple(result)
 
     def models_differ(self, variant: str, name: str, sweep: Sweep | None) -> list[ProjectDiagnostic]:
-        """One Problem on each use of a Set by an Evaluate whose subject's members read different Models."""
+        """One Problem on each use of a Set across runs by an Evaluate whose subject's members read different Models.
+
+        A Set in trials is checked against each run's own Model when the run lowers."""
         uses = [
             ("sweep", "axes", axis, "set") for axis, value in (sweep.axes.items() if sweep is not None else ())
             if isinstance(value, SetAxis)
-        ] + [("set_fields", axis) for axis in sorted(self.set_fields(variant, name))] + list(set_field_patches(sweep))
+        ]
         if not uses:
             return []
         try:

@@ -561,6 +561,54 @@ def add_element_reader(journey: Journey) -> None:
     assert admitted == {"spread", "deep"}, admitted
 
 
+def _pulse(wire: str) -> dict:
+    """A Set entry that doubles ``wire`` for two steps of each trial it is drawn for."""
+    window = {"spans": [{
+        "kind": "interval", "start": {"anchor": {"kind": "trial", "edge": "start"}, "offset": "2 st"},
+        "end": {"offset": "2 st"},
+    }]}
+    return {"label": "Pulse", "differences": {f"/interior/wires/{wire}/attachments": {"value": {"pulse": {
+        "kind": "intervention", "operation": "scale", "window": window,
+        "operands": {"factor": {"kind": "value", "value": 2}},
+    }}}}}
+
+
+def _set_in_trials_on_a_based_model(definition: dict) -> None:
+    """Add a Model based on the first Train's, a Train of it, and `bank`, an Evaluate of both Trains that draws a Set
+    of pulses on the plant's force in its trials: the case of [issue:4beddb0]."""
+    documents, steps = definition["documents"], definition["steps"]
+    documents["based-model"] = {
+        "label": "Based model", "schema": documents["reach-model"]["schema"], "base": {"document": "reach-model"},
+        "differences": {"/interior/components/plant/fields/mass": {"value": 2}},
+    }
+    documents["pulses"] = {"label": "Pulses", "schema": "feedbax.set_document.v2", "payload": {
+        "entries": {"pulse": _pulse("plant-wire")},
+    }}
+    based = steps["train_based"] = deepcopy(steps["train"])
+    based["label"] = "Train of the based Model"
+    based["base"]["inline"]["trial_documents"]["model"] = {"document": "based-model"}
+    bank = steps["bank"] = {
+        "label": "Bank", "kind": "evaluate", "base": deepcopy(steps["conditions"]["base"]),
+        "inputs": {"subject": [{"step": "train", "checkpoint": "last"}, {"step": "train_based", "checkpoint": "last"}]},
+        "sweep": {"axes": {"model": {"input": "subject"}}},
+        "set_fields": {"pulses": {"axis": {"set": "pulses"}, "sampling": {"kind": "weighted", "none": 1}}},
+    }
+    bank["base"]["inline"]["params"]["trial_set"] = {"kind": "sample", "count": 4}
+
+
+def set_in_trials_on_a_based_model(journey: Journey) -> None:
+    """Add an Evaluate that uses a Set in trials and takes a Train of a Model and a Train of a document based on it:
+    Run makes one row of the Evaluate per Train, each on its own Train's Model. Caught: the step is refused because
+    its subjects read different Models ([issue:4beddb0])."""
+    journey.edit(_set_in_trials_on_a_based_model)
+    submission = journey.run()
+    admitted = sorted(
+        json.JSONDecoder().raw_decode(item["run_key"])[0][1]
+        for item in submission["items"] if item["disposition"] == "admitted"
+    )
+    assert admitted == ["bank", "bank", "train_based"], admitted
+
+
 def edit_code(journey: Journey) -> None:
     """Edit the file the project's own code reads, which changes no value it makes: the Analyze that ran it is out
     of date, and the next Run makes it again."""
@@ -602,6 +650,7 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "edit resp": lambda journey: journey.edit(_resp),
     "add reader": add_reader,
     "add subject": add_subject,
+    "set in trials on a based Model": set_in_trials_on_a_based_model,
     "rename value": rename_value,
     "add select figure": add_select_figure,
     "add identity select": add_identity_select,

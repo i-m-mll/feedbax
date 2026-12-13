@@ -43,15 +43,15 @@ def _entries(folders, name):
 
 
 def _rows(view):
-    return {entry["key"]: entry for entry in view["entries"]}
+    return {entry["key"]: entry for entry in view["models"][0]["entries"]}
 
 
 def test_a_bank_shows_each_entry_once_with_its_members_bound_and_composite_changes_by_path(studio):
     folders, client = studio
     view = _view(folders, client, "kick-check", "bank")
     rows = _rows(view)
-    assert [entry["key"] for entry in view["entries"]] == ["nominal", "pulse", "inner"]
-    assert sum(entry["member_count"] or 1 for entry in view["entries"]) == 9
+    assert [entry["key"] for entry in view["models"][0]["entries"]] == ["nominal", "pulse", "inner"]
+    assert sum(entry["member_count"] or 1 for entry in view["models"][0]["entries"]) == 9
     assert view["variable_labels"] == ["Kick", "Amplitude"]
     members = {member["label"]: member for member in rows["pulse"]["members"]}
     assert len(members) == 4
@@ -63,7 +63,7 @@ def test_a_bank_shows_each_entry_once_with_its_members_bound_and_composite_chang
     (inner,) = rows["inner"]["changes"]
     assert inner["address"]["composites"] == ["motor"]
     assert (inner["mark"], inner["attachment"], inner["between_runs"]) == ("added", "add", False)
-    assert not any(entry["problems"] for entry in view["entries"])
+    assert not any(entry["problems"] for entry in view["models"][0]["entries"])
 
 
 def test_a_changed_field_applies_between_runs_and_is_a_problem_where_the_set_is_in_trials(studio):
@@ -269,7 +269,7 @@ def test_a_family_built_by_hand_has_a_member_per_combination_named_by_its_index_
         _edit(folders, client, edit | {"kind": "add_index_value", "index": index, "label": label, "value": value})
     _edit(folders, client, edit | {"kind": "set_entry_variable", "label": "Amplitude",
                                    "value": "0.01 / 0.0509985154708 * sign * axis"})
-    (row,) = _view(folders, client, "plain", name)["entries"]
+    (row,) = _view(folders, client, "plain", name)["models"][0]["entries"]
     assert (row["label"], row["member_count"], [index["name"] for index in row["over"]]) == ("Process force", 4, ["axis", "sign"])
     labels = [member["label"] for member in row["members"]]
     assert len(set(labels)) == 4 and all(label.startswith("Process force") for label in labels)

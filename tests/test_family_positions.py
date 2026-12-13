@@ -164,7 +164,7 @@ def test_the_route_answers_a_range_and_a_key_of_a_stored_family_and_refuses_what
 
     seen = {member["key"]: member for member in client.post(f"{BASE}/authoring/set-view", json={
         "revision": revision, "step": "kick-check", "set": "bank",
-    }).json()["entries"][1]["members"]}
+    }).json()["models"][0]["entries"][1]["members"]}
     window = ask("pulse", {"first": 1, "count": 2})
     assert window.status_code == 200, window.text
     assert window.json()["count"] == 4

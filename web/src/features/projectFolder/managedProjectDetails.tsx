@@ -413,7 +413,7 @@ export function useManagedProjectDetails(input: DetailInputs): Record<DetailName
   const named = input.entry && !input.entry.runs;
   const entryRead = useSetProjectionOn(editor, stepId ?? '', activeView === 'model' ? input.entry?.ref.set : undefined);
   const entry = input.entry && {
-    ...input.entry, projected: entryRead.data?.entries.find(({ key }) => key === input.entry!.ref.entry),
+    ...input.entry, projected: entryRead.data?.models[0]?.entries.find(({ key }) => key === input.entry!.ref.entry),
   };
   const topologyApplies = !!saved.presentation && !outside && (input.valueEditing || named ||
     canEdit && producesModel(input.step?.kind) &&
