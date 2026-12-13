@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from copy import deepcopy
@@ -351,7 +352,8 @@ def run_converted(journey: Journey) -> None:
     lists each converted request's old and new id, every Train, Evaluate and Synthesize the project asks for is a
     converted request, and Run makes no Train, Synthesize or kept Evaluate again. It makes the light results the
     conversion left, whose outputs state their producers' old ids, and the Evaluates' outputs they read that are not
-    kept."""
+    kept. `feedbax store converted` lists as left those light results by kind, as many as Run makes of each, and no
+    Train."""
     from feedbax.persistence.request_restatement import read_conversion
 
     conversion = read_conversion(journey.store)
@@ -367,6 +369,18 @@ def run_converted(journey: Journey) -> None:
         for item in submission["items"] if item["disposition"] == "admitted" and outcomes[item["job_id"]] != "reused"
     }
     assert not made & {"train", "train_b", "train_c", "best", "synthesize"}, made
+    requests = {job["id"]: job["request"] for job in journey.host.jobs()}
+    remade = Counter(
+        requests[item["job_id"]].partition(":")[0] for item in submission["items"]
+        if item["disposition"] == "admitted" and outcomes[item["job_id"]] != "reused"
+    )
+    left = journey.succeeds("store", "converted", ".")["left"]
+    assert {item["request"] for item in left}.isdisjoint(conversion.ids), left
+    assert Counter(item["request"].partition(":")[0] for item in left) == Counter(
+        {kind: count for kind, count in remade.items() if kind in ("analyze", "render", "report")}
+    ), (left, remade)
+    code, text, err = journey.command("store", "converted", ".")
+    assert code == 0 and text.splitlines()[0] == "The Store has been converted", (code, text, err)
     assert made & {"conditions", "best", "synth_eval"} <= {"conditions", "synth_eval"}, made
 
 
