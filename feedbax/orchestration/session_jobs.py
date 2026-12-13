@@ -15,8 +15,9 @@ from uuid import UUID
 
 from pydantic import Field, JsonValue
 
-from feedbax.contracts.refusal import Refused
-from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
+from feedbax.contracts.refusal import OutputUnreadable, ProducerHasNoResult, Refusal, Refused
+from feedbax.contracts.artifact_custody import ContentBinding, ContentObjectRef, StoreTransferProgress
+from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
 from feedbax.contracts.execution_target import SESSION_RUN_KINDS, OpeningStep, SessionTarget, TargetId
 from feedbax.contracts.jobs import JobStatus, StudioJobSubmission
 from feedbax.contracts.project_inputs import ProjectName
@@ -41,8 +42,9 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.method_checkpoint import checkpoint_content_ref
 from feedbax.persistence.ssh_store import RemoteStore
 from feedbax.persistence.store_sync import deliver_success, deliver_train_job, sync_store
+from feedbax.persistence.outputs import Last, Names, Read, checkpoint_read, resolve
 from feedbax.persistence.train_start import last_checkpoint_content
-from feedbax.planner.project_plan import planned_input_groups
+from feedbax.planner.project_plan import PlannedRun, planned_input_groups
 
 if TYPE_CHECKING:
     from feedbax.orchestration.venue_jobs import VenueJobs
@@ -92,29 +94,72 @@ def continued_attempts(store: ImmutableArtifactBlobProvider, request: RequestId,
     return tuple(chain)
 
 
-def _ship_upstream(source: ImmutableArtifactBlobProvider, destination: RemoteStore, requests: Sequence[RequestId]) -> None:
-    """Admit at ``destination`` the committed result of each request in ``source``, and each Train's last checkpoint
-    as ``source`` holds it, named for its transaction.
+class _Shipped(NamedTuple):
+    request: RequestId
+    receipt: ContentObjectRef
+    attempt: str
+    checkpoint: tuple[CheckpointLatestPointer, ContentBinding] | None
+    """A Train's last checkpoint, as the Store names it for its transaction; None for any other result."""
 
-    A request with no committed result here, or a Train whose last checkpoint ``source`` does not hold, is left for
-    the venue's admission to refuse.
+
+def _shipment(view: SuccessView, delegated: Delegation) -> tuple[_Shipped, ...]:
+    """What ``delegated`` ships to a machine: each upstream request's result, with a Train's last checkpoint.
+
+    Raises Refused when an upstream result or its last checkpoint is absent.
     """
-    view = SuccessView(source)
-    for request in requests:
+    shipped = []
+    for request in delegated.upstream:
         if (receipt := view.authored_ref(request)) is None:
-            continue
+            raise Refused(ProducerHasNoResult(producer=request))
         success = view.read_receipt(receipt)
-        deliver_success(source, destination, receipt, attempt=success.attempt, request_id=request)
-        if success.continuation is None:
-            continue
-        try:
-            pointer, content = last_checkpoint_content(view, success, request)
-        except ValueError:
-            continue
-        sync_store(
-            source, destination, StoreClosureRef(roots=(content.tree,)),
-            destination_ref=checkpoint_content_ref(pointer.transaction_id),
-        )
+        checkpoint = None
+        if success.continuation is not None:
+            try:
+                checkpoint = last_checkpoint_content(view, success, request)
+            except ValueError:
+                raise Refused(OutputUnreadable(producer=request, output="checkpoint")) from None
+        shipped.append(_Shipped(request, receipt, success.attempt, checkpoint))
+    return tuple(shipped)
+
+
+def _ship(source: ImmutableArtifactBlobProvider, destination: RemoteStore, shipment: Sequence[_Shipped]) -> None:
+    """Admit at ``destination`` each shipped result, and each shipped checkpoint named for its transaction."""
+    for item in shipment:
+        deliver_success(source, destination, item.receipt, attempt=item.attempt, request_id=item.request)
+        if item.checkpoint is not None:
+            pointer, content = item.checkpoint
+            sync_store(
+                source, destination, StoreClosureRef(roots=(content.tree,)),
+                destination_ref=checkpoint_content_ref(pointer.transaction_id),
+            )
+
+
+def _refuse_unshippable(store: ImmutableArtifactBlobProvider, runs: Sequence[PlannedRun], delegated: Delegation) -> None:
+    """Raise Refused when anything ``delegated`` must ship is absent from ``store``: an upstream result, the outputs
+    of it ``runs`` read, as a machine reads them (from the Store, never this Mac's scratch), or a Train's last
+    checkpoint."""
+    view = SuccessView(store)
+    upstream = set(delegated.upstream)
+    refusals: list[Refusal] = []
+    for run in runs:
+        for bindings in planned_input_groups(run).values():
+            for binding in bindings:
+                reference = binding.member.reference
+                if not isinstance(reference, ProductRef) or reference.request_id not in upstream:
+                    continue
+                for result in resolve(_read(reference, binding.items), view):
+                    if isinstance(result, Refusal) and result not in refusals:
+                        refusals.append(result)
+    if refusals:
+        raise Refused(*refusals)
+    _shipment(view, delegated)
+
+
+def _read(reference: ProductRef, items: Sequence[str]) -> Read:
+    """The read a delegated row makes of ``reference``."""
+    if (read := checkpoint_read(reference)) is not None:
+        return read
+    return Read(reference.request_id, reference.role, Names(tuple(items)) if items else Last())
 
 
 def _ship_continued(
@@ -155,7 +200,7 @@ def freeze_saved_delegation(
         if isinstance(binding.member.reference, ProductRef)
     }
     text = folders.read_authored_snapshot(reviewed.project_id, revision=reviewed.revision, exact=True)
-    return Delegation(
+    delegated = Delegation(
         project=reviewed.project_id, revision=reviewed.revision, semantic_root=reviewed.semantic_root,
         run_keys=tuple(run_keys), request_ids=requests,
         files={name: b64encode(data).decode("ascii") for name, data in text.files.items()},
@@ -163,6 +208,10 @@ def freeze_saved_delegation(
         environment=str(environment) if environment is not None else None,
         upstream=tuple(sorted(read - set(requests))), until=until, continues=tuple(continues),
     )
+    _refuse_unshippable(
+        ImmutableArtifactBlobProvider(reviewed.store_path), [selected[key] for key in run_keys], delegated,
+    )
+    return delegated
 
 
 def _create_journal(driver: SessionDriver) -> None:
@@ -553,7 +602,7 @@ class SessionJobs:
     def _deliver(self, token: str, request: Delegation) -> StudioJobSubmission:
         assert request.local_store is not None
         local, venue = ImmutableArtifactBlobProvider(Path(request.local_store)), self._venue_jobs.store(request.project)
-        _ship_upstream(local, venue, request.upstream)
+        _ship(local, venue, _shipment(SuccessView(local), request))
         _ship_continued(local, venue, request.continues)
         submission = self._venue_jobs.admit(
             request.model_copy(update={"local_store": None, "project_root": None, "environment": None}), token=token,

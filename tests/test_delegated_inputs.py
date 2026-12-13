@@ -8,6 +8,7 @@ import pytest
 from tests.support.commands import command_on
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.project import Project
+from feedbax.contracts.refusal import Refused
 from feedbax.examples import load_shipped_projects
 from feedbax.orchestration.session_jobs import SessionJobs
 from feedbax.orchestration.venue_jobs import VenueJobs
@@ -96,3 +97,29 @@ def test_a_delegated_train_reads_the_inputs_made_on_this_mac(request, budget_bun
     finally:
         for resource in provider.inventory():
             provider.remove(resource)
+
+
+def test_a_delegation_whose_inputs_this_mac_lacks_is_refused_before_a_machine_opens(budget_bundle, tmp_path):
+    """Mistake: a machine is rented for a Train whose predecessor and calibration have no result here, and the
+    delegation fails on the machine, or ships nothing and runs there on whatever it finds."""
+    folders = ProjectFolderService(tmp_path / "projects", budget_bundle)
+    save_project(folders.root / "budgets", Project.model_validate(_project()))
+    reviewed = folders.read_plan("budgets", revision=None)
+    (campaign,) = [run for run in reviewed.plan.runs if run.key.step == "campaign"]
+    read = {
+        binding.member.reference.request_id for bindings in campaign.input_groups.values() for binding in bindings
+    }
+    provider = LocalVenueProvider(tmp_path / "venues")
+    driver = _driver(tmp_path / "controller", provider)
+    opening = _request(provider)
+
+    with pytest.raises(Refused) as refused:
+        open_approved(
+            driver, lambda *_: pytest.fail("no session is attached"), folders, reviewed, (campaign.key,),
+            request=opening, authorization=_authorization(opening),
+        )
+    assert {(refusal.code, refusal.producer) for refusal in refused.value.refusals} == {
+        ("producer_has_no_result", request) for request in read
+    }
+    assert provider.inventory() == []
+    assert driver.find_record(opening.id) is None
