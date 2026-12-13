@@ -5,8 +5,13 @@ from contextlib import ExitStack
 
 import pytest
 
+from feedbax.contracts.effective_success import Product
 from feedbax.jobs import JobConflict
+from feedbax.orchestration.venue_history import RESULT_CHANGED_HERE
 from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.receipt_content import success_content_objects
+from feedbax.persistence.ssh_store import SSHStoreConnection
+from feedbax.web.services.remote_runs import remote_facts, remote_project_attempts
 
 from tests.support.journey import Journey, check
 from tests.support.journey_machines import Machines
@@ -91,7 +96,42 @@ def test_a_row_run_again_here_after_its_machine_was_approved_is_collected_beside
         view = SuccessView(journey.store)
         assert view.authored_ref(request) == here, "the result here stays"
         assert view.attempt_ref(attempt) is not None, "the machine's attempt is held beside it"
+        (shown,) = [job for job in remote_project_attempts(remote_facts(owner.owner.state()), reviewed)
+                    if job.job_id == attempt]
+        assert shown.reason == RESULT_CHANGED_HERE["message"], "the row says why its machine's result is not current"
         check(journey, reference)
+
+
+def test_a_row_run_again_on_a_machine_ships_nothing_of_its_result_here(workspace, reference, machines, monkeypatch):
+    """Mistake: a delegated row's result here is sent to the machine, its kept outputs whole, though the machine
+    reads none of it; or the machine's attempt does not supersede that result once collected."""
+    pushed = []
+    copy = SSHStoreConnection.copy_objects
+
+    def recorded(self, source, destination, objects, *, pull):
+        if not pull:
+            pushed.extend(ref.sha256 for ref in objects)
+        return copy(self, source, destination, objects, pull=pull)
+
+    monkeypatch.setattr(SSHStoreConnection, "copy_objects", recorded)
+    journey = workspace(())
+    with ExitStack() as stack:
+        owner = machines(journey, stack)
+        reviewed, (key,) = owner.keys("conditions", row=ROW.partition("@")[2])
+        request = next(run.request_id for run in reviewed.plan.runs if run.key == key)
+        view = SuccessView(journey.store)
+        here = view.authored_ref(request)
+        kept = {
+            ref.sha256 for members in view.read_receipt(here).products.values() for product in members
+            if isinstance(product, Product) for ref in success_content_objects(journey.store, product)
+        }
+        assert kept, "the row keeps an output"
+        (attempt,) = owner.collect(owner.start("conditions", row=key.row))
+        assert pushed, "the delegation shipped its upstream results"
+        assert not kept & set(pushed) and here.sha256 not in pushed, "nothing of the result here is shipped"
+        view = SuccessView(journey.store)
+        current = view.authored_ref(request)
+        assert current == view.attempt_ref(attempt) and view.read_receipt(current).supersedes == here
 
 
 def test_a_row_whose_upstream_was_retired_is_refused_before_a_machine_opens(workspace, reference, machines):

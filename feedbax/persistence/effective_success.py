@@ -672,14 +672,15 @@ class SuccessView:
         provider: DistributionSource | None = None,
         target: AttemptTarget = LOCAL_TARGET,
         execution_evidence: ContentObjectRef | None = None, excluded: ExcludedInputs | None = None,
-        adds: bool = False,
+        adds: bool = False, predecessor: ContentObjectRef | None = None,
     ) -> PublishedSuccess:
         """Commit an accepted attempt using its pinned bindings, including on replay. An attempt that ``adds`` to its
-        request's result restates each output of it that it did not make."""
+        request's result restates each output of it that it did not make. ``predecessor`` is the receipt, in another
+        Store, of the result the attempt supersedes when this Store has no result of its request."""
         return self._publish(
             request, attempt, products, bindings=bindings, continuation=continuation, recovery=recovery,
             evaluation_manifest=evaluation_manifest, provider=provider, target=target,
-            execution_evidence=execution_evidence, excluded=excluded, adds=adds,
+            execution_evidence=execution_evidence, excluded=excluded, adds=adds, predecessor=predecessor,
         )
 
     def keep(self, ref: ContentObjectRef, names: Container[str]) -> PublishedSuccess:
@@ -717,7 +718,7 @@ class SuccessView:
         provider: DistributionSource | None = None,
         target: AttemptTarget = LOCAL_TARGET,
         execution_evidence: ContentObjectRef | None = None, excluded: ExcludedInputs | None = None,
-        adds: bool = False,
+        adds: bool = False, predecessor: ContentObjectRef | None = None,
     ) -> PublishedSuccess:
         """Commit ``attempt``'s receipt, which states its whole result: what it made and, when it ``adds`` to the
         request's current result, each output of that result it did not make, restated as that receipt lists it."""
@@ -751,7 +752,7 @@ class SuccessView:
                 effective = self.verify_bindings(request, bindings, excluded=exclusions)
                 inputs = bindings
             previous = self.authored_ref(request.id)
-            supersedes = previous
+            supersedes = previous if previous is not None else predecessor
             if previous is not None:
                 try:
                     prior = self.read_current_format(previous)

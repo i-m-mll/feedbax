@@ -510,6 +510,18 @@ class Succession(Enum):
     the ones it did not make, so the earlier supplies nothing."""
 
 
+def predecessor_data(ref: ContentObjectRef | None) -> dict[str, JsonValue]:
+    """The job data that names ``ref`` as the result its attempt supersedes when its Store has none of its request:
+    the receipt, in another Store, of a delegated row's current result (`Delegation.predecessors`)."""
+    return {} if ref is None else {"predecessor": ref.model_dump(mode="json")}
+
+
+def attempt_predecessor(data: Mapping[str, object]) -> ContentObjectRef | None:
+    """The receipt a job's ``data`` names with `predecessor_data`, or None."""
+    value = data.get("predecessor")
+    return None if value is None else ContentObjectRef.model_validate(value)
+
+
 def successor(newer: AttemptLink, older: AttemptLink) -> Succession:
     """What ``newer`` is to ``older``, the receipt it supersedes. The only reader of what ``supersedes`` means."""
     if newer.attempt is not None and newer.attempt == older.attempt:

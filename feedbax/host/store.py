@@ -17,7 +17,7 @@ from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import (
     CheckpointPublicationSource, EmptyInputExclusion, ExcludedProduct, HeldTrainSubject, MetricExclusion, NotKeptProduct, Products,
-    RequestObject, TerminalTrainSubject, excluded_inputs,
+    RequestObject, TerminalTrainSubject, attempt_predecessor, excluded_inputs,
 )
 from feedbax.contracts.refusal import (
     AdmissionChanged, AdmittedElsewhere, AttemptAlreadyRunning, CheckpointUnavailable, CheckpointUnreadable, CollectedAttemptUnreadable,
@@ -834,10 +834,11 @@ class Store:
         root = Path(payload["manifest_root"])
         self._check_completion_identity(row, outcome)
         collected = read_train_job(self._success_view(root).store, payload["collected_resume"]) if payload.get("collected_resume") else None
+        data = json.loads(row["data"])
         ref = publish_train_success(
             root, row["id"], row["request"], payload, outcome,
             self._train_start(row) if collected is None else None, collected=collected,
-            target=attempt_target(json.loads(row["data"]).get("target")),
+            target=attempt_target(data.get("target")), predecessor=attempt_predecessor(data),
             execution_evidence=self._execution_evidence(outcome),
             origins=self._train_origins(row) if collected is None else None,
         )
@@ -969,10 +970,11 @@ class Store:
         launch = json.loads(row["launch"])
         payload = launch["payload"]
         binding = subject_binding(self.delivered(row))
+        data = json.loads(row["data"])
         ref = publish_evaluate_success(
             attempt=row["id"], request_id=row["request"], project=row["project"],
             payload=payload, receipt=outcome["receipt"], binding=binding,
-            target=attempt_target(json.loads(row["data"]).get("target")),
+            target=attempt_target(data.get("target")), predecessor=attempt_predecessor(data),
             execution_evidence=self._execution_evidence(outcome),
         )
         products = self._success_view(payload["manifest_root"]).read_receipt(ref).products

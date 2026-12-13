@@ -35,7 +35,7 @@ from feedbax.orchestration.session import (
     Digest, Nonnegative, SessionAuthorization, SessionDriver, SessionError, SessionModel,
     SessionOpeningFailed, SessionOpeningRejected, SessionRecord, SessionRequest,
 )
-from feedbax.orchestration.venue_history import VenueHistory
+from feedbax.orchestration.venue_history import RESULT_CHANGED_HERE, VenueHistory
 from feedbax.project_folder import ProjectFolder, SavedProjectPlans, SettledProjectPlan
 from feedbax.contracts.request_refs import ProductRef
 from feedbax.contracts.store_closure import StoreClosureRef
@@ -76,11 +76,9 @@ class Delegation(SessionModel):
     """For a Resume: the attempt the one delegated Train continues, last, naming its newest publication in this Mac's
     Store, which is shipped to the venue's Store with what the venue lacks of the attempts it continues
     (``continued_attempts``). A delegation saved before publications were chained also names those attempts first."""
-
-    @property
-    def again(self) -> tuple[RunKey, ...]:
-        """The delegated rows the machine runs again whatever result they have here: every one."""
-        return self.run_keys
+    predecessors: dict[RequestId, ContentObjectRef] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """The receipt here of each delegated row's current result when it was approved. The machine's Store has none of
+    it, so the row runs there, and its attempt names that receipt as the result it supersedes."""
 
     @property
     def resumed(self) -> str | None:
@@ -110,17 +108,11 @@ class _Shipped(NamedTuple):
 
 
 def _shipment(view: SuccessView, delegated: Delegation) -> tuple[_Shipped, ...]:
-    """What ``delegated`` ships to a machine: each upstream request's result, with a Train's last checkpoint, and the
-    newest result here of each row it runs again, which the machine's attempt then supersedes.
+    """What ``delegated`` ships to a machine: each upstream request's result, with a Train's last checkpoint.
 
     Raises Refused when an upstream result or its last checkpoint is absent.
     """
-    again = set(delegated.again)
-    shipped = [
-        _Shipped(request, receipt, view.read_receipt(receipt).attempt, None)
-        for key, request in zip(delegated.run_keys, delegated.request_ids or (), strict=False)
-        if key in again and (receipt := view.authored_ref(request)) is not None
-    ]
+    shipped = []
     for request in delegated.upstream:
         if (receipt := view.authored_ref(request)) is None:
             raise Refused(ProducerHasNoResult(producer=request))
@@ -214,6 +206,8 @@ def freeze_saved_delegation(
         if isinstance(binding.member.reference, ProductRef)
     }
     text = folders.read_authored_snapshot(reviewed.project_id, revision=reviewed.revision, exact=True)
+    store = ImmutableArtifactBlobProvider(reviewed.store_path)
+    view = SuccessView(store)
     delegated = Delegation(
         project=reviewed.project_id, revision=reviewed.revision, semantic_root=reviewed.semantic_root,
         run_keys=tuple(run_keys), request_ids=requests,
@@ -221,10 +215,9 @@ def freeze_saved_delegation(
         local_store=str(reviewed.store_path), project_root=str(reviewed.project_root),
         environment=str(environment) if environment is not None else None,
         upstream=tuple(sorted(read - set(requests))), until=until, continues=tuple(continues),
+        predecessors={request: ref for request in requests if (ref := view.authored_ref(request)) is not None},
     )
-    _refuse_unshippable(
-        ImmutableArtifactBlobProvider(reviewed.store_path), [selected[key] for key in run_keys], delegated,
-    )
+    _refuse_unshippable(store, [selected[key] for key in run_keys], delegated)
     return delegated
 
 
@@ -588,12 +581,13 @@ def admit_saved_delegation(
     if (resumed := request.resumed) is None:
         return jobs.admit_plan(
             folders, reviewed, run_keys=request.run_keys, token=token, placement=placement, until=request.until,
-            again=request.again,
+            predecessors=request.predecessors,
         )
     (key,) = request.run_keys
     return jobs.resume_submission(
         resumed_run(reviewed, key), resumed, token, placement=placement, until=request.until,
         guards=reviewed.plan.steps[key.variant, key.step].guards,
+        predecessor=request.predecessors.get(actual[key]),
     )
 
 
@@ -761,7 +755,12 @@ class SessionJobs:
                 source, attempt, project=project, store=store,
                 progress=transferred if progress is not None else None,
             )
-            taken = attempt if attempt["state"] == "succeeded" else attempt | {"train_entry": ref.model_dump(mode="json")}
+            if attempt["state"] != "succeeded":
+                taken = attempt | {"train_entry": ref.model_dump(mode="json")}
+            elif SuccessView(ImmutableArtifactBlobProvider(store)).authored_ref(str(attempt["request"])) != ref:
+                taken = attempt | {"outcome": (attempt.get("outcome") or {}) | {"error": RESULT_CHANGED_HERE}}
+            else:
+                taken = attempt
             self.history.record_custody(self.session_id, taken, store=store, sha256=ref.sha256)
             live = state in LIVE_STATES
             if not live and ref.sha256 != observed_ref.sha256:
