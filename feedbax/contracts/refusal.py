@@ -1041,6 +1041,13 @@ class SessionRefused(Refusal, code="session_refused", text="{detail}", kind="con
     detail: ServerText
 
 
+class AdmissionLost(
+    Refusal, code="admission_lost", text="The machine failed twice to start the runs.",
+):
+    """A venue admission started again after it ended without a reply, which ended without one again; the venue keeps
+    its log."""
+
+
 class MachineQuoteUnapproved(
     Refusal, code="machine_quote_unapproved", text="Review and approve the machine quote first.", kind="conflict",
 ):

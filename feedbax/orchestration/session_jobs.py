@@ -10,12 +10,14 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from secrets import token_urlsafe
+import time
 from typing import TYPE_CHECKING, Literal, NamedTuple, Never
 from uuid import UUID
 
 from pydantic import Field, JsonValue
 
-from feedbax.contracts.refusal import OutputUnreadable, ProducerHasNoResult, Refusal, Refused
+from feedbax.contracts.refusal import AdmissionLost, OutputUnreadable, ProducerHasNoResult, Refusal, Refused
+from feedbax.host.protocol import HostDefect
 from feedbax.contracts.artifact_custody import ContentBinding, ContentObjectRef, StoreTransferProgress
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
 from feedbax.contracts.execution_target import SESSION_RUN_KINDS, OpeningStep, SessionTarget, TargetId
@@ -48,6 +50,10 @@ from feedbax.planner.project_plan import PlannedRun, planned_input_groups
 
 if TYPE_CHECKING:
     from feedbax.orchestration.venue_jobs import VenueJobs
+
+
+_REPLY_INTERVAL = 1.0
+"""Seconds between reads of a venue admission that is still running."""
 
 
 class Delegation(SessionModel):
@@ -522,7 +528,7 @@ class ApprovedSessionRuns:
                 if record.phase == "open" and launch.ends_at_ms <= self.driver._clock_ms():
                     try:
                         session = self._attach(self.driver, session_id)
-                        recovered = session._recover_submission(identity, delegated)
+                        recovered = session._recover_submission(identity)
                     except (OSError, SessionError, Refused):
                         if any(resource.kind == "venue" and (
                             resource == record.venue or resource.intent == launch.intent
@@ -550,8 +556,13 @@ class ApprovedSessionRuns:
             if opened.phase != "open":
                 raise SessionError("The approved machine is closing.")
             session = self._attach(self.driver, session_id)
-            recovered = session._recover_submission(identity, delegated) if record is not None else None
-            submission = recovered if recovered is not None else session._deliver(identity, delegated)
+            try:
+                recovered = session._recover_submission(identity) if record is not None else None
+                submission = recovered if recovered is not None else session._deliver(identity, delegated)
+            except Refused as refused:
+                if isinstance(refused.refusals[0], AdmissionLost):
+                    self._close(session_id, refused.refusals[0].text())
+                raise
             return self._complete(session, session_id, submission)
 
 
@@ -604,26 +615,36 @@ class SessionJobs:
         local, venue = ImmutableArtifactBlobProvider(Path(request.local_store)), self._venue_jobs.store(request.project)
         _ship(local, venue, _shipment(SuccessView(local), request))
         _ship_continued(local, venue, request.continues)
-        submission = self._venue_jobs.admit(
-            request.model_copy(update={"local_store": None, "project_root": None, "environment": None}), token=token,
-            access=self._access, placement=self.placement,
-        )
-        if submission.target != self.placement or submission.token != token:
-            raise SessionError("The venue admission returned a different realized target.")
-        return submission
+        admitted = request.model_copy(update={"local_store": None, "project_root": None, "environment": None})
+        self._venue_jobs.start(admitted, token=token, access=self._access, placement=self.placement)
+        reply = self._await_reply(token)
+        if reply == "lost":
+            self._venue_jobs.start(admitted, token=token, access=self._access, placement=self.placement)
+            reply = self._await_reply(token)
+        return self._submitted(token, reply)
 
-    def _recover_submission(self, token: str, delegated: Delegation) -> StudioJobSubmission | None:
-        assert delegated.request_ids is not None
+    def _recover_submission(self, token: str) -> StudioJobSubmission | None:
+        """The submission an earlier delivery of ``token`` recorded, once its admission ends; None when it was refused
+        or ended without a reply, so the runs are delivered again."""
         try:
-            return JobService.recover_saved_submission(
-                self.host, token=token, project=delegated.project, revision=delegated.revision,
-                semantic_root=delegated.semantic_root, store=str(self._venue_jobs.store(delegated.project).root),
-                run_keys=delegated.run_keys,
-                request_ids=delegated.request_ids, placement=self.placement, continues=delegated.resumed,
-                until=delegated.until,
-            )
-        except JobConflict as error:
-            raise SessionError(str(error)) from error
+            reply = self._await_reply(token)
+        except (Refused, HostDefect):
+            return None
+        return None if reply == "lost" else self._submitted(token, reply)
+
+    def _await_reply(self, token: str) -> StudioJobSubmission | Literal["lost", "failed"]:
+        """The reply of the venue's admission of ``token``, read while it runs."""
+        while (reply := self._venue_jobs.reply(token)) == "running":
+            time.sleep(_REPLY_INTERVAL)
+        return reply
+
+    def _submitted(self, token: str, reply: StudioJobSubmission | Literal["lost", "failed"]) -> StudioJobSubmission:
+        """The submission ``reply`` gives; an admission started again that ended without a reply is refused."""
+        if isinstance(reply, str):
+            raise Refused(AdmissionLost())
+        if reply.target != self.placement or reply.token != token:
+            raise SessionError("The venue admission returned a different realized target.")
+        return reply
 
     def _record_submission(self, submission: StudioJobSubmission) -> StudioJobSubmission:
         with self.driver.connection() as db:
