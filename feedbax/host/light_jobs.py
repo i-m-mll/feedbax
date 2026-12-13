@@ -14,7 +14,6 @@ from feedbax.analysis.report_document import (
 )
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef
 from feedbax.contracts.dataset_readers import DatasetInputNames
 from feedbax.contracts.effective_success import (
     Bindings,
@@ -286,21 +285,6 @@ def validate_light_requirements(request: DecodedRequest, definition: LightDefini
     return output
 
 
-def dataset_member(member: BoundMember | ReceiptProduct) -> DatasetProductRef:
-    """Read the shared retained Dataset product encoding used by Evaluate and Analyze."""
-    descriptor = member.descriptor
-    content = member.content if isinstance(member, BoundMember) else member.recorded
-    if (
-        content.media_type != DATASET_MEDIA_TYPE
-        or not isinstance(descriptor, dict)
-        or descriptor.keys() != {"descriptor_sha256"}
-    ):
-        raise ValueError(
-            "Dataset input or output requires typed content and an array descriptor digest"
-        )
-    return DatasetProductRef.model_validate({"content": content, **descriptor})
-
-
 def report_artifacts(
     store: ImmutableArtifactBlobProvider,
     spec: ReportRequestSpec,
@@ -398,7 +382,7 @@ def _verify_dataset_output(
     from feedbax.analysis.operation_inputs import dataset_port, require_dtype, verify_dataset
     from feedbax.contracts.operation import require_restricted_output
     from feedbax.dataset_replicates import replicate_ids, select_replicate
-    from feedbax.persistence.dataset import open_stored_dataset
+    from feedbax.persistence.dataset import dataset_member, open_stored_dataset
 
     with open_stored_dataset(store, dataset_member(product)) as dataset:
         if restriction_of is not None:

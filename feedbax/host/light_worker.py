@@ -59,13 +59,12 @@ from feedbax.host.light_jobs import (
     LightDeclaration,
     checkpoint_input,
     LightDelivery,
-    dataset_member,
     report_artifacts,
     validate_light_request,
 )
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.evidence import release_staged, stage_outputs
-from feedbax.persistence.dataset import encode_dataset, hold_dataset, open_stored_dataset, publish_dataset, publish_encoded
+from feedbax.persistence.dataset import dataset_member, encode_dataset, hold_dataset, open_stored_dataset, publish_dataset, publish_encoded
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.outputs import read_result

@@ -732,8 +732,7 @@ class EvaluationResult:
     def _open(self, names: Collection[str], *, verify: bool = False) -> Iterator[tuple[Dataset, bool]]:
         """`open`, and whether it read an output the Host holds."""
         from feedbax.dataset import Dataset
-        from feedbax.host.light_jobs import dataset_member
-        from feedbax.persistence.dataset import open_stored_dataset
+        from feedbax.persistence.dataset import dataset_member, open_stored_dataset
 
         store = ImmutableArtifactBlobProvider(self._root)
         self._verified_manifest(store)

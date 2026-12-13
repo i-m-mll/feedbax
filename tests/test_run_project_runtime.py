@@ -18,7 +18,7 @@ import pytest
 from feedbax.contracts.jobs import StudioJobSubmission
 from feedbax.desktop.release import AppPaths
 from feedbax.host import HostClient
-from feedbax.host.light_jobs import dataset_member
+from feedbax.persistence.dataset import dataset_member
 from feedbax.host.python import BYTECODE_DIRECTORY, python_argv
 from feedbax.host.plan_history import plan_run_key
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
