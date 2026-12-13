@@ -21,7 +21,7 @@ from feedbax.persistence.effective_success import SuccessView
 from tests.support.journey import (
     FORCE, Journey, Reference, Saved, authored, install_code, project_id, relocate, run_reference, write_code,
 )
-from tests.support.store_format import format_four, format_one, format_three
+from tests.support.store_format import old_summaries, format_four, format_one, format_three
 
 ROW = "conditions@mass=nominal--model=default"
 """One row of the not-kept Evaluate."""
@@ -577,6 +577,21 @@ def resume(journey: Journey) -> None:
     journey.settle(journey.jobs()[-1]["project"])
 
 
+def resume_converted(journey: Journey) -> None:
+    """Resume the continued Train stopped at a checkpoint before its Store was converted: the Train's request id
+    changed, and Resume continues from the checkpoint the old request held, to the same result."""
+    from feedbax.persistence.request_restatement import read_conversion
+
+    conversion = read_conversion(journey.store)
+    (request,) = {result["request_id"] for result in journey.succeeds("result", "outputs", "train_c")["results"]}
+    assert any(old != request for old, new in conversion.ids.items() if new == request), (request, conversion.ids)
+    resume(journey)
+    (train,) = [
+        job for job in journey.jobs() if job["data"]["label"] == "Continued" and job["state"] == "succeeded"
+    ]
+    assert train["checkpoint"] is None or train["checkpoint"]["completed_updates"] > 1, train
+
+
 OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "run": lambda journey: journey.run(),
     "again row": lambda journey: journey.run(ROW, again=True),
@@ -603,12 +618,14 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "format 1 Store": lambda journey: _rewritten(journey, format_one),
     "format 3 Store": lambda journey: _rewritten(journey, format_three),
     "format 4 Store": lambda journey: _rewritten(journey, format_four),
+    "old summary Store": lambda journey: _rewritten(journey, old_summaries),
     "run converted": run_converted,
     "run until": run_until,
     "again until": again_until,
     "again row fails": again_row_fails,
     "status": status,
     "resume": resume,
+    "resume converted": resume_converted,
     "add reader of the held checkpoint": add_held_reader,
     "add reader of an intermediate update": add_held_reader,
     "add synthesized train": add_synthesized_train,

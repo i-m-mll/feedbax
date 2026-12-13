@@ -8,6 +8,7 @@ from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.committed import CommittedResults, run_ref_name
+from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.persistence.request_restatement import RECORD_REF, Restated, restate_requests
 from feedbax.persistence.store_format import INDEX_REF, STORE_FORMAT
 from feedbax.persistence.train_job import _origins, attempt_publications, named_publication
@@ -35,6 +36,92 @@ def format_three(store: ImmutableArtifactBlobProvider) -> None:
     format_four(store)
     _whole_entries(store)
     store_document(store, {"format": 3, "id": store.read_stored_id()})
+
+
+def old_summaries(store: ImmutableArtifactBlobProvider) -> None:
+    """Rewrite each Evaluate result of ``store`` whose kept ``summary`` holds the trial clock as a release before the
+    clock moved into ``summary`` wrote it: ``summary`` without the epoch boundaries, and each boundary a kept output of
+    its own, which `clock_fields` then names. Each record that names the result is restated to name the rewrite."""
+    from feedbax.contracts.outputs import SUMMARY
+    from feedbax.contracts.rollout_dataset import EPOCH_FIELDS
+    from feedbax.persistence.dataset import dataset_member, open_stored_dataset, publish_dataset
+    from feedbax.contracts.effective_success import Success
+    from feedbax.persistence.effective_success import SuccessView
+
+    view = SuccessView(store)
+    summaries: dict[str, ContentObjectRef] = {}
+    descriptors: dict[str, str] = {}
+    clocks: dict[str, list[dict]] = {}
+    with store._exclusive_lock():
+        for ref in view.attempt_refs().values():
+            receipt = view.read_receipt(ref)
+            for item in receipt.products.get("states", ()):
+                if item.name != SUMMARY or not receipt.request.id.startswith("evaluate:"):
+                    continue
+                if item.recorded.sha256 in summaries:
+                    continue
+                with open_stored_dataset(store, dataset_member(item)) as summary:
+                    if not set(EPOCH_FIELDS) <= summary.descriptor.variables.keys():
+                        continue
+                    rest = [name for name in summary.descriptor.variables if name not in EPOCH_FIELDS]
+                    clockless = publish_dataset(store, summary.part(rest, coords=list(summary.descriptor.coords), attrs=True))
+                    clocks[item.recorded.sha256] = [
+                        _product(name, publish_dataset(store, summary.part([name]))) for name in EPOCH_FIELDS
+                    ]
+                summaries[item.recorded.sha256] = clockless.object_ref
+                descriptors[item.descriptor["descriptor_sha256"]] = clockless.descriptor_sha256
+        assert summaries, "no Evaluate summary holds the trial clock"
+        _restate_objects(store, summaries, descriptors)
+        receipts: dict[str, ContentObjectRef] = {}
+        for ref in SuccessView(store).attempt_refs().values():
+            data = store.get_object(ref)
+            value = json.loads(data)
+            states = value["products"].get("states", ())
+            new = {item["content"]["sha256"] for item in states if item["name"] == SUMMARY} & {
+                ref.sha256 for ref in summaries.values()
+            }
+            if not new or any(item["name"] in EPOCH_FIELDS for item in states):
+                continue
+            (clockless,) = new
+            old = next(old for old, ref in summaries.items() if ref.sha256 == clockless)
+            value["products"]["states"] = sorted([*states, *clocks[old]], key=lambda item: item["name"])
+            receipt = Success.model_validate(value).model_dump(mode="json")
+            receipts[ref.sha256] = store.store_object(canonical_json_v2_bytes(receipt))
+        assert receipts, "no receipt names a rewritten summary"
+        _restate_objects(store, receipts, {})
+
+
+def _product(name: str, dataset) -> dict:
+    from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
+
+    return {
+        "name": name,
+        "content": {"media_type": DATASET_MEDIA_TYPE, "sha256": dataset.content.sha256, "size": dataset.content.size},
+        "descriptor": {"descriptor_sha256": dataset.descriptor_sha256},
+    }
+
+
+def _restate_objects(
+    store: ImmutableArtifactBlobProvider, objects: dict[str, ContentObjectRef], strings: dict[str, str],
+) -> None:
+    """Restate every record that names an object in ``objects`` or a string in ``strings`` to name its replacement,
+    and move the refs and attempt files that name them, as the conversion of request ids does for its records."""
+    from feedbax.persistence.request_restatement import _attempt_files, _move_ref, _Pass, _rewrite_file
+    from feedbax.persistence.store_format import _request_id_rule
+    from feedbax.persistence.store_refs import ref_files
+
+    work = _Pass(store, _request_id_rule())
+    work.done.objects.update(objects)
+    work.done.strings.update({old: ref.sha256 for old, ref in objects.items()} | strings)
+    refs = {name: store.read_ref(name) for name, _ in ref_files(store) if name != RECORD_REF}
+    files = list(_attempt_files(store))
+    work.reach(iter([*refs.values(), *(json.loads(path.read_bytes()) for path in files)]))
+    work.run()
+    assert not work.done.left and all(old == new for old, new in work.done.ids.items()), work.done
+    for path in files:
+        _rewrite_file(store, path, work.done)
+    for name, value in refs.items():
+        _move_ref(store, name, value, work.done, work)
 
 
 _STEP_LABELS = ("source", "model", "element")
