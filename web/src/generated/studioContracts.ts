@@ -4683,6 +4683,7 @@ export type StudioActivityJob = {
   "can_resume"?: boolean;
   "allowed_actions": Array<"checkpoint" | "force" | "resume">;
   "continues"?: string | null;
+  "unpublished"?: boolean;
   "progress"?: JobProgress | null;
   "running_since_ms"?: number | null;
   "outcome"?: JobOutcome | null;
@@ -16828,6 +16829,7 @@ export const StudioActivityJobSchema: z.ZodType<StudioActivityJob> = z.lazy(() =
     "can_resume": z.boolean().optional(),
     "allowed_actions": z.array(z.union([z.literal("checkpoint"), z.literal("force"), z.literal("resume")])),
     "continues": z.union([z.string(), z.null()]).optional(),
+    "unpublished": z.boolean().optional(),
     "progress": z.union([JobProgressSchema, z.null()]).optional(),
     "running_since_ms": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "outcome": z.union([JobOutcomeSchema, z.null()]).optional(),

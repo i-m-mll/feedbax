@@ -46,9 +46,9 @@ class Machines:
     """The owner's machines for one journey: quote, approve and open rows on a loopback venue, and collect what they
     make into the journey's Store."""
 
-    def __init__(self, journey: Journey, root: Path, stack: ExitStack):
+    def __init__(self, journey: Journey, root: Path, stack: ExitStack, *, host_environment: dict[str, str] | None = None):
         self.journey = journey
-        self.provider = CountedProvider(root / "provider")
+        self.provider = CountedProvider(root / "provider", host_environment=host_environment)
         self.driver = SessionDriver(
             root / "controller", self.provider, verify_authorization=partial(verify_authorization, key=ISSUER_KEY),
         )
@@ -98,23 +98,26 @@ class Machines:
             run.key for run in reviewed.plan.runs if run.key.step in steps and (row is None or run.key.row == row)
         )
 
-    def quote(self, *steps: str, row: str | None = None, until: int | None = None):
-        """The owner's quote for running ``steps`` on a machine; it raises when the selection is refused."""
+    def quote(self, *steps: str, row: str | None = None, until: int | None = None, continues: str | None = None):
+        """The owner's quote for running ``steps`` on a machine, or with ``continues`` for the Resume of that attempt
+        of the one Train row; it raises when the selection is refused."""
         reviewed, keys = self.keys(*steps, row=row)
         view = self.plans.read(self.journey.folder.name, revision=reviewed.revision)
         return self.remote.quote(view, StudioSavedMachineQuoteRequest(
-            revision=reviewed.revision, target=self.profile.id, until=until,
+            revision=reviewed.revision, target=self.profile.id, until=until, continues=continues,
             run_keys=[StudioSavedTrainKey.model_validate(key, from_attributes=True) for key in keys],
         ), self.local)
 
-    def delegate(self, *steps: str, row: str | None = None, until: int | None = None) -> list[str]:
+    def delegate(
+        self, *steps: str, row: str | None = None, until: int | None = None, continues: str | None = None,
+    ) -> list[str]:
         """Quote, approve and open a machine for ``steps``, as the owner does, then collect what it makes; the jobs it
         ran."""
-        return self.collect(self.approve(*steps, row=row, until=until))
+        return self.collect(self.approve(*steps, row=row, until=until, continues=continues))
 
-    def approve(self, *steps: str, row: str | None = None, until: int | None = None):
+    def approve(self, *steps: str, row: str | None = None, until: int | None = None, continues: str | None = None):
         """Quote and approve a machine for ``steps``, as the owner does; the session."""
-        quote = self.quote(*steps, row=row, until=until)
+        quote = self.quote(*steps, row=row, until=until, continues=continues)
         assert self.remote.approve(self.folders, self.journey.folder.name, quote.id)
         self.remote.acknowledge_opening(quote.id)
         return quote.id
@@ -148,6 +151,23 @@ class Machines:
             authorization=_authorization(request, expires_at_ms=time.time_ns() // 1_000_000 + 600_000),
         )
         return request.id
+
+    def ended(self, session) -> list[str]:
+        """Observe until every job of ``session`` has ended on its machine, collected or not: an attempt that failed
+        before it published has nothing to collect. The jobs it ran."""
+
+        def done() -> list[str] | None:
+            self.remote.advance_openings()
+            self.remote.observe(self.local)
+            state = self.owner.state()
+            machines = [] if state is None else [machine for machine in state.machines if machine.session.id == session]
+            if not machines or not machines[0].jobs or any(job.ended_at_ms is None for job in machines[0].jobs):
+                return None
+            return [job.job_id for job in machines[0].jobs]
+
+        jobs = wait_until(done)
+        assert jobs is not None
+        return jobs
 
     def collect(self, session) -> list[str]:
         """Observe until every job of ``session`` has ended on its machine and been collected here. Fails at the first

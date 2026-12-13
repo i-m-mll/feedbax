@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from base64 import b64encode
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from secrets import token_urlsafe
@@ -358,8 +358,9 @@ class ApprovedSessionRuns:
             row = db.execute("SELECT failure FROM session_openings WHERE session=?", (str(session_id),)).fetchone()
         return None if row is None else "staged" if row[0] is None else "failed"
 
-    def continuing(self, attempt: str) -> bool:
-        """Whether an approved Resume of ``attempt`` may still admit its continuation."""
+    def continuing(self, attempt: str, unpublished: Collection[str] = ()) -> bool:
+        """Whether an approved Resume of ``attempt`` may still admit its continuation; a job in ``unpublished`` ended
+        without success and has nothing to resume, so it is no continuation."""
         with self.driver.connection() as db:
             staged = db.execute(
                 """SELECT d.submission FROM session_openings a
@@ -369,7 +370,7 @@ class ApprovedSessionRuns:
             ).fetchall()
         return any(
             submission is None or any(
-                item.disposition != "rejected"
+                item.disposition != "rejected" and item.job_id not in unpublished
                 for item in strict_model_validate_json(StudioJobSubmission, submission).items
             )
             for (submission,) in staged

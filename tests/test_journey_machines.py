@@ -16,6 +16,7 @@ from feedbax.web.services.remote_runs import remote_facts, remote_project_attemp
 from tests.support.journey import Journey, check
 from tests.support.journey_machines import Machines
 from tests.support.journey_rows import FRESH, PEEK, ROW, _apply, resume, run_until
+from tests.support.publication_gate import publication_gate
 
 pytest_plugins = ["tests.support.journey_rows"]
 
@@ -68,6 +69,21 @@ def test_a_train_stopped_on_a_machine_and_collected_is_resumed_here(workspace, r
         resume(journey)
         assert [job for job in journey.jobs() if job["continues"] == attempt], "Resume continues the attempt"
         check(journey, reference)
+
+
+def test_a_resume_on_a_machine_that_fails_before_publishing_leaves_its_attempt_resumable(workspace, tmp_path):
+    """Mistake: a Resume on a machine that failed before it published anything still counts as continuing its
+    attempt, which then cannot be resumed again on a machine ([issue:ce1aca2])."""
+    gate = tmp_path / "gate"
+    journey = workspace((FRESH,))
+    with ExitStack() as stack:
+        journey.run("train")
+        owner = Machines(journey, tmp_path / "machines", stack, host_environment=publication_gate(gate))
+        (attempt,) = owner.delegate("train_c", until=1)
+        (gate / "fail-unpublished").touch()
+        (failed,) = owner.ended(owner.approve("train_c", continues=attempt))
+        assert failed != attempt
+        owner.quote("train_c", continues=attempt)
 
 
 def test_a_train_stopped_here_then_on_a_machine_is_resumed_from_the_machine(workspace, reference, machines):
