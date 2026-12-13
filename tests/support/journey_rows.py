@@ -268,6 +268,22 @@ def add_held_reader(journey: Journey) -> None:
     journey.run()
 
 
+def add_held_reader_waiting(journey: Journey) -> None:
+    """Add a reader of the held checkpoint's Evaluate, which is reserved for it and pins the held checkpoints, and
+    submit it with its jobs waiting to start."""
+    journey.edit(_held_reader)
+    journey.submit_waiting()
+
+
+def retire_train(journey: Journey) -> None:
+    """Retire the continued Train's result, which a waiting Evaluate reads: refused, or applied with what that job
+    reads still held."""
+    (request,) = {result["request_id"] for result in journey.succeeds("result", "outputs", "train_c")["results"]}
+    plan = journey.succeeds("store", "retire", ".", "--request", request)
+    if not plan.get("refusals"):
+        journey.succeeds("store", "retire", ".", "--request", request, "--apply", plan["plan"] if "plan" in plan else plan["id"], "--reason", "journey")
+
+
 def resume(journey: Journey) -> None:
     journey.succeeds("resume", ".", "train_c")
     journey.settle(journey.jobs()[-1]["project"])
@@ -297,6 +313,9 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "status": status,
     "resume": resume,
     "add reader of the held checkpoint": add_held_reader,
+    "add reader of the held checkpoint, waiting": add_held_reader_waiting,
+    "again resp, waiting": lambda journey: journey.submit_waiting("resp", again=True),
+    "retire train": retire_train,
 }
 
 @pytest.fixture(scope="session")

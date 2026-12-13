@@ -71,6 +71,9 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     ((FRESH, "run until", "new Host home"), "resume"),
     ((FRESH, "run until"), "collect"),
     ((FRESH, "run until", "add reader of the held checkpoint"), "add reader of the held checkpoint"),
+    (("again resp, waiting",), "release"),
+    ((FRESH, "run until", "add reader of the held checkpoint", "add reader of the held checkpoint, waiting", "collect"),
+     "retire train"),
     ((), "again until"),
     (("again row fails",), "status"),
 ]
@@ -106,6 +109,7 @@ def test_an_operation_in_a_state_leaves_every_result_readable_and_equal_to_the_r
     journey = workspace(fresh)
     for step in (*state[fresh:], operation):
         OPERATIONS[step](journey)
+    journey.deliver()
     check(journey, reference)
 
 

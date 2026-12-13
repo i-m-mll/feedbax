@@ -90,7 +90,8 @@ def test_bytes_a_viewer_holds_are_held_now_but_not_held_for_failed_runs(tmp_path
     _install(store, tmp_path, "analyze:failed", b"failed reader", "cd" * 32)
     store.hold_output("store", "analyze:viewed")
     with store.db:
-        _job(store, "reader", "analyze:reader", "failed", {"retained": {"analyze:failed": ["x", 1]}})
+        _job(store, "reader", "analyze:reader", "failed")
+        store.db.execute("INSERT INTO job_reads(job, request) VALUES ('reader', 'analyze:failed')")
     held = held_outputs.held_state(store.db, "store")
     assert (held["bytes"], held["failed_bytes"]) == (len(b"viewed") + len(b"failed reader"), len(b"failed reader"))
 

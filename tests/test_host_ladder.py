@@ -246,9 +246,21 @@ def test_held_outputs_are_emptied_and_an_evaluate_queued_under_the_earlier_launc
                SELECT 'queued-evaluate', project, request, launch, slot, data, 'queued' FROM jobs WHERE id=?""",
             (ORDINARY_EVALUATE,),
         )
+        db.execute(
+            """INSERT INTO edges(job, parent, publication, satisfied, authenticated_completion, binding)
+               SELECT 'queued-evaluate', parent, publication, satisfied, authenticated_completion, binding
+               FROM edges WHERE job=?""",
+            (ORDINARY_EVALUATE,),
+        )
         db.execute("INSERT INTO held_outputs VALUES ('store', 'analyze:held', ?, ?, 4)", (FAILING, "ab" * 32))
     host = Store(database)
     with closing(host.db):
         (job,) = host.jobs(project=None, request=None, job_id="queued-evaluate", include_launch=False)
         assert (job["state"], job["outcome"]["error"]["code"]) == ("failed", "admitted_by_earlier_release")
         assert host.db.execute("SELECT count(*) FROM held_outputs").fetchone()[0] == 0
+        # The ended Evaluate may run again, so the ladder records the Train it reads; a succeeded job reads nothing.
+        assert host.db.execute("SELECT request FROM job_reads WHERE job='queued-evaluate'").fetchall() == host.db.execute(
+            "SELECT producer.request FROM edges JOIN jobs producer ON producer.id=edges.parent WHERE edges.job=?",
+            (ORDINARY_EVALUATE,),
+        ).fetchall()
+        assert host.db.execute("SELECT count(*) FROM job_reads WHERE job=?", (ORDINARY_EVALUATE,)).fetchone()[0] == 0

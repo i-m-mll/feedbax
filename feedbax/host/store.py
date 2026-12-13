@@ -44,7 +44,9 @@ from feedbax.contracts.job_inputs import (
     Terminal, Whole, pinned_origin,
 )
 from feedbax.host.deferred_reuse import DeferredAdmissions
-from feedbax.host.bindings import DISMISSED_PREFIX, bindings, inputs as job_inputs, job_inputs as inputs_of, may_run, reads
+from feedbax.host.bindings import (
+    DISMISSED_PREFIX, bindings, forget_reads, inputs as job_inputs, job_inputs as inputs_of, may_run, readers, record_reads,
+)
 from feedbax.host.held_outputs import HELD_DIRECTORY, HeldOutputs, held_state
 from feedbax.persistence.artifact_custody import content_object_relative_path
 from feedbax.host import memory
@@ -233,6 +235,12 @@ CREATE TABLE held_outputs (
     PRIMARY KEY (store_id, request, role, name)
 );
 CREATE INDEX held_outputs_by_digest ON held_outputs(sha256);
+CREATE TABLE job_reads (
+    job TEXT NOT NULL REFERENCES jobs(id),
+    request TEXT NOT NULL,
+    PRIMARY KEY (job, request)
+) WITHOUT ROWID;
+CREATE INDEX job_reads_by_request ON job_reads(request, job);
 CREATE TABLE viewer_holds (
     store_id TEXT NOT NULL,
     request TEXT NOT NULL,
@@ -678,6 +686,7 @@ class Store:
             self.deferred.discard(row["id"])
         self.append(row, "reused" if reused else "terminal", {"outcome": outcome["outcome"]}, now)
         if outcome["outcome"] in {"succeeded", "reused"}:
+            forget_reads(self.db, row["id"])
             self.db.execute(
                 "UPDATE edges SET satisfied=1 WHERE parent=? AND publication='' AND NOT authenticated_completion",
                 (row["id"],),
@@ -1654,6 +1663,8 @@ class Store:
                 self._bind_best(job_id, binding)
                 self.append(self.get(job_id), "dependency_bound", binding)
             for job in inserted:
+                record_reads(self.db, job["id"], job["request"], job["launch"])
+            for job in inserted:
                 self._block_if_dependency_ended(job["id"])
             response = {"id": uuid4().hex, "token": token, "record": record, "items": results}
             self.db.execute(
@@ -1732,14 +1743,15 @@ class Store:
     def _reads_any(
         self, requests: frozenset[str], request: str, attempt: str | None, terminal: TerminalReuse | None,
     ) -> bool:
-        """Whether a reused result's Host state can have changed with an event on one of `requests`."""
+        """Whether a reused result's Host state can have changed with an event on one of `requests`: its own request,
+        or one its attempt read (`JobInputs.reads`). An attempt with no job here, a collected one, states what it read
+        only through ``terminal``."""
         if request in requests:
             return True
         if terminal is not None and terminal.producer in requests:
             return True
-        return any(row[0] in requests for row in self.db.execute(
-            "SELECT j.request FROM edges e JOIN jobs j ON j.id=e.parent WHERE e.job=?", (attempt,),
-        ))
+        row = self.get(attempt) if attempt is not None else None
+        return row is not None and not requests.isdisjoint(self.inputs(row).reads)
 
     def _recheck_reuse(
         self, view, root: str, store_id: str | None, project: str, request: str, ref: ContentObjectRef,
@@ -2294,8 +2306,8 @@ class Store:
         """The jobs of ``requests``, and the jobs that may still run and read one of them."""
         return sorted(job for (job,) in self.db.execute(
             f"""SELECT id FROM jobs WHERE request IN (SELECT value FROM json_each(?1))
-               UNION SELECT reader.id FROM jobs reader, json_each(?1) asked
-                   WHERE {may_run('reader')} AND {reads('reader', 'asked.value')}""",
+               UNION SELECT reader.id FROM json_each(?1) asked JOIN {readers('asked.value')}
+                   WHERE {may_run('reader')}""",
             (dump(sorted(requests)),),
         ))
 
@@ -3383,8 +3395,9 @@ class Store:
                ), waiting AS (
                    SELECT jobs.seq, jobs.slot, CASE
                        WHEN EXISTS (
-                           SELECT 1 FROM held_outputs held
-                           WHERE held.store_id=jobs.store_id AND {reads('jobs', 'held.request')}
+                           SELECT 1 FROM job_reads JOIN held_outputs held
+                               ON held.store_id=jobs.store_id AND held.request=job_reads.request
+                           WHERE job_reads.job=jobs.id
                        ) THEN 0
                        WHEN makes_not_kept(json_extract(jobs.launch, '$.payload.produces')) THEN 2
                        ELSE 1
