@@ -19,7 +19,7 @@ import psutil
 import pytest
 
 from feedbax.backends import end_group
-from feedbax.contracts.refusal import Refused
+from feedbax.contracts.refusal import HostDisconnected, HostSourceDiffers, HostUnanswered, ProtocolVersionDiffers, Refused
 from feedbax.desktop import backends
 from feedbax.desktop.backends import BackendRecord, Backends, ProjectWindow
 from feedbax.desktop.control import _LocalConnection, call_ticket
@@ -239,6 +239,77 @@ def test_a_ticket_waits_for_a_starting_backend_until_it_exits_and_then_says_it_f
         exits.set()
         waiting.join(HANG_SECONDS)
         supervisor.close()
+
+
+def _host_check_refusal(tmp_path: Path, studio_root: Path, monkeypatch, interpreter: Path):
+    """The refusal of a ticket whose backend starts under ``interpreter`` and does not answer, and whose Host check
+    runs the home's Host under the same interpreter."""
+    paths = AppPaths.resolve(instance_root=studio_root)
+    paths.control.mkdir(parents=True, mode=0o700)
+    release = ServiceRuntime(Path(sys.executable), tmp_path / "uv", None, tmp_path, None)
+    folder = tmp_path / "repository" / "hostless"
+    folder.mkdir(parents=True)
+    (folder.parent / "pyproject.toml").touch()
+    (folder / "hostless.feedbax").write_text('{"schema_version":"feedbax.project.v1","store":"results"}')
+    closed = Event()
+
+    class Process:
+        def __init__(self, _spawn, _root):
+            pass
+
+        def wait(self):
+            assert closed.wait(HANG_SECONDS)
+            return 0
+
+        def close(self):
+            closed.set()
+
+    monkeypatch.setattr(backends, "project_environment", lambda project, **_: UvProject(
+        environment_root(project), interpreter, tmp_path / "feedbax", {"package": "", "sha256": "current"},
+    ))
+    monkeypatch.setattr(backends, "BackendProcess", Process)
+    supervisor = Backends(paths, release)
+    try:
+        with pytest.raises(Refused) as refused:
+            supervisor.ticket(
+                ProjectWindow(ProjectFolderLocation.selected(folder), "hostless.feedbax"),
+                preparing=lambda: None, starting=lambda: None,
+            )
+    finally:
+        closed.set()
+        supervisor.close()
+    (refusal,) = refused.value.refusals
+    return paths, refusal
+
+
+@pytest.mark.real_process("The home's Host must really exit before it answers, writing its cause to its log.")
+def test_a_ticket_whose_host_cannot_start_names_the_hosts_log(tmp_path, studio_root, monkeypatch):
+    """Caught: a Host that did not start is reported as a Host of other Feedbax, or without the log that holds why."""
+    interpreter = tmp_path / "python"
+    interpreter.write_text("#!/bin/sh\necho 'this Host cannot start' >&2\nexit 1\n")
+    interpreter.chmod(0o755)
+    paths, refusal = _host_check_refusal(tmp_path, studio_root, monkeypatch, interpreter)
+    assert refusal.code == "host_did_not_start"
+    assert Path(refusal.log) == paths.host / "host.log"
+    assert "this Host cannot start" in Path(refusal.log).read_text()
+
+
+@pytest.mark.parametrize(("refusal", "code"), [
+    (HostSourceDiffers(pid=1, loaded="other", loaded_sha256="other", package="feedbax", sha256="current"), "host_differs"),
+    (ProtocolVersionDiffers(expected=1), "host_differs"),
+    (HostDisconnected(), "host_disconnected"),
+    (HostUnanswered(), "host_unanswered"),
+])
+def test_a_ticket_states_the_host_checks_refusal(tmp_path, studio_root, monkeypatch, refusal, code):
+    """Caught: a Host that is absent or silent is reported as a Host of other Feedbax, or a Host of other source or
+    release is not."""
+    def check(_host, _expected):
+        raise Refused(refusal)
+
+    monkeypatch.setattr(backends, "require_matching_host", check)
+    paths, stated = _host_check_refusal(tmp_path, studio_root, monkeypatch, Path(sys.executable))
+    assert stated.code == code
+    assert getattr(stated, "log", None) == (None if code == "host_differs" else str(paths.host / "host.log"))
 
 
 @contextmanager

@@ -28,7 +28,7 @@ from tests.support import minimal_worker
 from tests.support.application_registry import new_application_registry_bundle
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import (
-    HELD_UNTIL_STOPPED, admit, held_until_released, job_row, restart, run_job, stream_start, until_exists, wait_until,
+    HELD_UNTIL_STOPPED, admit, ended, held_until_released, job_row, restart, run_job, stream_start, until_exists, wait_until,
     wait_until_async,
 )
 from tests.support.inline_host import inline_host_at, serving_at
@@ -378,6 +378,32 @@ def test_an_operation_that_cannot_read_its_store_answers_with_a_defect_whose_cau
         record.exc_info and raised.value.ref in record.getMessage() and str(blocking) in str(record.exc_info[1])
         for record in caplog.records
     )
+    assert local_host.ping()["pid"] == os.getpid()
+
+
+def test_a_defect_observing_one_job_ends_that_job_and_the_host_goes_on(local_host, monkeypatch, caplog):
+    """[issue:e7a6742]: following one job raises. Caught: the Host exits, and the next client starts another into
+    the same job; or the job ends without the ref under which the defect is logged; or the other job is not run."""
+    from feedbax.host.daemon import Host
+
+    broken, other = run_job("broken", "pass"), run_job("other", "pass")
+    deliver_stop = Host._deliver_stop
+
+    def failing(self, row, paths):
+        if row["id"] == broken.id:
+            raise RuntimeError("observing failed")
+        deliver_stop(self, row, paths)
+
+    monkeypatch.setattr(Host, "_deliver_stop", failing)
+    admit(local_host, "defect", broken, other)
+    failed = ended(local_host, broken.id)
+    assert failed["state"] == "failed" and failed["outcome"]["error"]["code"] == "host_defect", failed
+    assert any(
+        record.exc_info and record.getMessage().split()[1] in failed["outcome"]["error"]["message"]
+        and str(record.exc_info[1]) == "observing failed"
+        for record in caplog.records
+    )
+    assert ended(local_host, other.id)["state"] == "succeeded"
     assert local_host.ping()["pid"] == os.getpid()
 
 

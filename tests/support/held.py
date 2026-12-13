@@ -48,24 +48,88 @@ def custody_states(controllers: tuple[Path, ...]) -> dict[str, str]:
     return states
 
 
+_RELEASE_1 = """
+    CREATE TABLE sessions(id TEXT PRIMARY KEY, state TEXT NOT NULL, token TEXT NOT NULL);
+    CREATE TABLE session_delegations(
+        session TEXT NOT NULL, token TEXT NOT NULL, request TEXT NOT NULL, submission TEXT,
+        PRIMARY KEY(session, token)
+    );
+    CREATE TABLE session_openings(
+        session TEXT PRIMARY KEY, approval TEXT NOT NULL, adoption_token TEXT NOT NULL,
+        close_reason TEXT, failure TEXT
+    );
+    CREATE TABLE session_stops(
+        session TEXT NOT NULL, job TEXT NOT NULL, mode TEXT NOT NULL, reply TEXT,
+        PRIMARY KEY(session, job, mode)
+    );
+    CREATE TRIGGER session_closed_snapshots AFTER UPDATE OF state ON sessions
+    WHEN json_extract(NEW.state, '$.phase') = 'closed' BEGIN
+        UPDATE session_delegations SET request=json_remove(request, '$.files')
+        WHERE session=NEW.id AND json_extract(request, '$.files') IS NOT NULL;
+    END;
+    CREATE TABLE session_observations(
+        session TEXT PRIMARY KEY, stream TEXT NOT NULL, cursor INTEGER NOT NULL, snapshot TEXT NOT NULL
+    );
+    CREATE TABLE session_events(
+        session TEXT NOT NULL, cursor INTEGER NOT NULL, event TEXT NOT NULL,
+        PRIMARY KEY(session, cursor)
+    );
+    CREATE TABLE session_custody(
+        session TEXT NOT NULL, attempt TEXT NOT NULL, store TEXT NOT NULL, sha256 TEXT NOT NULL,
+        observed TEXT NOT NULL, PRIMARY KEY(session, attempt)
+    );
+    CREATE TABLE session_frames(job TEXT PRIMARY KEY, session TEXT NOT NULL, frame TEXT NOT NULL);
+    CREATE TABLE session_logs(
+        job TEXT PRIMARY KEY, session TEXT NOT NULL, text TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL
+    );
+"""
+"""The controller database a release at `user_version` 1 left: the tables and the trigger as `_create_journal`,
+`SessionDriver` and `VenueHistory` created them at d5fa736708^, the last commit of that release, without an index."""
+
+_RELEASE_2_ADDED = """
+    ALTER TABLE session_custody ADD COLUMN ended INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX session_custody_held
+        ON session_custody(json_extract(observed, '$.project'), store) WHERE ended=0;
+    CREATE INDEX sessions_phase ON sessions(json_extract(state, '$.phase'));
+    CREATE INDEX session_delegations_unsubmitted ON session_delegations(session) WHERE submission IS NULL;
+    CREATE INDEX session_openings_closing ON session_openings(session)
+        WHERE close_reason IS NOT NULL AND failure IS NULL;
+    CREATE INDEX session_delegations_project ON session_delegations(
+        json_extract(request, '$.project'), json_extract(request, '$.local_store')
+    );
+"""
+"""What a release at `user_version` 2 added to `_RELEASE_1`, as dd861f1ce0^, the last commit of that release,
+created it."""
+
+
 def as_release(database: Path, version: int) -> None:
     """Rewrite the controller database ``database``, at the current version, as release ``version`` (1 or 2) wrote it:
-    an approved opening's failure on the opening, no ended rows, and for 1 no `ended` on custody records."""
-    with closing(sqlite3.connect(database)) as db, db:
-        db.executescript(
-            """
-            DROP INDEX session_delegations_unsubmitted;
-            DROP INDEX session_delegations_project;
-            DROP INDEX session_openings_closing;
-            ALTER TABLE session_openings ADD COLUMN failure TEXT;
-            UPDATE session_openings SET failure=(
-                SELECT d.failure FROM session_delegations d WHERE d.session=session_openings.session AND d.token=d.session
-            );
-            ALTER TABLE session_delegations DROP COLUMN failure;
-            ALTER TABLE session_delegations DROP COLUMN ended_rows;
-            CREATE INDEX session_delegations_unsubmitted ON session_delegations(session) WHERE submission IS NULL;
-            """
-        )
-        if version == 1:
-            db.executescript("DROP INDEX session_custody_held; ALTER TABLE session_custody DROP COLUMN ended;")
+    the schema that release created (`_RELEASE_1`, `_RELEASE_2_ADDED`, from git history) holding ``database``'s rows. An
+    approved opening's failure is on the opening; its delegation has no failure or ended rows; for 1 a custody record
+    has no `ended`."""
+    old = database.with_name(database.name + ".old")
+    old.unlink(missing_ok=True)
+    with closing(sqlite3.connect(old)) as db:
+        db.executescript(_RELEASE_1)
+        if version == 2:
+            db.executescript(_RELEASE_2_ADDED)
+        db.execute("ATTACH ? AS current", (str(database),))
+        kept = {name for (name,) in db.execute("SELECT name FROM current.sqlite_master WHERE type='table'")}
+        for (table,) in db.execute("SELECT name FROM main.sqlite_master WHERE type='table'").fetchall():
+            if table not in kept:
+                continue
+            columns = [name for (_, name, *_rest) in db.execute(f"PRAGMA main.table_info({table})")]
+            if table == "session_openings":
+                selected = ", ".join(
+                    "(SELECT d.failure FROM current.session_delegations d WHERE d.session=o.session AND d.token=d.session)"
+                    if column == "failure" else f"o.{column}" for column in columns
+                )
+                db.execute(f"INSERT INTO main.{table}({', '.join(columns)}) SELECT {selected} FROM current.{table} o")
+            else:
+                db.execute(
+                    f"INSERT INTO main.{table}({', '.join(columns)}) SELECT {', '.join(columns)} FROM current.{table}"
+                )
+        db.commit()
+        db.execute("DETACH current")
         db.execute(f"PRAGMA user_version={version}")
+    old.replace(database)

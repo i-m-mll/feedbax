@@ -2,24 +2,27 @@
 session is live or a window shows the machines."""
 
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
+import pytest
+
 from feedbax.contracts.effective_success import predecessor_data
 from feedbax.contracts.jobs import JobStatus
 from feedbax.contracts.project_resolution import RunKey
 import feedbax.orchestration.session as session_module
-from feedbax.orchestration.session import recorded_held
+from feedbax.orchestration.session import RECORDS_VERSION, recorded_held, recorded_live_sessions
 from feedbax.orchestration.session_jobs import recorded_failed_openings
-from feedbax.orchestration.venue_history import VenueHistory
+from feedbax.orchestration.venue_history import VenueHistory, staged_live_sessions
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.committed import run_ref_name, run_value
 from feedbax.web.services.project_plan import MACHINES
 from feedbax.web.services.remote_runs import ProjectRemoteRuns
+from tests.support.desktop_idle_remote import Controller
 from tests.support.host import wait_until
 from tests.support.failed_openings import CountedOwner, FailedOpenings
 from tests.support.held import REQUEST, as_release, interrupted
@@ -298,3 +301,62 @@ def test_records_of_an_earlier_release_are_brought_up_to_date_by_the_home_backen
     assert owner.asked == 1
     (shown,) = recorded_failed_openings(tmp_path, PROJECT, store)
     assert shown.request.id == failed and [row.status for row in shown.rows] == [JobStatus.FAILED]
+
+
+def _old_records(root: Path, version: int):
+    """The controller records at ``root`` as release ``version`` wrote them, holding: an open session, a closing one
+    and an approved opening (live), a closed session and a failed opening still marked closing (not live), and four
+    attempts' custody rows in one Store: a success of this request (the Store's), a success that is not (held), an
+    interrupted attempt and a running one. Returns what the current records read from the same rows before they were
+    rewritten, the Store, the id of the interrupted attempt, and each attempt's `ended` after an upgrade."""
+    controller = Controller(root)
+    controller.record("open"), controller.record("closing"), controller.opening()
+    controller.record("closed"), controller.opening(failure="No machine of this kind is free.")
+    store = root.parent / "store"
+    history = VenueHistory(controller.driver)
+    session = uuid4()
+    for attempt, state, outcome in (
+        ("collected", "succeeded", None), ("changed", "succeeded", {"error": "result_changed_here"}),
+        ("interrupted", "interrupted", None), ("running", "running", None),
+    ):
+        history.record_custody(
+            session, interrupted(attempt) | {"state": state, "outcome": outcome}, store=store, sha256="0" * 64,
+        )
+    current = recorded_live_sessions(root)
+    database = root / "sessions.sqlite3"
+    as_release(database, version)
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("UPDATE session_openings SET close_reason='The opening failed.' WHERE failure IS NOT NULL")
+        if version == 2:
+            db.execute("UPDATE session_custody SET ended=1 WHERE attempt='interrupted'")
+    ended = {"collected": 1, "changed": 0, "interrupted": int(version == 2), "running": 0}
+    return current, store, ended
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_an_earlier_release_records_with_live_sessions_are_read_by_the_installer_without_writing(tmp_path, version):
+    """Caught: the installer's question over the records an earlier release wrote missed a live session (a closing one,
+    an approved opening, a failed opening still marked closing) or wrote to them beside the running Service."""
+    current, _, _ = _old_records(tmp_path / "controller", version)
+    assert sorted(live.phase for live in current) == ["approved", "closing", "open"]
+    database = tmp_path / "controller" / "sessions.sqlite3"
+    recorded = database.read_bytes()
+    assert staged_live_sessions(tmp_path / "controller") == current
+    assert database.read_bytes() == recorded
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_an_earlier_release_records_with_live_sessions_are_upgraded_by_the_home_backend(tmp_path, version):
+    """Caught: the home backend's upgrade of the records an earlier release wrote lost or invented a live session,
+    left a failed opening closing, or ended a held attempt (version 1: ended the wrong custody rows)."""
+    root = tmp_path / "controller"
+    current, store, ended = _old_records(root, version)
+    Controller(root)
+    database = root / "sessions.sqlite3"
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == RECORDS_VERSION
+        assert dict(db.execute("SELECT attempt, ended FROM session_custody")) == ended
+        assert db.execute("SELECT count(*) FROM session_openings WHERE close_reason IS NOT NULL").fetchone()[0] == 0
+    assert recorded_live_sessions(root) == current
+    held = {item.attempt["id"] for item in recorded_held(root, PROJECT, store)}
+    assert held == {attempt for attempt in ("changed", "interrupted") if not ended[attempt]}

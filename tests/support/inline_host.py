@@ -273,9 +273,11 @@ class InlineHost:
         if _hosts.get(Path(self.root).resolve()) is self:
             del _hosts[Path(self.root).resolve()]
 
-    def restart(self) -> None:
-        """End the Host as `stop` does and serve a new one at the same root, which reads only what the first stored."""
+    def restart(self, while_down: Callable[[], object] = lambda: None) -> None:
+        """End the Host as `stop` does, call `while_down`, and serve a new one at the same root, which reads only what
+        the first stored."""
         self._end()
+        while_down()
         self._start()
 
 
