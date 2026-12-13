@@ -1623,11 +1623,15 @@ class ProjectRemoteRuns:
         saved Train row a Resume can continue (`JobService.continuable`)."""
         from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 
-        attempt = local.continuable(reviewed.project_id, reviewed.store_path, job_id)
+        (key,) = keys if len(keys) == 1 else (None,)
+        if key is None:
+            raise JobConflict("The run has changed since this attempt; run it again.")
+        attempt = local.continuable(
+            reviewed.project_id, reviewed.store_path, job_id, ModelProductKey(variant=key.variant, step=key.step, row=key.row),
+        )
         if job_id in remote_continued(self._read()):
             raise JobConflict("This run is already resuming on a machine.")
-        (key,) = keys if len(keys) == 1 else (None,)
-        run = reviewed.plan.row(key) if key is not None else None
+        run = reviewed.plan.row(key)
         if not isinstance(run, PlannedRun) or run.kind != "train" or run.request_id != attempt.request:
             raise JobConflict("The run has changed since this attempt; run it again.")
         store = ImmutableArtifactBlobProvider(reviewed.store_path)

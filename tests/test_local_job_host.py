@@ -225,6 +225,7 @@ def test_warm_entrypoint_reports_checkpoint_stop_and_typed_error(local_host, tmp
 
 
 def test_studio_resume_retires_only_the_continued_attempt(local_host, monkeypatch, tmp_path):
+    from feedbax.contracts.model_origin import ModelProductKey
     from feedbax.jobs import JobConflict, JobService, ResumedRun
 
     class Resumed:
@@ -253,7 +254,8 @@ with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a") as log:
               "label": "Train", "coordinates": {}, "manifest_root": str(tmp_path)},
     )
     run = ResumedRun(
-        project=job.project, request=job.request, store=tmp_path, project_root=tmp_path,
+        project=job.project, key=ModelProductKey(variant="base", step="train", row="run"),
+        request=job.request, store=tmp_path, project_root=tmp_path,
         data={key: value for key, value in job.data.items() if key != "manifest_root"},
     )
     admit(local_host, "first", job)
