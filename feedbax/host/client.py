@@ -374,18 +374,39 @@ class HostClient:
     ) -> Json:
         """Send `op` and return its answer, waiting `timeout` seconds (by default `HANG_SECONDS`), or for a write
         as long as the Host is writing. A `background` read does not count as use of the Host, so it does not keep an
-        idle Host from exiting."""
+        idle Host from exiting.
+
+        A Host closes a request unanswered only as it ends, as when an idle Host closes its address with a connection
+        not yet accepted. A read it closed is asked again, once, of the Host that follows it, once it has ended. A write
+        is never sent twice: it is refused as unanswered.
+        """
         if background:
             request["background"] = True
         message = self._message(op, request)
         timeout = HANG_SECONDS if timeout is None else timeout
+        wait = self.wait(op, timeout)
         try:
-            reply = self._exchange(message, timeout=timeout, wait=self.wait(op, timeout), start_host=start_host)
+            try:
+                reply = self._exchange(message, timeout=timeout, wait=wait, start_host=start_host)
+            except Unanswered as unanswered:
+                if not self._ask_again(op, unanswered):
+                    raise
+                reply = self._exchange(message, timeout=timeout, wait=wait, start_host=start_host)
         except (OSError, EOFError) as error:
             raise Refused(HostDisconnected()) from error
         if "error" in reply:
             raise failure(cast(JsonObject, reply["error"]))
         return reply["value"]
+
+    def _ask_again(self, op: str, unanswered: Unanswered) -> bool:
+        """Whether `op`, which `unanswered` ended, is asked again: a read that the Host closed rather than one this
+        client stopped waiting for, once that Host has ended. An attachment's venue decides for its own Host."""
+        if op in WRITES or op == "shutdown" or self._attachment is not None:
+            return False
+        if isinstance(unanswered.__cause__, TimeoutError):
+            return False
+        self._existing()
+        return True
 
     def _message(self, op: str, request: dict[str, Json]) -> bytes:
         if self._session is not None:

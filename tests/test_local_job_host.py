@@ -422,10 +422,11 @@ def test_sigterm_ends_the_host_without_waiting_for_a_warm_or_a_long_poll(tmp_pat
     assert wait_until(lambda: alive(str(profiles)))
 
     def waiting():
-        # A reply would mean the Host served the poll to its end before exiting.
+        # A reply would mean the Host served the poll to its end before exiting. The poll, a read, is asked again once
+        # the Host has ended, and this client starts no Host to answer it.
         with pytest.raises(Refused) as ended:
-            HostClient(client.root, interpreter=Path(sys.executable)).events(stream_start(client), wait=30)
-        assert ended.value.refusals[0].code in ("host_disconnected", "host_unanswered")
+            HostClient(client.root, interpreter=None).events(stream_start(client), wait=30)
+        assert ended.value.refusals[0].code == "host_disconnected"
 
     def connections():
         return len(psutil.Process(pid).net_connections(kind="unix"))
@@ -791,6 +792,89 @@ def test_a_slow_store_read_delays_no_other_request(tmp_path, monkeypatch):
         return answered, waiting, (await slow)["jobs"]
 
     assert _run_host(tmp_path, probe) == ((os.getpid(), [], {"value": 1}, []), True, [])
+
+
+def test_an_idle_host_closes_its_address_then_answers_the_requests_it_accepted(tmp_path, monkeypatch):
+    """Caught: an idle Host aborting a read it had accepted, so its client reported the Host unanswered."""
+    from feedbax.host.io import OWNER_ENV
+
+    monkeypatch.delenv(OWNER_ENV, raising=False)
+    entered, release = _held(monkeypatch, "jobs_snapshot", lambda **filters: filters.get("project") == "slow")
+
+    async def probe(host, task):
+        client = HostClient(host.root, interpreter=None)
+        client.prohibit_start()
+        slow = asyncio.create_task(asyncio.to_thread(
+            client.jobs_snapshot, project="slow", background=True, start_host=False,
+        ))
+        try:
+            await asyncio.to_thread(entered.wait, HANG_SECONDS)
+            host.use.period = 0
+            await wait_until_async(lambda: not host.address.exists())
+            with pytest.raises(Refused) as arriving:
+                await asyncio.to_thread(client.ping, start_host=False)
+            ending = not task.done()
+        finally:
+            release.set()
+        answered = await slow
+        await asyncio.wait_for(task, HANG_SECONDS)
+        return arriving.value.refusals[0].code, ending, answered["jobs"]
+
+    assert _run_host(tmp_path, probe) == ("host_disconnected", True, [])
+
+
+@pytest.mark.parametrize("op", ["read", "write"])
+def test_a_request_an_exiting_host_never_accepted_is_asked_again_only_if_a_read(tmp_path, op):
+    """Caught: a read sent as an idle Host closed its address reported the Host unanswered, when the Host that
+    follows would answer it. A write is never sent twice."""
+    import select
+    import socket
+
+    from feedbax.host.io import encode
+
+    client = HostClient(tmp_path / "host", interpreter=None)
+    exiting = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    exiting.bind(str(client.address))
+    exiting.listen()
+    following = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    following_address = client.address.with_suffix(".following")
+    following.bind(str(following_address))
+    following.listen()
+    following.settimeout(HANG_SECONDS)
+    received = []
+
+    def exit_before_accepting() -> None:
+        assert select.select([exiting], [], [], HANG_SECONDS)[0], "the client never connected"
+        following_address.rename(client.address)
+        exiting.close()
+
+    def follow(requests: int) -> None:
+        for _ in range(requests):
+            connection, _ = following.accept()
+            with connection, connection.makefile("rb") as lines:
+                received.append(json.loads(lines.readline())["op"])
+                connection.sendall(encode({"value": {"answered_by": "following"}}))
+
+    threads = [
+        threading.Thread(target=exit_before_accepting),
+        threading.Thread(target=follow, args=(2 if op == "read" else 0,)),
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        if op == "read":
+            assert client.record_get("key") == {"answered_by": "following"}
+            assert received == ["ping", "record_get"]
+        else:
+            with pytest.raises(Refused) as unanswered:
+                client.record_put("key", {"value": 1})
+            assert unanswered.value.refusals[0].code == "host_unanswered"
+            assert received == []
+    finally:
+        for thread in threads:
+            thread.join(HANG_SECONDS)
+        following.close()
+        client.address.unlink(missing_ok=True)
 
 
 def test_a_slow_admission_delays_only_the_writes_after_it(tmp_path, monkeypatch):
