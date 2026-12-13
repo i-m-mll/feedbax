@@ -1683,6 +1683,11 @@ def _labelled(role: Role, members: _Members) -> bool:
     return len({(binding.producer, binding.producer_element) for binding, _ in members}) > 1
 
 
+def _row_read(role: Role, read: _Members) -> tuple[PlannedInput, ...]:
+    """What a row reads of ``role``: the members it reads, with step-valued labels identified over them alone."""
+    return tuple(binding for binding, _ in _identified(read, labelled=_labelled(role, read))[0])
+
+
 def _train_checkpoint(member: InputMember | PendingMember) -> bool:
     reference = member.reference
     return isinstance(member, PendingMember) or isinstance(reference, ProductRef) and reference.role == "checkpoint"
@@ -1932,44 +1937,39 @@ class _Selection:
     """A step's members by role: authored roles, and followed roles resolved after the role each follows."""
 
     members: dict[str, _Members] = field(default_factory=dict)
+    roles: dict[str, Role] = field(default_factory=dict)
+    """How each role is declared, which decides whether the members a row reads carry their labels."""
     roots: dict[str, str] = field(default_factory=dict)
     """The authored role each role follows to; itself for an authored role."""
     owners: dict[str, tuple[str, ...]] = field(default_factory=dict)
     """For each member, the key of its root role's member it was followed from."""
     refused: dict[str, dict[str, ProjectDiagnostic]] = field(default_factory=dict)
     """Why a root member's producer cannot be followed, by followed role and root member key."""
-    followed_roles: dict[str, Role] = field(default_factory=dict)
-    """Each role that follows an input, which labels the members a row reads as an authored binding of it would."""
     problems: list[ProjectDiagnostic] = field(default_factory=list)
-    _labelled_rows: dict[tuple[str, str | None], tuple[PlannedInput, ...]] = field(default_factory=dict, repr=False)
+    _read: dict[tuple[str, tuple[str, ...]], tuple[PlannedInput, ...]] = field(default_factory=dict, repr=False)
 
-    def add(self, role: str, members: _Members) -> None:
+    def add(self, role: str, members: _Members, declared: Role) -> None:
         self.members[role] = members
+        self.roles[role] = declared
         self.roots[role] = role
         self.owners[role] = tuple(binding.member.key for binding, _ in members)
 
     def row_members(self, role: str, row: ExpandedRow) -> tuple[PlannedInput, ...]:
         """The members of ``role`` a row reads: its input axis's member, the members followed from its root role's
-        axis member, or all of them."""
+        axis member, or all of them; labelled over those members alone, so no other member of the role reaches the
+        row's request."""
         members = self.members[role]
-        if (key := row.input_keys.get(role)) is not None:
-            return tuple(binding for binding, _ in members if binding.member.key == key)
         root = self.roots[role]
-        owner = row.input_keys.get(root) if root != role else None
-        if (followed := self.followed_roles.get(role)) is not None:
-            if (role, owner) not in self._labelled_rows:
-                read = tuple(
-                    pair for pair, member_owner in zip(members, self.owners[role], strict=True)
-                    if owner is None or member_owner == owner
-                )
-                self._labelled_rows[role, owner] = tuple(
-                    binding for binding, _ in _identified(read, labelled=_labelled(followed, read))[0]
-                )
-            return self._labelled_rows[role, owner]
-        if owner is not None:
-            return tuple(binding for (binding, _), member_owner in zip(members, self.owners[role], strict=True)
-                         if member_owner == owner)
-        return tuple(binding for binding, _ in members)
+        if (key := row.input_keys.get(role)) is not None:
+            read = tuple(pair for pair in members if pair[0].member.key == key)
+        elif root != role and (owner := row.input_keys.get(root)) is not None:
+            read = tuple(pair for pair, member_owner in zip(members, self.owners[role], strict=True) if member_owner == owner)
+        else:
+            read = members
+        identity = (role, tuple(binding.member.key for binding, _ in read))
+        if identity not in self._read:
+            self._read[identity] = _row_read(self.roles[role], read)
+        return self._read[identity]
 
     def refusal(self, role: str, row: ExpandedRow) -> ProjectDiagnostic | None:
         """Why the row cannot read ``role``: a member it reads cannot be followed."""
@@ -6332,7 +6332,7 @@ class _Compiler:
             return Role(dataset_role, True, "evaluate", "states", gathers=True, operation_outputs=True)
 
         static = _Selection()
-        static.add(role.name, members)
+        static.add(role.name, members, role)
         followed: dict[str, FollowedReference] = {}
         for dataset_role in dataset_roles:
             if isinstance(binding := template.inputs.get(dataset_role), FollowedReference):
@@ -6342,7 +6342,7 @@ class _Compiler:
             if isinstance(chosen_dataset, ProjectDiagnostic):
                 self.diagnostics.append(replace(chosen_dataset, variant=variant))
                 return ()
-            static.add(dataset_role, chosen_dataset[0])
+            static.add(dataset_role, chosen_dataset[0], dataset_role_of(dataset_role))
             self.record_subsets(variant, name, chosen_dataset[2])
         self.follow_roles(variant, name, static, followed, dataset_role_of)
         if static.problems:
@@ -6362,17 +6362,15 @@ class _Compiler:
             for bound in (role.name, *dataset_roles):
                 if bound in references:
                     continue
+                declared = role if bound == role.name else dataset_role_of(bound)
                 if bound not in patched:
-                    selection.add(bound, static.members[bound])
+                    selection.add(bound, static.members[bound], declared)
                     continue
-                chosen = self.select_input(
-                    variant, name, template, role if bound == role.name else dataset_role_of(bound), active,
-                    patched[bound],
-                )
+                chosen = self.select_input(variant, name, template, declared, active, patched[bound])
                 if isinstance(chosen, ProjectDiagnostic):
                     selection.problems.append(replace(chosen, variant=variant))
                     continue
-                selection.add(bound, chosen[0])
+                selection.add(bound, chosen[0], declared)
             self.follow_roles(variant, name, selection, references, dataset_role_of)
             return selection
 
@@ -7074,22 +7072,25 @@ class _Compiler:
         roles = self.synthesis_inputs(variant, template)
         for unknown in sorted(template.inputs.keys() - set(roles)):
             problem(f"inputs.{unknown}", "The method does not read this input.")
-        selected = {}
+
+        def role_of(role_name: str) -> Role:
+            return Role(role_name, True, "evaluate", "states", operation_outputs=True)
+
+        static = _Selection()
         for role_name in roles:
             if role_name not in template.inputs:
                 problem(f"inputs.{role_name}", "Select the dataset this input reads.")
                 continue
-            role = Role(role_name, True, "evaluate", "states", operation_outputs=True)
-            resolved = self.select_input(variant, name, template, role, active)
+            resolved = self.select_input(variant, name, template, role_of(role_name), active)
             if isinstance(resolved, ProjectDiagnostic):
                 self.diagnostics.append(replace(resolved, variant=variant))
                 continue
             members, _, subsets = resolved
             self.record_subsets(variant, name, subsets)
-            selected[role_name] = members
-        if selected.keys() != set(roles) or template.inputs.keys() - set(roles):
+            static.add(role_name, members, role_of(role_name))
+        if static.members.keys() != set(roles) or template.inputs.keys() - set(roles):
             return ()
-        rows = self.expand_rows(variant, name, template, selected)
+        rows = self.expand_rows(variant, name, template, static.members)
         if isinstance(rows, ProjectDiagnostic):
             self.report_sweep_problem(rows)
             return ()
@@ -7098,7 +7099,7 @@ class _Compiler:
             axis.input for axis in (template.sweep.axes.values() if template.sweep is not None else ())
             if isinstance(axis, InputAxis)
         }
-        patched_members: dict[str, _Members | ProjectDiagnostic] = {}
+        patched_selections: dict[str, _Selection | None] = {}
         for row in rows:
             key = RunKey(variant, name, row.id)
             self.expanded[key] = row
@@ -7111,25 +7112,27 @@ class _Compiler:
             if isinstance(patched, ProjectDiagnostic):
                 self.diagnostics.append(patched)
                 continue
-            row_selected = dict(selected)
-            for role_name, binding in patched.items():
-                identity = to_json((role_name, to_jsonable_python(binding))).decode()
-                if identity not in patched_members:
-                    chosen = self.select_input(
-                        variant, name, template, Role(role_name, True, "evaluate", "states", operation_outputs=True),
-                        active, binding,
-                    )
-                    patched_members[identity] = replace(chosen, variant=variant, row=row.id) \
-                        if isinstance(chosen, ProjectDiagnostic) else chosen[0]
-                    if isinstance(chosen, ProjectDiagnostic):
-                        self.diagnostics.append(patched_members[identity])
-                row_selected[role_name] = patched_members[identity]
-            if any(isinstance(members, ProjectDiagnostic) for members in row_selected.values()):
+            selection: _Selection | None = static
+            if patched:
+                identity = to_json(sorted((role, to_jsonable_python(binding)) for role, binding in patched.items())).decode()
+                if identity not in patched_selections:
+                    selection = patched_selections[identity] = _Selection()
+                    for role_name in roles:
+                        if role_name not in patched:
+                            selection.add(role_name, static.members[role_name], role_of(role_name))
+                            continue
+                        chosen = self.select_input(variant, name, template, role_of(role_name), active, patched[role_name])
+                        if isinstance(chosen, ProjectDiagnostic):
+                            self.diagnostics.append(replace(chosen, variant=variant, row=row.id))
+                            patched_selections[identity] = None
+                            break
+                        selection.add(role_name, chosen[0], role_of(role_name))
+                selection = patched_selections[identity]
+            if selection is None:
                 continue
             inputs = {}
-            for role_name, members in row_selected.items():
-                chosen = row.input_keys.get(role_name)
-                matching = [binding for binding, _ in members if chosen is None or binding.member.key == chosen]
+            for role_name in roles:
+                matching = selection.row_members(role_name, row)
                 if len(matching) != 1:
                     candidates = ", ".join(binding.member.key for binding in matching)
                     problem(f"inputs.{role_name}", f"Select one member from {candidates}.", row.id)
@@ -7285,7 +7288,7 @@ class _Compiler:
                     if not self.model_members(members):
                         refuse("Select an initial Model document, a Synthesize step, or a Train row's checkpoint or updates.")
                         continue
-                selection.add(name_of_role, members)
+                selection.add(name_of_role, members, role)
                 subsets.update(chosen_subsets)
             self.follow_roles(variant, name, selection, followed, followed_role)
             for name_of_role in followed:
@@ -8038,7 +8041,7 @@ class _Compiler:
             return selected
         members, omissions, subset = selected
         subsets = {role.name: subset} if subset is not None else {}
-        return _identified(members, labelled=_labelled(role, members))[0], omissions, subsets
+        return members, omissions, subsets
 
     def follow_roles(
         self, variant: str, name: str, selection: _Selection, references: Mapping[str, FollowedReference],
@@ -8114,8 +8117,7 @@ class _Compiler:
                     ))
                     owners.append(owner)
             selection.members[role] = tuple(members)
-            if reference.input is not None:
-                selection.followed_roles[role] = role_of(role)
+            selection.roles[role] = role_of(role)
             selection.roots[role] = selection.roots[source]
             selection.owners[role] = tuple(owners)
             if refused:
@@ -8311,14 +8313,13 @@ class _Compiler:
             if counts[key] > 1 and not isinstance(binding.member.reference, BestRank):
                 key = f"{qualifiers[id(binding)]}/{key}"
             qualified.append((replace(binding, member=binding.member.model_copy(update={"key": key})), run))
-        gathered, _ = _identified(tuple(qualified), labelled=_labelled(role, tuple(qualified)))
-        keys = [binding.member.key for binding, _ in gathered]
+        keys = [binding.member.key for binding, _ in qualified]
         if len(set(keys)) != len(keys):
             repeated = sorted(key for key, count in Counter(keys).items() if count > 1)
             return ProjectDiagnostic(
                 ResolutionCode.BAD_REFERENCE, path, f"selections repeat the members {repeated!r}", name,
             )
-        return tuple(gathered), {}, subsets
+        return tuple(qualified), {}, subsets
 
     def select_reference(
         self,
