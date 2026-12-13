@@ -122,8 +122,13 @@ def _held_ref(request: str) -> str:
     return f"held/{request}"
 
 
+def publication_ref(tip: ContentObjectRef) -> StoreClosureRef:
+    """The value of a ref that names ``tip`` as its attempt's or request's newest publication."""
+    return StoreClosureRef(roots=(PublicationRoot(publication=tip),), include_ancestry=True)
+
+
 def _named(tip: ContentObjectRef) -> dict:
-    return StoreClosureRef(roots=(PublicationRoot(publication=tip),), include_ancestry=True).model_dump(mode="json")
+    return publication_ref(tip).model_dump(mode="json")
 
 
 def named_publication(value: dict) -> ContentObjectRef:
@@ -189,7 +194,7 @@ def publication_roots(
             roots.append(job.ref)
             if job.publication.attempt.sha256 not in headers:
                 headers.add(job.publication.attempt.sha256)
-                roots.extend((job.publication.attempt, job.request.object, *job.request.documents, job.binding))
+                roots.extend(_header_objects(job))
                 roots.extend(ReceiptRoot(receipt=origin) for origin in _origins(job.header))
                 prefix = job.recovery.metrics_prefix
                 if prefix is not None and prefix.sha256 not in prefixes:
@@ -200,6 +205,11 @@ def publication_roots(
             if job.recovery.validity is not None:
                 roots.append(job.recovery.validity)
     return closure.model_copy(update={"roots": tuple(roots)})
+
+
+def _header_objects(job: TrainJob) -> tuple[ContentObjectRef, ...]:
+    """The objects every publication of ``job``'s attempt shares: its header, request, documents and binding."""
+    return (job.publication.attempt, job.request.object, *job.request.documents, job.binding)
 
 
 def _origins(header: TrainAttempt) -> tuple[ContentObjectRef, ...]:
@@ -347,8 +357,8 @@ def verify_additions(store: ImmutableArtifactBlobProvider, additions: Additions)
 def addition_roots(
     store: ImmutableArtifactBlobProvider, additions: Additions,
 ) -> tuple[tuple[ContentObjectRef | ContentTreeRef, ...], frozenset[str]]:
-    """The roots of what ``additions`` adds to a held publication, and the objects of the held publication's validity
-    tree, which a destination holds already."""
+    """The roots of what ``additions`` adds to the publication a destination holds, with the attempt's shared objects
+    when it holds none of the attempt, and the objects of that publication's validity tree, which it holds already."""
     from feedbax.persistence.receipt_content import tree_objects
 
     last = additions.last.recovery if additions.last is not None else None
@@ -357,7 +367,9 @@ def addition_roots(
         store, newest.metrics_prefix, completed=newest.pointer.completed_updates,
         until=last.metrics_prefix if last is not None else None,
     )
-    roots: list[ContentObjectRef | ContentTreeRef] = []
+    roots: list[ContentObjectRef | ContentTreeRef] = (
+        list(_header_objects(additions.newest)) if additions.held is None and additions.added else []
+    )
     for job in additions.added:
         roots.extend((job.ref, job.recovery.content.tree))
         if job.recovery.validity is not None:
@@ -476,6 +488,11 @@ def held_train_tip(store: ImmutableArtifactBlobProvider, request: str) -> Conten
     return named_publication(raw) if raw is not None else None
 
 
+def resumed_from(store: ImmutableArtifactBlobProvider, job: TrainJob) -> ContentObjectRef | None:
+    """The publication ``job``'s attempt resumed from, read through the attempt's own publications up to ``job``."""
+    return next((item.ref for item in publications(store, job.ref) if item.attempt != job.attempt), None)
+
+
 def hold_train_job(store: ImmutableArtifactBlobProvider, job: TrainJob) -> None:
     """Name a collected attempt's newest publication as its request's held progress.
 
@@ -490,24 +507,13 @@ def hold_train_job(store: ImmutableArtifactBlobProvider, job: TrainJob) -> None:
         if current is not None:
             held = named_publication(current)
             newest = read_publication(store, held).attempt
-            if newest != job.attempt and any(item.attempt == job.attempt for item in publications(store, held)):
+            if (
+                newest != job.attempt and resumed_from(store, job) != held
+                and any(item.attempt == job.attempt for item in publications(store, held))
+            ):
                 return
         if not store.compare_and_swap_ref(name, expected=current, replacement=_named(job.ref)):
             raise ValueError(f"Held Train progress changed during collection: {name}")
-
-
-def train_lineage(store: ImmutableArtifactBlobProvider, request: str, attempt: str | None) -> tuple[TrainJob, ...]:
-    """The newest publication of ``attempt`` and of each attempt it continues, newest first, as far as the Store
-    holds them."""
-    if attempt is None or (job := read_named_train_job(store, attempt)) is None:
-        return ()
-    lineage: list[TrainJob] = []
-    for item in publications(store, job.ref):
-        if item.request.id != request:
-            raise ValueError("A Train attempt's publication names a different request")
-        if not lineage or lineage[-1].attempt != item.attempt:
-            lineage.append(item)
-    return tuple(lineage)
 
 
 def collect_train_job(

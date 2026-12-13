@@ -48,6 +48,19 @@ def test_a_train_stopped_on_a_machine_is_collected_and_finished_here(workspace, 
         check(journey, reference)
 
 
+@pytest.mark.xfail(strict=True, reason="ce1aca2: Resume finds no attempt collected from a machine (lane AT)")
+def test_a_train_stopped_on_a_machine_and_collected_is_resumed_here(workspace, reference, machines):
+    """Mistake: a Train stopped by Run Until on a machine and collected is not continued here from its checkpoint,
+    or its continuation cannot read what the collection took ([issue:613d149])."""
+    journey = workspace((FRESH,))
+    with ExitStack() as stack:
+        journey.run("train")
+        (attempt,) = machines(journey, stack).delegate("train_c", until=1)
+        resume(journey)
+        assert [job for job in journey.jobs() if job["continues"] == attempt], "Resume continues the attempt"
+        check(journey, reference)
+
+
 @pytest.mark.xfail(strict=True, reason="d8e0a06: a machine's later attempt of a result this Mac has is never collected")
 def test_a_row_run_again_on_a_machine_is_collected_beside_its_result_here(workspace, reference, machines):
     """Mistake: a later attempt made on a machine, whose Store lacks the result here, publishes with nothing to

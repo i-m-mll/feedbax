@@ -73,10 +73,9 @@ class Delegation(SessionModel):
     until: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
     """The update each delegated Train attempt stops at; none runs it to the end."""
     continues: tuple[dict[str, JsonValue], ...] = Field(default=(), exclude_if=lambda value: not value)
-    """For a Resume: the attempt the one delegated Train continues, last, after the attempts it continues in turn.
-
-    Each names its entry in this Mac's Store, which is shipped to the venue's Store (``continued_attempts``).
-    """
+    """For a Resume: the attempt the one delegated Train continues, last, naming its newest publication in this Mac's
+    Store, which is shipped to the venue's Store with what the venue lacks of the attempts it continues
+    (``continued_attempts``). A delegation saved before publications were chained also names those attempts first."""
 
     @property
     def resumed(self) -> str | None:
@@ -85,19 +84,16 @@ class Delegation(SessionModel):
 
 
 def continued_attempts(store: ImmutableArtifactBlobProvider, request: RequestId, job_id: str) -> tuple[dict[str, JsonValue], ...]:
-    """Train attempt ``job_id`` and those it continues, earliest first, as entries in ``store`` name them: what a
-    machine needs to resume it."""
-    from feedbax.persistence.train_job import held_train_job_ref, train_lineage
+    """Train attempt ``job_id`` with its newest publication in ``store``: what a machine needs to resume it, since its
+    publications' chain reaches those of the attempts it continues."""
+    from feedbax.persistence.train_job import read_named_train_job
 
-    lineage = train_lineage(store, request, job_id)
-    if not lineage or lineage[0].attempt != job_id:
+    job = read_named_train_job(store, job_id)
+    if job is None:
         raise JobConflict("This run has no checkpoint to resume.")
-    chain = []
-    for entry in reversed(lineage):
-        ref = held_train_job_ref(store, entry.attempt)
-        assert ref is not None, "an entry train_lineage read is named in the Store"
-        chain.append({"id": entry.attempt, "request": request, "train_entry": ref.model_dump(mode="json")})
-    return tuple(chain)
+    if job.request.id != request:
+        raise ValueError("A Train attempt's publication names a different request")
+    return ({"id": job_id, "request": request, "train_entry": job.ref.model_dump(mode="json")},)
 
 
 class _Shipped(NamedTuple):
@@ -171,7 +167,8 @@ def _read(reference: ProductRef, items: Sequence[str]) -> Read:
 def _ship_continued(
     source: ImmutableArtifactBlobProvider, destination: RemoteStore, attempts: Sequence[Mapping[str, JsonValue]],
 ) -> None:
-    """Admit at ``destination`` each resumed attempt's entry, as ``source`` holds it."""
+    """Admit at ``destination`` each resumed attempt's newest publication, as ``source`` holds it, sending what
+    ``destination`` lacks."""
     for attempt in attempts:
         deliver_train_job(
             source, destination, ContentObjectRef.model_validate(attempt["train_entry"]),
