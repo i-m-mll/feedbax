@@ -35,7 +35,7 @@ from feedbax.contracts.request_refs import (
 from feedbax.contracts.rollout import ResolvedRolloutMember
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.persistence.train_job import TrainJob, held_train_job_ref, held_train_tip, publications
+from feedbax.persistence.train_job import TrainJob, held_train_job_ref, held_train_tip, read_publication
 
 if TYPE_CHECKING:
     from feedbax.contracts.method_checkpoint import MethodCheckpointManifest
@@ -164,16 +164,32 @@ class HostFacts:
 
 @dataclass(frozen=True)
 class Publications:
-    """What a Train's lineage published: its chain of publications, newest first, and each update's publication (the
-    newer, for an update a continuation published again)."""
+    """What a Train's lineage published, as the summaries record indexes its chain: each update's publication (the
+    newer, for an update a continuation published again), read from the Store only when asked for."""
 
-    chain: tuple[TrainJob, ...]
-    updates: Mapping[int, TrainJob]
+    store: ImmutableArtifactBlobProvider = field(repr=False, compare=False)
+    lineage: tuple[tuple[ContentObjectRef, int], ...]
+    """Each publication, newest first, with the update it saved."""
 
-    @property
+    @cached_property
     def last(self) -> TrainJob | None:
         """The newest publication of the lineage: its last checkpoint."""
-        return self.chain[0] if self.chain else None
+        return read_publication(self.store, self.lineage[0][0]) if self.lineage else None
+
+    @cached_property
+    def updates(self) -> frozenset[int]:
+        """Every update the lineage saved."""
+        return frozenset(update for _, update in self.lineage)
+
+    def at(self, update: int) -> TrainJob | None:
+        """The publication that saved ``update``, verified to name it; None when the lineage saved none."""
+        ref = next((ref for ref, saved in self.lineage if saved == update), None)
+        if ref is None:
+            return None
+        job = read_publication(self.store, ref)
+        if job.recovery.pointer.completed_updates != update:
+            raise ValueError("A Train publication names an update other than the one its summary records")
+        return job
 
 
 def resolve(
@@ -349,7 +365,7 @@ def _updates(
     saved = sorted({*published.updates, *((terminal.update,) if terminal is not None else ())})
     results: list[Resolved] = []
     for update in read.items.updates:
-        if (found := published.updates.get(update)) is not None:
+        if (found := published.at(update)) is not None:
             try:
                 manifest, source = _publication(store.store, found)
             except (OSError, ValueError):
@@ -435,18 +451,21 @@ def train_publications(
             held_train_tip(store.store, request),
         ) if tip is not None
     ]
+    from feedbax.persistence.receipt_summaries import ReceiptSummaries
+
+    summaries = ReceiptSummaries.studio()
     named = {tip.sha256 for tip in tips}
-    chains: list[tuple[tuple[TrainJob, ...], frozenset[str]]] = []
+    chains: list[tuple[tuple[tuple[ContentObjectRef, int], ...], frozenset[str]]] = []
     for tip in tips:
         if not any(tip.sha256 in refs for _, refs in chains):
-            chain = tuple(publications(store.store, tip))
-            if chain[0].request.id != request:
+            lineage = summaries.lineage(store.store, tip)
+            if summaries.publication(store.store, tip)[1] != request:
                 raise ValueError("A Train attempt's publication names a different request")
-            chains.append((chain, frozenset(job.ref.sha256 for job in chain)))
+            chains.append((lineage, frozenset(ref.sha256 for ref, _ in lineage)))
     newest = next(
         (chain for chain, refs in chains if refs >= named), chains[0][0] if chains else (),
     )
-    return Publications(newest, {job.recovery.pointer.completed_updates: job for job in reversed(newest)})
+    return Publications(store.store, newest)
 
 
 def checkpoint_read(reference: object) -> Read | None:
@@ -656,7 +675,7 @@ def gap_closure(
                 return None
             terminal = stated.occurrence
             terminal_train_subject_at(store.store, receipt_ref, producer)
-            found = published.updates.get(stated.update)
+            found = published.at(stated.update)
             if found is None:
                 return None
             _, source = _publication(store.store, found)

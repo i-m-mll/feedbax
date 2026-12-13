@@ -142,6 +142,14 @@ def _read[T: StrictModel](store: ImmutableArtifactBlobProvider, kind: type[T], r
     return model
 
 
+def write_attempt_header(store: ImmutableArtifactBlobProvider, header: TrainAttempt) -> ContentObjectRef:
+    return store.store_object(_canonical(header))
+
+
+def write_publication(store: ImmutableArtifactBlobProvider, publication: TrainPublication) -> ContentObjectRef:
+    return store.store_object(_canonical(publication))
+
+
 def read_publication(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> TrainJob:
     publication = read_publication_object(store, ref)
     header = read_attempt_header(store, publication.attempt)
@@ -326,18 +334,29 @@ def advance_train_job(
             raise ValueError("Train attempt custody changed during its advance")
         if isinstance(held, TrainAttempt):
             _verify_origin(store, header)
-            attempt = store.store_object(_canonical(header))
+            attempt = write_attempt_header(store, header)
         else:
             attempt = held.publication.attempt
         _verify_added(store, header, added, last)
+        published = []
         for checkpoint in added:
-            previous = store.store_object(_canonical(TrainPublication(
-                attempt=attempt, previous=previous, checkpoint=checkpoint,
-            )))
+            publication = TrainPublication(attempt=attempt, previous=previous, checkpoint=checkpoint)
+            previous = write_publication(store, publication)
+            published.append((previous, publication))
         assert previous is not None
         if not store.compare_and_swap_ref(name, expected=current, replacement=_named(previous)):
             raise ValueError("Train attempt custody changed during its advance")
-        return previous
+    _record(attempt, header, published)
+    return previous
+
+
+def _record(
+    header_ref: ContentObjectRef, header: TrainAttempt, published: Sequence[tuple[ContentObjectRef, TrainPublication]],
+) -> None:
+    """Index publications in the summaries record as they are written or collected."""
+    from feedbax.persistence.receipt_summaries import ReceiptSummaries
+
+    ReceiptSummaries.studio().record(header_ref, header, published)
 
 
 @dataclass(frozen=True)
@@ -424,7 +443,12 @@ def admit_train_job(
         verify_additions(store, additions)
         if additions.added and not store.compare_and_swap_ref(name, expected=current, replacement=_named(tip)):
             raise ValueError("Train attempt custody changed during its collection")
-        return additions.newest
+    if additions.added:
+        _record(
+            additions.newest.publication.attempt, additions.newest.header,
+            tuple((job.ref, job.publication) for job in additions.added),
+        )
+    return additions.newest
 
 
 def _verify_recovery(store: ImmutableArtifactBlobProvider, job: TrainJob) -> None:

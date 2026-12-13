@@ -94,6 +94,9 @@ class ReceiptFormatError(ValueError):
 class PublishedSuccess:
     ref: ContentObjectRef
     receipt: Success
+    differs: tuple[str, ...] = ()
+    """The outputs a publication made again with other bytes than the result it superseded, from the same inputs,
+    code and environment on the same target. A replay of a publication already committed does not compare."""
 
 
 _REQUEST_ID = TypeAdapter(RequestId)
@@ -753,6 +756,7 @@ class SuccessView:
                 inputs = bindings
             previous = self.authored_ref(request.id)
             supersedes = previous if previous is not None else predecessor
+            prior = None
             if previous is not None:
                 try:
                     prior = self.read_current_format(previous)
@@ -794,11 +798,37 @@ class SuccessView:
             raw = canonical_json_v2_bytes(receipt.model_dump(mode="json"))
             ref = self.store.store_object(raw)
             self._check_run_predecessor(request.id, ref, previous)
+            published = self._remade(PublishedSuccess(ref, receipt), prior)
             self._commit_attempts({attempt: ref})
             self._publish_run_ref(request.id, StoreClosureRef(roots=(ReceiptRoot(receipt=ref),)), previous=previous)
             if execution_evidence is not None:
                 release_staged(self.store, attempt)
-        return PublishedSuccess(ref, receipt)
+        return published
+
+    def _remade(self, published: PublishedSuccess, prior: Success | None) -> PublishedSuccess:
+        """``published`` with the outputs it made again differently from ``prior``. Outputs are compared only between
+        results of the same inputs on the same target at the same update, and code evidence is read only when an
+        output's digest differs."""
+        from feedbax.persistence.evidence import read_evidence_segment
+
+        receipt = published.receipt
+        if prior is None or (prior.effective, prior.target, _clock(prior)) != (
+            receipt.effective, receipt.target, _clock(receipt),
+        ):
+            return published
+        before = {(role, product.name): product.recorded for role, members in prior.products.items() for product in members}
+        resumed = receipt.recovery is not None or prior.recovery is not None
+        differs = tuple(dict.fromkeys(
+            product.name for role, members in receipt.products.items() for product in members
+            if before.get((role, product.name), product.recorded).sha256 != product.recorded.sha256
+            # A resumed Train's metrics bytes depend on its segments, not only its values ([issue:c2580f6]).
+            and not (resumed and role == "metrics")
+        ))
+        if not differs or receipt.evidence is None or prior.evidence is None or (
+            read_evidence_segment(self.store, receipt.evidence).code != read_evidence_segment(self.store, prior.evidence).code
+        ):
+            return published
+        return PublishedSuccess(published.ref, receipt, differs)
 
     def _move_attempt(self, attempt: str, before: ContentObjectRef, after: ContentObjectRef) -> None:
         """Make ``after`` the attempt's newest receipt in place of ``before``, keeping when it was accepted."""
@@ -811,6 +841,10 @@ class SuccessView:
         ):
             raise PublicationConflict(f"Attempt {attempt} moved during publication")
         self._committed.forget()
+
+
+def _clock(receipt: Success) -> int | None:
+    return receipt.continuation.clock.completed_updates if receipt.continuation is not None else None
 
 
 def _restated(made: Products, result: Products) -> Products:

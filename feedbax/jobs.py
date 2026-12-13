@@ -86,7 +86,6 @@ from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIVE_STATES, JsonObject, 
 from feedbax.host.records import DeferredReuse, HeldState, JobsEvidence, KeptEvidence, TerminalReuse
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.evidence import EvidenceSegment
 from feedbax.contracts.refusal import NoSuchOutput, ProducerHasNoResult, Refusal, UpdateNotSaved
 from feedbax.contracts.dataset import OutputNotKept
 from feedbax.persistence.outputs import (
@@ -359,8 +358,9 @@ class PlanJobAttempt:
     """The guard a failed Train attempt did not meet."""
     trash: ObjectInTrash | None = None
     """The removal whose trash holds an object of the attempt's result, which is then not read."""
-    evidence: EvidenceSegment | None = None
-    """A light success's execution evidence, which says what code it ran."""
+    differs: tuple[str, ...] = ()
+    """The outputs a successful attempt made again differently from the result it superseded, with the same inputs,
+    code and environment, as its publication found them."""
     detail: ResultDetail | None = None
     """An Evaluate result's detail, which only a response that shows it reads."""
     shown: ShownResult | None = None
@@ -617,8 +617,8 @@ class PlanJobReader:
                 request_id=request_id, revision=job["data"].get("revision"),
                 target=attempt_target(job["data"].get("target")),
                 guard=_guard_violation(job),
+                differs=tuple((job.get("outcome") or {}).get("differs", ())) if succeeded else (),
                 trash=failure if isinstance(failure, ObjectInTrash) else None,
-                evidence=standing.evidence if light and standing is not None else None,
                 detail=ResultDetail(view, standing.ref) if evaluated else None,
                 shown=ShownResult(job["id"], partial(project, job, True, True)) if succeeded and intact and (
                     job["id"] in previous or not reads_result and decides and request_id.startswith("train:")
@@ -939,6 +939,7 @@ class JobService(PlanJobReader):
                         name, uuid4().hex, run.request_id, data,
                         partial(self._evaluation_job, project, current.plan, run, build), "evaluate", at=_row_place(key),
                         model=model, wants=wants, sizes=run.kept_size.fields if run.kept_size is not None else {},
+                        labels=run.output_labels,
                         produces=_demanded_outputs(run.produces, {*demand.get(key, ()), *viewed.get(key, ())}),
                         read=frozenset(demand.get(key, ())), viewed=frozenset(viewed.get(key, ())),
                         last_checkpoint=checkpoint.request_id if isinstance(checkpoint, ProductRef)
@@ -2794,7 +2795,7 @@ def _read_elsewhere(runs: Sequence[_Candidate], predicted: Mapping[str, Mapping[
         if (producer := by_id.get(edge.job)) is not None and _step(producer) != _step(reader)
     }
     return tuple(
-        KeptOutput(at=candidate.at, output=name, size=size)
+        KeptOutput(at=candidate.at, output=name, label=candidate.labels.get(name), size=size)
         for candidate in runs
         if _is_evaluate(candidate) or candidate.id in read_by_other and outputs.kind_of(candidate.request) == "analyze"
         for name, size in predicted[candidate.id].items()
@@ -2897,6 +2898,8 @@ class _Candidate:
     """Whether the Store keeps a light run's outputs."""
     sizes: Mapping[str, int] = field(default_factory=dict)
     """The bytes of each output an Evaluate that starts can make, from its plan."""
+    labels: Mapping[str, str] = field(default_factory=dict)
+    """Plan's label of each output of an Evaluate but its summary."""
     produces: Produces = field(default_factory=dict)
     """What an Evaluate that starts makes: what its step marks kept and what its readers in the submission name."""
     adds: bool = False
@@ -3468,7 +3471,6 @@ def _retained_plan_attempt(
         validity=validity, notice=ResultNotice(observer, view, published) if observer is not None else None,
         provenance=standing.provenance, request_id=request,
         target=success.target,
-        evidence=standing.evidence if is_light_request(request) else None,
         detail=ResultDetail(view, ref) if evaluated else None,
     )
 

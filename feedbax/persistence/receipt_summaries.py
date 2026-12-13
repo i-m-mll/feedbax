@@ -20,7 +20,7 @@ adds; its attempt header once for all of its publications. A ref naming a public
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from datetime import datetime
@@ -49,7 +49,7 @@ from feedbax.persistence.store_refs import ref_files, ref_names
 from feedbax.persistence.store_snapshot import RETIRED_REFS
 from feedbax.persistence.receipt_closure import ReceiptClosure, selection_roots
 from feedbax.persistence.train_job import (
-    attempt_parts, publication_parts, read_attempt_header, read_publication_object,
+    TrainAttempt, TrainPublication, attempt_parts, publication_parts, read_attempt_header, read_publication_object,
 )
 
 SCHEMA = 10
@@ -95,8 +95,8 @@ CREATE TABLE IF NOT EXISTS ref_objects (
 CREATE INDEX IF NOT EXISTS ref_objects_by_object ON ref_objects(store, object);
 CREATE INDEX IF NOT EXISTS ref_objects_receipts ON ref_objects(store, name) WHERE kind = 1;
 CREATE TABLE IF NOT EXISTS publications (
-    publication TEXT PRIMARY KEY, previous TEXT, previous_size INTEGER, header TEXT NOT NULL, manifest TEXT NOT NULL,
-    prefix TEXT, prefix_size INTEGER
+    publication TEXT PRIMARY KEY, size INTEGER NOT NULL, previous TEXT, previous_size INTEGER, header TEXT NOT NULL,
+    manifest TEXT NOT NULL, prefix TEXT, prefix_size INTEGER, completed INTEGER NOT NULL, parts INTEGER NOT NULL
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS publications_by_previous ON publications(previous);
 CREATE INDEX IF NOT EXISTS publications_by_manifest ON publications(manifest);
@@ -516,7 +516,7 @@ class ReceiptSummaries:
                 receipts = tuple(root.receipt for root in roots.receipts)
                 publications = roots.publications
                 for tip in publications:
-                    self._summarise_chain(store, tip)
+                    self._index(store, tip)
                 found.extend(item for root in roots.receipts for item in root.validity_records)
                 found.extend(roots.objects)
                 for tree in roots.trees:
@@ -540,75 +540,60 @@ class ReceiptSummaries:
             name, objects, receipts, names.held, names.accepted, gap=gap, retirement=retirement, publications=publications,
         )
 
-    def _summarise_chain(self, store: ImmutableArtifactBlobProvider, tip: ContentObjectRef) -> None:
-        """Summarise each publication of the lineage from ``tip`` back to the first one the record has, each by its
-        digest with the publication before it (in its attempt, or the one its attempt resumed from), and each attempt
-        header once: what a chain adds is read once."""
-        headers: dict[str, tuple[str, ContentObjectRef | None]] = {}
-        attempts: list[tuple] = []
-        rows: list[tuple[str, str, int, int]] = []
+    def record(
+        self, header_ref: ContentObjectRef, header: TrainAttempt,
+        published: Sequence[tuple[ContentObjectRef, TrainPublication]],
+    ) -> None:
+        """Index publications as their write or collection makes them, from the objects in hand: one row each, and
+        their attempt's header once. What each holds is summarised when a walk of their chain first asks for it."""
+        own, bound = attempt_parts(header_ref, header)
+        resumed = header.resumed
+        with self._lock, self._db:
+            self._db.execute("BEGIN")
+            if self._db.execute(
+                "INSERT OR IGNORE INTO train_attempts VALUES (?, ?, ?, ?, ?)",
+                (header_ref.sha256, header.attempt, header.request.id,
+                 *((None, None) if resumed is None else (resumed.sha256, resumed.size_bytes))),
+            ).rowcount:
+                self._db.executemany("INSERT OR IGNORE INTO publication_objects VALUES (?, ?, ?, ?)", [
+                    *((header_ref.sha256, item.sha256, item.size_bytes, _OBJECT) for item in own),
+                    *((header_ref.sha256, item.sha256, item.size_bytes, _RECEIPT) for item in bound),
+                ])
+            self._db.executemany("INSERT OR IGNORE INTO publications VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)", [
+                _publication_row(ref, publication, publication.previous or resumed) for ref, publication in published
+            ])
 
-        def header(ref: ContentObjectRef) -> tuple[str, ContentObjectRef | None]:
-            if (found := headers.get(ref.sha256)) is None:
-                known = self._query("SELECT attempt, resumed, resumed_size FROM train_attempts WHERE header=?", ref.sha256)
-                if known:
-                    ((attempt, resumed, resumed_size),) = known
-                    found = attempt, None if resumed is None else ContentObjectRef((resumed, resumed_size))
-                else:
-                    decoded = read_attempt_header(store, ref)
-                    own, bound = attempt_parts(ref, decoded)
-                    attempts.append((
-                        ref.sha256, decoded.attempt, decoded.request.id,
-                        *((None, None) if decoded.resumed is None else (decoded.resumed.sha256, decoded.resumed.size_bytes)),
-                    ))
-                    rows.extend((ref.sha256, item.sha256, item.size_bytes, _OBJECT) for item in own)
-                    rows.extend((ref.sha256, item.sha256, item.size_bytes, _RECEIPT) for item in bound)
-                    found = decoded.attempt, decoded.resumed
-                headers[ref.sha256] = found
-            return found
-
-        pending = []
+    def _index(self, store: ImmutableArtifactBlobProvider, tip: ContentObjectRef) -> None:
+        """Index each publication of the lineage from ``tip`` back to the first one the record has: what was
+        published since the record last saw the lineage, read once."""
         ref: ContentObjectRef | None = tip
         while ref is not None and not self._query("SELECT 1 FROM publications WHERE publication=?", ref.sha256):
             publication = read_publication_object(store, ref)
-            attempt, resumed = header(publication.attempt)
-            if publication.checkpoint.pointer.run_id != attempt:
-                raise ValueError("A Train publication names a checkpoint of another attempt")
-            previous = publication.previous or resumed
-            pending.append((ref, publication, previous))
+            header = publication.attempt
+            known = self._query("SELECT attempt, resumed, resumed_size FROM train_attempts WHERE header=?", header.sha256)
+            if known:
+                ((attempt, resumed, resumed_size),) = known
+                previous = publication.previous or (
+                    None if resumed is None else ContentObjectRef((resumed, resumed_size))
+                )
+                if publication.checkpoint.pointer.run_id != attempt:
+                    raise ValueError("A Train publication names a checkpoint of another attempt")
+                with self._lock, self._db:
+                    self._db.execute(
+                        "INSERT OR IGNORE INTO publications VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                        _publication_row(ref, publication, previous),
+                    )
+            else:
+                decoded = read_attempt_header(store, header)
+                if publication.checkpoint.pointer.run_id != decoded.attempt:
+                    raise ValueError("A Train publication names a checkpoint of another attempt")
+                self.record(header, decoded, ((ref, publication),))
+                previous = publication.previous or decoded.resumed
             ref = previous
-        if not pending:
-            return
-        before = None
-        if ref is not None:
-            ((prefix, prefix_size),) = self._query(
-                "SELECT prefix, prefix_size FROM publications WHERE publication=?", ref.sha256,
-            )
-            before = None if prefix is None else ContentObjectRef((prefix, prefix_size))
-        published: list[tuple] = []
-        for ref, publication, previous in reversed(pending):
-            checkpoint = publication.checkpoint
-            parts = publication_parts(store, ref, publication, before)
-            rows.extend((ref.sha256, item.sha256, item.size_bytes, _OBJECT) for item in parts.objects)
-            for tree in parts.trees:
-                self.tree(store, tree)
-                rows.append((ref.sha256, tree.descriptor.sha256, tree.descriptor.size_bytes, _TREE))
-            prefix = checkpoint.metrics_prefix
-            published.append((
-                ref.sha256, *((None, None) if previous is None else (previous.sha256, previous.size_bytes)),
-                publication.attempt.sha256, checkpoint.pointer.manifest_sha256,
-                *((None, None) if prefix is None else (prefix.sha256, prefix.size_bytes)),
-            ))
-            before = prefix
-        with self._lock, self._db:
-            self._db.execute("BEGIN")
-            self._db.executemany("INSERT OR IGNORE INTO train_attempts VALUES (?, ?, ?, ?, ?)", attempts)
-            self._db.executemany("INSERT OR IGNORE INTO publication_objects VALUES (?, ?, ?, ?)", rows)
-            self._db.executemany("INSERT OR IGNORE INTO publications VALUES (?, ?, ?, ?, ?, ?, ?)", published)
 
-    def chain(self, store: ImmutableArtifactBlobProvider, tip: ContentObjectRef) -> Chain:
-        """What the publication chain from ``tip`` holds, from its publications' summaries; a publication whose summary
-        a removal forgot is summarised again from ``store``."""
+    def _complete(self, store: ImmutableArtifactBlobProvider, tip: ContentObjectRef) -> None:
+        """Index each publication of the lineage from ``tip`` the record lacks: those published since it last saw the
+        lineage, and any whose row a removal forgot."""
         while gaps := self._query("""WITH RECURSIVE chain(publication, size) AS (
                 SELECT ?, ? UNION SELECT p.previous, p.previous_size FROM publications p
                 JOIN chain c ON p.publication = c.publication WHERE p.previous IS NOT NULL)
@@ -616,7 +601,48 @@ class ReceiptSummaries:
             tip.sha256, tip.size_bytes,
         ):
             for gap in gaps:
-                self._summarise_chain(store, ContentObjectRef(gap))
+                self._index(store, ContentObjectRef(gap))
+
+    def lineage(
+        self, store: ImmutableArtifactBlobProvider, tip: ContentObjectRef,
+    ) -> tuple[tuple[ContentObjectRef, int], ...]:
+        """Each publication of the lineage from ``tip``, newest first, with the update it saved, from the record."""
+        self._complete(store, tip)
+        return tuple((ContentObjectRef((digest, size)), completed) for digest, size, completed in self._query(
+            """WITH RECURSIVE chain(publication, size, depth) AS (
+                SELECT ?, ?, 0 UNION ALL SELECT p.previous, p.previous_size, c.depth + 1 FROM publications p
+                JOIN chain c ON p.publication = c.publication WHERE p.previous IS NOT NULL)
+            SELECT c.publication, c.size, p.completed FROM chain c JOIN publications p ON p.publication = c.publication
+            ORDER BY c.depth""", tip.sha256, tip.size_bytes,
+        ))
+
+    def _parts(self, store: ImmutableArtifactBlobProvider, tip: ContentObjectRef) -> None:
+        """Summarise what each publication of the lineage from ``tip`` holds beyond the one before it, for those the
+        record has not: itself, its metric chunks after the previous prefix, and its checkpoint's trees."""
+        for digest, size, prefix, prefix_size in self._query(
+            """WITH RECURSIVE chain(publication) AS (
+                SELECT ? UNION SELECT p.previous FROM publications p
+                JOIN chain c ON p.publication = c.publication WHERE p.previous IS NOT NULL)
+            SELECT p.publication, p.size, b.prefix, b.prefix_size FROM publications p
+            LEFT JOIN publications b ON b.publication = p.previous
+            WHERE p.publication IN chain AND p.parts = 0""", tip.sha256,
+        ):
+            ref = ContentObjectRef((digest, size))
+            before = None if prefix is None else ContentObjectRef((prefix, prefix_size))
+            parts = publication_parts(store, ref, read_publication_object(store, ref), before)
+            rows = [(digest, item.sha256, item.size_bytes, _OBJECT) for item in parts.objects]
+            for tree in parts.trees:
+                self.tree(store, tree)
+                rows.append((digest, tree.descriptor.sha256, tree.descriptor.size_bytes, _TREE))
+            with self._lock, self._db:
+                self._db.execute("BEGIN")
+                self._db.executemany("INSERT OR IGNORE INTO publication_objects VALUES (?, ?, ?, ?)", rows)
+                self._db.execute("UPDATE publications SET parts = 1 WHERE publication=?", (digest,))
+
+    def chain(self, store: ImmutableArtifactBlobProvider, tip: ContentObjectRef) -> Chain:
+        """What the publication chain from ``tip`` holds, from its publications' summaries."""
+        self._complete(store, tip)
+        self._parts(store, tip)
         objects: dict[str, int] = {}
         receipts: list[ContentObjectRef] = []
         for digest, size, kind in self._query("""WITH RECURSIVE chain(publication) AS (
@@ -637,7 +663,7 @@ class ReceiptSummaries:
 
     def publication(self, store: ImmutableArtifactBlobProvider, tip: ContentObjectRef) -> tuple[str, str]:
         """The attempt and request of the publication at ``tip``."""
-        self._summarise_chain(store, tip)
+        self._index(store, tip)
         ((attempt, request),) = self._query(
             "SELECT a.attempt, a.request FROM publications p JOIN train_attempts a ON a.header = p.header "
             "WHERE p.publication=?", tip.sha256,
@@ -825,6 +851,20 @@ class ReceiptSummaries:
             "SELECT name, at FROM removed_attempts WHERE store=? AND attempt=? ORDER BY at DESC LIMIT 1", store, attempt,
         )
         return (rows[0][0], datetime.fromisoformat(rows[0][1])) if rows else None
+
+
+def _publication_row(
+    ref: ContentObjectRef, publication: TrainPublication, previous: ContentObjectRef | None,
+) -> tuple:
+    """A publication's index row, before its ``parts`` flag: the publication before it in its lineage, its header,
+    manifest, metric prefix and update."""
+    checkpoint = publication.checkpoint
+    prefix = checkpoint.metrics_prefix
+    return (
+        ref.sha256, ref.size_bytes, *((None, None) if previous is None else (previous.sha256, previous.size_bytes)),
+        publication.attempt.sha256, checkpoint.pointer.manifest_sha256,
+        *((None, None) if prefix is None else (prefix.sha256, prefix.size_bytes)), checkpoint.pointer.completed_updates,
+    )
 
 
 def _retirement(store: ImmutableArtifactBlobProvider, selection: StoreClosureRef | None) -> Retirement:

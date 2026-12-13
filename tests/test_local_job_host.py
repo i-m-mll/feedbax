@@ -877,6 +877,61 @@ def test_a_request_an_exiting_host_never_accepted_is_asked_again_only_if_a_read(
         client.address.unlink(missing_ok=True)
 
 
+def test_a_request_a_stopping_host_refused_is_sent_once_more_to_the_host_after_it(tmp_path):
+    """Caught: a write refused because the Host was stopping, which committed nothing, failing when the Host that
+    follows would take it."""
+    import socket
+
+    from feedbax.contracts.refusal import RuntimeStopping
+    from feedbax.host.errors import refused_reply
+    from feedbax.host.io import encode
+
+    client = HostClient(tmp_path / "host", interpreter=None)
+    stopping = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    stopping.bind(str(client.address))
+    stopping.listen()
+    following = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    following_address = client.address.with_suffix(".following")
+    following.bind(str(following_address))
+    following.listen()
+    received: list[tuple[str, str]] = []
+
+    def serve(server: socket.socket, name: str, replies) -> None:
+        server.settimeout(HANG_SECONDS)
+        for reply in replies:
+            connection, _ = server.accept()
+            with connection, connection.makefile("rb") as lines:
+                received.append((name, json.loads(lines.readline())["op"]))
+                connection.sendall(encode(reply))
+
+    def stop() -> None:
+        serve(stopping, "stopping", [
+            refused_reply(Refused(RuntimeStopping())), {"value": {"pid": 1, "stopping": True}},
+        ])
+        following_address.rename(client.address)
+        stopping.close()
+
+    threads = [
+        threading.Thread(target=stop, daemon=True),
+        threading.Thread(
+            target=serve, args=(following, "following", [{"value": {"pid": 2}}, {"value": None}]), daemon=True,
+        ),
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        client.record_put("key", {"value": 1})
+        assert received == [
+            ("stopping", "record_put"), ("stopping", "ping"), ("following", "ping"), ("following", "record_put"),
+        ]
+    finally:
+        stopping.close()
+        following.close()
+        for thread in threads:
+            thread.join(1)
+        client.address.unlink(missing_ok=True)
+
+
 def test_a_slow_admission_delays_only_the_writes_after_it(tmp_path, monkeypatch):
     """Caught: a slow admission holding every client, and `ping` unable to say what the Host is doing."""
     entered, release = _held(monkeypatch, "admit", lambda **message: message["token"] == "slow")

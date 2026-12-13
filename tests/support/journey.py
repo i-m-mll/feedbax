@@ -26,11 +26,11 @@ from feedbax.contracts.effective_success import NotKeptProduct, ReceiptProduct
 from feedbax.contracts.project import Project
 from feedbax.examples import load_shipped_projects
 from feedbax.host import HostClient
-from feedbax.jobs import AutomaticRun
 from feedbax.persistence.dataset import dataset_member
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, store_key
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.request_restatement import read_conversion
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
 from tests.support.commands import command_on, local_command
 from tests.support.host import wait_until
@@ -407,14 +407,11 @@ class Journey:
         self.serve(self.host.root.relative_to(self.root.resolve()).as_posix())
 
     @contextmanager
-    def api(self, automatic_run: AutomaticRun = "off") -> Iterator[TestClient]:
-        """A client of a backend of the project's folder on its own client of the Host, as a Studio window reaches it,
-        whose maintenance runs ``automatic_run``."""
+    def api(self) -> Iterator[TestClient]:
+        """A client of a backend of the project's folder on its own client of the Host, as a Studio window reaches it."""
         from feedbax.web.app import create_app
 
-        app = create_app(
-            projects_dir=self.projects, automatic_run=automatic_run, host=HostClient(self.host.root, interpreter=None),
-        )
+        app = create_app(projects_dir=self.projects, automatic_run="off", host=HostClient(self.host.root, interpreter=None))
         with TestClient(app) as client:
             yield client
 
@@ -514,7 +511,9 @@ def check(journey: Journey, reference: Reference) -> None:
     2. Every output listed kept opens; every one listed not kept is so recorded.
     3. Nothing listed kept is held only by past results that a collection keeping none would remove.
     4. Check reports nothing.
-    5. Every stored value equals the reference's.
+    5. Every stored value equals the reference's, but a result a conversion of the Store left under its old request
+       id, which is no request of the project.
+    6. No output made again differs from what the result it superseded recorded.
     """
     started = time.perf_counter()
     reference.cover(journey.edits)
@@ -523,7 +522,8 @@ def check(journey: Journey, reference: Reference) -> None:
         submission = journey.run()
         admitted = [item["run_key"] for item in submission["items"] if item["disposition"] != "reused"]
         assert not admitted, ("1: a second Run reuses everything", admitted)
-    stored = made(journey.store)
+    left = read_conversion(journey.store).left
+    stored = {key: outputs for key, outputs in made(journey.store).items() if key[0] not in left}
     differ = {
         key: [(output.attempt, output.kept, output.product.recorded.sha256[:12]) for output in outputs]
         for key, outputs in stored.items()
@@ -552,4 +552,6 @@ def check(journey: Journey, reference: Reference) -> None:
     code, out, err = local_command("check", journey.folder, "--json")
     report = json.loads(out)
     assert code == 0 and not report["findings"], ("4: check reports nothing", code, report, err)
+    remade = {job["request"]: job["outcome"]["differs"] for job in journey.jobs() if "differs" in (job["outcome"] or {})}
+    assert not remade, ("6: an output made again differs", remade)
     journey.timed("checks", started)

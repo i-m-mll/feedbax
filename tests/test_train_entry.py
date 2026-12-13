@@ -420,11 +420,12 @@ def test_the_record_collection_and_retirement_of_a_publication_cost_what_it_adds
         return counting
 
     def advance(held: int) -> tuple[int, dict, set[str]]:
-        """Show the record the chain to ``held`` publications, then publish one more and plan a collection and the
-        attempt's retirement: the record's writes for it, the Store reads of all three, and what the plan holds."""
+        """Show the record the chain to ``held`` publications by a collection plan, then publish one more and plan a
+        collection and the attempt's retirement: the record's writes for it, the Store reads of all three, and what
+        the plan holds."""
         assert store.compare_and_swap_ref(name, expected=store.read_ref(name), replacement=_named(chain[held - 1].ref))
         summaries = ReceiptSummaries(None)
-        summaries.sync(store)
+        plan_collection(store, stated=None, summaries=summaries)
         assert store.compare_and_swap_ref(name, expected=store.read_ref(name), replacement=_named(chain[held].ref))
         reads.clear()
         with monkeypatch.context() as patched:

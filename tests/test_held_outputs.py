@@ -629,4 +629,5 @@ def test_an_evaluate_and_an_analyze_that_each_fit_but_not_together_are_not_both_
         ((output["at"]["variant"], output["at"]["step"], output["at"]["row"]), output["output"])
         for output in refusal["outputs"]
     } == {(tuple(baseline), name) for name in read}, refusal
+    assert all(output.get("label") for output in refusal["outputs"]), refusal
     assert naming and not any(naming), naming

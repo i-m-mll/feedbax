@@ -50,7 +50,7 @@ from feedbax.contracts.synthesis import SynthesisMethodExecution
 from feedbax.contracts.studio_figure import FigureNames
 from feedbax.contracts.table_document import TABLE_ROLE, StoredTableContent, TableDocument, TableProduct
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
 from feedbax.persistence.evidence import staged_outputs
 from feedbax.plugins.declarations import DistributionSource, ResolvedDeclaration, missing_declaration
 
@@ -499,7 +499,7 @@ def publish_light_success(
     execution_evidence: ContentObjectRef | None = None,
     scratch: Path | None = None,
     held: ImmutableArtifactBlobProvider | None = None,
-) -> list[str | int]:
+) -> PublishedSuccess:
     """Bind the delivered ``inputs`` independently and commit the Host-accepted attempt.
 
     A product not kept is verified in the delivery's `scratch`; `held` holds the not-kept outputs the job reads."""
@@ -544,9 +544,8 @@ def publish_light_success(
                     store, request, bindings, product, definition,
                     scratch=ImmutableArtifactBlobProvider(scratch) if scratch is not None else None, held=held,
                 )
-        success = view.publish_bound(
+        return view.publish_bound(
             delivery.request, attempt=job_id, products=result, bindings=bindings,
             provider=provider_trace, target=target,
             execution_evidence=execution_evidence, excluded=excluded,
         )
-    return success.ref.model_dump(mode="json")

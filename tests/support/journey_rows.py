@@ -16,9 +16,10 @@ import pytest
 import feedbax
 
 from feedbax.persistence import artifact_custody
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from tests.support.journey import FORCE, Journey, Reference, Saved, authored, project_id, relocate, run_reference
-from tests.support.store_format import format_one
+from tests.support.store_format import format_four, format_one, format_three
 
 ROW = "conditions@mass=nominal--model=default"
 """One row of the not-kept Evaluate."""
@@ -324,12 +325,47 @@ def retire(journey: Journey) -> None:
     journey.run()
 
 
-def format_one_store(journey: Journey) -> None:
-    """Rewrite the Store as its first format wrote it, as a Store an earlier release made is."""
+def _train_refs(store: ImmutableArtifactBlobProvider) -> dict[str, dict | None]:
+    """The value of each ref that names a Train attempt's or request's progress."""
+    return {
+        f"{kind}/{path.name}": store.read_ref(f"{kind}/{path.name}")
+        for kind in ("jobs", "held") for path in sorted((store.root / "refs" / kind).glob("*"))
+    }
+
+
+def _rewritten(journey: Journey, rewrite: Callable[[ImmutableArtifactBlobProvider], None]) -> None:
+    """Rewrite the Store as an earlier format wrote it, as a Store an earlier release made is, and serve it. Its
+    conversion gives back the Train refs it held."""
     journey.stop()
-    format_one(journey.store)
+    held = _train_refs(journey.store)
+    rewrite(journey.store)
     artifact_custody._opened.discard(journey.store.root.resolve())
     journey.serve("host")
+    assert held and _train_refs(journey.store) == held
+
+
+def run_converted(journey: Journey) -> None:
+    """Run the project whose Store a release of the old rule for request ids wrote, after its conversion: the record
+    lists each converted request's old and new id, every Train, Evaluate and Synthesize the project asks for is a
+    converted request, and Run makes no Train, Synthesize or kept Evaluate again. It makes the light results the
+    conversion left, whose outputs state their producers' old ids, and the Evaluates' outputs they read that are not
+    kept."""
+    from feedbax.persistence.request_restatement import read_conversion
+
+    conversion = read_conversion(journey.store)
+    assert any(old != new for old, new in conversion.ids.items()), conversion.ids
+    listed = journey.succeeds("result", "outputs", "train", "train_b", "train_c", "conditions", "best", "synthesize",
+                              "synth_eval")
+    asked = {result["request_id"] for result in listed["results"]}
+    assert asked <= set(conversion.ids.values()), asked - set(conversion.ids.values())
+    submission = journey.run()
+    outcomes = {job["id"]: job["state"] for job in journey.host.jobs()}
+    made = {
+        json.JSONDecoder().raw_decode(item["run_key"])[0][1]
+        for item in submission["items"] if item["disposition"] == "admitted" and outcomes[item["job_id"]] != "reused"
+    }
+    assert not made & {"train", "train_b", "train_c", "best", "synthesize"}, made
+    assert made & {"conditions", "best", "synth_eval"} <= {"conditions", "synth_eval"}, made
 
 
 def run_until(journey: Journey) -> None:
@@ -430,15 +466,6 @@ def add_synthesized_train(journey: Journey) -> None:
 def again_synthesize(journey: Journey) -> None:
     """Run the Synthesize again: its Evaluate and that Evaluate's reader read its new result."""
     journey.run("synthesize", again=True)
-
-
-def automatic_run(journey: Journey) -> None:
-    """Let a window's check of the project run what it reads as out of date and quick, as Studio's maintenance does;
-    every job it starts succeeds."""
-    project = project_id(journey.folder)
-    with journey.api("all") as client:
-        client.app.state.project_plan.read(project, revision=None, maintain_validity=True)
-    journey.settle(project)
 
 
 def run_held_evaluate(journey: Journey) -> None:
@@ -559,18 +586,20 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "retire": retire,
     "restart Host": Journey.restart,
     "new Host home": Journey.new_home,
-    "format 1 Store": format_one_store,
+    "format 1 Store": lambda journey: _rewritten(journey, format_one),
+    "format 3 Store": lambda journey: _rewritten(journey, format_three),
+    "format 4 Store": lambda journey: _rewritten(journey, format_four),
+    "run converted": run_converted,
     "run until": run_until,
     "again until": again_until,
     "again row fails": again_row_fails,
     "status": status,
     "resume": resume,
     "add reader of the held checkpoint": add_held_reader,
+    "add reader of an intermediate update": add_held_reader,
     "add synthesized train": add_synthesized_train,
     "again synthesize": again_synthesize,
     "run Evaluate of the held checkpoint": run_held_evaluate,
-    "again Evaluate of the held checkpoint": lambda journey: journey.run("held", again=True),
-    "automatic run": automatic_run,
     "add Evaluate of the held checkpoint, waiting": add_held_evaluate_waiting,
     "again resp, waiting": lambda journey: journey.submit_waiting("resp", again=True),
     "retire train": retire_train,

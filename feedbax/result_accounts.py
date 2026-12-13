@@ -457,8 +457,6 @@ class ResultStanding:
     success: Success
     provenance: AttemptProvenance | None
     checkpoint_source: StudioTrainCheckpointSource | None
-    evidence: EvidenceSegment | None = None
-    """The execution's own evidence, when the receipt records it."""
     evaluated_size: int | None = None
     """The bytes the Store keeps of an Evaluate's result, as its reading lists them; None for another kind."""
 
@@ -724,7 +722,7 @@ class ResultView(SuccessView):
             return unread(error, f"Cannot assess the committed result: {error}")
         return ResultStanding(
             ref, success, segment.provenance if segment is not None else None,
-            self._collected_checkpoint(success), segment,
+            self._collected_checkpoint(success),
             evaluated_size=read_result(self, ref).kept_bytes() if success.evaluation_manifest is not None else None,
         )
 
