@@ -95,6 +95,19 @@ class Fixture:
 
         return _until(ended, None, f"a deploy of {commit[:8]}")
 
+    def deploy_over_old(self) -> dict:
+        """Deploy the clone's head over the release `_install_old_flow` installed, whose launcher prints nothing until
+        its stop's result; the run's line records that stop's seconds."""
+        head = run_fixture_git(self.repository, "rev-parse", "HEAD")
+        started = time.monotonic()
+        self.trigger()
+        line = self.outcome(head)
+        line["trigger_to_ready_seconds"] = round(time.monotonic() - started, 1)
+        print("\ndeploy over develop's release: " + json.dumps(line, sort_keys=True), flush=True)
+        print(f"stop of develop's release: {line['install']['stop']} s", flush=True)
+        assert line["outcome"] == "installed" and self.installed_commit() == head
+        return line
+
     def deploy_change(self, kind: str) -> dict:
         commit = self.commit(kind)
         before = len(self.lines("timings.jsonl"))
@@ -162,11 +175,28 @@ def _install_old_flow(deploy, seal, folder: Path) -> None:
         deploy.discard(unpacked)
     archive = release / "Feedbax-Studio-macos-arm64.zip"
     subprocess.run(["/usr/bin/ditto", "-x", "-k", archive, unpacked], check=True, timeout=deploy.BUILD_LIMIT)
-    launcher = (unpacked / seal.APP_NAME).rename(unpacked / "Feedbax Studio") / "Contents" / seal.LAUNCHER
-    importlib.import_module("install").follow(
-        [launcher, "install", "--archive", archive, "--receipt", receipt, "--jobs", "defer"],
+    contents = (unpacked / seal.APP_NAME).rename(unpacked / "Feedbax Studio") / "Contents"
+    subprocess.run(
+        [contents / seal.LAUNCHER, "install", "--archive", archive, "--receipt", receipt, "--jobs", "defer"],
+        check=True, capture_output=True, timeout=_own_install_limit(contents) + deploy.COMMAND_GUARD,
     )
     deploy.discard(unpacked)
+
+
+def _own_install_limit(contents: Path) -> float:
+    """The limit that a release from before lane E4d of issue dad0e56 sets on its own install, whose installer prints
+    only its result, so that `install.follow` cannot read it.
+
+    Transition code, deleted with issue eaa4ac3 once the cached release in `deploy-old` is one whose installer says it
+    is alive: run under `follow` then, as a release without `INSTALL_LIMIT` fails here to say.
+    """
+    manifest = json.loads((contents / "Resources" / "release.json").read_bytes())
+    return float(subprocess.check_output(
+        [contents / manifest["resources"]["python"], "-I", "-c",
+         "import sys; sys.path.insert(0, sys.argv[1]); import install; print(install.INSTALL_LIMIT)",
+         contents / manifest["resources"]["installer"]],
+        text=True, timeout=HANG_SECONDS,
+    ))
 
 
 def _remove_fixture() -> None:
@@ -202,13 +232,7 @@ def fixture(monkeypatch):
     "item readable, installs the second of two merges 10 s apart, and waits for a recorded open remote session."
 )
 def test_deploys_follow_develop_on_a_fixture(fixture):
-    head = run_fixture_git(fixture.repository, "rev-parse", "HEAD")
-    started = time.monotonic()
-    fixture.trigger()
-    first = fixture.outcome(head)
-    first["trigger_to_ready_seconds"] = round(time.monotonic() - started, 1)
-    print("\ndeploy over develop's release: " + json.dumps(first, sort_keys=True), flush=True)
-    assert first["outcome"] == "installed" and fixture.installed_commit() == head
+    fixture.deploy_over_old()
 
     secret = json.dumps({"secret": f"rpa_deploy_acceptance_{time.time():.0f}"})
     assert fixture.service("credential", "write", CREDENTIAL, stdin=secret)["status"] == "stored"
@@ -307,9 +331,7 @@ def test_a_project_locking_the_release_feedbax_opens_through_merges_and_installs
     from tests.support.environment_project import environment_project
     from tests.support.host import wait_until
 
-    head = run_fixture_git(fixture.repository, "rev-parse", "HEAD")
-    fixture.trigger()
-    assert fixture.outcome(head)["outcome"] == "installed"
+    fixture.deploy_over_old()
     paths = AppPaths.resolve(instance_root=fixture.app.parent)
     folder = environment_project(
         tmp_path / "repository", feedbax=fixture.app / "Contents" / "Resources" / "feedbax-project",

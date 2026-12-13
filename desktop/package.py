@@ -50,6 +50,7 @@ from seal import (
     PACKAGES,
     PRODUCTION_BUNDLE_ID,
     RELEASE_SCHEMA,
+    SERVICE_PROTOCOL,
     RUNTIME_BUNDLE,
     RUNTIME_IDENTIFIER,
     RUNPOD_ENVIRONMENT,
@@ -851,7 +852,7 @@ def package(
             build.numerical = _numerical_wheels(toolchain.numerical_manifest, after.wheels)
         native_build = build.native_build if "launcher" not in kept else base.manifest["native_build"]
         manifest = {
-            "schema": RELEASE_SCHEMA, "service_protocol": 1, "bundle_id": identity.bundle_id,
+            "schema": RELEASE_SCHEMA, "service_protocol": SERVICE_PROTOCOL, "bundle_id": identity.bundle_id,
             "version": identity.version, "build_number": identity.build_number,
             "source_commit": build.target.revision,
             "platform": {"architecture": "arm64", "minimum_macos": MINIMUM_MACOS},

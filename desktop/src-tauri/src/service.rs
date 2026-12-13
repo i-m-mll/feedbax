@@ -24,7 +24,7 @@ use std::{
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-const SERVICE_PROTOCOL: u32 = 1;
+const SERVICE_PROTOCOL: u32 = 2;
 const CONTROL: &str = "http://localhost/_desktop";
 /// How long a ticket or stop stream may say nothing: a limit on the Service's silence, not on its work, which it shows
 /// by repeating its current state every 15 s. `feedbax.desktop.control.STREAM_SILENCE_SECONDS` is the same.

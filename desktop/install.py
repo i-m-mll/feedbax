@@ -54,7 +54,7 @@ SILENCE = 60.0
 
 STOP_WAIT = 600.0
 """The deadline that a launcher of the deadline generation requires with `service stop --wait`: transition code,
-deleted with `DEADLINE_LAUNCHER_UNKNOWN`."""
+deleted with `DEADLINE_PROTOCOL`."""
 
 SECONDS: dict[str, float] = {}
 """The seconds of each stage of this process's `install`, reported with its outcome."""
@@ -222,19 +222,12 @@ def _live_sessions(app: Path, disposition: str) -> dict | None:
 
 def _stop(app: Path, disposition: str, lock: int) -> dict | None:
     """Stop and unregister a release's service; the outcome if its jobs defer the stop."""
-    try:
+    if json.loads((app / "Contents" / MANIFEST).read_bytes())["service_protocol"] == DEADLINE_PROTOCOL:
+        outcome = _service(
+            app, "stop", disposition, "--wait", f"{STOP_WAIT:g}", lock=lock, limit=STOP_WAIT + COMMAND_GUARD,
+        )
+    else:
         outcome = _service(app, "stop", disposition, lock=lock, limit=None)
-    except ServiceFailed as error:
-        if DEADLINE_LAUNCHER_UNKNOWN in str(error):
-            outcome = _service(
-                app, "stop", disposition, "--wait", f"{STOP_WAIT:g}", lock=lock, limit=STOP_WAIT + COMMAND_GUARD,
-            )
-        elif OLD_LAUNCHER_OWNER_HELD in str(error):
-            if _service(app, "health", "--wait", f"{START_GUARD:g}", limit=HEALTH_LIMIT)["status"] != "ready":
-                raise
-            outcome = _service(app, "stop", disposition, lock=lock, limit=None)
-        else:
-            raise
     if outcome["status"] == "deferred":
         return outcome
     if outcome["status"] != "ready_to_stop":
@@ -244,14 +237,10 @@ def _stop(app: Path, disposition: str, lock: int) -> dict | None:
     return None
 
 
-# Two earlier launchers stop otherwise, and their texts cannot change; each path goes once no installed release
-# predates the launcher that replaced it (issue 2c51d33).
-DEADLINE_LAUNCHER_UNKNOWN = "Unknown Studio service operation"
-"""`service.rs` `cli` from 9c7229e81d until E4d: its answer to `stop <disposition>`, which it accepted only with
-`--wait <seconds>`, a deadline on the whole stop."""
-OLD_LAUNCHER_OWNER_HELD = "another Studio service owns this instance"
-"""`feedbax/desktop/__main__.py` `_service_lock`, via `retire-host`, under the launcher released before service states
-(develop at aab74387): its stop met a service still starting."""
+DEADLINE_PROTOCOL = 1
+"""The service protocol of a release whose launcher (`service.rs` `cli` from 9c7229e81d until E4d) accepts only
+`stop <disposition> --wait <seconds>`, a deadline on the whole stop, and prints nothing until its result, so it is
+not followed: transition code, deleted with `STOP_WAIT` (issue eaa4ac3)."""
 
 
 def _bundle_hosts(app: Path) -> dict[int, str]:
