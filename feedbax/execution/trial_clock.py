@@ -10,7 +10,6 @@ import numpy as np
 from pydantic import JsonValue
 
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.refusal import MeanEpochOutsideSamples, Refused
 from feedbax.contracts.rollout import CannotRun
 from feedbax.contracts.trial_clock import (
     TrialBoundarySummary,
@@ -76,8 +75,9 @@ def align_trials(
     for record in records:
         time = record.state_time
         reached = [cue for cue in record.timeline if cue.start >= 0]
-        if not len(time) or any(not cue.start <= cue.end < len(time) for cue in reached):
-            raise Refused(MeanEpochOutsideSamples(trial=record.id))
+        assert len(time) and all(cue.start <= cue.end < len(time) for cue in reached), (
+            f"Recorded epoch boundaries of trial {record.id!r} fall outside its state samples."
+        )
         end = max((cue.end for cue in reached), default=len(time) - 1)
         origin = trial_origin(record, selection.align)
         alignment = TrialClockAlignment(
