@@ -1271,6 +1271,7 @@
       "interrupted": "Interrupted",
       "corrupt": "Damaged",
       "removed": "Result removed",
+      "not_known": "Not known",
       "version": "Other version"
     },
     "machine": {

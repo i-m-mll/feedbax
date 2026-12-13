@@ -348,7 +348,9 @@ def _uses_managed_store(launch: dict) -> bool:
     )
 
 
-def _managed_store_id(launch: dict, *, initialize: bool = False) -> str | None:
+def _managed_store_id(launch: dict, *, admitting: bool = False) -> str | None:
+    """The key of the Store a managed launch writes to. A job being admitted opens its Store for itself, which may
+    convert it and give it an id; any other read reaches it through the job's record, which changes nothing in it."""
     if not _uses_managed_store(launch):
         return None
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -356,9 +358,9 @@ def _managed_store_id(launch: dict, *, initialize: bool = False) -> str | None:
     root = launch["payload"].get("manifest_root")
     if not isinstance(root, str) or not Path(root).is_absolute():
         raise ValueError("Managed jobs require an explicit Store.")
-    store = ImmutableArtifactBlobProvider(root)
+    store = ImmutableArtifactBlobProvider(root, recorded=not admitting)
     store_id = store.read_store_id()
-    if store_id is None and initialize and store.root.is_dir():
+    if store_id is None and admitting and store.root.is_dir():
         return store.store_id
     return store_id
 
@@ -1268,7 +1270,7 @@ class Store:
                         continue
                     self._validate_job(job)
                     try:
-                        store_id = _managed_store_id(job["launch"], initialize=True)
+                        store_id = _managed_store_id(job["launch"], admitting=True)
                         if store_id is None and _uses_managed_store(job["launch"]):
                             raise ValueError("The bound Store has no identity.")
                     except (OSError, ValueError) as error:

@@ -260,7 +260,7 @@ def observe_failure(
     store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, before: tuple[int, ...] | None,
     error: Exception, *, verifier: str, descriptor_sha256: str | None = None,
 ) -> None:
-    if _quiet_reads.get():
+    if _quiet_reads.get() or store.recorded:
         return
     if before is None and removed_missing(store, (ref.sha256,)):
         return
@@ -273,8 +273,10 @@ def observe_unreadable(store: ImmutableArtifactBlobProvider, ref: ContentObjectR
     """Record that the sound bytes of ``ref`` cannot be read as an Evaluate's detail.
 
     Every read the failure made succeeded, so it does not depend on a writer racing the reader, and a read outside
-    the Store lock records it too.
+    the Store lock records it too. A Store reached through a record records nothing.
     """
+    if store.recorded:
+        return
     with store._exclusive_lock(create=False):
         if occurrence(store, ref) is not None:
             record_damage(store, ref, error, verifier=EVALUATION_DETAIL)

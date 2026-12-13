@@ -177,17 +177,14 @@ def _dump(value) -> str:
 
 
 def _store_id(launch: dict) -> str | None:
-    """The identity of the Store a managed launch writes to, made for a Store directory that has none."""
+    """The id the Store a managed launch writes to states, read through the job's record: a Store this reaches is not
+    converted and not given an id, and one that has none or is at another format gives none."""
     if launch["warm_entrypoint"] not in MANAGED_ENTRYPOINTS and launch["payload"].get("canonical_request") is None:
         return None
     root = launch["payload"].get("manifest_root")
     if not isinstance(root, str) or not Path(root).is_absolute():
         raise ValueError("Managed jobs require an explicit Store.")
-    store = ImmutableArtifactBlobProvider(root)
-    store_id = store.read_stored_id()
-    if store_id is None and store.root.is_dir():
-        return store.ensure_stored_id()
-    return store_id
+    return ImmutableArtifactBlobProvider(root, recorded=True).read_stored_id()
 
 
 def _job_keys(db: sqlite3.Connection) -> None:

@@ -874,11 +874,17 @@ def store_key(stored_id: str, root: Path | str) -> str:
 
 @dataclass(frozen=True, slots=True, init=False)
 class ImmutableArtifactBlobProvider:
-    """Explicit local provider for suffixless immutable artifact blobs."""
+    """Explicit local provider for suffixless immutable artifact blobs.
+
+    A Store opened ``recorded`` was reached through a record that names its path (a Host job, a recorded root), not
+    asked for by its own project or by a job admitted for it. Such an open changes nothing in it: it is not converted,
+    not given an id, and its reads record no damage. One below the code's format is refused (`StoreFormatError`).
+    """
 
     root: Path
+    recorded: bool
 
-    def __init__(self, root: Path | str) -> None:
+    def __init__(self, root: Path | str, *, recorded: bool = False) -> None:
         root_path = _validate_explicit_root(root)
         try:
             if stat.S_ISLNK(root_path.lstat().st_mode):
@@ -894,6 +900,7 @@ class ImmutableArtifactBlobProvider:
             require_link_no_follow=True,
         )
         object.__setattr__(self, "root", _canonicalize_trusted_system_aliases(root_path))
+        object.__setattr__(self, "recorded", recorded)
         if self.root not in _opened:
             from feedbax.persistence.store_format import open_store
 
@@ -932,6 +939,9 @@ class ImmutableArtifactBlobProvider:
             with inspect_without_recording():
                 return section()
         except (ArtifactBlobCustodyError, OSError):
+            if self.recorded:
+                with self._shared_lock(), inspect_without_recording():
+                    return section()
             with self._exclusive_lock(create=create):
                 return section()
 
@@ -949,6 +959,10 @@ class ImmutableArtifactBlobProvider:
         """Return the id ``store.json`` states, initializing it on first use."""
         if (stored := self.read_section(self.read_stored_id)) is not None:
             return stored
+        if self.recorded:
+            from feedbax.persistence.store_format import StoreFormatError
+
+            raise StoreFormatError(f"The Store at {self.root} has no identity, and a recorded path does not give one.")
         with self._exclusive_lock():
             return self._ensure_stored_id_locked()
 

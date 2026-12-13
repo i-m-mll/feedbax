@@ -6,10 +6,19 @@ that fixes the issue turns the row on."""
 from __future__ import annotations
 
 
-import pytest
+import json
+import os
+from pathlib import Path
 
+import pytest
+from fastapi.testclient import TestClient
+
+from feedbax.host import HostClient
+from feedbax.persistence import artifact_custody
 from feedbax.persistence.effective_success import SuccessView
-from tests.support.journey import FORCE, Journey, check, project_id
+from feedbax.persistence.store_format import STORE_FORMAT, store_format
+from tests.support.journey import FORCE, Journey, _copy, check, project_id
+from tests.support.store_format import format_two
 from tests.support.journey_rows import FRESH, OPERATIONS, PEEK, PEEK_AGAIN, READER, ROW, _unpeek
 
 pytest_plugins = ["tests.support.journey_rows"]
@@ -177,3 +186,43 @@ def test_a_copy_of_the_project_run_at_the_same_home_shares_nothing_with_it(journ
     assert _activity(journey) == before
     check(copy, reference)
     check(journey, reference)
+
+
+def _listing(root: Path) -> dict[str, tuple[int, int, int] | bytes]:
+    """Every file under ``root`` with its mode, size and modification time, and ``store.json``'s bytes."""
+    found: dict[str, tuple[int, int, int] | bytes] = {"store.json": (root / "store.json").read_bytes()}
+    for directory, _, names in os.walk(root):
+        for name in names:
+            info = os.lstat(path := os.path.join(directory, name))
+            found[os.path.relpath(path, root)] = (info.st_mode, info.st_size, info.st_mtime_ns)
+    return found
+
+
+def test_a_copied_home_lists_a_store_below_the_format_as_not_known_and_changes_nothing(journey, reference, tmp_path):
+    """[issue:e49168b]: the owner's Store is one format below the code, and a copy of the Host's home, whose record
+    names that Store's path, is started and its job list read, as a rehearsal of the owner's does. Caught: the job list
+    converts the Store, records damage in it or gives it an id, or shows its results as done or damaged; or the
+    project's own open no longer converts it."""
+    journey.stop()
+    store = journey.store
+    format_two(store)
+    artifact_custody._opened.discard(store.root)
+    before = _listing(store.root)
+    _copy(journey.root / "host", journey.root / "host-copy")
+    journey.serve("host-copy")
+    from feedbax.web.app import create_app
+
+    states = {job["id"]: job["state"] for job in journey.host.jobs()}
+    app = create_app(
+        projects_dir=tmp_path / "nothing", automatic_run="off", host=HostClient(journey.host.root, interpreter=None),
+    )
+    with TestClient(app) as client:
+        response = client.get("/api/jobs")
+    assert response.status_code == 200, response.text
+    statuses = {row["job_id"]: row["status"] for row in response.json()["jobs"]}
+    assert _listing(store.root) == before
+    finished = {job: statuses[job] for job, state in states.items() if state in ("succeeded", "reused")}
+    assert finished and set(finished.values()) == {"not_known"}, finished
+    journey.serve("host")
+    check(journey, reference)
+    assert store_format(json.loads((store.root / "store.json").read_bytes())) == STORE_FORMAT
