@@ -251,12 +251,31 @@ function stepSelection(selection: PipelineSelection | null, stepId: string) {
   return selection.stepId === stepId ? selection : null;
 }
 
+const statusClass = 'inline-flex items-center gap-1 whitespace-nowrap tabular-nums';
+
+/**
+ * A step's Can't run mark, the same on the full and the compact card: it opens the step's Problems when it has any, and
+ * carries a refusal's text only when no Problems list states it.
+ */
+function CannotRunMark({ count, reason, onProblems }: {
+  count: number;
+  reason?: string;
+  onProblems?: (opener: HTMLButtonElement) => void;
+}) {
+  const mark = <>{count > 0 && <>{count}{' '}</>}<StatusMark status="cannot_run" label={studioRunStatus('cannot_run')} /></>;
+  const described = reason ? { 'aria-description': reason, ...appTip(studioRunReason({ reason })) } : {};
+  return onProblems
+    ? <Button variant="bare" size="content" className={statusClass} aria-haspopup="dialog" {...described}
+      onClick={(event) => onProblems(event.currentTarget)}>{mark}</Button>
+    : <span className={statusClass} {...described}>{mark}</span>;
+}
+
 function StatusCounts({ id, step: { statusCounts: counts, refusal, runs }, onProblems }: {
   id?: string;
   step: Pick<PlanStepView, 'statusCounts' | 'refusal' | 'runs'>;
   onProblems?: (opener: HTMLButtonElement) => void;
 }) {
-  const className = 'inline-flex items-center gap-1 whitespace-nowrap tabular-nums';
+  const className = statusClass;
   const seen = counts ? undefined : sharedSeen(runs);
   const statuses = Object.entries(counts ?? {}) as [StudioResultState, number][];
   if ((onProblems || refusal) && counts?.cannot_run === undefined) statuses.push(['cannot_run', 0]);
@@ -267,15 +286,14 @@ function StatusCounts({ id, step: { statusCounts: counts, refusal, runs }, onPro
         <span className="invisible">{runs.length}{' '}</span><SeenStatusMark status={seen.status} label={studioLastSeen(seen)} />
       </span> : !counts && <UnreadStatus className="h-[1lh] min-h-4 w-7" />}
       {statuses.map(([status, count]) => {
-        const problem = status === 'cannot_run' && onProblems;
-        const refused = status === 'cannot_run' ? refusal : undefined;
-        if (count <= 0 && !problem && !refused) return null;
-        const mark = <>{count > 0 && <>{count}{' '}</>}<StatusMark status={status} label={studioRunStatus(status)} /></>;
-        return problem
-          ? <Button variant="bare" size="content" key={status} className={className} aria-haspopup="dialog"
-            aria-description={refused} {...refused && appTip(studioRunReason({ reason: refused }))}
-            onClick={(event) => problem(event.currentTarget)}>{mark}</Button>
-          : <span key={status} className={className} aria-description={refused} {...refused && appTip(studioRunReason({ reason: refused }))}>{mark}</span>;
+        if (status === 'cannot_run') {
+          return count > 0 || onProblems || refusal
+            ? <CannotRunMark key={status} count={count} reason={refusal?.reason} onProblems={onProblems} /> : null;
+        }
+        if (count <= 0) return null;
+        return <span key={status} className={className}>
+          {count}{' '}<StatusMark status={status} label={studioRunStatus(status)} />
+        </span>;
       })}
     </span>
   );
@@ -478,6 +496,9 @@ export const StepCard = memo(function StepCard({
         <span className="text-shell-muted"><StudioName id={step.detail.name} /></span> {step.detail.value}
       </p>}
       <div className="space-y-2 px-3 pb-2 empty:hidden">
+        {(problem || step.refusal) && <div className="flex text-xs text-shell-muted">
+          <CannotRunMark count={step.statusCounts?.cannot_run ?? 0} reason={step.refusal?.reason} onProblems={problem} />
+        </div>}
         <PipelineRunMarks
           step={step}
           sweeps={sweeps}
@@ -855,7 +876,7 @@ function stepTrailing(step: PlanStepView, applySelection: ApplyMapSelection) {
   const shown = step.runs.length > 1 ? worst.count : undefined;
   return (
     <Button variant="bare" size="content" className={stepStatusClass}
-      aria-description={step.refusal} {...step.refusal && appTip(studioRunReason({ reason: step.refusal }))}
+      aria-description={step.refusal?.reason} {...step.refusal?.reason && appTip(studioRunReason({ reason: step.refusal.reason }))}
       onClick={(event) => {
         event.stopPropagation();
         const runIds = step.runs.filter(({ state }) => state === worst.status).map(({ id }) => id);

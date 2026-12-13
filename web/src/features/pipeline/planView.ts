@@ -134,8 +134,11 @@ export interface PlanStepView {
   readonly ruleAxes?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   /** Whether the step has an optional axis: runs beside its own, which a step based on it takes only when it asks. */
   readonly optionalRuns?: true;
-  /** Why the last gesture on the step was refused; its problem mark carries it. */
-  readonly refusal?: string;
+  /**
+   * The refusal of the last gesture on the step, which makes it Can't run: with its `reason` when its mark carries the
+   * text, without when the step's Problems state it.
+   */
+  readonly refusal?: { readonly reason?: string };
   /** A step being added: drawn from the gesture until the plan that has it is read, and taking no gestures. */
   readonly adding?: boolean;
   /** A step of the shown revision not compiled yet, drawn from an `earlier` revision or from its `first` drawing. */
