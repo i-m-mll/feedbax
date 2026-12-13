@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from base64 import b64encode
 import json
-import sqlite3
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from secrets import token_urlsafe
@@ -33,9 +31,9 @@ from feedbax.host.records import JobsSnapshot
 from feedbax.jobs import JobConflict, JobService, attempt_evidence, resumed_run, take_custody
 from feedbax.orchestration.session import (
     Digest, Nonnegative, SessionAuthorization, SessionDriver, SessionError, SessionModel,
-    SessionOpeningFailed, SessionOpeningRejected, SessionRecord, SessionRequest,
+    SessionOpeningFailed, SessionOpeningRejected, SessionRecord, SessionRequest, UNSETTLED_OPENINGS,
 )
-from feedbax.orchestration.venue_history import VenueHistory
+from feedbax.orchestration.venue_history import RESULT_CHANGED_HERE, VenueHistory
 from feedbax.project_folder import ProjectFolder, SavedProjectPlans, SettledProjectPlan
 from feedbax.contracts.request_refs import ProductRef
 from feedbax.contracts.store_closure import StoreClosureRef
@@ -76,6 +74,9 @@ class Delegation(SessionModel):
     """For a Resume: the attempt the one delegated Train continues, last, naming its newest publication in this Mac's
     Store, which is shipped to the venue's Store with what the venue lacks of the attempts it continues
     (``continued_attempts``). A delegation saved before publications were chained also names those attempts first."""
+    predecessors: dict[RequestId, ContentObjectRef] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """The receipt here of each delegated row's current result when it was approved. The machine's Store has none of
+    it, so the row runs there, and its attempt names that receipt as the result it supersedes."""
 
     @property
     def resumed(self) -> str | None:
@@ -203,6 +204,8 @@ def freeze_saved_delegation(
         if isinstance(binding.member.reference, ProductRef)
     }
     text = folders.read_authored_snapshot(reviewed.project_id, revision=reviewed.revision, exact=True)
+    store = ImmutableArtifactBlobProvider(reviewed.store_path)
+    view = SuccessView(store)
     delegated = Delegation(
         project=reviewed.project_id, revision=reviewed.revision, semantic_root=reviewed.semantic_root,
         run_keys=tuple(run_keys), request_ids=requests,
@@ -210,10 +213,9 @@ def freeze_saved_delegation(
         local_store=str(reviewed.store_path), project_root=str(reviewed.project_root),
         environment=str(environment) if environment is not None else None,
         upstream=tuple(sorted(read - set(requests))), until=until, continues=tuple(continues),
+        predecessors={request: ref for request in requests if (ref := view.authored_ref(request)) is not None},
     )
-    _refuse_unshippable(
-        ImmutableArtifactBlobProvider(reviewed.store_path), [selected[key] for key in run_keys], delegated,
-    )
+    _refuse_unshippable(store, [selected[key] for key in run_keys], delegated)
     return delegated
 
 
@@ -254,39 +256,6 @@ _SNAPSHOT_ENDS = f"""UPDATE session_delegations SET request=json_remove(request,
     )"""
 """Remove the project snapshot of each delegation of a session whose every admitted run has ended and been collected.
 The session's close removes the rest (the `session_closed_snapshots` trigger)."""
-
-
-_UNSETTLED_OPENINGS = """FROM session_openings a
-    JOIN session_delegations d ON d.session=a.session AND d.token=a.session
-    WHERE a.failure IS NULL AND (d.submission IS NULL OR a.close_reason IS NOT NULL) ORDER BY a.rowid"""
-"""Approved openings that have not yet delivered their runs, or are closing after they could not."""
-
-
-class LiveSession(NamedTuple):
-    request: SessionRequest
-    phase: Literal["approved", "opening", "open", "closing"]
-    """``approved``: an approved opening with no session record yet."""
-
-
-def recorded_live_sessions(root: Path) -> tuple[LiveSession, ...]:
-    """The sessions recorded at the controller ``root`` that are approved and not yet opened, opening, open or
-    closing, read without writing or taking ownership of them, whichever process recorded them."""
-    database = root / "sessions.sqlite3"
-    if not database.exists():
-        return ()
-    live: dict[UUID, LiveSession] = {}
-    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
-        tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "sessions" in tables:
-            for (state,) in db.execute("SELECT state FROM sessions ORDER BY rowid"):
-                record = strict_model_validate_json(SessionRecord, state)
-                if record.phase != "closed":
-                    live[record.launch.request.id] = LiveSession(record.launch.request, record.phase)
-        if {"session_openings", "session_delegations"} <= tables:
-            for (request,) in db.execute(f"SELECT json_extract(a.approval,'$.request') {_UNSETTLED_OPENINGS}"):
-                approved = strict_model_validate_json(SessionRequest, request)
-                live.setdefault(approved.id, LiveSession(approved, "approved"))
-    return tuple(live.values())
 
 
 def queue_session_stops(driver: SessionDriver, session_id: UUID, job_ids: Sequence[str], mode: StopMode) -> None:
@@ -407,7 +376,7 @@ class ApprovedSessionRuns:
 
     def pending(self) -> tuple[UUID, ...]:
         with self.driver.connection() as db:
-            return tuple(UUID(session) for (session,) in db.execute(f"SELECT a.session {_UNSETTLED_OPENINGS}"))
+            return tuple(UUID(session) for (session,) in db.execute(f"SELECT a.session {UNSETTLED_OPENINGS}"))
 
     def visibility(self, records: Mapping[UUID, SessionRecord]) -> tuple[ApprovedRunVisibility, ...]:
         """Read approved row state from the staged delegation, before a Host attempt is visible."""
@@ -577,11 +546,13 @@ def admit_saved_delegation(
     if (resumed := request.resumed) is None:
         return jobs.admit_plan(
             folders, reviewed, run_keys=request.run_keys, token=token, placement=placement, until=request.until,
+            predecessors=request.predecessors,
         )
     (key,) = request.run_keys
     return jobs.resume_submission(
         resumed_run(reviewed, key), resumed, token, placement=placement, until=request.until,
         guards=reviewed.plan.steps[key.variant, key.step].guards,
+        predecessor=request.predecessors.get(actual[key]),
     )
 
 
@@ -749,7 +720,12 @@ class SessionJobs:
                 source, attempt, project=project, store=store,
                 progress=transferred if progress is not None else None,
             )
-            taken = attempt if attempt["state"] == "succeeded" else attempt | {"train_entry": ref.model_dump(mode="json")}
+            if attempt["state"] != "succeeded":
+                taken = attempt | {"train_entry": ref.model_dump(mode="json")}
+            elif SuccessView(ImmutableArtifactBlobProvider(store)).authored_ref(str(attempt["request"])) != ref:
+                taken = attempt | {"outcome": (attempt.get("outcome") or {}) | {"error": RESULT_CHANGED_HERE}}
+            else:
+                taken = attempt
             self.history.record_custody(self.session_id, taken, store=store, sha256=ref.sha256)
             live = state in LIVE_STATES
             if not live and ref.sha256 != observed_ref.sha256:

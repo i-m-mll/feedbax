@@ -17,7 +17,7 @@ from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import (
     CheckpointPublicationSource, EmptyInputExclusion, ExcludedProduct, HeldTrainSubject, MetricExclusion, NotKeptProduct, Products,
-    RequestObject, TerminalTrainSubject, excluded_inputs,
+    RequestObject, TerminalTrainSubject, attempt_predecessor, excluded_inputs,
 )
 from feedbax.contracts.refusal import (
     AdmissionChanged, AdmittedElsewhere, AttemptAlreadyRunning, CheckpointUnavailable, CheckpointUnreadable, CollectedAttemptUnreadable,
@@ -45,13 +45,13 @@ from feedbax.contracts.job_inputs import (
 )
 from feedbax.host.deferred_reuse import DeferredAdmissions
 from feedbax.host.bindings import (
-    DISMISSED_PREFIX, bindings, forget_reads, inputs as job_inputs, job_inputs as inputs_of, may_run, readers, record_reads,
+    DISMISSED_PREFIX, bindings, forget_reads, forget_superseded, inputs as job_inputs, job_inputs as inputs_of, readers, record_reads,
 )
 from feedbax.host.held_outputs import HELD_DIRECTORY, HeldOutputs, held_state
 from feedbax.persistence.artifact_custody import content_object_relative_path
 from feedbax.host import memory
 from feedbax.contracts.outputs import Custody, custody, makes_not_kept
-from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostCursor, MalformedCall, can_resume_attempt
+from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostCursor, MalformedCall
 from feedbax.host.records import TerminalReuse
 from feedbax.persistence.store_damage import Unreadable, inspect_without_recording, opening
 
@@ -59,7 +59,7 @@ if TYPE_CHECKING:
     from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
     from feedbax.contracts.effective_success import Success
     from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
-    from feedbax.persistence.train_job import TrainStart
+    from feedbax.persistence.train_job import TrainAttempt
 
 
 class StorePublicationPending(Exception):
@@ -108,7 +108,10 @@ CREATE TABLE jobs (
     train_entry_error TEXT,
     submitted_at_ms INTEGER,
     ended_at_ms INTEGER,
-    binding_sha256 TEXT
+    binding_sha256 TEXT,
+    resumable INTEGER GENERATED ALWAYS AS (
+        state IN ('stopped', 'failed', 'interrupted') AND (checkpoint IS NOT NULL OR (state = 'stopped' AND delivery = 0))
+    ) VIRTUAL
 );
 CREATE INDEX jobs_by_end ON jobs(ended_at_ms);
 CREATE INDEX jobs_by_state ON jobs(state, slot, seq);
@@ -238,9 +241,11 @@ CREATE INDEX held_outputs_by_digest ON held_outputs(sha256);
 CREATE TABLE job_reads (
     job TEXT NOT NULL REFERENCES jobs(id),
     request TEXT NOT NULL,
+    store_id TEXT,
     PRIMARY KEY (job, request)
 ) WITHOUT ROWID;
 CREATE INDEX job_reads_by_request ON job_reads(request, job);
+CREATE INDEX job_reads_by_store ON job_reads(store_id, job);
 CREATE TABLE viewer_holds (
     store_id TEXT NOT NULL,
     request TEXT NOT NULL,
@@ -254,10 +259,15 @@ INSERT INTO session_stream VALUES (1, NULL, lower(hex(randomblob(16))), NULL);
 """
 """The Host database at `ladder.VERSION`, which a new database is created from."""
 
-DEPENDENCY_ENDED = {
-    "outcome": "blocked",
-    "error": {"code": "dependency_ended", "message": "A prerequisite ended before satisfying this job."},
-}
+def dependency_ended(prerequisite: str) -> dict:
+    """The outcome of a job blocked because the job `prerequisite` ended without satisfying it."""
+    return {
+        "outcome": "blocked",
+        "error": {
+            "code": "dependency_ended", "message": "A prerequisite ended before satisfying this job.",
+            "prerequisite": prerequisite,
+        },
+    }
 
 
 JOB_ID = re.compile(r"[a-zA-Z0-9_-]{1,128}")
@@ -661,7 +671,7 @@ class Store:
                     {"" if through_completions else "AND NOT edges.authenticated_completion"}""",
                 (parent,),
             ).fetchall()
-            pending.extend((row["id"], True) for row in waiting if self._finish(row, DEPENDENCY_ENDED))
+            pending.extend((row["id"], True) for row in waiting if self._finish(row, dependency_ended(parent)))
 
     def _finish(self, row: sqlite3.Row, outcome: dict) -> bool:
         checkpoint = outcome.get("checkpoint")
@@ -694,9 +704,12 @@ class Store:
             release_job_staging(ImmutableArtifactBlobProvider(launch["payload"]["manifest_root"]), row["id"])
         if not reused:
             self.deferred.discard(row["id"])
+        if outcome["outcome"] != "succeeded" and self._is_managed_launch(row, TRAINING_ENTRYPOINT):
+            self._hold_train_entry(row)
         self.append(row, "reused" if reused else "terminal", {"outcome": outcome["outcome"]}, now)
-        if outcome["outcome"] in {"succeeded", "reused"}:
+        if outcome["outcome"] in {"succeeded", "reused", "blocked", "not_chosen"}:
             forget_reads(self.db, row["id"])
+        if outcome["outcome"] in {"succeeded", "reused"}:
             self.db.execute(
                 "UPDATE edges SET satisfied=1 WHERE parent=? AND publication='' AND NOT authenticated_completion",
                 (row["id"],),
@@ -835,10 +848,11 @@ class Store:
         root = Path(payload["manifest_root"])
         self._check_completion_identity(row, outcome)
         collected = read_train_job(self._success_view(root).store, payload["collected_resume"]) if payload.get("collected_resume") else None
+        data = json.loads(row["data"])
         published = publish_train_success(
             root, row["id"], row["request"], payload, outcome,
             self._train_start(row) if collected is None else None, collected=collected,
-            target=attempt_target(json.loads(row["data"]).get("target")),
+            target=attempt_target(data.get("target")), predecessor=attempt_predecessor(data),
             execution_evidence=self._execution_evidence(outcome),
             origins=self._train_origins(row) if collected is None else None,
         )
@@ -900,12 +914,27 @@ class Store:
             (dump(ref.model_dump(mode="json")), row["id"]),
         )
 
-    def _first_train_entry(self, row: sqlite3.Row, payload: dict, view: "SuccessView") -> "TrainStart":
-        """The attempt as its first publication names it, and the publication it resumed from: the newest of a
+    def _hold_train_entry(self, row: sqlite3.Row) -> None:
+        """Name the newest publication of a Train attempt that ended here without success as its request's held
+        progress, as a collected attempt's is, so that a Host without its row resumes it from the Store."""
+        from feedbax.persistence.train_job import hold_train_job, read_named_train_job
+
+        store = self._success_view(json.loads(row["launch"])["payload"]["manifest_root"]).store
+        try:
+            if (job := read_named_train_job(store, row["id"])) is not None:
+                hold_train_job(store, job)
+        except (OSError, ValueError) as error:
+            self.db.execute(
+                "UPDATE jobs SET train_entry_error=? WHERE id=?",
+                (dump({"code": "publication_failed", "message": str(error)}), row["id"]),
+            )
+
+    def _first_train_entry(self, row: sqlite3.Row, payload: dict, view: "SuccessView") -> "TrainAttempt":
+        """The attempt as its first publication names it, with the publication it resumed from: the newest of a
         collected attempt it continues, or the one of the checkpoint it resumed from here."""
         from feedbax.host.job_completion import training_binding_path
         from feedbax.host.train_success import bind_train_inputs
-        from feedbax.persistence.train_job import TrainAttempt, TrainStart, published_at, read_train_job
+        from feedbax.persistence.train_job import TrainAttempt, published_at, read_train_job
 
         binding = payload["canonical_request"]
         request = RequestObject.model_validate({
@@ -940,7 +969,7 @@ class Store:
             if file["path"] == path.relative_to(payload["manifest_root"]).as_posix()
         )
         stored = view.store._store_file(path, sha256=product["binding_sha256"], size_bytes=size)
-        return TrainStart(TrainAttempt(attempt=row["id"], request=request, inputs=inputs, binding=stored), resumed)
+        return TrainAttempt(attempt=row["id"], request=request, inputs=inputs, binding=stored, resumed=resumed)
 
     def _is_managed_launch(self, row: sqlite3.Row, entrypoint: str) -> bool:
         launch = json.loads(row["launch"])
@@ -955,10 +984,11 @@ class Store:
         launch = json.loads(row["launch"])
         payload = launch["payload"]
         binding = subject_binding(self.delivered(row))
+        data = json.loads(row["data"])
         published = publish_evaluate_success(
             attempt=row["id"], request_id=row["request"], project=row["project"],
             payload=payload, receipt=outcome["receipt"], binding=binding,
-            target=attempt_target(json.loads(row["data"]).get("target")),
+            target=attempt_target(data.get("target")), predecessor=attempt_predecessor(data),
             execution_evidence=self._execution_evidence(outcome),
         )
         products = published.receipt.products
@@ -1318,7 +1348,7 @@ class Store:
                     rank = BestRank.model_validate(payload["canonical_request"]["checkpoint"])
                     from feedbax.persistence.canonical_evaluate import best_bound_rank
 
-                    winner = rank.candidates[best_bound_rank(rank, dict(binding))].reference.request_id
+                    winner = rank.candidates[best_bound_rank(rank, dict(binding))].request_id
                     return Pinned(winner, model_selection(binding))
                 case Excluded():
                     raise ValueError("A job's model is not an exclusion.")
@@ -1713,6 +1743,7 @@ class Store:
                 self.append(self.get(job_id), "dependency_bound", binding)
             for job in inserted:
                 record_reads(self.db, job["id"], job["request"], job["launch"])
+                forget_superseded(self.db, job["store_id"], job["request"])
             for job in inserted:
                 self._block_if_dependency_ended(job["id"])
             response = {"id": uuid4().hex, "token": token, "record": record, "items": results}
@@ -1888,7 +1919,7 @@ class Store:
             rule = BestRank.model_validate(checkpoint)
         except ValueError as error:
             raise MalformedCall(f"{path}: invalid Best subject: {error}") from error
-        expected = {candidate.reference.request_id for candidate in rule.candidates}
+        expected = {candidate.request_id for candidate in rule.candidates}
         root = job["launch"]["payload"].get("manifest_root")
         if not isinstance(root, str) or not Path(root).is_absolute():
             raise MalformedCall(f"{path}: Best requires an explicit project store.")
@@ -1929,11 +1960,12 @@ class Store:
             )
 
     def _block_if_dependency_ended(self, job_id: str) -> None:
-        if self.db.execute(
-            f"""SELECT 1 FROM edges e JOIN jobs parent ON parent.id=e.parent
+        ended = self.db.execute(
+            f"""SELECT e.parent FROM edges e JOIN jobs parent ON parent.id=e.parent
                 WHERE e.job=? AND NOT e.satisfied AND NOT e.authenticated_completion AND parent.state IN {TERMINAL}""",
             (job_id,),
-        ).fetchone() is not None and self._finish(row := self.get(job_id), DEPENDENCY_ENDED):
+        ).fetchone()
+        if ended is not None and self._finish(row := self.get(job_id), dependency_ended(ended["parent"])):
             self._block_dependents(row["id"], completions=True)
 
     def _bind_edges(self, job: dict, aliases: dict[str, str]) -> None:
@@ -2123,6 +2155,7 @@ class Store:
             )
             view["continues"] = row["resumes"]
             view["continued"] = bool(row["continued"])
+            view["resumable"] = bool(row["resumable"])
             if include_launch:
                 view["launch"] = json.loads(row["launch"])
             view["edges"] = [
@@ -2355,8 +2388,7 @@ class Store:
         """The jobs of ``requests``, and the jobs that may still run and read one of them."""
         return sorted(job for (job,) in self.db.execute(
             f"""SELECT id FROM jobs WHERE request IN (SELECT value FROM json_each(?1))
-               UNION SELECT reader.id FROM json_each(?1) asked JOIN {readers('asked.value')}
-                   WHERE {may_run('reader')}""",
+               UNION SELECT reader.id FROM json_each(?1) asked JOIN {readers('asked.value')}""",
             (dump(sorted(requests)),),
         ))
 
@@ -2634,6 +2666,8 @@ class Store:
     def record_put(self, key: str, value: dict) -> None:
         with self.db:
             self._write_record(key, value)
+            if key.startswith(DISMISSED_PREFIX):
+                forget_reads(self.db, key.removeprefix(DISMISSED_PREFIX))
         if key.startswith(DISMISSED_PREFIX):
             self.held.changed = True
 
@@ -2966,7 +3000,7 @@ class Store:
                         ) else None
                         return _CompletionCandidate(binding, None, rejections, waiting, observation)
             state = attempt["state"]
-            resumable = can_resume_attempt(state, attempt["checkpoint"], attempt["delivery"])
+            resumable = bool(attempt["resumable"])
             boundary = json.loads(attempt["checkpoint"]) if resumable and attempt["checkpoint"] is not None else (
                 None if resumable else resume
             )

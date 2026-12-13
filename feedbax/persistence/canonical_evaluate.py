@@ -68,7 +68,7 @@ from feedbax.contracts.trial_clock import TrialMeanSelection
 from feedbax.contracts.trial_record import StudioTrialReplayResponse, TrialReplayMean
 from feedbax.contracts.task_document import TaskSource, PythonTaskSelection, TaskDocument
 from feedbax.persistence.evaluation_trial_records import (
-    RecordedTrialLayout, clock_fields, read_linear_state_track, read_trial_layout, read_trial_record,
+    clock_fields, read_linear_state_track, read_trial_layout, read_trial_record,
 )
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.project_subject import imported_model_provenance, read_imported_model
@@ -302,7 +302,7 @@ def best_bound_rank(subject: BestRank, binding: dict, *, store: ImmutableArtifac
     from feedbax.persistence.train_metrics import final_metric_score
 
     evidence = binding["best_rank"]
-    if (evidence["key"], evidence["rank"]) != (subject.key, subject.rank):
+    if evidence["rank"] != subject.rank:
         raise ValueError("Best binding differs from the requested rank.")
     candidates = evidence["candidates"]
     scores = []
@@ -313,7 +313,7 @@ def best_bound_rank(subject: BestRank, binding: dict, *, store: ImmutableArtifac
         if store is not None:
             pin = TerminalTrainSubject.model_validate(claim["terminal"])
             success = read_success_object(pin.receipt, store.get_object)
-            request = candidate.reference.request_id
+            request = candidate.request_id
             if success.request.id != request or final_metric_score(store, success, request, subject.metric) != score:
                 raise ValueError("Best binding differs from its authenticated candidate result.")
         scores.append(score)
@@ -327,10 +327,10 @@ def best_rank_metadata(subject: BestRank, binding: dict) -> dict:
     """What a ranked Evaluate's manifest records of its ranking."""
     evidence = binding["best_rank"]
     return {
-        "rank": evidence["rank"], "key": evidence["key"],
+        "rank": evidence["rank"],
         "candidates": [
             {
-                "request_id": candidate.reference.request_id,
+                "request_id": candidate.request_id,
                 "receipt_sha256": TerminalTrainSubject.model_validate(claim["terminal"]).receipt.sha256,
                 "score": claim["score"],
             }
@@ -346,7 +346,7 @@ def exact_evaluation_subject(
         if "best_rank" in binding:
             raise ValueError("Fixed Evaluate subject received Best evidence.")
         return subject
-    return subject.candidates[best_bound_rank(subject, binding, store=store)].reference
+    return subject.candidates[best_bound_rank(subject, binding, store=store)]
 
 
 def state_key(owner: str, symbol: str) -> str:
@@ -765,13 +765,11 @@ class EvaluationResult:
         with self.open() as summary:
             return summary.descriptor
 
-    def _layout(self) -> RecordedTrialLayout:
-        return read_trial_layout(self._summary())
-
     def viewed(self) -> frozenset[str]:
         """The outputs Scene and trial replay cannot draw without that this result's trial layout, which ``summary``
-        holds, names: the epoch boundaries, and the Model states that are positions or configurations."""
-        return _viewed(self._layout())
+        holds, names: the Model states that are positions or configurations, and the epoch boundaries of a ``summary``
+        written before it held them."""
+        return _viewed(self._summary())
 
     def _recorded_scene_points(
         self, variables: Collection[str], member_index: int, components: ComponentRegistry,
@@ -810,7 +808,7 @@ class EvaluationResult:
         outputs = self.outputs
         summary = self._summary()
         layout = read_trial_layout(summary)
-        if unmade := (viewed := _viewed(layout) | set(viewed)) - set(outputs):
+        if unmade := (viewed := _viewed(summary) | set(viewed)) - set(outputs):
             raise self._refused(sorted(unmade))
         clock = set(clock_fields(summary))
         with self._open([
@@ -957,10 +955,13 @@ _TERM_PREFIXES = ("objective/terms", "objective/coverage")
 """Where a run's ``summary`` holds each authored term's value and coverage, by the term's pointer."""
 
 
-def _viewed(layout: RecordedTrialLayout) -> frozenset[str]:
-    """What replay cannot draw without: a Model output that is a position is drawn only when its run made it."""
+def _viewed(summary: DatasetDescriptor) -> frozenset[str]:
+    """What replay cannot draw without besides ``summary``: a Model output that is a position is drawn only when its
+    run made it."""
+    layout = read_trial_layout(summary)
     return frozenset((
-        *EPOCH_FIELDS, *(name for name in layout.positions if not name.startswith("/v1/model/output/")),
+        *(name for name in clock_fields(summary) if name in EPOCH_FIELDS),
+        *(name for name in layout.positions if not name.startswith("/v1/model/output/")),
         *layout.configurations,
     ))
 

@@ -17,8 +17,8 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, 
 from feedbax.persistence import store_sync
 from feedbax.persistence.receipt_content import tree_objects
 from feedbax.persistence.train_job import (
-    _named, advance_train_job, attempt_checkpoints, collect_train_job, publications, read_named_train_job,
-    read_train_job,
+    _named, advance_train_job, attempt_checkpoints, attempt_publications, collect_train_job, held_train_tip,
+    publications, read_named_train_job, read_train_job,
 )
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, resume, wait_until
@@ -240,7 +240,8 @@ def test_collecting_or_delivering_one_publication_reads_no_earlier_one(private_h
     """Caught: collecting a Train attempt's next checkpoint into this Mac, or delivering it to a machine, reads,
     verifies or sends what a checkpoint before the destination's newest holds, so that it costs in proportion to what
     the destination holds, including the attempt a continuation resumed from; or reads more refs with another attempt
-    in the Stores; or a continuation taken by a Store that holds nothing of its lineage cannot be read there."""
+    in the Stores; or a continuation taken by a Store that holds nothing of its lineage cannot be read there; or
+    collecting a fresh attempt of the request reads the unrelated attempt the destination holds as its progress."""
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     jobs = JobService(private_host, new_application_registry_bundle())
@@ -253,6 +254,10 @@ def test_collecting_or_delivering_one_publication_reads_no_earlier_one(private_h
         continued = resume(jobs, reviewed, stopped, "continued").job_id
         _ended(private_host, continued, "succeeded")
         other = _run(private_host, folders, reviewed, child, "other-attempt")
+        (item,) = jobs.admit_plan(folders, reviewed, run_keys=(train,), token="fresh", again=(train,), until=6).items
+        fresh = item.job_id
+        assert fresh is not None, item.reason
+        _ended(private_host, fresh, "stopped")
     finally:
         folders.close()
     source = ImmutableArtifactBlobProvider(reviewed.store_path)
@@ -333,6 +338,35 @@ def test_collecting_or_delivering_one_publication_reads_no_earlier_one(private_h
         assert [job.ref for job in publications(held, tip.ref)][::-1] == [job.ref for job in lineage]
         assert held.read_ref(f"jobs/{stopped}") == _named(lineage[first - 1].ref), "the resumed attempt is named"
 
+    newest_fresh = read_named_train_job(source, fresh)
+    assert newest_fresh is not None and newest_fresh.request.id == request
+    assert list(attempt_publications(source, newest_fresh.ref))[-1].previous is None, "a fresh attempt resumes nothing"
+    fresh_reads = {}
+    calls: Counter = Counter()
+
+    def tallying(method):
+        original = getattr(ImmutableArtifactBlobProvider, method)
+
+        def tally(self, *args, **kwargs):
+            calls[method] += 1
+            return original(self, *args, **kwargs)
+
+        return tally
+
+    for held in (3, 20):
+        destination = ImmutableArtifactBlobProvider(tmp_path / f"fresh-{held}")
+        at(held - 1)
+        collect_train_job(source, destination, attempt=stopped, request_id=request)
+        assert held_train_tip(destination, request) == lineage[held - 1].ref
+        calls.clear()
+        with monkeypatch.context() as patched:
+            for method in _COUNTED:
+                patched.setattr(ImmutableArtifactBlobProvider, method, tallying(method))
+            collect_train_job(source, destination, attempt=fresh, request_id=request)
+        assert held_train_tip(destination, request) == newest_fresh.ref, "the fresh attempt is the request's progress"
+        fresh_reads[held] = dict(calls)
+    assert fresh_reads[3] == fresh_reads[20], f"collecting a fresh attempt reads the held attempt: {fresh_reads}"
+
 
 def _ended(host, job_id: str, state: str) -> None:
     row = wait_until(lambda: (found if (found := job_row(host, job_id)) and found["outcome"] is not None else None))
@@ -351,3 +385,63 @@ def _deliver(source: ImmutableArtifactBlobProvider, destination: Path, attempt: 
     store_sync.deliver_train_job(
         source, _Machine(PurePosixPath(destination)), job.ref, attempt=attempt, request_id=job.request.id,
     )
+
+
+@pytest.mark.real_process("A real Train worker publishes the checkpoints whose summary, collection and retirement are counted.")
+def test_the_record_collection_and_retirement_of_a_publication_cost_what_it_adds(private_host, tmp_path, monkeypatch):
+    """Caught: once the record has seen an attempt's chain, summarising its next publication writes the record, or a
+    collection or retirement plan reads the Store, in proportion to the publications the chain already holds; or the
+    chain's objects are not held."""
+    from feedbax.persistence import liveness, receipt_summaries
+    from feedbax.persistence.liveness import plan_collection
+    from feedbax.persistence.receipt_summaries import ReceiptSummaries
+    from feedbax.persistence.retirement import plan_retirement, select_attempts
+
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    reviewed, train, _ = saved_chain(folders, updates=202, every=2)
+    job_id = _run(private_host, folders, reviewed, train, "record-count")
+    folders.close()
+    store = ImmutableArtifactBlobProvider(reviewed.store_path)
+    newest = read_named_train_job(store, job_id)
+    assert newest is not None
+    chain = list(publications(store, newest.ref))[::-1]
+    assert len(chain) > 101
+    name = f"jobs/{job_id}"
+    reads: Counter = Counter()
+
+    def counted(owner, method):
+        original = getattr(owner, method)
+
+        def counting(*args, **kwargs):
+            reads[method] += 1
+            return original(*args, **kwargs)
+
+        return counting
+
+    def advance(held: int) -> tuple[int, dict, set[str]]:
+        """Show the record the chain to ``held`` publications, then publish one more and plan a collection and the
+        attempt's retirement: the record's writes for it, the Store reads of all three, and what the plan holds."""
+        assert store.compare_and_swap_ref(name, expected=store.read_ref(name), replacement=_named(chain[held - 1].ref))
+        summaries = ReceiptSummaries(None)
+        summaries.sync(store)
+        assert store.compare_and_swap_ref(name, expected=store.read_ref(name), replacement=_named(chain[held].ref))
+        reads.clear()
+        with monkeypatch.context() as patched:
+            for method in ("get_object", "get_tree", "verify_object", "read_ref"):
+                patched.setattr(ImmutableArtifactBlobProvider, method, counted(ImmutableArtifactBlobProvider, method))
+            for module in (liveness, receipt_summaries):
+                patched.setattr(module, "_read_store_document", counted(module, "_read_store_document"))
+            before = summaries._db.total_changes
+            summaries.sync(store)
+            writes = summaries._db.total_changes - before
+            plan = plan_collection(store, stated=None, summaries=summaries)
+            plan_retirement(store, select_attempts(store, attempts=(job_id,), selectors=(job_id,), summaries=summaries),
+                            summaries=summaries)
+        unheld = {ref.sha256 for ref in (*plan.unreferenced, *plan.young)}
+        return writes, dict(reads), unheld
+
+    few, many = advance(10), advance(100)
+    assert few[0] == many[0], (few[0], many[0])
+    assert few[1] == many[1], (few[1], many[1])
+    assert not {job.ref.sha256 for job in chain[:101]} & many[2], "a publication of the chain is not held"

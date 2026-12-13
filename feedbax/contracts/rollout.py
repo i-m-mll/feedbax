@@ -175,6 +175,7 @@ class RolloutParameters(RolloutSettings):
     best_variant_tasks: dict[str, TaskSource] = Field(
         default_factory=dict, exclude_if=lambda value: not value,
     )
+    """The Task of each ranked candidate whose Task differs, by the candidate's Train request ID."""
 
     @derived_once
     def condition_id(self) -> str:
@@ -190,9 +191,9 @@ class RolloutParameters(RolloutSettings):
             return canonical_sha256({name: payload[name] for name in ("variation", "best_variant_tasks")})
         return canonical_sha256(payload["variation"])
 
-    def for_best_candidate(self, key: str) -> RolloutParameters:
-        """Use the planned Task for the authenticated winner, if that Task was edited."""
-        task = self.best_variant_tasks.get(key)
+    def for_best_candidate(self, request: str) -> RolloutParameters:
+        """Use the planned Task for the authenticated winner, the Train request ``request``, if that Task was edited."""
+        task = self.best_variant_tasks.get(request)
         if task is None:
             return self
         variation = tuple(edit for _, edit in authored_variation(self.variation))

@@ -1,4 +1,5 @@
-"""The app's one owner of remote runs, served to environment backends over the app's control socket."""
+"""The app's one owner of remote runs, which the home backend keeps and serves on its control socket to the project
+backends and the Service."""
 
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ from feedbax.contracts.jobs import (
     RunPodConnectMethod, RunPodEmailCode, RunPodEmailCodeSent, RunPodKeyMethod, RunPodMachine, RunPodMachineAdded,
     RunPodMachineOffers, RunPodNoAccount,
 )
-from feedbax.desktop.control import CONTROL_ROUTE, _LocalConnection
+from feedbax.desktop.control import REMOTE_RUNS_ROUTE as ROUTE, _LocalConnection
 from feedbax.contracts.refusal import AnyRefusal, Refused
 from feedbax.host.logs import LogPart
 from feedbax.host.protocol import JsonObject
@@ -36,7 +37,6 @@ from feedbax.orchestration.session_jobs import Delegation
 from feedbax.web.families import family_refused
 from feedbax.web.services.remote_runs import RemoteRunsOwner
 
-ROUTE = CONTROL_ROUTE + "/remote-runs"
 _Fault = Literal["refused"]
 
 
@@ -104,7 +104,7 @@ def _fault(error: Exception) -> dict:
 
 
 def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Callable[[], JobService]) -> None:
-    """Serve ``owner``'s commands on the control socket; ``local`` is the app backend's own Jobs."""
+    """Serve ``owner``'s commands on the control socket; ``local`` is the home backend's own Jobs."""
 
     def answer(command: Callable[[], Any]) -> Any:
         try:
@@ -158,6 +158,10 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
     @app.post(ROUTE + "/spending", include_in_schema=False)
     def change_spending(body: _Spending):
         return answer(lambda: owner.change_spending(body.change))
+
+    @app.get(ROUTE + "/live-sessions", include_in_schema=False)
+    def live_sessions():
+        return {"sessions": [str(session) for session in owner.live_sessions()]}
 
     @app.get(ROUTE + "/runpod-account", include_in_schema=False)
     def runpod_account():
@@ -215,7 +219,7 @@ _OFFERS = TypeAdapter(RunPodMachineOffers | RunPodNoAccount)
 
 
 class RemoteRunsClient:
-    """The app's owner of remote runs, as an environment backend reaches it."""
+    """The app's owner of remote runs, as a project backend reaches it."""
 
     def __init__(self, control: Path, *, refresh_seconds: float = 0.75) -> None:
         self.control = control
@@ -346,14 +350,13 @@ class RemoteRunsClient:
         return self._call("log", _Log(job_id=job_id, start=start, limit=limit, wait=wait), timeout=wait + 30)["log"]
 
     def advance_openings(self) -> None:
-        """The owner advances its openings in the app's backend."""
+        """The owner advances its openings in the home backend."""
 
     def observe(self, local_jobs: JobService) -> None:
-        """The owner observes its machines in the app's backend."""
+        """The owner observes its machines in the home backend."""
 
     def stop_collection(self) -> None:
-        """The owner collects in the app's backend."""
+        """The owner collects in the home backend."""
 
     def live_sessions(self) -> tuple[UUID, ...]:
-        """The owner answers whether Studio is idle in the app's backend."""
-        return ()
+        return tuple(UUID(session) for session in self._call("live-sessions")["sessions"])

@@ -47,6 +47,8 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     ((), "again resp"),
     ((), "edit figure"),
     ((), "add reader"),
+    ((), "run deep reader"),
+    ((), "add element reader"),
     ((), "add subject"),
     ((), "rename value"),
     ((), "add select figure"),
@@ -71,7 +73,9 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     (("release kept field",), "new Host home"),
     (("release kept field",), "collect"),
     (("release kept field",), "open figure"),
+    ((), "read figure mean"),
     (("release kept field",), "add reader"),
+    (("release",), "read figure mean"),
     (("new Host home",), "again row"),
     (("new Host home",), "again train"),
     (("new Host home",), "edit figure"),
@@ -89,6 +93,7 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     ((FRESH, "run until"), "collect"),
     ((FRESH, "run until", "add reader of the held checkpoint"), "add reader of the held checkpoint"),
     ((FRESH, "run until", "run Evaluate of the held checkpoint"), "add reader of the held checkpoint"),
+    ((FRESH, "run until", "add reader of the held checkpoint", "again Evaluate of the held checkpoint"), "automatic run"),
     ((FRESH,), "add synthesized train"),
     (("again synthesize",), "run"),
     (("again resp, waiting",), "release"),
@@ -99,7 +104,6 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
 ]
 
 EXPECTED_FAILURES: dict[tuple[tuple[str, ...], str], str] = {
-    ((FRESH, "run until", "new Host home"), "resume"): "ce1aca2: a Train stopped by Run Until is not resumed from a new home",
 }
 """Each row that fails on develop, with its issue."""
 

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from feedbax.compiler.model_anchors import anchored_outputs
 from feedbax.contracts.dataset import REPLICATE_DIM, FieldDType, FieldDescriptor, element_axes
 from feedbax.contracts.expression_units import canonical_unit
-from feedbax.contracts.expression_values import Level, ValueType
+from feedbax.contracts.expression_values import DrawValue, Level, ValueBase, ValueType
 from feedbax.contracts.model_attachment import is_trial_binding
 from feedbax.contracts.outputs import Custody, Produces, custody
 from feedbax.contracts.project_sources import pointer
@@ -47,6 +47,21 @@ def rollout_places(
 
 _TOTAL_DIMS = frozenset({"condition", "checkpoint", "update", REPLICATE_DIM})
 """The dimensions of a run's totals: a value for each Model it evaluates, and nothing finer."""
+
+
+def discrete_trial_variables(task: TrialSource, document: TaskDocument | None) -> tuple[str, ...]:
+    """The Task variables a trial clock groups by: those with one value per trial that take a finite set of values, a
+    discrete type or one the evaluation's validation trials or Set axes assign."""
+    choices = {
+        variable.id for variable in document.variables
+        if isinstance(variable.value, DrawValue) and variable.value.family == "choice"
+    } if document is not None else set()
+    if document is not None:
+        choices.update(document.validation_trials[0].variables, document.validation_set_axes)
+    return tuple(
+        value.id for value in task.interface.variables
+        if value.level < Level.STEP and (value.type.base != ValueBase.REAL or value.id in choices)
+    )
 
 
 def _indexes(field: FieldDescriptor) -> bool:
@@ -127,10 +142,17 @@ class EvaluationFields:
     labels: Mapping[str, str] = MappingProxyType({})
     """Each output's label as Plan names it, ``summary`` excepted."""
     viewed: frozenset[str] = frozenset()
-    """The outputs Scene and trial replay cannot draw without: the epoch boundaries, and the Model states that are
-    positions or configurations."""
+    """The outputs Scene and trial replay cannot draw without: the Model states that are positions or configurations.
+    The epoch boundaries they also read are in ``summary``."""
     axis_values: Mapping[str, tuple[str | int, ...]] = MappingProxyType({})
     """The values of each coordinate along an element axis: ``xy``'s names and each Model state component's index."""
+    trial_clock: frozenset[str] = frozenset()
+    """The variables of each trial's clock that ``summary`` holds: the epoch fields, and each discrete Task variable
+    with one value per trial that is not a coordinate."""
+
+    def summarized(self, key: str, field: FieldDescriptor) -> bool:
+        """Whether ``summary`` holds variable ``key``: one of the run's totals, or a field of its trial clock."""
+        return set(field.dims) <= _TOTAL_DIMS or key in self.trial_clock
 
     def produces(self, kept: Callable[[str], bool], marked: Mapping[str, bool]) -> dict[str, bool | None]:
         """The outputs a run makes, all kept, as its launch names them: each declared output ``kept`` accepts; and for
@@ -144,7 +166,7 @@ class EvaluationFields:
 
     def outputs_of(self, key: str) -> tuple[str, ...]:
         """The outputs variable ``key`` is stored in: ``summary``, each field a mask is stored with, or its own."""
-        if set(self.port.variables[key].dims) <= _TOTAL_DIMS:
+        if self.summarized(key, self.port.variables[key]):
             return ("summary",)
         return tuple(field for field, masks in self.companions.items() if key in masks) or (key,)
 
@@ -169,17 +191,17 @@ class EvaluationFields:
             MappingProxyType({key: field for key, field in self.stored_variables.items() if key not in dropped}),
             self.clock, self.source, self.size,
             MappingProxyType({key: masks for key, masks in self.companions.items() if key not in dropped}),
-            self.opaque, self.unrecorded | dropped, self.labels, self.viewed, self.axis_values,
+            self.opaque, self.unrecorded | dropped, self.labels, self.viewed, self.axis_values, self.trial_clock,
         )
 
     def _groups(
         self, variables: Mapping[str, FieldDescriptor], coordinates: Mapping[str, FieldDescriptor],
     ) -> dict[str, tuple[tuple[str, ...], tuple[str, ...]]]:
-        """A run's outputs, each with the variables and coordinates it holds: ``summary``, with the run's totals and
-        its index coordinates (those of the run's trials and of each dimension alone), then each recorded field with
-        the masks stored with it, in the order of their keys. An output also holds each coordinate whose dimensions its
-        fields use."""
-        summary = tuple(name for name, field in variables.items() if set(field.dims) <= _TOTAL_DIMS)
+        """A run's outputs, each with the variables and coordinates it holds: ``summary``, with the run's totals, its
+        trial clock and its index coordinates (those of the run's trials and of each dimension alone), then each
+        recorded field with the masks stored with it, in the order of their keys. An output also holds each coordinate
+        whose dimensions its fields use."""
+        summary = tuple(name for name, field in variables.items() if self.summarized(name, field))
         index = {name for name, field in coordinates.items() if _indexes(field)}
         masks = {mask for group in self.companions.values() for mask in group}
 
@@ -406,7 +428,10 @@ def declare_evaluation_fields(
         outer = field.dims[:len(field.dims) - len(shape)]
         return prod(extents.get(dim, 1) for dim in outer) * prod(shape) * _ITEM_BYTES[field.dtype]
 
-    summary = [key for key, field in variables.items() if set(field.dims) <= _TOTAL_DIMS]
+    trial_clock = frozenset((*EPOCH_FIELDS, *(
+        key for key in map(trial_variable_key, discrete_trial_variables(task, documented_task)) if key in variables
+    )))
+    summary = [key for key, field in variables.items() if set(field.dims) <= _TOTAL_DIMS or key in trial_clock]
     field_sizes = MappingProxyType({"summary": sum(map(size, summary))} | {
         key: size(key) + sum(map(size, companions.get(key, ())))
         for key in variables if key not in masks and key not in summary
@@ -435,8 +460,6 @@ def declare_evaluation_fields(
     return EvaluationFields(
         with_coordinate_value_labels(port, names), stored, clock, source, KeptSize(field_sizes),
         MappingProxyType(companions), tuple(pointer(("v1", "model", "state", *owner)) + "/" for owner in opaque_owners),
-        viewed=frozenset((
-            *EPOCH_FIELDS, *(state.key for state in model_states if state.position or state.configuration),
-        )),
-        axis_values=MappingProxyType(axis_values),
+        viewed=frozenset(state.key for state in model_states if state.position or state.configuration),
+        axis_values=MappingProxyType(axis_values), trial_clock=trial_clock,
     )

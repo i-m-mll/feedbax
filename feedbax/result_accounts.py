@@ -29,25 +29,26 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import AttemptProvenance, ReceiptEvidence, SourceSnapshot
 from feedbax.contracts.dataset import REPLICATE_DIM, DatasetDescriptor, DatasetProductRef
 from feedbax.contracts.effective_success import (
-    EvaluationSubjectValue, Product, RequestObject, Success, TerminalTrainSubject, UncommittedReceipt,
+    EvaluationSubjectValue, RequestObject, Success, TerminalTrainSubject, UncommittedReceipt,
     read_success_object, read_success_request,
 )
 from feedbax.contracts.execution_target import attempt_target
 from feedbax.contracts.jobs import (
-    JobReceipt, StudioBoundBestSubject, StudioEvaluationCheckpointGap, StudioTrainCheckpointSource,
+    JobReceipt, StudioEvaluationCheckpointGap, StudioTrainCheckpointSource,
 )
 from feedbax.contracts.loaded_model import ImportedModelProvenance
 from feedbax.contracts.model_origin import ModelOrigin
 from feedbax.contracts.refusal import ObjectInTrash
 from feedbax.contracts.request_identity import DecodedRequest, effective_binding_id, restore_request
 from feedbax.contracts.request_refs import (
-    BestCandidate, BestRank, ContentRef, ProductRef, RequestId, is_synthesized_model_product,
+    BestRank, ContentRef, ProductRef, RequestId, is_synthesized_model_product,
 )
 from feedbax.feeds import Answer, Changed, Cursor, Follower
 from feedbax.file_feed import process_files
 from feedbax.persistence import store_journal
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.committed import attempt_ref_name
+from feedbax.persistence.outputs import read_result
 from feedbax.persistence.effective_success import SuccessView, run_ref_name, terminal_train_subject
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
 from feedbax.persistence.trash import InTrash
@@ -440,7 +441,7 @@ class EvaluationDetail:
     placement: Literal["ordinary", "live"]
     checkpoint_source: StudioTrainCheckpointSource | None = None
     checkpoint_sources: tuple[StudioTrainCheckpointSource, ...] = ()
-    bound_subject: StudioBoundBestSubject | None = None
+    bound_subject: BoundBest | None = None
     trials: tuple[str, ...] = ()
     loaded_model: ImportedModelProvenance | None = None
     model_origin: ModelOrigin | None = None
@@ -456,6 +457,8 @@ class ResultStanding:
     success: Success
     provenance: AttemptProvenance | None
     checkpoint_source: StudioTrainCheckpointSource | None
+    evaluated_size: int | None = None
+    """The bytes the Store keeps of an Evaluate's result, as its reading lists them; None for another kind."""
 
     @property
     def receipt(self) -> JobReceipt:
@@ -464,13 +467,6 @@ class ResultStanding:
 
             return JobReceipt(manifest_id=evaluation_manifest_id(self.success.attempt), manifest_sha256=manifest.sha256)
         return JobReceipt(manifest_id=self.success.attempt, manifest_sha256=self.ref.sha256)
-
-    @property
-    def evaluated_size(self) -> int | None:
-        """The bytes the Store keeps of an Evaluate's states, as its receipt records them: its kept outputs only."""
-        if self.success.evaluation_manifest is None:
-            return None
-        return sum(item.content.size for item in self.success.products["states"] if isinstance(item, Product))
 
 
 type Unread = str | ObjectInTrash
@@ -727,6 +723,7 @@ class ResultView(SuccessView):
         return ResultStanding(
             ref, success, segment.provenance if segment is not None else None,
             self._collected_checkpoint(success),
+            evaluated_size=read_result(self, ref).kept_bytes() if success.evaluation_manifest is not None else None,
         )
 
     def detail(self, ref: ContentObjectRef) -> EvaluationDetail | Unread | None:
@@ -866,9 +863,9 @@ def read_evaluation_detail(store: ImmutableArtifactBlobProvider, success: Succes
         evidence = manifest.provenance.metadata["best_rank"]["candidates"]
         (checkpoint,) = checkpoints
         chosen = subject.candidates[subject.winner([candidate["score"] for candidate in evidence])]
-        if chosen.reference.request_id != checkpoint.request_id:
+        if chosen.request_id != checkpoint.request_id:
             raise ValueError("Collected Best result differs from its selected Train subject.")
-        best = project_best_subject(subject, chosen, success.attempt, checkpoint, evidence)
+        best = project_best_subject(subject, success.attempt, checkpoint, evidence)
     return EvaluationDetail(
         checkpoint_gaps=gaps,
         placement="live" if manifest.metadata.get("placement") == "live" else "ordinary",
@@ -887,21 +884,30 @@ def _states_descriptor(store: ImmutableArtifactBlobProvider, states: DatasetProd
         return dataset.descriptor
 
 
+@dataclass(frozen=True)
+class BoundBest:
+    """The Best subject an Evaluate attempt ``consumer_job_id`` is bound to: the winning Train's request and attempt,
+    and a digest of the ranking. Studio names the rank and the winner's run from the plan (`_planned_bound`)."""
+
+    consumer_job_id: str
+    producer_job_id: str
+    producer_request_id: RequestId
+    completed_updates: int
+    selection_sha256: str
+
+
 def project_best_subject(
-    rank: BestRank, chosen: BestCandidate, attempt: str, checkpoint: StudioTrainCheckpointSource, evidence: Any,
-) -> StudioBoundBestSubject:
+    rank: BestRank, attempt: str, checkpoint: StudioTrainCheckpointSource, evidence: Any,
+) -> BoundBest:
     selection = {
         "metric": rank.metric, "order": rank.order, "count": rank.count,
         "candidates": [item.model_dump(mode="json") for item in rank.candidates],
         "evidence": evidence,
     }
-    if rank.group:
-        selection["group"] = rank.group
-    digest = sha256(canonical_json_v2_bytes(selection)).hexdigest()
-    return StudioBoundBestSubject(
-        key=rank.key, variant=chosen.variant, row=chosen.row, consumer_job_id=attempt,
-        producer_job_id=checkpoint.job_id, producer_request_id=checkpoint.request_id,
-        completed_updates=checkpoint.completed_updates, selection_sha256=digest,
+    return BoundBest(
+        consumer_job_id=attempt, producer_job_id=checkpoint.job_id, producer_request_id=checkpoint.request_id,
+        completed_updates=checkpoint.completed_updates,
+        selection_sha256=sha256(canonical_json_v2_bytes(selection)).hexdigest(),
     )
 
 

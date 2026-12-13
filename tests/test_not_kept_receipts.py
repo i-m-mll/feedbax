@@ -485,7 +485,7 @@ def test_a_release_on_a_store_that_imported_a_kept_result_advances_its_entry(tmp
 def test_release_is_refused_while_a_job_that_may_still_run_reads_the_output(tmp_path, state):
     """Caught: a reader that has not started yet, is ending, or ended without success and may run again not counted
     as reading, so that the release removes the output it will read; or a finished reader still counted."""
-    from feedbax.host.bindings import bindings
+    from feedbax.host.bindings import bindings, record_reads
     from feedbax.host.protocol import LIGHT_ENTRYPOINT
     from feedbax.host.store import Store
 
@@ -517,6 +517,9 @@ def test_release_is_refused_while_a_job_that_may_still_run_reads_the_output(tmp_
             "INSERT INTO edges(job, parent, publication, satisfied) VALUES (?, ?, '', 1)",
             [("reading", "producer-01"), ("done", "idle-01")],
         )
+        for reader in ("reading", "pinning"):
+            row = host.get(reader)
+            record_reads(host.db, reader, row["request"], json.loads(row["launch"]))
     planned = plan_release(
         store, Selection(selectors=("test",), attempts=(), releases=dict.fromkeys(requests, Released(None, _OUTPUT))),
         bindings=bindings(host.db, store.read_store_id()),

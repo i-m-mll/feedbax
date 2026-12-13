@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Container, Iterator, Mapping
+from dataclasses import dataclass
 from enum import Enum
 from typing import Annotated, Literal, Protocol, TypeGuard, assert_never
 
@@ -510,6 +511,18 @@ class Succession(Enum):
     the ones it did not make, so the earlier supplies nothing."""
 
 
+def predecessor_data(ref: ContentObjectRef | None) -> dict[str, JsonValue]:
+    """The job data that names ``ref`` as the result its attempt supersedes when its Store has none of its request:
+    the receipt, in another Store, of a delegated row's current result (`Delegation.predecessors`)."""
+    return {} if ref is None else {"predecessor": ref.model_dump(mode="json")}
+
+
+def attempt_predecessor(data: Mapping[str, object]) -> ContentObjectRef | None:
+    """The receipt a job's ``data`` names with `predecessor_data`, or None."""
+    value = data.get("predecessor")
+    return None if value is None else ContentObjectRef.model_validate(value)
+
+
 def successor(newer: AttemptLink, older: AttemptLink) -> Succession:
     """What ``newer`` is to ``older``, the receipt it supersedes. The only reader of what ``supersedes`` means."""
     if newer.attempt is not None and newer.attempt == older.attempt:
@@ -674,6 +687,28 @@ def select_success_product(reference: ProductRef, receipt: Success) -> ReceiptPr
             raise ValueError(
                 f"Unsupported product selector {selector.kind!r} for {reference.role!r}"
             )
+
+
+@dataclass(frozen=True)
+class LastCheckpoint:
+    """A Train result's last checkpoint, as its receipt states it: the occurrence a continuation resumes from, and its
+    Model."""
+
+    occurrence: ContinuationOccurrence
+    model: ReceiptProduct
+
+    @property
+    def update(self) -> int:
+        return self.occurrence.clock.completed_updates
+
+
+def last_checkpoint(receipt: Success) -> LastCheckpoint | None:
+    """The last checkpoint ``receipt`` states; None when it states none."""
+    if receipt.continuation is None:
+        return None
+    return LastCheckpoint(receipt.continuation, select_success_product(
+        ProductRef(request_id=receipt.request.id, role="checkpoint", select=LastMember()), receipt,
+    ))
 
 
 def select_success_products(

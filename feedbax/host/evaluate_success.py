@@ -31,8 +31,9 @@ from feedbax.persistence.evidence import read_execution_evidence, verify_executi
 def publish_evaluate_success(
     *, attempt: str, request_id: str, project: str, payload: dict, receipt: dict, binding: dict,
     target: AttemptTarget = LOCAL_TARGET,
-    execution_evidence: ContentObjectRef | None = None,
+    execution_evidence: ContentObjectRef | None = None, predecessor: ContentObjectRef | None = None,
 ) -> PublishedSuccess:
+    """``predecessor`` is as `SuccessView.publish_bound` takes it."""
     launch = BoundEvaluationJobInput.model_validate(payload)
     if (launch.project_id, launch.request_id) != (project, request_id):
         raise ValueError("Evaluate launch differs from the accepted attempt")
@@ -40,13 +41,14 @@ def publish_evaluate_success(
     with store._exclusive_lock():
         return _publish(
             store, launch, JobReceipt.model_validate(receipt), attempt=attempt, request_id=request_id, binding=binding,
-            target=target, execution_evidence=execution_evidence,
+            target=target, execution_evidence=execution_evidence, predecessor=predecessor,
         )
 
 
 def _publish(
     store: ImmutableArtifactBlobProvider, launch: BoundEvaluationJobInput, worker_receipt: JobReceipt, *, attempt: str,
     request_id: str, binding: dict, target: AttemptTarget, execution_evidence: ContentObjectRef | None,
+    predecessor: ContentObjectRef | None,
 ) -> PublishedSuccess:
     """Commit the attempt's receipt, or return the one already committed; the caller holds the Store lock."""
     root = launch.manifest_root
@@ -95,7 +97,7 @@ def _publish(
         return view.publish_bound(
             request, attempt=attempt, products={"states": products}, bindings=bindings,
             evaluation_manifest=manifest_object, target=target,
-            execution_evidence=execution_evidence, adds=launch.adds,
+            execution_evidence=execution_evidence, adds=launch.adds, predecessor=predecessor,
         )
 
     if is_synthesized_model_product(subject):
@@ -107,7 +109,7 @@ def _publish(
         return view.publish_bound(
             request, attempt=attempt, products={"states": products}, bindings=bindings,
             evaluation_manifest=manifest_object, target=target,
-            execution_evidence=execution_evidence, adds=launch.adds,
+            execution_evidence=execution_evidence, adds=launch.adds, predecessor=predecessor,
         )
 
     closure = None
@@ -193,7 +195,7 @@ def _publish(
     return view.publish_bound(
         request, attempt=attempt, products={"states": products}, bindings=bounds,
         evaluation_manifest=manifest_object, target=target,
-        execution_evidence=execution_evidence, adds=launch.adds,
+        execution_evidence=execution_evidence, adds=launch.adds, predecessor=predecessor,
     )
 
 

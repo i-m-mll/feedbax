@@ -34,7 +34,8 @@ STAGE_GUARD = 2.0 * SEAL_GUARD
 """Cloning a staged release beside the destination and verifying the clone: one whole-bundle `codesign --verify`,
 guarded by `SEAL_GUARD`, and the inventory hash, which reads the bundle once more."""
 START_GUARD = 300.0
-"""A registered service becoming ready; a freshly unpacked release's first start measured 41 s."""
+"""A registered service becoming ready and starting its home backend, which the launcher asks for once so that a
+release that cannot serve a window fails here; a freshly unpacked release's first start measured 41 s."""
 STOP_GUARD = 300.0
 """A service settling its jobs and exiting once it has been asked to stop."""
 HOST_EXIT_GUARD = 120.0
@@ -290,9 +291,11 @@ def _activate(app: Path, receipt: dict, control: Path, lock: int) -> dict:
         health = _service(app, "health", "--wait", f"{START_GUARD:g}", limit=HEALTH_LIMIT)
     if health["status"] != "ready":
         stderr = _stderr_since(log, mark)
+        backend = Path(health["log"]) if health.get("log") else None
         raise RuntimeError(
             f"the selected Studio release did not start ({health['status']})"
-            + (f"; its service wrote:\n{stderr}" if stderr else "; its service wrote nothing to stderr"),
+            + (f"; its service wrote:\n{stderr}" if stderr else "; its service wrote nothing to stderr")
+            + (f"; its home backend wrote to {backend}:\n{_stderr_since(backend, 0)}" if backend is not None else ""),
         )
     if (
         health["release"] != receipt["manifest_sha256"]

@@ -12,10 +12,13 @@ import time
 import psutil
 import pytest
 
+from feedbax.desktop.backends import BackendRecord
+from feedbax.desktop.control import call, call_ticket
 from feedbax.desktop.release import AppPaths, addressed_home
 from feedbax.host import HostClient, require_matching_host
 from feedbax.host.python import same_python_argv
 from feedbax.host.source import host_source
+from tests.support.environment_project import environment_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.home_service import end_service
 from tests.support.host import wait_until
@@ -42,7 +45,8 @@ period, package = sys.argv.pop(1), sys.argv.pop(1)
 if period:
     Backends.__init__.__kwdefaults__["idle_seconds"] = float(period)
 if package:
-    source.host_source.__defaults__ = (Path(package),)
+    loaded = source.host_source(Path(package))
+    Backends.outdated = lambda self: source.host_source(Path(package)) != loaded
 runpy.run_module("feedbax.desktop", run_name="__main__", alter_sys=True)
 """
 
@@ -92,8 +96,8 @@ def _command(paths: AppPaths, declaration: Path) -> None:
 
 
 def _service(paths: AppPaths, *, period: float | None = None, package: Path | None = None) -> subprocess.Popen:
-    """The home's Service started directly, with its idle period ``period`` and loading its Feedbax source from
-    ``package``, once it answers."""
+    """The home's Service started directly, with its idle period ``period`` and reading the Feedbax source it compares
+    with the one it loaded from ``package``, once it answers."""
     paths.logs.mkdir(parents=True, exist_ok=True)
     with (paths.logs / "service.log").open("ab") as log:
         service = subprocess.Popen(
@@ -173,3 +177,39 @@ def test_a_command_after_the_feedbax_source_changes_is_answered_by_another_servi
         _command(paths, declaration)
         loaded.wait(HANG_SECONDS)
         assert _starts(paths) == 2
+
+
+def _backends(paths: AppPaths) -> dict[Path, BackendRecord]:
+    """The records of the Service's backends, once every direct child of the Service is a backend or the home's Host:
+    a Service that builds no application starts no rules process."""
+    service = psutil.Process(call(paths, "health", timeout=HANG_SECONDS)["pid"])
+    children = [child.cmdline() for child in service.children()]
+    records = [Path(line[line.index("--desktop-record") + 1]) for line in children if "--desktop-record" in line]
+    hosts = [line for line in children if "feedbax.host" in line]
+    assert len(records) + len(hosts) == len(children), children
+    return {record: BackendRecord.read(record) for record in records}
+
+
+@pytest.mark.real_process(
+    "A real Service must start a real backend for each environment a real command's project uses, and start no rules"
+    " process or application of its own."
+)
+def test_the_service_starts_only_the_backend_a_project_needs_and_the_home_backend_serves_the_rest(tmp_path):
+    """Caught: the Service still builds Studio's application or its rules process, a command for an environment project
+    also starts the home backend, or the Start window or a project with no environment is served by another process
+    than the home backend.
+
+    Measured floor, not a budget: the command for the project with no environment starts the home backend and the Host,
+    4.8 s wall and 7.0 processor s at a private home on this Mac (E2c2, [issue:c670e5f]), which is PE's stated cost of
+    the first window after the home backend has ended."""
+    used = environment_project(tmp_path / "repository")
+    declaration = _project(tmp_path / "project")
+    with _home() as paths:
+        _command(paths, used)
+        (environment,) = _backends(paths).values()
+        assert [folder.path for folder in environment.folders] == [used]
+        _command(paths, declaration)
+        (home,) = (record for record in _backends(paths).values() if record != environment)
+        assert [folder.path for folder in home.folders] == [declaration.parent]
+        start = call_ticket(paths.service_socket, {}, timeout=HANG_SECONDS)
+        assert start["origin"] == f"http://127.0.0.1:{home.port}"

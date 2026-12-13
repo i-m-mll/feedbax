@@ -18,6 +18,17 @@ from feedbax.orchestration.session import SessionDriver, SessionError
 
 _LIVE = ("queued", "assigned", "running", "stopping")
 MACHINE_LOST = {"code": "machine_lost", "message": "The machine was lost while this run was training."}
+RESULT_CHANGED_HERE = {
+    "code": "result_changed_here", "message": "Held beside the result here, which changed after the machine was approved.",
+}
+"""How a collected success ended when its request's result here changed after its machine was approved: its attempt
+is held, and the result here stays."""
+
+
+def shown_held(attempt: JsonObject) -> bool:
+    """Whether a collected attempt is shown from its custody record: it did not succeed, or its record says why its
+    success is not the result here. Any other collected success is the Store's."""
+    return attempt["state"] != "succeeded" or bool((attempt.get("outcome") or {}).get("error"))
 
 
 @dataclass(frozen=True)

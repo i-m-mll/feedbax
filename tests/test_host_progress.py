@@ -156,7 +156,7 @@ def test_a_running_attempt_of_any_kind_is_starting_until_its_work_runs_and_then_
         job = {
             "id": "attempt", "project": "project", "request": f"{kind}:request", "continues": None, "continued": False,
             "state": "running", "phase": phase, "progress": progress, "outcome": None, "checkpoint": None,
-            "delivery": "delivery", "submitted_at_ms": 1, "ended_at_ms": None,
+            "delivery": "delivery", "resumable": False, "submitted_at_ms": 1, "ended_at_ms": None,
             "data": {"run_key": "run", "stage_id": "step", "scenario_id": "base", "label": "Step · run", "coordinates": {}},
         }
         return _project_activity(job, result=True, seen=False, earlier_definition=False, actor=None)

@@ -139,6 +139,11 @@ class BackendSupervisor[Backend: _ManagedBackend]:
             del self._active[root]
             return True
 
+    def kept(self, root: Path | None) -> Backend | None:
+        """The backend kept for ``root``, if one is."""
+        with self._lock:
+            return self._active.get(root)
+
     def active(self) -> tuple[Backend, ...]:
         with self._lock:
             return tuple(self._active.values())

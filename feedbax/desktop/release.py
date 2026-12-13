@@ -175,6 +175,16 @@ class AppPaths:
     def host(self) -> Path:
         return self.state / "host"
 
+    @property
+    def runpod(self) -> Path:
+        """The RunPod venue's state: its provider records and its sessions' controller."""
+        return self.state / "jobs" / "runpod"
+
+    @property
+    def runpod_controller(self) -> Path:
+        """Where the RunPod venue's session driver records its sessions."""
+        return self.runpod / "controller"
+
     def configure_studio(self) -> None:
         """Bind the existing Studio authorities before loading its Python modules."""
         os.environ.update(

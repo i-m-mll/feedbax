@@ -5,11 +5,17 @@ from contextlib import ExitStack
 
 import pytest
 
+from feedbax.contracts.effective_success import Product
 from feedbax.jobs import JobConflict
+from feedbax.orchestration.venue_history import RESULT_CHANGED_HERE
+from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.receipt_content import success_content_objects
+from feedbax.persistence.ssh_store import SSHStoreConnection
+from feedbax.web.services.remote_runs import remote_facts, remote_project_attempts
 
 from tests.support.journey import Journey, check
 from tests.support.journey_machines import Machines
-from tests.support.journey_rows import FRESH, PEEK, ROW, _apply, resume
+from tests.support.journey_rows import FRESH, PEEK, ROW, _apply, resume, run_until
 
 pytest_plugins = ["tests.support.journey_rows"]
 
@@ -48,20 +54,34 @@ def test_a_train_stopped_on_a_machine_is_collected_and_finished_here(workspace, 
         check(journey, reference)
 
 
-@pytest.mark.xfail(strict=True, reason="ce1aca2: Resume finds no attempt collected from a machine (lane AT)")
-def test_a_train_stopped_on_a_machine_and_collected_is_resumed_here(workspace, reference, machines):
+@pytest.mark.parametrize("new_home", [False, True], ids=["here", "new Host home"])
+def test_a_train_stopped_on_a_machine_and_collected_is_resumed_here(workspace, reference, machines, new_home):
     """Mistake: a Train stopped by Run Until on a machine and collected is not continued here from its checkpoint,
-    or its continuation cannot read what the collection took ([issue:613d149])."""
+    also once the project is served by a new Host home, or its continuation cannot read what the collection took
+    ([issue:613d149])."""
     journey = workspace((FRESH,))
     with ExitStack() as stack:
         journey.run("train")
         (attempt,) = machines(journey, stack).delegate("train_c", until=1)
+        if new_home:
+            journey.new_home()
         resume(journey)
         assert [job for job in journey.jobs() if job["continues"] == attempt], "Resume continues the attempt"
         check(journey, reference)
 
 
-@pytest.mark.xfail(strict=True, reason="d8e0a06: a machine's later attempt of a result this Mac has is never collected")
+def test_a_train_stopped_here_then_on_a_machine_is_resumed_from_the_machine(workspace, reference, machines):
+    """Mistake: a Train stopped here by Run Until, then delegated and stopped on a machine, is resumed here from the
+    older attempt here rather than the newer one collected ([issue:ce1aca2])."""
+    journey = workspace((FRESH,))
+    with ExitStack() as stack:
+        run_until(journey)
+        (attempt,) = machines(journey, stack).delegate("train_c", until=1)
+        resume(journey)
+        assert journey.jobs()[-1]["continues"] == attempt, "Resume continues the collected attempt"
+        check(journey, reference)
+
+
 def test_a_row_run_again_on_a_machine_is_collected_beside_its_result_here(workspace, reference, machines):
     """Mistake: a later attempt made on a machine, whose Store lacks the result here, publishes with nothing to
     supersede and is refused or misread when it is collected ([issue:567d2ec#39], section 2)."""
@@ -69,6 +89,61 @@ def test_a_row_run_again_on_a_machine_is_collected_beside_its_result_here(worksp
     with ExitStack() as stack:
         machines(journey, stack).open("conditions", row=ROW.partition("@")[2])
         check(journey, reference)
+
+
+def test_a_row_run_again_here_after_its_machine_was_approved_is_collected_beside_it_once(
+    workspace, reference, machines,
+):
+    """Mistake: a row run again here after its machine was given the result it supersedes is never collected, and its
+    collection is retried without end, or the machine's attempt replaces the newer result here."""
+    journey = workspace(())
+    with ExitStack() as stack:
+        owner = machines(journey, stack)
+        reviewed, (key,) = owner.keys("conditions", row=ROW.partition("@")[2])
+        request = next(run.request_id for run in reviewed.plan.runs if run.key == key)
+        session = owner.start("conditions", row=key.row)
+        journey.run(ROW, again=True)
+        here = SuccessView(journey.store).authored_ref(request)
+        (attempt,) = owner.collect(session)
+        view = SuccessView(journey.store)
+        assert view.authored_ref(request) == here, "the result here stays"
+        assert view.attempt_ref(attempt) is not None, "the machine's attempt is held beside it"
+        (shown,) = [job for job in remote_project_attempts(remote_facts(owner.owner.state()), reviewed)
+                    if job.job_id == attempt]
+        assert shown.reason == RESULT_CHANGED_HERE["message"], "the row says why its machine's result is not current"
+        check(journey, reference)
+
+
+def test_a_row_run_again_on_a_machine_ships_nothing_of_its_result_here(workspace, reference, machines, monkeypatch):
+    """Mistake: a delegated row's result here is sent to the machine, its kept outputs whole, though the machine
+    reads none of it; or the machine's attempt does not supersede that result once collected."""
+    pushed = []
+    copy = SSHStoreConnection.copy_objects
+
+    def recorded(self, source, destination, objects, *, pull):
+        if not pull:
+            pushed.extend(ref.sha256 for ref in objects)
+        return copy(self, source, destination, objects, pull=pull)
+
+    monkeypatch.setattr(SSHStoreConnection, "copy_objects", recorded)
+    journey = workspace(())
+    with ExitStack() as stack:
+        owner = machines(journey, stack)
+        reviewed, (key,) = owner.keys("conditions", row=ROW.partition("@")[2])
+        request = next(run.request_id for run in reviewed.plan.runs if run.key == key)
+        view = SuccessView(journey.store)
+        here = view.authored_ref(request)
+        kept = {
+            ref.sha256 for members in view.read_receipt(here).products.values() for product in members
+            if isinstance(product, Product) for ref in success_content_objects(journey.store, product)
+        }
+        assert kept, "the row keeps an output"
+        (attempt,) = owner.collect(owner.start("conditions", row=key.row))
+        assert pushed, "the delegation shipped its upstream results"
+        assert not kept & set(pushed) and here.sha256 not in pushed, "nothing of the result here is shipped"
+        view = SuccessView(journey.store)
+        current = view.authored_ref(request)
+        assert current == view.attempt_ref(attempt) and view.read_receipt(current).supersedes == here
 
 
 def test_a_row_whose_upstream_was_retired_is_refused_before_a_machine_opens(workspace, reference, machines):
@@ -86,11 +161,10 @@ def test_a_row_whose_upstream_was_retired_is_refused_before_a_machine_opens(work
         assert owner.provider.opened == 0
 
 
-@pytest.mark.xfail(strict=True, reason="ce1aca2: Resume finds no attempt collected from a machine (lane AT)")
 def test_a_train_finalizing_on_a_machine_is_collected_after_a_restart(workspace, reference, machines):
     """Mistake: the Service is restarted while a Train stopped by Run Until finalizes on its machine, and the attempt
     is never collected, so Resume here starts over ([issue:736ba73])."""
-    journey = workspace(True)
+    journey = workspace((FRESH,))
     with ExitStack() as stack:
         journey.run("train")
         owner = machines(journey, stack)

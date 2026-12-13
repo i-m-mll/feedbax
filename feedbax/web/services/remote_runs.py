@@ -46,14 +46,15 @@ from feedbax.jobs import (
     JobConflict, JobService, ResumedRun, held_activity, job_missing,
 )
 from feedbax.orchestration.session import (
-    ProviderMachineObservation, SessionAuthorization, SessionDriver, SessionError, SessionRecord, SessionRequest,
+    LiveSession, ProviderMachineObservation, SessionAuthorization, SessionDriver, SessionError, SessionRecord,
+    SessionRequest, recorded_live_sessions,
 )
 from feedbax.orchestration.session_jobs import (
-    ApprovedRowStatus, ApprovedRunClosed, ApprovedRunVisibility, ApprovedSessionRuns, Delegation, LiveSession,
-    SessionJobs, continued_attempts, freeze_saved_delegation, queue_session_stops, recorded_live_sessions,
+    ApprovedRowStatus, ApprovedRunClosed, ApprovedRunVisibility, ApprovedSessionRuns, Delegation,
+    SessionJobs, continued_attempts, freeze_saved_delegation, queue_session_stops,
 )
 from feedbax.orchestration.targets import TargetRegistry
-from feedbax.orchestration.venue_history import VenueHistory
+from feedbax.orchestration.venue_history import VenueHistory, shown_held
 from feedbax.project_environment import running_environment
 from feedbax.project_folder import ProjectFolder, SettledProjectPlan
 from feedbax.web.services.project_plan import VENUES, MachineFactsChanged, ProjectPlanRead, run_refusals, run_selection
@@ -254,7 +255,7 @@ def remote_snapshot(
                 machine.billing_start_ms, end, machine.cutoff_ms, machine.session.hourly_microusd,
             ),
         }))
-    ended = {str(held.attempt["id"]) for held in state.held if held.attempt["state"] != "succeeded"}
+    ended = {str(held.attempt["id"]) for held in state.held if shown_held(held.attempt)}
     for (owner, _), requests in facts.items():
         if project is None or owner == project:
             jobs.update((job.job_id, job) for request in requests.values() for job in request.attempts if job.job_id in ended)
@@ -312,7 +313,7 @@ def remote_facts(state: RemoteRunsState) -> RemoteFacts:
                 attempts.setdefault((job.project_id, store), {})[job.job_id] = job
     for held in state.held:
         attempt = held.attempt
-        if attempt["state"] != "succeeded":
+        if shown_held(attempt):
             # How it ended, which a lost machine's last observation does not show.
             attempts.setdefault((str(attempt["project"]), held.store), {})[str(attempt["id"])] = held_activity(
                 attempt, Path(held.store),
@@ -922,12 +923,13 @@ class StudioRemoteRuns:
         }
         collected = {job for job, sha256 in succeeded.items() if custody.get(job) == sha256}
         activity = local.project_venue_activity(
-            snapshot["jobs"], pending=succeeded.keys() - collected, collected=collected,
+            [row | {"resumable": False} for row in snapshot["jobs"]], pending=succeeded.keys() - collected,
+            collected=collected,
         )
         off = record.phase == "closed" or provider is not None and provider.state == "off"
         for job in activity:
-            job.can_resume = False
-            job.allowed_actions = [] if off else [action for action in job.allowed_actions if action != "resume"]
+            if off:
+                job.allowed_actions = []
             if off and job.status == JobStatus.COLLECTING:
                 job.status = JobStatus.FAILED
                 job.reason = "The machine went off before the result reached this project."

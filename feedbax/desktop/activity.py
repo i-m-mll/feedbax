@@ -129,7 +129,8 @@ def register_activity(app: FastAPI, release: str, host: HostClient) -> None:
     @router.post("/stop")
     async def stop(body: _StopAll):
         _, active, _ = await asyncio.to_thread(background_activity, host, None)
-        return await asyncio.to_thread(app.state.job_service.stop, active, body.mode) if active else []
+        stopped = await asyncio.to_thread(host.stop, active, body.mode) if active else []
+        return [{"job_id": item["job_id"], "error": item.get("error")} for item in stopped]
 
     @router.post("/open")
     async def open_activity():

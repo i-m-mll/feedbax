@@ -104,7 +104,7 @@ def test_best_per_axis_plans_one_ranked_row_per_group() -> None:
     runs = _evaluations(_swept(range(3), "lowest 1 train_loss per lr"))
     ranks = [run.inputs["subject"].member.reference for run in runs]
     assert all(isinstance(rank, BestRank) and rank.metric == "train_loss" and rank.order == "min" for rank in ranks)
-    assert sorted(rank.group["lr"] for rank in ranks) == sorted(f"r{i}" for i in range(4))
+    assert sorted(run.inputs["subject"].member.key for run in runs) == sorted(f"lr=r{i}/rank-1" for i in range(4))
     assert all(len(rank.candidates) == 3 for rank in ranks)
 
 
@@ -176,9 +176,12 @@ def test_without_an_axis_the_producer_does_not_sweep_is_refused_naming_it() -> N
 def test_without_ranks_among_the_runs_it_keeps() -> None:
     """``without dose lowest 1 …`` ranks only the producer's own runs (catches the dose runs among the candidates)."""
     runs = _evaluations(_dosed("without dose lowest 1 train_loss per lr"))
-    ranks = [run.inputs["subject"].member.reference for run in runs]
-    assert len(ranks) == 4
-    assert all(len(rank.candidates) == 2 and not any("dose=" in c.row for c in rank.candidates) for rank in ranks)
+    subjects = [run.inputs["subject"] for run in runs]
+    assert len(subjects) == 4
+    assert all(
+        len(subject.member.reference.candidates) == 2 and not any("dose=" in c.row for c in subject.candidates)
+        for subject in subjects
+    )
 
 
 def test_without_chooses_the_runs_a_conditioned_axis_left_in_an_exception() -> None:

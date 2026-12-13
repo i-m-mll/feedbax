@@ -1,10 +1,11 @@
-"""Which jobs may still run, which requests' outputs a job reads, and what the jobs that may still run name in their
-Store.
+"""Which requests' outputs a job that may still run reads, and what those jobs name in their Store.
 
-`may_run` states the first rule. The second is `JobInputs.reads`, which admission writes once into the Host table
-`job_reads` (`record_reads`); the held-output release, the order of ready jobs, the jobs a retirement reads and the
-readers of a reservation join it through `readers`. A job's rows are deleted when it succeeds or is reused, so a read
-of a request's readers costs the jobs of it that have not succeeded.
+`JobInputs.reads` is written once, at admission, into the Host table `job_reads` (`record_reads`); the held-output
+release, the order of ready jobs, the jobs a retirement reads and the readers of a reservation join it through
+`readers`, and the Store's collection reads it through `bindings`. A job's rows end with the job (`forget_reads`):
+when it succeeds, is reused, is blocked or is not chosen, when it is dismissed, and when a later attempt of its request
+is admitted (`forget_superseded`), which reads what it did. So a read of a request's readers costs its live jobs and
+the newest attempt of each reader that ended without success.
 """
 
 from __future__ import annotations
@@ -25,31 +26,11 @@ DISMISSED_PREFIX = "activity/seen/"
 
 LIVE = "('queued','assigned','running','stopping')"
 """SQL: the states of a job that is queued or running."""
-_EITHER = "('queued','assigned','running','stopping','failed','stopped','interrupted','blocked')"
-
-
-def may_run(job: str) -> str:
-    """SQL: the job ``job`` (a table alias) may still run. It is queued, assigned, running or stopping; or it ended
-    without success, no later job of its request in its Store succeeded, and it was not dismissed.
-
-    The first clause names every state it admits, so that a read of one Store's jobs that may run is answered from
-    the index on Store and state."""
-    return f"""({job}.state IN {_EITHER} AND (
-        {job}.state IN {LIVE}
-        OR (
-            NOT EXISTS (
-                SELECT 1 FROM jobs later
-                WHERE later.store_id = {job}.store_id AND later.request = {job}.request AND later.seq > {job}.seq
-                AND later.state IN ('succeeded', 'reused')
-            )
-            AND NOT EXISTS (SELECT 1 FROM records WHERE key = '{DISMISSED_PREFIX}' || {job}.id)
-        )
-    ))"""
 
 
 def readers(request: str, reader: str = "reader") -> str:
     """SQL: a join of the jobs ``reader`` (a table alias) that read the output of ``request`` (an SQL expression),
-    from `job_reads`. It names the job of each row, which stays while the job has not succeeded."""
+    from `job_reads`, whose rows are the jobs that may still run: no other test of a reader's state is needed."""
     return (
         f"job_reads {reader}_read JOIN jobs {reader} ON {reader}.id = {reader}_read.job "
         f"AND {reader}_read.request = {request}"
@@ -59,14 +40,30 @@ def readers(request: str, reader: str = "reader") -> str:
 def record_reads(db: sqlite3.Connection, job: str, request: str, launch: dict[str, Any]) -> None:
     """Write the requests the job ``job`` reads (`JobInputs.reads`) into `job_reads`, once its edges are written."""
     db.executemany(
-        "INSERT INTO job_reads(job, request) VALUES (?, ?)",
-        [(job, read) for read in sorted(inputs(db, job, request, launch).reads)],
+        "INSERT INTO job_reads(job, request, store_id) SELECT ?, ?, store_id FROM jobs WHERE id = ?",
+        [(job, read, job) for read in sorted(inputs(db, job, request, launch).reads)],
     )
 
 
 def forget_reads(db: sqlite3.Connection, job: str) -> None:
-    """Delete the reads of the job ``job``, which succeeded or was reused and reads nothing more."""
+    """Delete the reads of the job ``job``, which can no longer run: it succeeded, was reused, was blocked, was not
+    chosen or was dismissed."""
     db.execute("DELETE FROM job_reads WHERE job = ?", (job,))
+
+
+def forget_superseded(db: sqlite3.Connection, store_id: str, request: str) -> None:
+    """Delete the reads of each attempt of ``request`` in the Store ``store_id`` that has ended and has a later
+    attempt, which reads what it read."""
+    db.execute(
+        f"""DELETE FROM job_reads WHERE job IN (
+            SELECT earlier.id FROM jobs earlier
+            WHERE earlier.store_id = ? AND earlier.request = ? AND earlier.state NOT IN {LIVE} AND EXISTS (
+                SELECT 1 FROM jobs later
+                WHERE later.store_id = earlier.store_id AND later.request = earlier.request AND later.seq > earlier.seq
+            )
+        )""",
+        (store_id, request),
+    )
 
 
 _EDGES = """SELECT edges.job, edges.parent, producer.request, edges.authenticated_completion,
@@ -97,13 +94,18 @@ def inputs(db: sqlite3.Connection, job: str, request: str, launch: dict[str, Any
 
 
 def bindings(db: sqlite3.Connection, store_id: str) -> list[JobBinding]:
-    """Each job of the Store ``store_id`` that may still run, with its request and what its inputs hold in the Store,
-    and the receipt of each producer its edges name that succeeded. Two statements, whose rows are the jobs that may
-    run and their edges."""
+    """Each job of the Store ``store_id`` that is live or reads a request in `job_reads`, with its request and what
+    its inputs hold in the Store, and the receipt of each producer its edges name that succeeded. A job that ended and
+    reads nothing holds nothing: it never runs again, and what a later attempt reads is bound at its admission. Two
+    statements, whose rows are those jobs and their edges."""
     jobs = db.execute(
-        f"""SELECT job.id, job.request, job.state, json_extract(job.data, '$.label'), job.launch
-            FROM jobs job WHERE job.store_id = ? AND {may_run('job')} ORDER BY job.seq""",
-        (store_id,),
+        f"""SELECT job.id, job.request, job.state, json_extract(job.data, '$.label'), job.launch, job.seq
+            FROM jobs job WHERE job.store_id = ? AND job.state IN {LIVE}
+            UNION
+            SELECT job.id, job.request, job.state, json_extract(job.data, '$.label'), job.launch, job.seq
+            FROM jobs job WHERE job.id IN (SELECT job FROM job_reads WHERE store_id = ?)
+            ORDER BY 6""",
+        (store_id, store_id),
     ).fetchall()
     edges: dict[str, list[EdgeRow]] = {job: [] for job, *_ in jobs}
     succeeded: dict[str, list[ContentObjectRef]] = {job: [] for job, *_ in jobs}
@@ -115,7 +117,7 @@ def bindings(db: sqlite3.Connection, store_id: str) -> list[JobBinding]:
         if outcome is not None and (receipt := json.loads(outcome).get("store_success")) is not None:
             succeeded[job].append(ContentObjectRef.model_validate(receipt))
     found = []
-    for job, request, state, label, launch in jobs:
+    for job, request, state, label, launch, _ in jobs:
         launch = json.loads(launch)
         decoded = job_inputs(request, launch, edges[job])
         holds = decoded.holds

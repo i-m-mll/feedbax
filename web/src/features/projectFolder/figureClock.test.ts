@@ -20,7 +20,6 @@ const figure = {
         speed: { x_axis: 'x', y_axis: 'y', time: {}, time_title: 'Time' },
         path: { x_axis: 'x2', y_axis: 'y2' },
       },
-      runs: {},
     },
   },
 } as unknown as FigureProduct;

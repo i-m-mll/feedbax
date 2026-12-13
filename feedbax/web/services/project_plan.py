@@ -32,11 +32,12 @@ from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor, OutputNotKept
 from feedbax.contracts.effective_success import (
-    NotKeptProduct, ReceiptProduct, Success, read_effective_request, success_content_ref,
+    BoundMember, NotKeptProduct, ReceiptProduct, Success, read_effective_request, success_content_ref,
 )
 from feedbax.contracts.expression_values import Expression
 from feedbax.contracts.execution_target import LOCAL_TARGET_ID, SessionTarget, TargetId
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, FigureDocument, PlotlyFigurePort
+from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
 from feedbax.contracts.studio_figure import FigureTaskNames
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.table_document import (
@@ -203,8 +204,8 @@ from feedbax.project_folder import KEPT_COMPILE_SESSIONS, PlanProgress, SavedPro
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.outputs import read_result
-from feedbax.persistence.store_damage import inspect_without_recording
-from feedbax.result_accounts import UNREAD, EvaluationDetail, ResultView, store_followed
+from feedbax.persistence.store_damage import Unreadable, inspect_without_recording
+from feedbax.result_accounts import UNREAD, BoundBest, EvaluationDetail, ResultView, store_followed
 from feedbax.persistence.canonical_evaluate import (
     EvaluationResult, decode_evaluation_request, decode_rollout_request, read_evaluation_objective,
 )
@@ -363,6 +364,19 @@ class ProjectPlanRead:
             else:
                 reason = None if row_problems or row.problems else "No request could be planned."
                 yield PlanStatusRow(row.key, label, JobStatus.CANNOT_RUN, reason)
+
+    @cached_property
+    def _step_statuses(self) -> dict[StepAt, dict[RunKey, PlanStatusRow]]:
+        return {}
+
+    def status_of(self, key: RunKey) -> PlanStatusRow:
+        """Planned run ``key``'s status, as `status_rows` gives its step's."""
+        at = key.variant, key.step
+        if (statuses := self._step_statuses.get(at)) is None:
+            statuses = self._step_statuses[at] = {
+                row.key: row for row in self.status_rows((at,)) if isinstance(row.key, RunKey)
+            }
+        return statuses[key]
 
     def trash_problems(self, steps: Collection[StepAt] | None) -> Iterator[ObjectInTrash]:
         """For each run of ``steps`` whose result has an object in the trash, the removal that holds it, once."""
@@ -696,7 +710,7 @@ def _planned_evaluation(run: PlannedRun) -> StudioPlanEvaluationRow:
         request_id=run.request_id, trials=len(run.evaluation_trials),
         kept_bytes=run.kept_bytes,
         checkpoint_series=series, checkpoint_rule=rule,
-        subject_rank_key=planned.member.key if planned is not None and isinstance(reference, BestRank) and reference.group
+        subject_rank_key=planned.member.key if planned is not None and isinstance(reference, BestRank) and planned.ranked_per
         else None,
     )
 
@@ -985,10 +999,8 @@ def plan_map(
         step = plan.steps[variant, step_id]
         for role, binding in (step.inputs if step.inputs is not None else step.authored_inputs).items():
             yield role, binding, False
-        project = plan.variant_projects.get(variant)
-        authored = project.steps.get(step_id) if project is not None else None
         numbers: Counter[str] = Counter()
-        for role, binding in patched_bindings(authored.sweep if authored is not None else None):
+        for role, binding in patched_bindings(step.sweep):
             numbers[role] += 1
             yield f"{role}:{numbers[role]}", binding, True
 
@@ -1480,7 +1492,6 @@ def _settled_checkpoint(binding: PlannedInput, producer: PlannedRow | None, jobs
 def run_selection(read: ProjectPlanRead, targets: Collection[RunKey]) -> tuple[RunSelectionRow, ...]:
     """Select a saved plan's dependencies in the same order as the submitted targets."""
     plan = read.settled.plan
-    statuses = {row.key: row for row in read.status_rows() if isinstance(row.key, RunKey)}
     evaluation_problems: dict[RunKey, str] = {}
     for problem in read.evaluation_problems:
         at = problem.at
@@ -1502,7 +1513,7 @@ def run_selection(read: ProjectPlanRead, targets: Collection[RunKey]) -> tuple[R
         prerequisites = tuple(producer for producer, settled in read.upstream_of(key).items() if not settled)
         for producer in prerequisites:
             visit(producer)
-        status = statuses[key]
+        status = read.status_of(key)
         reason = status.reason
         if status.on_run == "cannot":
             problems = plan.row_problems(key)
@@ -2272,9 +2283,7 @@ class ProjectPlanService:
         planned = next((item for item in plan.rows if item.key == key), None)
         if planned is None:
             raise Refused(PlanHasNoRun(at=Place(variant=variant, step=step, row=row)))
-        project = plan.variant_projects.get(variant)
-        authored = project.steps.get(step) if project is not None else None
-        patched = {role for role, _ in patched_bindings(authored.sweep if authored is not None else None)}
+        patched = {role for role, _ in patched_bindings(plan.steps[variant, step].sweep)}
         roles: dict[str, list[StudioRunFollowedMember]] = {}
         for role, bound in getattr(planned, "inputs", {}).items():
             members = bound if isinstance(bound, tuple) else (bound,)
@@ -2592,6 +2601,8 @@ class ProjectPlanService:
             )
         except CannotRun as error:
             raise ProjectFolderInvalid(str(error)) from error
+        except Unreadable as error:
+            raise Refused(error.refusal) from error
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict(f"The saved figure could not be drawn on this clock. {diagnostic_detail(error)}") from error
 
@@ -2953,7 +2964,12 @@ def read_settled_project_plan(
         for observed in remote_attempts:
             if observed.request_id not in requests:
                 continue
-            local = by_request.get(observed.request_id, ())
+            # The Store's held attempt of a Train is known here only by its publications; a machine's observation
+            # also says how it ended.
+            local = tuple(
+                attempt for attempt in by_request.get(observed.request_id, ())
+                if attempt.job_id != observed.job_id or attempt.host_job or attempt.successful_receipt is not None
+            )
             if any(attempt.job_id == observed.job_id for attempt in local):
                 continue
             at = next((index for index, attempt in enumerate(local) if attempt.continues == observed.job_id), len(local))
@@ -3125,11 +3141,11 @@ def _light_history(
         refused=isinstance(node, PlannedRun) and node.admission_problem is not None,
     )
     released = current is not None and _released(current, jobs, view)
-    result = _light_result(settled, current, released=released)
+    result = _light_result(settled, current, view, released=released)
     if released and isinstance(node, PlannedElement) and node.keep and status in {JobStatus.SUCCEEDED, JobStatus.STALE}:
         status, reason, result = JobStatus.NOT_RUN, None, None
     return LightHistory(
-        status, reason, result, _light_result(settled, prior.read() if prior is not None else None), changed,
+        status, reason, result, _light_result(settled, prior.read() if prior is not None else None, view), changed,
     )
 
 
@@ -3197,8 +3213,31 @@ def _light_products(success: Success) -> dict[str, str | None]:
     return {role: entry for role, entry in entries.items() if role in success.products}
 
 
+def _drawn_from(view: SuccessView, success: Success) -> list[str]:
+    """The attempts that made the data a figure was drawn from: following each bound dataset or metric history back
+    through the receipts of the outputs it was derived from, the attempt of the first that was derived from none. A
+    bound receipt need not be its attempt's committed one, as after a release; one the Store no longer holds names
+    no attempt."""
+    producers: dict[str, tuple[str, ...]] = {}
+
+    def lineage(member: BoundMember) -> tuple[str, ...]:
+        if member.selection is None or member.content.media_type not in {
+            DATASET_MEDIA_TYPE, TRAIN_METRIC_HISTORY_MEDIA_TYPE,
+        }:
+            return ()
+        ref = member.selection.receipt
+        if ref.sha256 not in producers:
+            if (receipt := view.held_receipt(ref)) is None:
+                return ()
+            sources = tuple(job for group in receipt.inputs.values() for parent in group for job in lineage(parent))
+            producers[ref.sha256] = sources or (receipt.attempt,)
+        return producers[ref.sha256]
+
+    return list(dict.fromkeys(job for members in success.inputs.values() for member in members for job in lineage(member)))
+
+
 def _light_result(
-    settled: SettledProjectPlan, attempt: PlanJobAttempt | None, *, released: bool = False,
+    settled: SettledProjectPlan, attempt: PlanJobAttempt | None, view: SuccessView, *, released: bool = False,
 ) -> StudioSavedLightResult | None:
     if attempt is None or attempt.light_success is None or attempt.successful_receipt is None:
         return None
@@ -3212,7 +3251,8 @@ def _light_result(
     }
     return StudioSavedLightResult(
         job_id=attempt.job_id, request_id=success.request.id, revision=attempt.revision, receipt=attempt.successful_receipt,
-        products=products, validity=attempt.validity, provenance=attempt.provenance,
+        products=products, drawn_from=_drawn_from(view, success) if PLOTLY_FIGURE_ROLE in products else [],
+        validity=attempt.validity, provenance=attempt.provenance,
         size_bytes=sum(product.recorded.size for members in success.products.values() for product in members),
         not_kept=released,
     )
@@ -3291,7 +3331,7 @@ def _evaluation_standing(
                 )
                 producers = () if has_terminal else (request,)
             case BestRank(candidates=candidates):
-                producers = tuple(candidate.reference.request_id for candidate in candidates)
+                producers = tuple(candidate.request_id for candidate in candidates)
             case _:
                 producers = ()
         if is_synthesized_model_product(subject):
@@ -3405,7 +3445,7 @@ def _evaluation_run_detail(
     return StudioRunDetail(
         key=StudioSavedTrainKey.model_validate(key, from_attributes=True),
         result=_result_detail(success, subject) if success is not None else None,
-        previous=_result_detail(prior, None) if prior is not None and prior.successful_receipt is not None else None,
+        previous=_result_detail(prior, subject) if prior is not None and prior.successful_receipt is not None else None,
         bound_subject=_planned_bound(latest.bound(), subject) if latest is not None else None,
     )
 
@@ -3483,12 +3523,22 @@ def _subject_checkpoint_path(settled: SettledProjectPlan, run: PlannedRun, plann
     return "/inputs/subject/checkpoint"
 
 
-def _planned_bound(bound: StudioBoundBestSubject | None, planned: PlannedInput | None) -> StudioBoundBestSubject | None:
-    """An attempt's bound rank, keyed by the member it fills: a request keys a rank by its position, the plan by its
-    selection too."""
-    if bound is None or planned is None:
-        return bound
-    return bound.model_copy(update={"key": planned.member.key})
+def _planned_bound(bound: BoundBest | None, planned: PlannedInput | None) -> StudioBoundBestSubject | None:
+    """An attempt's bound rank, named by the plan: the member it fills, and the run of the candidate whose Train
+    request won. None when the plan's rank lists no such candidate."""
+    if bound is None or planned is None or not isinstance(rank := planned.member.reference, BestRank):
+        return None
+    position = next((
+        i for i, candidate in enumerate(rank.candidates) if candidate.request_id == bound.producer_request_id
+    ), None)
+    if position is None:
+        return None
+    winner = planned.candidates[position]
+    return StudioBoundBestSubject(
+        key=planned.member.key, variant=winner.variant, row=winner.row, consumer_job_id=bound.consumer_job_id,
+        producer_job_id=bound.producer_job_id, producer_request_id=bound.producer_request_id,
+        completed_updates=bound.completed_updates, selection_sha256=bound.selection_sha256,
+    )
 
 
 def _train_history(

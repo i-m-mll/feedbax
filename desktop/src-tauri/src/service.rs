@@ -26,14 +26,16 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + S
 
 const SERVICE_PROTOCOL: u32 = 1;
 const CONTROL: &str = "http://localhost/_desktop";
-/// Longer than the Service allows a project's packages to be prepared and its backend to answer.
-const OPEN_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long a ticket stream may say nothing: a limit on the Service's silence, not on its work, which it shows by
+/// repeating its current state every 15 s. `feedbax.desktop.control.TICKET_SILENCE_SECONDS` is the same.
+#[cfg(not(test))]
+const TICKET_SILENCE: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const TICKET_SILENCE: Duration = Duration::from_millis(300);
 /// Quit's limit on the stop request: longer than the Service allows its jobs to settle before it answers.
 const STOP_REQUEST_TIMEOUT: Duration = Duration::from_secs(50);
 /// A guard against a hang between registration and the helper taking `owner.lock`, which includes one Python start for the helper's paths.
 const REGISTRATION_GUARD: Duration = Duration::from_secs(60);
-/// A window's guard against a start that never ends; not an estimate of a start.
-const STATE_GUARD: Duration = Duration::from_secs(600);
 const POLL: Duration = Duration::from_millis(100);
 
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -301,7 +303,7 @@ impl Release {
         if status != "enabled" {
             return Ok(status);
         }
-        if registered && matches!(control.state()?, ServiceState::Unavailable) {
+        if registered && matches!(control.state()?, ServiceState::Absent) {
             let output = Command::new("/bin/launchctl")
                 .args(["kickstart", &self.agent_label()])
                 .output()?;
@@ -313,10 +315,10 @@ impl Release {
                 .into());
             }
         }
-        let state = control.await_state(REGISTRATION_GUARD, |state| {
-            !matches!(state, ServiceState::Unavailable)
+        let state = control.await_state(Some(REGISTRATION_GUARD), |state| {
+            !matches!(state, ServiceState::Absent)
         })?;
-        if matches!(state, ServiceState::Unavailable) {
+        if matches!(state, ServiceState::Absent) {
             return Err(format!(
                 "launchd did not start the Studio service within {} s of its registration",
                 REGISTRATION_GUARD.as_secs()
@@ -426,7 +428,7 @@ enum ServiceState {
     /// The socket is silent and the launchd job holds `owner.lock`: before the socket opens or after it closes.
     Starting,
     /// The socket is silent and `owner.lock` is free.
-    Unavailable,
+    Absent,
 }
 
 impl ServiceState {
@@ -436,7 +438,7 @@ impl ServiceState {
             Self::Stopping(_) => "stopping",
             Self::Mismatch(_) => "release_mismatch",
             Self::Starting => "starting",
-            Self::Unavailable => "unavailable",
+            Self::Absent => "absent",
         }
     }
 
@@ -444,14 +446,17 @@ impl ServiceState {
         match self {
             Self::Ready(reply) | Self::Stopping(reply) => reply.clone(),
             Self::Mismatch(reply) => json!({"status": self.status(), "service": reply}),
-            Self::Starting | Self::Unavailable => json!({"status": self.status()}),
+            Self::Starting | Self::Absent => json!({"status": self.status()}),
         }
     }
 }
 
 /// The shell's client of the Service's owner-only socket, and the one judge of its state.
 struct Control {
+    /// Waits for an answer the Service has accepted for as long as it takes.
     client: Client,
+    /// Reads ticket streams, giving one up after `TICKET_SILENCE` without a line.
+    stream: Client,
     release: String,
     contents: PathBuf,
     owner: PathBuf,
@@ -459,27 +464,30 @@ struct Control {
 
 impl Control {
     fn new(release: &Release, paths: &Paths) -> Result<Self> {
-        Ok(Self {
-            client: Client::builder()
+        let client = |timeout: Option<Duration>| {
+            Client::builder()
                 .unix_socket(paths.service_socket.as_path())
                 .redirect(reqwest::redirect::Policy::none())
-                .build()?,
+                .timeout(timeout)
+                .build()
+        };
+        Ok(Self {
+            client: client(None)?,
+            stream: client(Some(TICKET_SILENCE))?,
             release: paths.release.clone(),
             contents: release.contents.clone(),
             owner: paths.control.join("owner.lock"),
         })
     }
 
+    /// The Service's state from its answer to `health`, which is waited for once the Service has accepted the request,
+    /// and, when nothing answers, from `owner.lock`.
     fn state(&self) -> Result<ServiceState> {
-        let request = self
-            .client
-            .get(format!("{CONTROL}/health"))
-            .timeout(Duration::from_secs(1));
-        let Ok(response) = request.send() else {
+        let Ok(response) = self.client.get(format!("{CONTROL}/health")).send() else {
             return Ok(if owner_held(&self.owner)? {
                 ServiceState::Starting
             } else {
-                ServiceState::Unavailable
+                ServiceState::Absent
             });
         };
         let reply: Value = response.error_for_status()?.json()?;
@@ -498,31 +506,73 @@ impl Control {
         )
     }
 
-    /// Reads the state until `settled` accepts it or `guard` elapses, and returns the last reading.
+    /// Reads the state until `settled` accepts it or `guard`, a caller's own limit, elapses, and returns the last reading.
     fn await_state(
         &self,
-        guard: Duration,
+        guard: Option<Duration>,
         mut settled: impl FnMut(&ServiceState) -> bool,
     ) -> Result<ServiceState> {
-        let deadline = Instant::now() + guard;
+        let deadline = guard.map(|guard| Instant::now() + guard);
         loop {
             let state = self.state()?;
-            if settled(&state) || Instant::now() >= deadline {
+            if settled(&state) || deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 return Ok(state);
             }
             thread::sleep(POLL);
         }
     }
 
-    /// The first of: ready, stopping, another release, a start that failed (`Unavailable` after `Starting`), or the last reading at `guard`.
-    fn await_started(&self, guard: Duration) -> Result<ServiceState> {
+    /// The lines of the ticket stream for `request`, without those that repeat a state while the Service works.
+    fn ticket_lines(
+        &self,
+        request: &Value,
+    ) -> Result<impl Iterator<Item = serde_json::Result<Value>> + Send + 'static> {
+        let response = self
+            .stream
+            .post(format!("{CONTROL}/ticket"))
+            .json(request)
+            .send()?
+            .error_for_status()?;
+        Ok(
+            serde_json::Deserializer::from_reader(BufReader::new(response))
+                .into_iter::<Value>()
+                .filter(|line| !matches!(line, Ok(line) if line.get("seconds").is_some())),
+        )
+    }
+
+    /// `health` once the Service has started the home backend for a Start window, asked for by the ordinary ticket
+    /// request; or, when the backend could not start, the refusal's line with its fault as `status` (`backend_failed`
+    /// names the backend's `log`).
+    fn await_home(&self, health: Value) -> Result<Value> {
+        for line in self.ticket_lines(&json!({}))? {
+            let mut line = line?;
+            match line["state"].as_str() {
+                Some("ready") => return Ok(health),
+                Some("refused") => {
+                    let state = line
+                        .as_object_mut()
+                        .ok_or("A ticket state is not an object")?;
+                    state.remove("state");
+                    let fault = state.remove("fault").unwrap_or(Value::Null);
+                    state.insert("status".into(), fault);
+                    return Ok(line);
+                }
+                _ => {}
+            }
+        }
+        Err("The Studio service ended the home backend's ticket without one".into())
+    }
+
+    /// The first of: ready, stopping, another release, or a start that failed (`Absent` after `Starting`); or the
+    /// last reading at `guard`, which only an installer gives.
+    fn await_started(&self, guard: Option<Duration>) -> Result<ServiceState> {
         let mut started = false;
         self.await_state(guard, |state| match state {
             ServiceState::Starting => {
                 started = true;
                 false
             }
-            ServiceState::Unavailable => started,
+            ServiceState::Absent => started,
             _ => true,
         })
     }
@@ -568,7 +618,7 @@ impl Control {
                     }
                 }
                 ServiceState::Mismatch(_) => return Ok(state.report()),
-                ServiceState::Unavailable => {
+                ServiceState::Absent => {
                     let reply = retire(remaining)?;
                     if reply["status"] != "owner_held" {
                         return Ok(reply);
@@ -579,11 +629,11 @@ impl Control {
             }
             let exiting = !matches!(state, ServiceState::Starting);
             let settled = |next: &ServiceState| match next {
-                ServiceState::Unavailable => true,
+                ServiceState::Absent => true,
                 ServiceState::Starting => false,
                 _ => !exiting,
             };
-            let reached = self.await_state(remaining, settled)?;
+            let reached = self.await_state(Some(remaining), settled)?;
             if !settled(&reached) {
                 return Err(late(match reached {
                     ServiceState::Starting if exiting => "exiting",
@@ -676,15 +726,15 @@ impl Installed {
             return Err(Unready::RecoveryRequired);
         }
         let mut state = self.control.state()?;
-        if matches!(state, ServiceState::Unavailable) {
+        if matches!(state, ServiceState::Absent) {
             match self.release.activate(&self.paths)? {
                 "enabled" => {}
                 "requires_approval" => return Err(Unready::RequiresApproval),
                 _ => return Err(Unready::Unavailable),
             }
         }
-        if matches!(state, ServiceState::Unavailable | ServiceState::Starting) {
-            state = self.control.await_started(STATE_GUARD)?;
+        if matches!(state, ServiceState::Absent | ServiceState::Starting) {
+            state = self.control.await_started(None)?;
         }
         match state {
             ServiceState::Ready(_) => Ok(Connected {
@@ -693,7 +743,7 @@ impl Installed {
             }),
             ServiceState::Stopping(_) => Err(Unready::Stopping),
             ServiceState::Mismatch(_) => Err(Unready::Mismatch),
-            ServiceState::Starting | ServiceState::Unavailable => Err(Unready::Unavailable),
+            ServiceState::Starting | ServiceState::Absent => Err(Unready::Unavailable),
         }
     }
 
@@ -718,31 +768,30 @@ pub struct Connected<'a> {
 }
 
 impl Connected<'_> {
-    /// The Service's states for one ticket request, each as soon as it is sent.
+    /// The Service's states for one ticket request, each as soon as it is sent. The lines that repeat a state while
+    /// the Service works, which carry its `seconds`, keep the stream from falling silent and are not states.
     pub fn states<T: DeserializeOwned + Send + 'static>(
         &self,
         request: &Value,
     ) -> Result<impl Iterator<Item = serde_json::Result<State<T>>> + Send + 'static> {
-        let response = self
+        Ok(self
             .control
-            .client
-            .post(format!("{CONTROL}/ticket"))
-            .timeout(OPEN_TIMEOUT)
-            .json(request)
-            .send()?
-            .error_for_status()?;
-        Ok(serde_json::Deserializer::from_reader(BufReader::new(response)).into_iter())
+            .ticket_lines(request)?
+            .map(|line| line.and_then(serde_json::from_value)))
     }
 
-    /// The ticket of a page that belongs to no project, which is ready at once.
+    /// The ticket of a page that belongs to no project, once the backend that serves it is ready.
     pub fn page_ticket(&self, request: &Value) -> Result<Ticket> {
-        match self.states(request)?.next() {
-            Some(Ok(State::Ready(ticket))) => Ok(ticket),
-            Some(Ok(State::Refused { fault, feedbax })) => {
-                Err(Fault::refused(fault, feedbax).to_string().into())
+        for state in self.states(request)? {
+            match state? {
+                State::Ready(ticket) => return Ok(ticket),
+                State::Refused { fault, feedbax } => {
+                    return Err(Fault::refused(fault, feedbax).to_string().into())
+                }
+                State::Opening(_) | State::Preparing | State::Starting => {}
             }
-            answer => Err(format!("The Studio service sent no ticket: {answer:?}").into()),
         }
+        Err("The Studio service ended the ticket without one".into())
     }
 }
 
@@ -964,9 +1013,13 @@ pub fn cli(args: &[String]) -> Result<()> {
         ("registration", []) => json!({"status": release.registration_status()}),
         ("paths", []) => release.call("paths", &[], None)?,
         ("health", []) => Control::new(&release, &release.paths()?)?.state()?.report(),
-        ("health", ["--wait", guard]) => Control::new(&release, &release.paths()?)?
-            .await_started(Duration::try_from_secs_f64(guard.parse()?)?)?
-            .report(),
+        ("health", ["--wait", guard]) => {
+            let control = Control::new(&release, &release.paths()?)?;
+            match control.await_started(Some(Duration::try_from_secs_f64(guard.parse()?)?))? {
+                ServiceState::Ready(health) => control.await_home(health)?,
+                state => state.report(),
+            }
+        }
         ("stop", [disposition @ ("defer" | "checkpoint" | "force"), "--wait", wait]) => {
             let deadline = Instant::now() + Duration::try_from_secs_f64(wait.parse()?)?;
             let paths = release.paths()?;
@@ -1020,6 +1073,8 @@ mod tests {
         stopped: Option<String>,
         /// Whether, after answering a stop, the job keeps `owner.lock` until the test releases it.
         lingers: bool,
+        /// How long it takes to answer `health` once it has accepted the request.
+        delay: Duration,
     }
 
     /// A Service that answers each connection once, sending each ticket state when the test releases it.
@@ -1174,6 +1229,8 @@ mod tests {
             .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
             .unwrap();
         if health {
+            let delay = shown.lock().unwrap().delay;
+            thread::sleep(delay);
             let reply = json!({
                 "status": shown.lock().unwrap().answer, "release": "release",
                 "protocol": SERVICE_PROTOCOL, "installed_path": contents,
@@ -1210,14 +1267,94 @@ mod tests {
         let service = Service::starting();
         assert_eq!(service.control().state().unwrap().status(), "starting");
         service.show(None, false);
-        assert_eq!(service.control().state().unwrap().status(), "unavailable");
+        assert_eq!(service.control().state().unwrap().status(), "absent");
+    }
+
+    #[test]
+    fn a_health_request_accepted_and_not_yet_answered_is_waited_for() {
+        let service = Service::start();
+        service.shown.lock().unwrap().delay = Duration::from_millis(1500);
+        assert_eq!(service.control().state().unwrap().status(), "ready");
+    }
+
+    #[test]
+    fn a_ticket_stream_that_repeats_its_state_is_not_cut_at_any_length_and_a_silent_one_is() {
+        let service = Service::start();
+        let repeat: &'static str = Box::leak(
+            format!(r#"{},"seconds":1}}"#, &OPENING[..OPENING.len() - 1]).into_boxed_str(),
+        );
+        service.states.send(OPENING).unwrap();
+        let begun = Instant::now();
+        let steps = thread::scope(|scope| {
+            scope.spawn(|| {
+                while begun.elapsed() < TICKET_SILENCE * 4 {
+                    thread::sleep(TICKET_SILENCE / 3);
+                    service.states.send(repeat).unwrap();
+                }
+                service.states.send(READY).unwrap();
+            });
+            service.open(Duration::ZERO, |_| {})
+        });
+        assert_eq!(
+            steps,
+            [
+                Step::Create(opening(), Phase::Opening),
+                Step::Navigate(ready())
+            ]
+        );
+
+        let service = Service::start();
+        service.states.send(OPENING).unwrap();
+        let steps = service.open(Duration::from_secs(30), |_| {});
+        assert_eq!(
+            steps,
+            [Step::Create(opening(), Phase::Refused(Fault::Disconnected))]
+        );
+    }
+
+    #[test]
+    fn a_page_ticket_waits_for_the_backend_that_serves_it() {
+        let service = Service::start();
+        for state in [
+            r#"{"state":"starting"}"#,
+            r#"{"state":"starting","seconds":15}"#,
+            READY,
+        ] {
+            service.states.send(state).unwrap();
+        }
+        let connected = service.installed.connect().unwrap();
+        let ticket = connected.page_ticket(&json!({"activity": true})).unwrap();
+        assert_eq!(ticket.generation, "g");
+    }
+
+    #[test]
+    fn an_installers_wait_reports_a_home_backend_that_could_not_start() {
+        let service = Service::start();
+        let health = json!({"status": "ready"});
+        service.states.send(r#"{"state":"starting"}"#).unwrap();
+        service.states.send(READY).unwrap();
+        assert_eq!(
+            service.control().await_home(health.clone()).unwrap(),
+            health
+        );
+
+        let service = Service::start();
+        service.states.send(r#"{"state":"starting"}"#).unwrap();
+        service
+            .states
+            .send(r#"{"state":"refused","fault":"backend_failed","log":"/logs/home.log"}"#)
+            .unwrap();
+        assert_eq!(
+            service.control().await_home(health).unwrap(),
+            json!({"status": "backend_failed", "log": "/logs/home.log"})
+        );
     }
 
     #[test]
     fn a_start_is_awaited_until_the_socket_opens() {
         let service = Service::starting();
         let state = thread::scope(|scope| {
-            let waiting = scope.spawn(|| service.control().await_started(STATE_GUARD));
+            let waiting = scope.spawn(|| service.control().await_started(None));
             service.await_polls(3);
             service.show(Some("ready"), true);
             waiting.join().unwrap().unwrap()
@@ -1231,12 +1368,12 @@ mod tests {
         let guard = Duration::from_secs(60);
         let begun = Instant::now();
         let state = thread::scope(|scope| {
-            let waiting = scope.spawn(|| service.control().await_started(guard));
+            let waiting = scope.spawn(|| service.control().await_started(Some(guard)));
             service.await_polls(2);
             service.show(None, false);
             waiting.join().unwrap().unwrap()
         });
-        assert_eq!(state.status(), "unavailable");
+        assert_eq!(state.status(), "absent");
         assert!(begun.elapsed() < guard / 4);
     }
 

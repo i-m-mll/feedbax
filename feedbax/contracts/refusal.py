@@ -988,6 +988,10 @@ class OutputUnreadable(Refusal, code="output_unreadable", text="The saved {outpu
     output: Name
 
 
+class CheckoutRemoved(Refusal, code="checkout_removed", text="The checkout {path} that queued this run is gone."):
+    path: Name
+
+
 class ProjectMissing(Refusal, code="project_missing", text="The project does not exist."):
     project: Key
 
@@ -1121,8 +1125,8 @@ class KeptOutput(StrictModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    run: str
-    """The run that makes it, as the submission's items name it."""
+    at: Place
+    """The row that makes it, and the Analyze node when a node makes it: where its Keep is."""
     output: str
     size: int = Field(ge=0)
 

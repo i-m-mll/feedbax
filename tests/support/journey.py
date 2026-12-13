@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager as ContextManager, ExitStack, closing, contextmanager
+from copy import deepcopy
 from dataclasses import dataclass, field
 import json
 import os
-import re
 from pathlib import Path
 import shutil
 import sqlite3
@@ -26,6 +26,7 @@ from feedbax.contracts.effective_success import NotKeptProduct, ReceiptProduct
 from feedbax.contracts.project import Project
 from feedbax.examples import load_shipped_projects
 from feedbax.host import HostClient
+from feedbax.jobs import AutomaticRun
 from feedbax.persistence.dataset import dataset_member
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, store_key
 from feedbax.persistence.dataset import open_stored_dataset
@@ -40,15 +41,17 @@ from tests.support.saved_project import save_project
 
 TARGET = "/v1/task/output/target_pos"
 FORCE = "/v1/model/state/plant/effector~1force"
-STEPS = ("train", "train_b", "train_c", "conditions", "resp", "analyze", "synthesize", "synth_eval", "synth_read")
+CLOCK_VIEW = "trials"
+"""The Analyze's figure drawn on the trial clock of the Evaluate behind the Analyze it reads."""
+STEPS = ("train", "train_b", "train_c", "conditions", "best", "resp", "analyze", "synthesize", "synth_eval", "synth_read")
 
 
 def journey_definition(*, kept: bool) -> dict:
     """The chain of the owner's test bank: two Trains and a third, two updates long, that starts from the first's
     checkpoint; an Evaluate of the first Train and one row of the second over a mass axis that keeps only the target
-    unless ``kept``; an Analyze swept over that Evaluate's
-    subjects; an Analyze that reads it, with a figure, and a Report of that figure. Beside it, a Synthesize whose
-    Evaluate keeps nothing unless ``kept``, and an Analyze that reads that Evaluate."""
+    unless ``kept``; an Analyze swept over that Evaluate's subjects; an Analyze that reads it, with a figure, one on the
+    trial clock, and a Report of the first. Beside it, an Evaluate of the second Train's run with the lowest loss; a
+    Synthesize whose Evaluate keeps nothing unless ``kept``, and an Analyze that reads that Evaluate."""
     definition = two_model_definition(MASSES)
     documents, steps = definition["documents"], definition["steps"]
     del steps["conditions_b"]
@@ -62,6 +65,10 @@ def journey_definition(*, kept: bool) -> dict:
         ]}],
         "inputs": {"checkpoint": {"step": "train", "checkpoint": "last"}},
     }
+    steps["best"] = {
+        "label": "Best", "kind": "evaluate", "base": {"inline": deepcopy(steps["conditions"]["base"]["inline"])},
+        "inputs": {"subject": {"step": "train_b", "checkpoint": "last", "where": {"rule": "lowest 1 train_loss"}}},
+    }
     analysis = documents["velocity-analysis"]["payload"]
     align = analysis["operations"].pop("align")
     documents["resp-analysis"] = {"label": "Resp", "schema": documents["velocity-analysis"]["schema"], "payload": {
@@ -74,6 +81,13 @@ def journey_definition(*, kept: bool) -> dict:
         "sweep": {"axes": {"network": {"label": "Network", "input": "states"}}},
     }
     analysis["operations"]["summarize"]["inputs"]["dataset"] = {"input": "states"}
+    analysis["views"][CLOCK_VIEW] = {"label": "Trials", "inputs": {"states": {"input": "states"}}, "figure": {
+        "data": ["states"], "layout": {"trials": {"row": 1, "col": 1}},
+        "layers": {"trials": {
+            "role": "states", "panel": "trials", "mark": "line", "group": ["member", "condition", "trial"],
+            "encode": {"x": "state_time", "y": "parallel_velocity"},
+        }},
+    }}
     steps["analyze"]["inputs"]["states"] = {"step": "resp", "element": "align", "product": "velocity"}
     shipped = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     task = shipped["documents"]["simple-reaches-task"]
@@ -152,50 +166,15 @@ def made(store: ImmutableArtifactBlobProvider) -> dict[OutputKey, list[Made]]:
 
 
 def same_values(output: Made, reference: Made) -> bool:
-    """Whether ``output`` holds what ``reference`` holds: the same bytes, or the same values once what records how
-    it was made is set aside. A Train's metrics are compared by each variable and each coordinate its variables use,
-    whatever segments a resume left them in; a figure names the jobs it was drawn from, so a figure or a Report
-    holding one is compared without those names."""
+    """Whether ``output`` holds what ``reference`` holds: the same bytes. A Train's metrics are compared by each
+    variable and each coordinate its variables use, whatever segments a resume left them in."""
     if output.product.recorded.sha256 == reference.product.recorded.sha256:
         return True
-    if not (output.kept and reference.store.holds(reference.ref)) or dataset_media(output):
+    if not (output.kept and reference.store.holds(reference.ref)):
         return False
     if output.product.recorded.media_type == reference.product.recorded.media_type == TRAIN_METRIC_HISTORY_MEDIA_TYPE:
         return _same_datasets(output, reference, lambda made: open_metric_dataset(made.store, made.product.recorded))
-    return _content(output.store, output.ref, output.product.recorded.tree) == _content(
-        reference.store, reference.ref, reference.product.recorded.tree,
-    )
-
-
-_DIGEST = re.compile(rb"[0-9a-f]{64}")
-
-
-def _content(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, tree: bool) -> object:
-    """An output's content without the jobs a figure names, and, in a tree, without the digests that name its files."""
-    data = store.object_path(ref).read_bytes()
-    if tree:
-        listing = json.loads(data)
-        return sorted(
-            (_DIGEST.sub(b"-", item["relative_path"].encode()), _content(store, ContentObjectRef(tuple(item["object"])), False))
-            for item in listing["files"]
-        )
-    try:
-        return _without_jobs(json.loads(data))
-    except ValueError:
-        return _DIGEST.sub(b"-", data)
-
-
-def _without_jobs(value: object) -> object:
-    """``value`` without job ids. A figure names, per input, each attempt of each run it read; a run whose outputs
-    came from two attempts is named twice, so a list of named attempts becomes the runs it names, once each."""
-    if isinstance(value, dict):
-        return {key: _without_jobs(item) for key, item in value.items() if key != "job_id"}
-    if isinstance(value, list):
-        items = [_without_jobs(item) for item in value]
-        if value and all(isinstance(item, dict) and "job_id" in item for item in value):
-            return list({json.dumps(item, sort_keys=True): item for item in items}.values())
-        return items
-    return value
+    return False
 
 
 def _same_datasets(output: Made, reference: Made, open_dataset: Callable[[Made], ContextManager[Dataset]]) -> bool:
@@ -428,11 +407,14 @@ class Journey:
         self.serve(self.host.root.relative_to(self.root.resolve()).as_posix())
 
     @contextmanager
-    def api(self) -> Iterator[TestClient]:
-        """A client of a backend of the project's folder on its own client of the Host, as a Studio window reaches it."""
+    def api(self, automatic_run: AutomaticRun = "off") -> Iterator[TestClient]:
+        """A client of a backend of the project's folder on its own client of the Host, as a Studio window reaches it,
+        whose maintenance runs ``automatic_run``."""
         from feedbax.web.app import create_app
 
-        app = create_app(projects_dir=self.projects, automatic_run="off", host=HostClient(self.host.root, interpreter=None))
+        app = create_app(
+            projects_dir=self.projects, automatic_run=automatic_run, host=HostClient(self.host.root, interpreter=None),
+        )
         with TestClient(app) as client:
             yield client
 

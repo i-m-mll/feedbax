@@ -912,9 +912,9 @@ def _evaluate_documents(plan, key, definition, bundle, regions: StoredRegionReso
                 settings = RolloutParameters.model_validate(effective.spec.params)
                 subject_ref = effective.inputs["subject"][0].reference
                 if upstream and isinstance(subject_ref, BestRank):
-                    candidate = next(candidate for candidate in subject_ref.candidates
-                                     if (candidate.variant, candidate.row) == (upstream.variant, upstream.row))
-                    settings = settings.for_best_candidate(candidate.key)
+                    subject = run.inputs["subject"]
+                    candidate = subject_ref.candidates[subject.candidates.index(upstream)]
+                    settings = settings.for_best_candidate(candidate.request_id)
                 if settings.variation and settings.variation != params.variation:
                     lowered = resolve_evaluation_variant(
                         source_graph, documents.task_source, settings.variation, components=bundle.components,

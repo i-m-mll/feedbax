@@ -69,3 +69,16 @@ def pair_left(
     params: TrialSummaryParameters,
 ) -> Annotated[Dataset, DatasetOutput("summary", _SUMMARY, label="Velocity summary", carries="left")]:
     return summarize(right, params)
+
+
+@operation(settings=WholeParameters, label="Pair over")
+def pair_over(
+    network: Annotated[Dataset, _STATES.model_copy(update={
+        "label": "Network", "selected_variables": {}, "takes": WholeDimensions(parameter="whole"),
+    })],
+    reference: Annotated[Dataset, _STATES.model_copy(update={
+        "label": "Reference", "selected_variables": {}, "takes": WholeDimensions(parameter="whole"),
+    })],
+    params: WholeParameters,
+) -> Annotated[Dataset, DatasetOutput("velocity", _VELOCITY, label="Aligned velocity", carries="network")]:
+    return aligned_velocity(network, AlignedVelocityParameters.model_validate(params.model_dump(exclude={"whole"})))

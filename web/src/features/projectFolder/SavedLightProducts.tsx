@@ -11,7 +11,7 @@ import { NotKept } from '@/components/activity/NotKept';
 import type { StudioCommand } from '@/features/projectWindow/studioCommands';
 import { notKept, useResultHold } from './resultKeeping';
 import { useTimeUnit } from '@/components/timeline/timeText';
-import { axisAttribute, FigureClockContext, figureInUnit, marksTrials, plottedTraces, timePanels, traceTrial, trialRestyle, type TimePanel } from './figureClock';
+import { axisAttribute, FigureClockContext, figureInUnit, marksTrials, plottedTraces, timePanels, traceTrial, trialRestyle, type DrawnFrom, type TimePanel } from './figureClock';
 import { Button } from '@/components/ui/Button';
 import { Section } from '@/components/ui/Section';
 import { StudioName } from '@/help/StudioName';
@@ -107,8 +107,13 @@ async function readFigure(source: FigureSource, signal: AbortSignal): Promise<St
 
 const figureSize = 'h-[min(70vh,36rem)] min-h-80';
 
-/** A figure's plot; under Mean, `Not kept` with `recompute` when an output it reads was released. */
-function SavedPlot({ source, name, recompute }: { source: FigureSource; name: string; recompute?: StudioCommand }) {
+/**
+ * A figure's plot, which declares the jobs it was drawn from; under Mean, `Not kept` with `recompute` when an output it
+ * reads was released.
+ */
+function SavedPlot({ source, drawnFrom, name, recompute }: {
+  source: FigureSource; drawnFrom: DrawnFrom; name: string; recompute?: StudioCommand;
+}) {
   const target = useRef<HTMLDivElement>(null);
   const lines = useRef<(HTMLDivElement | null)[]>([]);
   /** The drawn plot, and the seconds each unit of its time axes reads. */
@@ -118,13 +123,15 @@ function SavedPlot({ source, name, recompute }: { source: FigureSource; name: st
   const { clock, declare } = useContext(FigureClockContext);
   const latest = useRef(clock);
   latest.current = clock;
+  const drawnFromLatest = useRef(drawnFrom);
+  drawnFromLatest.current = drawnFrom;
   const read = useQuery({ queryKey: ['saved-plotly-figure', source], queryFn: ({ signal }) => readFigure(source, signal) });
   useResultHold(source.kind === 'mean' ? source.project : '', read.data?.holds ?? []);
   const figure = read.data?.figure;
-  const runs = figure?.layout.meta.runs;
+  const declared = JSON.stringify(drawnFrom);
   useEffect(() => {
-    if (declare && runs) declare(runs);
-  }, [declare, runs]);
+    declare?.(JSON.parse(declared) as DrawnFrom);
+  }, [declare, declared]);
   const epoch = clock?.epoch ?? null;
   const unit = useTimeUnit();
   const step = clock?.step;
@@ -155,7 +162,7 @@ function SavedPlot({ source, name, recompute }: { source: FigureSource; name: st
         plotted.on('plotly_click', ({ points, event }) => {
           const trace = clickedTrace(plotted, product, points, event.clientY);
           const trial = trace === undefined ? undefined : traceTrial(product, trace);
-          if (trial !== undefined && marksTrials(product, latest.current)) latest.current!.pickTrial(trial);
+          if (trial !== undefined && marksTrials(drawnFromLatest.current, latest.current)) latest.current!.pickTrial(trial);
         });
         if (active) setDrawn({ node: plotted, per });
       } catch (error) {
@@ -168,7 +175,7 @@ function SavedPlot({ source, name, recompute }: { source: FigureSource; name: st
       purge?.();
     };
   }, [shown, theme, plot.attempt]);
-  const restyle = figure && trialRestyle(figure, clock);
+  const restyle = figure && trialRestyle(figure, drawnFrom, clock);
   const restyled = JSON.stringify(restyle);
   useEffect(() => {
     if (!drawn || !restyle) return;
@@ -268,7 +275,7 @@ export function SavedFigureResult({ history, name, project, revision, mean, reco
   recompute?: StudioCommand;
 }) {
   const { declare } = useContext(FigureClockContext);
-  // The runs stay declared while the plot is read again for another Mean, which keeps the clock, and its open menus,
+  // The jobs stay declared while the plot is read again for another Mean, which keeps the clock, and its open menus,
   // on the same trials; they are withdrawn when the result is no longer shown.
   useEffect(() => () => declare?.(undefined), [declare]);
   return <LightResultChoice history={history} holds={({ products }) => !!products.figure} className="space-y-2 p-2">
@@ -276,7 +283,7 @@ export function SavedFigureResult({ history, name, project, revision, mean, reco
       const source: FigureSource = mean
         ? { kind: 'mean', project, revision, jobId: shown.job_id, mean }
         : { kind: 'saved', url: shown.products.figure };
-      return <SavedPlot key={JSON.stringify(source)} source={source} name={name}
+      return <SavedPlot key={JSON.stringify(source)} source={source} drawnFrom={shown.drawn_from ?? []} name={name}
         recompute={shown === history.result ? recompute : undefined} />;
     }}
   </LightResultChoice>;

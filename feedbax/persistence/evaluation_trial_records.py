@@ -10,7 +10,6 @@ from pydantic import Field, ValidationError
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.expression_registry import Evaluation
-from feedbax.contracts.expression_values import DrawValue, Level, ValueBase
 from feedbax.contracts.rollout_dataset import (
     EPOCH_FIELDS, RolloutModelOutput, point_field as _point_field, task_field as _task_field,
     term_field as _term_field, trial_variable_key,
@@ -19,6 +18,7 @@ from feedbax.contracts.semantic_values import model_state_address, retained_mode
 from feedbax.contracts.studio_place import path_parts
 from feedbax.contracts.trial_clock import TrialClockChoice, TrialMeanOptions
 from feedbax.contracts.trial_record import TaskTimelineCue, TrialRecord, TrialStateTrack, TrialTerm
+from feedbax.execution.evaluation_fields import discrete_trial_variables
 from feedbax.execution.trial_clock import TrialClockRecord
 from feedbax.execution.trial_places import BoundTermPlaces, TrialPlacePlan, finite_points, project_term_places
 from feedbax.execution.trial_record import SetChoices, intervention_windows, trial_set_entries, trial_weight_values
@@ -144,22 +144,11 @@ def recorded_trial_layout(
     for output in model_outputs:
         if output.reset_readable and output.type.space == "point" and output.type.shape == (2,):
             positions.append(output.key)
-    choices = {
-        variable.id for variable in document.variables
-        if isinstance(variable.value, DrawValue) and variable.value.family == "choice"
-    } if document is not None else set()
-    if document is not None:
-        # All rows of a fixed cohort assign the same fields. Each one has a finite
-        # authored set of values in this evaluation, even for real-valued positions.
-        choices.update(document.validation_trials[0].variables, document.validation_set_axes)
     return RecordedTrialLayout(
         epochs=task.epochs,
         positions=tuple(positions),
         configurations=tuple(field.key for field in states if field.configuration),
-        discrete_variables=tuple(
-            value.id for value in task.interface.variables
-            if value.level < Level.STEP and (value.type.base != ValueBase.REAL or value.id in choices)
-        ),
+        discrete_variables=discrete_trial_variables(task, document),
         term_places=places.terms if places is not None else {},
     )
 
@@ -172,12 +161,15 @@ def _state_addresses(states: Sequence[RetainedStateField]) -> dict[str, str]:
 
 
 def clock_fields(summary: DatasetDescriptor) -> tuple[str, ...]:
-    """The outputs a trial clock reads besides ``summary``, whose descriptor is ``summary``: the epoch boundaries, and
-    each discrete variable its run records as an output of its own rather than as a coordinate of ``summary``."""
+    """The outputs a trial clock reads besides ``summary``, whose descriptor is ``summary``: none, since ``summary``
+    holds the clock, except for a ``summary`` written before it did, whose run recorded the epoch boundaries and each
+    discrete variable that is not a coordinate as outputs of their own. Those are read until that run's Evaluate gets
+    another attempt."""
     held = summary.variables.keys() | summary.coords.keys()
-    return (*EPOCH_FIELDS, *(
-        key for key in map(trial_variable_key, read_trial_layout(summary).discrete_variables) if key not in held
-    ))
+    return tuple(
+        key for key in (*EPOCH_FIELDS, *map(trial_variable_key, read_trial_layout(summary).discrete_variables))
+        if key not in held
+    )
 
 
 def read_trial_timeline(
