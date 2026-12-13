@@ -2962,8 +2962,10 @@ def read_settled_project_plan(
         for observed in remote_attempts:
             if observed.request_id not in requests:
                 continue
-            if observed.status in _HELD_STATUSES and view.authored_ref(observed.request_id) is not None:
-                # Held for a Resume, which a request with a result here does not take.
+            if observed.status in _HELD_STATUSES and (
+                current := view.authored_ref(observed.request_id)
+            ) is not None and current != observed.admitted_over:
+                # Held for a Resume, which an attempt that a later result here followed does not take.
                 continue
             # The Store's held attempt of a Train is known here only by its publications; a machine's observation
             # also says how it ended.

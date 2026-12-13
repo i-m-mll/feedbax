@@ -67,7 +67,7 @@ from feedbax.contracts.receipt_validity import InputDifference, ReceiptValidity,
 from feedbax.contracts.outputs import SUMMARY, Custody, Produces, custody
 from feedbax.contracts.effective_success import (
     EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion,
-    TerminalTrainSubject, last_checkpoint, predecessor_data,
+    TerminalTrainSubject, attempt_predecessor, last_checkpoint, predecessor_data,
 )
 from feedbax.contracts.request_refs import (
     BatchMember, BatchSetMember, BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, RequestId, RequestKind,
@@ -804,7 +804,9 @@ class JobService(PlanJobReader):
     ) -> StudioJobSubmission:
         """Admit selected rows from a server-issued saved Plan; each Train attempt stops at update ``until``. A row
         with a current result is reused, except the rows and Analyze elements ``again``, which execute. An attempt
-        of a request in ``predecessors`` supersedes the receipt named there when the Store has no result of it. An Evaluate run
+        of a request in ``predecessors`` supersedes the receipt named there when the Store has no result of it; a Train
+        attempt records the result it is admitted over, named there or else its request's result in the Store, which
+        decides whether it may be resumed (`continuable`). An Evaluate run
         that starts makes the outputs ``viewed`` names of it, for a window, as it makes those its readers read: not kept
         where its step does not keep them. ``status`` hears what the admission waits for, as it starts waiting.
 
@@ -1020,9 +1022,11 @@ class JobService(PlanJobReader):
                 item = items[name]
                 if isinstance(item, _Candidate):
                     side = {"side_run": side_run.record} if side_run is not None and name == side_run.address else {}
+                    over = predecessors.get(item.request)
+                    if over is None and item.kind == "train":
+                        over = view.authored_ref(item.request)
                     item = replace(
-                        item, data=item.data | {"revision": current.revision} | side
-                        | predecessor_data(predecessors.get(item.request)),
+                        item, data=item.data | {"revision": current.revision} | side | predecessor_data(over),
                         again=item.request in again_requests, project_root=current.project_root,
                     )
                 candidates.append(item)
@@ -2012,9 +2016,9 @@ class JobService(PlanJobReader):
 
     def resume(
         self, run: ResumedRun, job_id: str, token: str, *, guards: Sequence[Guard], until: int | None = None,
-        actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
+        actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"), over: ContentObjectRef | None = None,
     ) -> StudioActivityJob:
-        item = self.resume_submission(run, job_id, token, guards=guards, until=until, actor=actor).items[0]
+        item = self.resume_submission(run, job_id, token, guards=guards, until=until, actor=actor, over=over).items[0]
         if item.job_id is None:
             raise JobConflict(item.reason or "The run could not resume.")
         return self._activity_rows(self.host.jobs(job_id=item.job_id))[item.job_id]
@@ -2022,20 +2026,21 @@ class JobService(PlanJobReader):
     def resume_submission(
         self, run: ResumedRun, job_id: str, token: str, *, guards: Sequence[Guard], until: int | None = None,
         placement: AttemptTarget | None = None, actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
-        predecessor: ContentObjectRef | None = None,
+        over: ContentObjectRef | None = None,
     ) -> StudioJobSubmission:
         """Admit the continuation of Train attempt ``job_id`` as ``run`` at ``placement``, by default where the attempt
         ran when that is this Host, else here.
 
         The attempt is this Host's job, or else an entry in the run's Store of an attempt collected from another Host,
-        which resumes from that entry. It stops at update ``until``, and checks ``guards``. Its success supersedes
-        ``predecessor`` when the Store has no result of its request (`admit_plan`'s ``predecessors``).
+        which resumes from that entry. It stops at update ``until``, and checks ``guards``. ``over`` is what a record of
+        an attempt with no job here states it was admitted over (`continuable`). The continuation is admitted over the
+        same result, which its success supersedes when the Store has none of its request.
         """
         command = _resume_command(until)
         previous = self._retry(token, continues=job_id, command=command, placement=placement)
         if previous is not None:
             return previous
-        row, request, checkpoint, start = self.continuable(run.project, run.store, job_id, run.key)
+        row, request, checkpoint, start, over = self.continuable(run.project, run.store, job_id, run.key, over)
         # A machine's job resumes there, in the Store that machine reads.
         root = Path(row["data"]["manifest_root"]) if row is not None else run.store
         store = ImmutableArtifactBlobProvider(root)
@@ -2069,7 +2074,7 @@ class JobService(PlanJobReader):
         job = Job(
             id=uuid4().hex, project=run.project, request=request, launch=launch,
             continues=job_id if row is not None else None,
-            data=run.data | {"manifest_root": str(root), "runtime": launch.argv[0]} | predecessor_data(predecessor),
+            data=run.data | {"manifest_root": str(root), "runtime": launch.argv[0]} | predecessor_data(over),
         )
         result = self._admit(
             token,
@@ -2082,11 +2087,18 @@ class JobService(PlanJobReader):
         )
         return self._submission_for_action(result, project=run.project, continues=job_id, command=command)
 
-    def continuable(self, project: str, store: Path, job_id: str, run: ModelProductKey) -> ContinuableAttempt:
+    def continuable(
+        self, project: str, store: Path, job_id: str, run: ModelProductKey, over: ContentObjectRef | None = None,
+    ) -> ContinuableAttempt:
         """Train attempt ``job_id`` as a Resume continues it: this Host's job of ``project``, or else the entry
         ``store`` names for an attempt with no job here, collected from a machine or run under another Host home.
-        Refuses an attempt that is no Train, that has nothing to resume from, whose request has a result in ``store``
-        (``run`` is the row it continues), or that a Resume already continues."""
+
+        Refuses an attempt that is no Train, that has nothing to resume from, or that a Resume already continues; and
+        refuses it as `RunHasResult` for ``run``, the row it continues, when its request has a result in ``store`` other
+        than the one the attempt was admitted over, which then arrived after it. A job states what it was admitted
+        over in its data (`attempt_predecessor`); for an attempt with no job here, ``over`` is what the caller's
+        record states, such as a machine's delegation. An attempt with no such statement, admitted by an earlier
+        release or under another Host home, was admitted over none. No clock is compared."""
         from feedbax.persistence.effective_success import SuccessView
         from feedbax.persistence.train_job import read_named_train_job
 
@@ -2098,15 +2110,19 @@ class JobService(PlanJobReader):
             if not row["resumable"]:
                 raise JobConflict("This run has no checkpoint to resume.")
             checkpoint = row.get("checkpoint")
-            attempt = ContinuableAttempt(row, row["request"], checkpoint, (checkpoint or {}).get("completed_updates", 0))
+            attempt = ContinuableAttempt(
+                row, row["request"], checkpoint, (checkpoint or {}).get("completed_updates", 0),
+                attempt_predecessor(row["data"]),
+            )
         else:
             held = ImmutableArtifactBlobProvider(store)
             if (entry := read_named_train_job(held, job_id)) is None:
                 raise job_missing(job_id)
             if SuccessView(held).attempt_ref(job_id) is not None:
                 raise JobConflict("This run has no checkpoint to resume.")
-            attempt = ContinuableAttempt(None, entry.request.id, None, entry.recovery.pointer.completed_updates)
-        if SuccessView(ImmutableArtifactBlobProvider(store)).authored_ref(attempt.request) is not None:
+            attempt = ContinuableAttempt(None, entry.request.id, None, entry.recovery.pointer.completed_updates, over)
+        current = SuccessView(ImmutableArtifactBlobProvider(store)).authored_ref(attempt.request)
+        if current is not None and current != attempt.over:
             raise Refused(RunHasResult(run=run))
         if self.host.continuation(job_id) is not None:
             raise JobConflict("This run already has a continuation.")
@@ -2490,12 +2506,13 @@ def _not_resumable(kind: str) -> JobConflict:
 
 class ContinuableAttempt(NamedTuple):
     """An attempt a Resume can continue: its job here, or None for an entry collected from another Host; its request;
-    the checkpoint its job last published; and the update it resumes at."""
+    the checkpoint its job last published; the update it resumes at; and the result it was admitted over."""
 
     row: dict[str, Any] | None
     request: RequestId
     checkpoint: dict[str, Any] | None
     start: int
+    over: ContentObjectRef | None
 
 
 class ResumedRun(StrictModel):
@@ -3635,6 +3652,7 @@ def _project_activity(
         kind=job["request"].partition(":")[0],
         continues=job.get("continues"),
         unpublished=job.get("unpublished", False),
+        admitted_over=attempt_predecessor(job.get("data") or {}),
         status=status,
         phase=job_phase(job),
         reason=reason,

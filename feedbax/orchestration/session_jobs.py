@@ -637,7 +637,7 @@ def admit_saved_delegation(
     return jobs.resume_submission(
         resumed_run(reviewed, key), resumed, token, placement=placement, until=request.until,
         guards=reviewed.plan.steps[key.variant, key.step].guards,
-        predecessor=request.predecessors.get(actual[key]),
+        over=request.predecessors.get(actual[key]),
     )
 
 

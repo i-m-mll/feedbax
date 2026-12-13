@@ -8,7 +8,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, ConfigDict, Field, FiniteFloat, JsonValue, SecretStr, model_validator
 
-from feedbax.contracts.artifact_custody import StoreTransferProgress
+from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.code_validity import AttemptProvenance
 from feedbax.contracts.execution_target import (
@@ -1113,6 +1113,9 @@ class StudioActivityJob(StrictModel):
     unpublished: bool = False
     """Whether the attempt ended without success and has nothing a Resume can start from, so that it does not continue
     its predecessor."""
+    admitted_over: ContentObjectRef | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The result of its request the attempt was admitted over, as its job states it (`predecessor_data`). A Resume
+    of it is not taken once another result stands."""
     progress: JobProgress | None = None
     running_since_ms: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     """When the attempt last entered its running phase, in Unix epoch milliseconds."""

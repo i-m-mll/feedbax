@@ -16,13 +16,14 @@ import logging
 from pathlib import Path
 from threading import Condition, Event, Lock, Thread
 from time import monotonic, time_ns
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 from uuid import UUID, uuid4
 
 
 from feedbax.contracts.model_origin import ModelProductKey
 from feedbax.contracts.refusal import NoFailedOpening, Refused
 from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
+from feedbax.contracts.effective_success import attempt_predecessor
 from feedbax.contracts.execution_target import (
     LOCAL_PROFILE, LOCAL_RUN_KINDS, LOCAL_TARGET_ID, SESSION_RUN_KINDS, CloseWhenIdle, ExecutionTargets, ReadyTarget,
     SessionTargetProfile, TargetOption,
@@ -278,6 +279,11 @@ def remote_snapshot(
         "machine_catalog_version": state.catalog_version, "venue_cursors": list(state.cursors),
         "spending": state.spending, "runpod": state.runpod,
     })
+
+
+def _admitted_over(attempt: Mapping[str, Any] | None) -> ContentObjectRef | None:
+    """The result an observed machine attempt was admitted over, as its job data states it (`predecessor_data`)."""
+    return attempt_predecessor(attempt.get("data") or {}) if attempt is not None else None
 
 
 def remote_continued(state: RemoteRunsState) -> set[str]:
@@ -1518,6 +1524,10 @@ class ProjectRemoteRuns:
     def _held(self, project: str, store: Path) -> tuple[HeldAttempt, ...]:
         return self._records(lambda root: recorded_held(root, project, store))
 
+    def _held_over(self, project: str, store: Path, job_id: str) -> ContentObjectRef | None:
+        """What the custody record of machine attempt ``job_id``, held for ``store``, states it was admitted over."""
+        return _admitted_over(next((held.attempt for held in self._held(project, store) if held.attempt["id"] == job_id), None))
+
     def catalog(self, kinds: Sequence[RequestKind]) -> ExecutionTargets:
         return remote_catalog(self._read(), kinds)
 
@@ -1628,6 +1638,7 @@ class ProjectRemoteRuns:
             raise JobConflict("The run has changed since this attempt; run it again.")
         attempt = local.continuable(
             reviewed.project_id, reviewed.store_path, job_id, ModelProductKey(variant=key.variant, step=key.step, row=key.row),
+            self._held_over(reviewed.project_id, reviewed.store_path, job_id),
         )
         if job_id in remote_continued(self._read()):
             raise JobConflict("This run is already resuming on a machine.")
@@ -1688,14 +1699,15 @@ class ProjectRemoteRuns:
         state = self._read()
         if job_id in remote_continued(state):
             raise JobConflict("This run is already resuming on a machine.")
+        held = {str(item.attempt["id"]): item.attempt for item in self._held(run.project, run.store)}
         if any(job.job_id == job_id for machine in state.machines for job in machine.jobs):
             resumed = self.owner.resume(local, run, job_id, token, until=until, guards=tuple(guards))
             if resumed is not None:
                 return resumed
-            if not any(held.attempt["id"] == job_id for held in self._held(run.project, run.store)):
+            if job_id not in held:
                 # Its machine does not answer and has not reported how it ended: it may still be running there.
                 raise job_missing(job_id)
-        return local.resume(run, job_id, token, until=until, guards=guards)
+        return local.resume(run, job_id, token, until=until, guards=guards, over=_admitted_over(held.get(job_id)))
 
     def acknowledge(self, local: JobService, job_id: str) -> StudioActivityJob:
         seen = self.owner.acknowledge(local, job_id)
