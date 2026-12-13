@@ -32,11 +32,12 @@ from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor, OutputNotKept
 from feedbax.contracts.effective_success import (
-    NotKeptProduct, ReceiptProduct, Success, read_effective_request, success_content_ref,
+    BoundMember, NotKeptProduct, ReceiptProduct, Success, read_effective_request, success_content_ref,
 )
 from feedbax.contracts.expression_values import Expression
 from feedbax.contracts.execution_target import LOCAL_TARGET_ID, SessionTarget, TargetId
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, FigureDocument, PlotlyFigurePort
+from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
 from feedbax.contracts.studio_figure import FigureTaskNames
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.table_document import (
@@ -3123,11 +3124,11 @@ def _light_history(
         refused=isinstance(node, PlannedRun) and node.admission_problem is not None,
     )
     released = current is not None and _released(current, jobs, view)
-    result = _light_result(settled, current, released=released)
+    result = _light_result(settled, current, view, released=released)
     if released and isinstance(node, PlannedElement) and node.keep and status in {JobStatus.SUCCEEDED, JobStatus.STALE}:
         status, reason, result = JobStatus.NOT_RUN, None, None
     return LightHistory(
-        status, reason, result, _light_result(settled, prior.read() if prior is not None else None), changed,
+        status, reason, result, _light_result(settled, prior.read() if prior is not None else None, view), changed,
         _not_reproducible(node, current, superseded),
     )
 
@@ -3232,8 +3233,31 @@ def _light_products(success: Success) -> dict[str, str | None]:
     return {role: entry for role, entry in entries.items() if role in success.products}
 
 
+def _drawn_from(view: SuccessView, success: Success) -> list[str]:
+    """The attempts that made the data a figure was drawn from: following each bound dataset or metric history back
+    through the receipts of the outputs it was derived from, the attempt of the first that was derived from none. A
+    bound receipt need not be its attempt's committed one, as after a release; one the Store no longer holds names
+    no attempt."""
+    producers: dict[str, tuple[str, ...]] = {}
+
+    def lineage(member: BoundMember) -> tuple[str, ...]:
+        if member.selection is None or member.content.media_type not in {
+            DATASET_MEDIA_TYPE, TRAIN_METRIC_HISTORY_MEDIA_TYPE,
+        }:
+            return ()
+        ref = member.selection.receipt
+        if ref.sha256 not in producers:
+            if (receipt := view.held_receipt(ref)) is None:
+                return ()
+            sources = tuple(job for group in receipt.inputs.values() for parent in group for job in lineage(parent))
+            producers[ref.sha256] = sources or (receipt.attempt,)
+        return producers[ref.sha256]
+
+    return list(dict.fromkeys(job for members in success.inputs.values() for member in members for job in lineage(member)))
+
+
 def _light_result(
-    settled: SettledProjectPlan, attempt: PlanJobAttempt | None, *, released: bool = False,
+    settled: SettledProjectPlan, attempt: PlanJobAttempt | None, view: SuccessView, *, released: bool = False,
 ) -> StudioSavedLightResult | None:
     if attempt is None or attempt.light_success is None or attempt.successful_receipt is None:
         return None
@@ -3247,7 +3271,8 @@ def _light_result(
     }
     return StudioSavedLightResult(
         job_id=attempt.job_id, request_id=success.request.id, revision=attempt.revision, receipt=attempt.successful_receipt,
-        products=products, validity=attempt.validity, provenance=attempt.provenance,
+        products=products, drawn_from=_drawn_from(view, success) if PLOTLY_FIGURE_ROLE in products else [],
+        validity=attempt.validity, provenance=attempt.provenance,
         size_bytes=sum(product.recorded.size for members in success.products.values() for product in members),
         not_kept=released,
     )

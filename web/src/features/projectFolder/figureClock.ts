@@ -2,9 +2,7 @@ import { createContext } from 'react';
 import type { EvaluationRow, ShownPlan } from './shownPlan';
 import { studioUnit } from '@/components/activity/studioVocabulary';
 import type { TimeUnit } from '@/components/timeline/timeText';
-import type {
-  FigureLayoutMeta, FigureProduct, FigureRun,
-} from '@/generated/studioContracts';
+import type { FigureProduct } from '@/generated/studioContracts';
 
 /** The recorded run whose trials the clock shows: the job of the Evaluate result they were read from. */
 export interface ClockRun {
@@ -26,21 +24,22 @@ export interface FigureClock {
   readonly pickTrial: (trial: string) => void;
 }
 
-/** The window's clock as figures read it, and where a shown figure declares the runs its data was read from. */
+/** The jobs that made the data a figure was drawn from, as the Service states them beside the figure's result. */
+export type DrawnFrom = readonly string[];
+
+/** The window's clock as figures read it, and where a shown figure declares the jobs its data was drawn from. */
 export const FigureClockContext = createContext<{
   readonly clock?: FigureClock;
-  readonly declare?: (runs: FigureLayoutMeta['runs'] | undefined) => void;
+  readonly declare?: (drawnFrom: DrawnFrom | undefined) => void;
 }>({});
 
-const jobs = (runs: FigureLayoutMeta['runs']) => new Set(Object.values(runs).flat().map(({ job_id }: FigureRun) => job_id));
-
 /**
- * The saved evaluation whose current or previous result a figure's declared runs read, when they read exactly one; aliases
- * that project the same job are one evaluation.
+ * The saved evaluation whose current or previous result a figure was drawn from, when it was drawn from exactly one;
+ * aliases that project the same job are one evaluation.
  */
-export function declaredEvaluation(projection: ShownPlan | undefined, runs: FigureLayoutMeta['runs'] | undefined) {
-  if (!runs) return undefined;
-  const declared = jobs(runs);
+export function declaredEvaluation(projection: ShownPlan | undefined, drawnFrom: DrawnFrom | undefined) {
+  if (!drawnFrom) return undefined;
+  const declared = new Set(drawnFrom);
   const named = projection?.window_map?.evaluations?.filter(({ result, previous }) =>
     !!result && declared.has(result.job_id) || !!previous && declared.has(previous.job_id)) ?? [];
   const byJob = new Map(named.map((row) => [(row.result ?? row.previous)!.job_id, row]));
@@ -53,9 +52,9 @@ export const clockRun = (evaluation: EvaluationRow | undefined): ClockRun | unde
   return result ? { job_id: result.job_id } : undefined;
 };
 
-/** Whether the clock shows trials of a run `figure` declares, whose trials it may then mark. */
-export const marksTrials = (figure: FigureProduct, clock: FigureClock | undefined) =>
-  !!clock?.run && jobs(figure.layout.meta.runs).has(clock.run.job_id);
+/** Whether the clock shows trials of a job the figure was drawn from, whose trials it may then mark. */
+export const marksTrials = (drawnFrom: DrawnFrom, clock: FigureClock | undefined) =>
+  !!clock?.run && drawnFrom.includes(clock.run.job_id);
 
 /** A panel the playhead is drawn in: one whose x is the clock's time, measured from the clock's epoch. */
 export interface TimePanel {
@@ -162,12 +161,14 @@ const baseWidth = 2;
 
 /**
  * How the per-trial traces are drawn for the clock: under One the picked trial alone, under All every trial thin and
- * the picked one heavier; as authored when the clock shows no trial of the run the figure declares.
+ * the picked one heavier; as authored when the clock shows no trial of a job the figure was drawn from.
  */
-export function trialRestyle(figure: FigureProduct, clock: FigureClock | undefined): TrialRestyle | undefined {
+export function trialRestyle(
+  figure: FigureProduct, drawnFrom: DrawnFrom, clock: FigureClock | undefined,
+): TrialRestyle | undefined {
   const traces = figure.data.flatMap((_, index) => traceTrial(figure, index) === undefined ? [] : [index]);
   if (!traces.length) return undefined;
-  const marked = marksTrials(figure, clock) ? clock!.picked : undefined;
+  const marked = marksTrials(drawnFrom, clock) ? clock!.picked : undefined;
   const update: TrialRestyle['update'] = { visible: [], 'line.width': [], opacity: [] };
   for (const index of traces) {
     const trace = figure.data[index];

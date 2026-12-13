@@ -42,7 +42,7 @@ from feedbax.contracts.request_specs import (
     SynthesisRequestSpec,
 )
 from feedbax.contracts.strict_json import strict_json_loads
-from feedbax.contracts.studio_figure import FigureRun, FigureTaskNames
+from feedbax.contracts.studio_figure import FigureTaskNames
 from feedbax.contracts.studio_place import path_parts
 from feedbax.contracts.trial_clock import TrialMeanOptions, TrialMeanSelection
 from feedbax.contracts.table_document import TABLE_MEDIA_TYPE, TableDocument
@@ -258,14 +258,13 @@ def render_saved_figure(
         datasets = _dataset_inputs(
             store, request, bindings, stack, dict.fromkeys(bindings, spec.document), input_names, held=held,
         )
-        success = SuccessView(store)
         recorded = None
         if mean is not None:
             roles = {layer.role for layer in spec.document.layers if reads_trial_clock(layer)}
-            recorded = _recorded_figure_trials(success, roles, bindings, stack, held)
+            recorded = _recorded_figure_trials(SuccessView(store), roles, bindings, stack, held)
         figure = render_figure(
             spec.document, datasets, names=spec.names, mean=mean, recorded_trials=recorded,
-            runs=figure_source_runs(success, bindings), task_names=task_names,
+            task_names=task_names,
             binding_labels={role: names.fields for role, names in input_names.items()},
         )
         document = figure.to_json()
@@ -295,34 +294,6 @@ def dataset_producers(view: SuccessView, bindings: Bindings) -> frozenset[str]:
     for members in bindings.values():
         walk(members)
     return frozenset(found)
-
-
-def figure_source_runs(
-    view: SuccessView, bindings: Bindings,
-) -> dict[str, tuple[FigureRun, ...]]:
-    """Follow the figure's bound datasets to the runs that produced their source data."""
-    producers: dict[str, tuple[FigureRun, ...]] = {}
-
-    def lineage(member: BoundMember) -> tuple[FigureRun, ...]:
-        if member.selection is None or member.content.media_type not in {
-            DATASET_MEDIA_TYPE, TRAIN_METRIC_HISTORY_MEDIA_TYPE,
-        }:
-            return ()
-        ref = member.selection.receipt
-        if ref.sha256 not in producers:
-            receipt = view.read_receipt(ref)
-            sources = tuple(
-                run for group in receipt.inputs.values() for parent in group for run in lineage(parent)
-            )
-            producers[ref.sha256] = sources or (
-                FigureRun(job_id=receipt.attempt, request_id=receipt.request.id),
-            )
-        return producers[ref.sha256]
-
-    return {
-        role: tuple(sources.values()) for role, members in bindings.items()
-        if (sources := {run.job_id: run for member in members for run in lineage(member)})
-    }
 
 
 @cache

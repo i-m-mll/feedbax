@@ -1280,7 +1280,6 @@ export type FigureElement = {
 
 export type FigureLayoutMeta = {
   "panels": Record<string, FigurePanelMeta>;
-  "runs": Record<string, Array<FigureRun>>;
 };
 
 export type FigureMarginParams = {
@@ -1304,11 +1303,6 @@ export type FigureProduct = {
   "data": Array<PlotlyTrace>;
   "layout": PlotlyLayout;
   "frames"?: Array<Record<string, JsonValue>> | null;
-};
-
-export type FigureRun = {
-  "job_id": string;
-  "request_id": string;
 };
 
 export type FigureTemplateRef = {
@@ -6458,6 +6452,7 @@ export type StudioSavedLightResult = {
   "revision"?: string | null;
   "receipt": JobReceipt;
   "products": Record<string, string>;
+  "drawn_from"?: Array<string>;
   "origin"?: ModelOrigin | null;
   "validity"?: ReceiptValidity | null;
   "provenance"?: AttemptProvenance | null;
@@ -12181,7 +12176,6 @@ export const FigureElementSchema: z.ZodType<FigureElement> = z.lazy(() =>
 export const FigureLayoutMetaSchema: z.ZodType<FigureLayoutMeta> = z.lazy(() =>
   z.object({
     "panels": z.record(z.string(), FigurePanelMetaSchema),
-    "runs": z.record(z.string(), z.array(FigureRunSchema)),
   }).strict()
 );
 
@@ -12211,13 +12205,6 @@ export const FigureProductSchema: z.ZodType<FigureProduct> = z.lazy(() =>
     "data": z.array(PlotlyTraceSchema),
     "layout": PlotlyLayoutSchema,
     "frames": z.union([z.array(z.record(z.string(), jsonValueSchema)), z.null()]).optional(),
-  }).strict()
-);
-
-export const FigureRunSchema: z.ZodType<FigureRun> = z.lazy(() =>
-  z.object({
-    "job_id": z.string(),
-    "request_id": z.string(),
   }).strict()
 );
 
@@ -19069,6 +19056,7 @@ export const StudioSavedLightResultSchema: z.ZodType<StudioSavedLightResult> = z
     "revision": z.union([z.string().regex(new RegExp("^[a-f0-9]{64}$")), z.null()]).optional(),
     "receipt": JobReceiptSchema,
     "products": z.record(z.string(), z.string()),
+    "drawn_from": z.array(z.string()).optional(),
     "origin": z.union([ModelOriginSchema, z.null()]).optional(),
     "validity": z.union([ReceiptValiditySchema, z.null()]).optional(),
     "provenance": z.union([AttemptProvenanceSchema, z.null()]).optional(),
@@ -21722,7 +21710,6 @@ export interface ContractTypeMap {
   FigureMarginParams: FigureMarginParams;
   FigurePanelMeta: FigurePanelMeta;
   FigureProduct: FigureProduct;
-  FigureRun: FigureRun;
   FigureTemplateRef: FigureTemplateRef;
   FigureTraceMeta: FigureTraceMeta;
   FileDifference: FileDifference;
@@ -23037,7 +23024,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   FigureMarginParams: FigureMarginParamsSchema,
   FigurePanelMeta: FigurePanelMetaSchema,
   FigureProduct: FigureProductSchema,
-  FigureRun: FigureRunSchema,
   FigureTemplateRef: FigureTemplateRefSchema,
   FigureTraceMeta: FigureTraceMetaSchema,
   FileDifference: FileDifferenceSchema,

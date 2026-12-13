@@ -13,7 +13,7 @@ from plotly.subplots import make_subplots
 from feedbax.contracts.dataset import TrialFigureTime
 from feedbax.contracts.figure_document import FigureDocumentView, FigurePanel
 from feedbax.contracts.figure_layout import DataDerivedAxisRange, FigureView, PanelAxis
-from feedbax.contracts.studio_figure import FigureLayoutMeta, FigurePanelMeta, FigureRun
+from feedbax.contracts.studio_figure import FigureLayoutMeta, FigurePanelMeta
 from feedbax.plot.ranges import calculate_array_minmax
 
 
@@ -196,7 +196,6 @@ def assemble_figure_grid(
     *,
     references: Mapping[str, Sequence[AxisReference]] = MappingProxyType({}),
     panel_times: Mapping[str, TrialFigureTime | None] = MappingProxyType({}),
-    runs: Mapping[str, tuple[FigureRun, ...]] = MappingProxyType({}),
 ) -> go.Figure:
     rows = max(panel.row for panel in panels)
     cols = max(panel.col for panel in panels)
@@ -247,7 +246,7 @@ def assemble_figure_grid(
         )
     _set_derived_ranges(axes, traces, references)
     _set_view(figure, view)
-    figure.layout.meta = FigureLayoutMeta(panels=panel_meta, runs=dict(runs)).model_dump(
+    figure.layout.meta = FigureLayoutMeta(panels=panel_meta).model_dump(
         mode="json", exclude_none=True,
     )
     return figure
