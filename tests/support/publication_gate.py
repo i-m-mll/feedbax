@@ -29,10 +29,12 @@ append = _Events.append
 
 
 def published(self, kind, data, *, sync=False):
+    gate = Path(os.environ["PUBLICATION_GATE"])
+    if kind == "publication" and (gate / "fail-unpublished").exists():
+        raise RuntimeError("The gate failed the Train before it published.")
     append(self, kind, data, sync=sync)
     if kind != "publication":
         return
-    gate = Path(os.environ["PUBLICATION_GATE"])
     update = data["checkpoint_product"]["checkpoint"]["completed_updates"]
     if (gate / f"fail-{update}").exists():
         raise RuntimeError(f"The gate failed the Train after update {update}.")

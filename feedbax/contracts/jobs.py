@@ -1110,6 +1110,9 @@ class StudioActivityJob(StrictModel):
     can_resume: bool = False
     allowed_actions: list[JobAction]
     continues: str | None = None
+    unpublished: bool = False
+    """Whether the attempt ended without success and has nothing a Resume can start from, so that it does not continue
+    its predecessor."""
     progress: JobProgress | None = None
     running_since_ms: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     """When the attempt last entered its running phase, in Unix epoch milliseconds."""

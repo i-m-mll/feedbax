@@ -272,11 +272,17 @@ def remote_snapshot(
 
 
 def remote_continued(state: RemoteRunsState) -> set[str]:
-    """The attempts a Resume on a machine continues, once approved and while its continuation can still be admitted."""
-    continued = {job.continues for machine in state.machines for job in machine.jobs if job.continues is not None}
+    """The attempts a Resume on a machine continues, once approved and while its continuation can still be admitted:
+    the machine's job, unless it ended unpublished, or an approved row no machine reports yet."""
+    observed = {job.job_id for machine in state.machines for job in machine.jobs}
+    continued = {
+        job.continues for machine in state.machines for job in machine.jobs
+        if job.continues is not None and not job.unpublished
+    }
     continued.update(
         opening.continues for opening in state.openings
-        if opening.continues is not None and any(row.status != JobStatus.FAILED for row in opening.rows)
+        if opening.continues is not None
+        and any(row.status != JobStatus.FAILED and row.job_id not in observed for row in opening.rows)
     )
     return continued
 
@@ -705,7 +711,11 @@ class StudioRemoteRuns:
         return quote
 
     def _continuing(self, attempt: str) -> bool:
-        return any(journal.continuing(attempt) for journal in self._openings.values())
+        with self._lock:
+            unpublished = {
+                job.job_id for observation in self._observations.values() for job in observation.jobs if job.unpublished
+            }
+        return any(journal.continuing(attempt, unpublished) for journal in self._openings.values())
 
     def staged(self, quote_id: UUID, project: str) -> bool:
         return any(journal.staged(quote_id, project=project) for journal in self._openings.values())

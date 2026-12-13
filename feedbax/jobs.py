@@ -3630,6 +3630,7 @@ def _project_activity(
         request_id=job["request"],
         kind=job["request"].partition(":")[0],
         continues=job.get("continues"),
+        unpublished=job.get("unpublished", False),
         status=status,
         phase=job_phase(job),
         reason=reason,
