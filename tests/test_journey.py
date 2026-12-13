@@ -25,7 +25,7 @@ from feedbax.persistence.store_format import STORE_FORMAT, store_format
 from tests.support.host import wait_until
 from tests.support.inline_host import InlineExecutor, deliveries_held, inline_host_at
 from tests.support.journey import FORCE, STEPS, Journey, authored, check, copy_folder, job_rows, project_id
-from tests.support.store_format import format_two
+from tests.support.store_format import format_three
 from tests.support.journey_rows import FRESH, OPERATIONS, PEEK, PEEK_AGAIN, READER, ROW, _unpeek, state_group
 
 pytest_plugins = ["tests.support.journey_rows"]
@@ -86,6 +86,10 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     (("format 1 Store",), "again row"),
     (("format 1 Store",), "collect"),
     (("format 1 Store",), "new Host home"),
+    ((FRESH, "run until", "format 3 Store"), "resume"),
+    ((FRESH, "run until", "resume", "format 3 Store"), "collect"),
+    (("format 3 Store",), "collect"),
+    (("format 3 Store",), "add reader of an intermediate update"),
     ((FRESH,), "run"),
     ((FRESH, "run until"), "resume"),
     ((FRESH, "run until", "restart Host"), "resume"),
@@ -280,7 +284,7 @@ def test_a_copied_home_lists_a_store_below_the_format_as_not_known_and_changes_n
     project's own open no longer converts it."""
     journey.stop()
     store = journey.store
-    format_two(store)
+    format_three(store)
     artifact_custody._opened.discard(store.root)
     before = _listing(store.root)
     copy_folder(journey.root / "host", journey.root / "host-copy")

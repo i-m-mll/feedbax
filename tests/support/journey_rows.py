@@ -16,9 +16,10 @@ import pytest
 import feedbax
 
 from feedbax.persistence import artifact_custody
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from tests.support.journey import FORCE, Journey, Reference, Saved, authored, project_id, relocate, run_reference
-from tests.support.store_format import format_one
+from tests.support.store_format import format_one, format_three
 
 ROW = "conditions@mass=nominal--model=default"
 """One row of the not-kept Evaluate."""
@@ -324,12 +325,23 @@ def retire(journey: Journey) -> None:
     journey.run()
 
 
-def format_one_store(journey: Journey) -> None:
-    """Rewrite the Store as its first format wrote it, as a Store an earlier release made is."""
+def _train_refs(store: ImmutableArtifactBlobProvider) -> dict[str, dict | None]:
+    """The value of each ref that names a Train attempt's or request's progress."""
+    return {
+        f"{kind}/{path.name}": store.read_ref(f"{kind}/{path.name}")
+        for kind in ("jobs", "held") for path in sorted((store.root / "refs" / kind).glob("*"))
+    }
+
+
+def _rewritten(journey: Journey, rewrite: Callable[[ImmutableArtifactBlobProvider], None]) -> None:
+    """Rewrite the Store as an earlier format wrote it, as a Store an earlier release made is, and serve it. Its
+    conversion gives back the Train refs it held."""
     journey.stop()
-    format_one(journey.store)
+    held = _train_refs(journey.store)
+    rewrite(journey.store)
     artifact_custody._opened.discard(journey.store.root.resolve())
     journey.serve("host")
+    assert held and _train_refs(journey.store) == held
 
 
 def run_until(journey: Journey) -> None:
@@ -559,13 +571,15 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "retire": retire,
     "restart Host": Journey.restart,
     "new Host home": Journey.new_home,
-    "format 1 Store": format_one_store,
+    "format 1 Store": lambda journey: _rewritten(journey, format_one),
+    "format 3 Store": lambda journey: _rewritten(journey, format_three),
     "run until": run_until,
     "again until": again_until,
     "again row fails": again_row_fails,
     "status": status,
     "resume": resume,
     "add reader of the held checkpoint": add_held_reader,
+    "add reader of an intermediate update": add_held_reader,
     "add synthesized train": add_synthesized_train,
     "again synthesize": again_synthesize,
     "run Evaluate of the held checkpoint": run_held_evaluate,

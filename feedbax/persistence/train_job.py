@@ -142,6 +142,14 @@ def _read[T: StrictModel](store: ImmutableArtifactBlobProvider, kind: type[T], r
     return model
 
 
+def write_attempt_header(store: ImmutableArtifactBlobProvider, header: TrainAttempt) -> ContentObjectRef:
+    return store.store_object(_canonical(header))
+
+
+def write_publication(store: ImmutableArtifactBlobProvider, publication: TrainPublication) -> ContentObjectRef:
+    return store.store_object(_canonical(publication))
+
+
 def read_publication(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> TrainJob:
     publication = read_publication_object(store, ref)
     header = read_attempt_header(store, publication.attempt)
@@ -326,14 +334,14 @@ def advance_train_job(
             raise ValueError("Train attempt custody changed during its advance")
         if isinstance(held, TrainAttempt):
             _verify_origin(store, header)
-            attempt = store.store_object(_canonical(header))
+            attempt = write_attempt_header(store, header)
         else:
             attempt = held.publication.attempt
         _verify_added(store, header, added, last)
         for checkpoint in added:
-            previous = store.store_object(_canonical(TrainPublication(
+            previous = write_publication(store, TrainPublication(
                 attempt=attempt, previous=previous, checkpoint=checkpoint,
-            )))
+            ))
         assert previous is not None
         if not store.compare_and_swap_ref(name, expected=current, replacement=_named(previous)):
             raise ValueError("Train attempt custody changed during its advance")
