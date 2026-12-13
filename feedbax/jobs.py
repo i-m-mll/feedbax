@@ -660,11 +660,14 @@ class PlanJobReader:
         for request in asked:
             with view.status_of(request):
                 current_attempt(request)
-                if request.startswith("train:") and not attempts[request]:
+                history = attempts[request]
+                if request.startswith("train:") and not any(
+                    row.status in _ACTIVE_PLAN_STATUSES or row.status is JobStatus.SUCCEEDED for row in history
+                ):
                     with reading:
                         held = _held_plan_attempt(view, request)
-                    if held is not None:
-                        attempts[request].append(held)
+                    if held is not None and all(row.job_id != held.job_id for row in history):
+                        history.append(held)
         return PlanJobAttempts(
             MappingProxyType({request: tuple(rows) for request, rows in attempts.items()}),
             host_answered,
@@ -3406,8 +3409,9 @@ def _evaluation_result(
 
 
 def _held_plan_attempt(view: ResultView, request: RequestId) -> PlanJobAttempt | None:
-    """The attempt the Store holds as Train ``request``'s progress, for a request no attempt here has: one that ended
-    without success on another Host home or a machine, which a Resume continues from its newest publication."""
+    """The attempt the Store holds as Train ``request``'s progress: the newest that ended without success, here, on
+    another Host home or on a machine. When no attempt here is it, it is the request's latest, which Resume continues
+    from its newest publication."""
     from feedbax.persistence.train_job import held_train_tip, read_publication
 
     if (tip := held_train_tip(view.store, request)) is None:
