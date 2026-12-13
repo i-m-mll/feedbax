@@ -86,7 +86,6 @@ from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIVE_STATES, JsonObject, 
 from feedbax.host.records import DeferredReuse, HeldState, JobsEvidence, KeptEvidence, TerminalReuse
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.evidence import EvidenceSegment
 from feedbax.contracts.refusal import NoSuchOutput, ProducerHasNoResult, Refusal, UpdateNotSaved
 from feedbax.contracts.dataset import OutputNotKept
 from feedbax.persistence.outputs import (
@@ -359,8 +358,9 @@ class PlanJobAttempt:
     """The guard a failed Train attempt did not meet."""
     trash: ObjectInTrash | None = None
     """The removal whose trash holds an object of the attempt's result, which is then not read."""
-    evidence: EvidenceSegment | None = None
-    """A light success's execution evidence, which says what code it ran."""
+    differs: tuple[str, ...] = ()
+    """The outputs a successful attempt made again differently from the result it superseded, with the same inputs,
+    code and environment, as its publication found them."""
     detail: ResultDetail | None = None
     """An Evaluate result's detail, which only a response that shows it reads."""
     shown: ShownResult | None = None
@@ -617,8 +617,8 @@ class PlanJobReader:
                 request_id=request_id, revision=job["data"].get("revision"),
                 target=attempt_target(job["data"].get("target")),
                 guard=_guard_violation(job),
+                differs=tuple((job.get("outcome") or {}).get("differs", ())) if succeeded else (),
                 trash=failure if isinstance(failure, ObjectInTrash) else None,
-                evidence=standing.evidence if light and standing is not None else None,
                 detail=ResultDetail(view, standing.ref) if evaluated else None,
                 shown=ShownResult(job["id"], partial(project, job, True, True)) if succeeded and intact and (
                     job["id"] in previous or not reads_result and decides and request_id.startswith("train:")
@@ -3468,7 +3468,6 @@ def _retained_plan_attempt(
         validity=validity, notice=ResultNotice(observer, view, published) if observer is not None else None,
         provenance=standing.provenance, request_id=request,
         target=success.target,
-        evidence=standing.evidence if is_light_request(request) else None,
         detail=ResultDetail(view, ref) if evaluated else None,
     )
 

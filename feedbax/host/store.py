@@ -58,7 +58,7 @@ from feedbax.persistence.store_damage import Unreadable, inspect_without_recordi
 if TYPE_CHECKING:
     from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
     from feedbax.contracts.effective_success import Success
-    from feedbax.persistence.effective_success import SuccessView
+    from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
     from feedbax.persistence.train_job import TrainAttempt
 
 
@@ -313,6 +313,14 @@ def jobs_written_to_store(database: Path, store_id: str, *, since: float | None,
         StoreJob(*row) for row in rows
         if row[3] is not None and (since is None or row[3] >= since * 1000) and (until is None or row[3] <= until * 1000)
     ]
+
+
+def _published(published: "PublishedSuccess") -> dict:
+    """What a terminal outcome records of its Store publication: the receipt, and the outputs it made again
+    differently, when there are some."""
+    return {"store_success": published.ref.model_dump(mode="json")} | (
+        {"differs": list(published.differs)} if published.differs else {}
+    )
 
 
 def dump(value, *, sort_keys: bool = False) -> str:
@@ -783,6 +791,7 @@ class Store:
                 return
             outcome = dict(data)
             outcome.pop("store_success", None)
+            outcome.pop("differs", None)
             if row["event_error"] and outcome["outcome"] == "succeeded":
                 outcome = {
                     "outcome": "failed",
@@ -840,14 +849,14 @@ class Store:
         self._check_completion_identity(row, outcome)
         collected = read_train_job(self._success_view(root).store, payload["collected_resume"]) if payload.get("collected_resume") else None
         data = json.loads(row["data"])
-        ref = publish_train_success(
+        published = publish_train_success(
             root, row["id"], row["request"], payload, outcome,
             self._train_start(row) if collected is None else None, collected=collected,
             target=attempt_target(data.get("target")), predecessor=attempt_predecessor(data),
             execution_evidence=self._execution_evidence(outcome),
             origins=self._train_origins(row) if collected is None else None,
         )
-        return outcome | {"store_success": ref}
+        return outcome | _published(published)
 
     def _train_origins(self, row: sqlite3.Row) -> dict[str, ContentObjectRef] | None:
         origins = self.origins(row, self.inputs(row))
@@ -976,19 +985,19 @@ class Store:
         payload = launch["payload"]
         binding = subject_binding(self.delivered(row))
         data = json.loads(row["data"])
-        ref = publish_evaluate_success(
+        published = publish_evaluate_success(
             attempt=row["id"], request_id=row["request"], project=row["project"],
             payload=payload, receipt=outcome["receipt"], binding=binding,
             target=attempt_target(data.get("target")), predecessor=attempt_predecessor(data),
             execution_evidence=self._execution_evidence(outcome),
         )
-        products = self._success_view(payload["manifest_root"]).read_receipt(ref).products
+        products = published.receipt.products
         # The outputs the job made: its receipt also restates those of the result it adds to.
         self._hold_not_kept(row, {
             role: tuple(product for product in items if custody(payload["produces"], product.name) is not Custody.NOT_MADE)
             for role, items in products.items()
         })
-        return outcome | {"store_success": ref.model_dump(mode="json")}
+        return outcome | _published(published)
 
     def _hold_not_kept(self, row: sqlite3.Row, products: Products) -> None:
         """Hold each output of `row`'s success that the Store does not keep, from the job's scratch."""
@@ -1009,7 +1018,7 @@ class Store:
             raise ValueError("Managed success must supply draft products and optional provider provenance.")
         payload = json.loads(row["launch"])["payload"]
         scratch = self.scratch(row) if self.scratch is not None else None
-        ref = publish_light_success(
+        published = publish_light_success(
             payload, row["id"], row["request"], self.delivered(row), outcome["products"],
             provider=outcome.get("provider"),
             target=attempt_target(json.loads(row["data"]).get("target")),
@@ -1019,12 +1028,8 @@ class Store:
         self._hold_not_kept(row, draft_products(outcome["products"]))
         return {
             "outcome": "succeeded",
-            "receipt": {
-                "manifest_id": row["id"],
-                "manifest_sha256": ContentObjectRef.model_validate(ref).sha256,
-            },
-            "store_success": ref,
-        }
+            "receipt": {"manifest_id": row["id"], "manifest_sha256": published.ref.sha256},
+        } | _published(published)
 
     @staticmethod
     def _execution_evidence(outcome: dict) -> ContentObjectRef:

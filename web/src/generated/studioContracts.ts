@@ -2445,7 +2445,6 @@ export type NotAnOperation = {
 export type NotReproducible = {
   "code": "not_reproducible";
   "at"?: Place;
-  "operation": string;
   "output": string;
 };
 
@@ -8898,9 +8897,8 @@ export const refusalTexts = {
   },
   "not_reproducible": {
     "kind": "refused",
-    "template": "Running {operation} again with the same code and environment made a different {output}.",
+    "template": "Made again from the same inputs with the same code and environment, {output} differs.",
     "slots": {
-      "operation": "name",
       "output": "name"
     }
   },
@@ -13729,7 +13727,6 @@ export const NotReproducibleSchema: z.ZodType<NotReproducible> = z.lazy(() =>
   z.object({
     "code": z.literal("not_reproducible"),
     "at": PlaceSchema.optional(),
-    "operation": z.string(),
     "output": z.string(),
   }).strict()
 );

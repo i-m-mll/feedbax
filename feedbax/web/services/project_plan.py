@@ -275,8 +275,6 @@ class LightHistory:
     result: StudioSavedLightResult | None
     previous: StudioSavedLightResult | None
     changed: StudioDefinitionChange | None = None
-    problem: Refusal | None = None
-    """A Problem on the node's result that does not keep it from running: ``not_reproducible``."""
 
 
 @dataclass(frozen=True)
@@ -390,6 +388,29 @@ class ProjectPlanRead:
                 trash.within(at) for request in _row_requests(row)
                 if (attempts := self.jobs.by_request.get(request)) and (trash := attempts[-1].trash) is not None
             )
+
+    def remade_problems(self, steps: Collection[StepAt] | None) -> Iterator[NotReproducible]:
+        """For each run of ``steps``, and each Analyze element of one, whose result made an output again differently
+        from the result it superseded, the Problem naming that output."""
+        for row in self.settled.plan.rows_of(steps):
+            if isinstance(row, PlannedRun):
+                places = ((row.request_id, Place(variant=row.key.variant, step=row.key.step, row=row.key.row)),)
+            elif isinstance(row, PlannedAnalyzeRun):
+                places = tuple((element.request_id, Place(
+                    variant=row.key.variant, step=row.key.step, row=row.key.row,
+                    path=f"payload.operations.{key.name}", part=definition_place(
+                        ("payload", "operations", key.name), lambda _slot: None, element=key.name, element_name=element.label,
+                    ),
+                )) for key, element in row.elements.items())
+            else:
+                continue
+            for request, at in places:
+                result = next((
+                    attempt for attempt in reversed(self.jobs.by_request.get(request, ()))
+                    if attempt.status is JobStatus.SUCCEEDED
+                ), None)
+                if result is not None and result.differs:
+                    yield NotReproducible(output=result.differs[0], at=at)
 
     def latest_attempt(self, key: RunKey | ElementKey) -> PlanJobAttempt | None:
         """The latest attempt of a run's Train or Evaluate request, or of a Report, Synthesize or Analyze element's."""
@@ -610,10 +631,7 @@ class ProjectPlanRead:
             problems=[
                 *planned.problems,
                 *(problem for problem in self.evaluation_problems if includes(problem.at.variant, problem.at.step)),
-                *(
-                    problem for history in self.light.values()
-                    if (problem := history.problem) is not None and includes(problem.at.variant, problem.at.step)
-                ),
+                *(problem for problem in self.remade_problems(steps) if includes(problem.at.variant, problem.at.step)),
                 *(problem for problem in self.trash_problems(steps) if includes(problem.at.variant, problem.at.step)),
                 *(UndeclaredMetric(detail=attempts[-1].metric_problem, at=Place(
                     variant=row.key.variant, step=row.key.step, row=row.key.row, path="method",
@@ -3102,11 +3120,10 @@ def _light_history(
     plan = settled.plan
     attempts = jobs.by_request.get(node.request_id, ())
     current = next((attempt for attempt in reversed(attempts) if attempt.light_success is not None), None)
-    superseded = _superseded(view, current)
     addressed = jobs.by_address.get(plan_attempt_key(key), ())
     prior = next((attempt for attempt in reversed(addressed) if (
         attempt.light_success is not None and attempt != current
-    )), None) or superseded
+    )), None) or _superseded(view, current)
     changed = None
     if prior is not None and not attempts:
         assert prior.light_success is not None
@@ -3129,7 +3146,6 @@ def _light_history(
         status, reason, result = JobStatus.NOT_RUN, None, None
     return LightHistory(
         status, reason, result, _light_result(settled, prior.read() if prior is not None else None, view), changed,
-        _not_reproducible(node, current, superseded),
     )
 
 
@@ -3159,43 +3175,7 @@ def _superseded(view: ResultView, current: PlanJobAttempt | None) -> PlanJobAtte
     return PlanJobAttempt(
         success.attempt, JobStatus.SUCCEEDED, None, None, None, standing.receipt,
         light_success=success, provenance=standing.provenance, request_id=request, target=success.target,
-        evidence=standing.evidence,
     )
-
-
-def _not_reproducible(
-    node: PlannedRun | PlannedElement, current: PlanJobAttempt | None, superseded: PlanJobAttempt | None,
-) -> Refusal | None:
-    """The Problem on an Analyze node whose current result supersedes one that ran the same code in the same environment
-    on the same target and recorded another output, where either output is not kept."""
-    if current is None or superseded is None or not isinstance(node, PlannedElement):
-        return None
-    now, before = current.light_success, superseded.light_success
-    assert now is not None and before is not None and superseded.successful_receipt is not None
-    if (
-        now.supersedes is None or now.supersedes.sha256 != superseded.successful_receipt.manifest_sha256
-        or now.target != before.target or current.evidence is None or superseded.evidence is None
-        or current.evidence.code != superseded.evidence.code
-    ):
-        return None
-    differing = next((
-        name for name, members in now.products.items()
-        if (earlier := before.products.get(name)) is not None and len(earlier) == len(members)
-        and any(
-            (isinstance(a, NotKeptProduct) or isinstance(b, NotKeptProduct)) and a.recorded.sha256 != b.recorded.sha256
-            for a, b in zip(members, earlier, strict=True)
-        )
-    ), None)
-    if differing is None:
-        return None
-    run = node.key.run
-    return NotReproducible(operation=node.label or node.key.name, output=differing, at=Place(
-        variant=run.variant, step=run.step, row=run.row, path=f"payload.operations.{node.key.name}",
-        part=definition_place(
-            ("payload", "operations", node.key.name), lambda _slot: None,
-            element=node.key.name, element_name=node.label,
-        ),
-    ))
 
 
 def _operation_values(
