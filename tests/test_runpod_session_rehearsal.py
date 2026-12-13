@@ -407,7 +407,7 @@ def observe(state, ctx):
                 return terminal_without_rpc(run.venue / "host" / "host.sqlite", count=1)
 
             settled = wait_until(terminal)
-            assert [row[1] for row in settled] == ["succeeded"], settled
+            assert [row[1] for row in settled] == ["succeeded"], str(settled)
             record = run.driver.record(request.id)
             assert record.realization.probe["project"] == request.project.model_dump(mode="json")
             installed = subprocess.check_output([
@@ -495,7 +495,7 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     assert local_folders.read_plan(project_id, revision=None).revision != approved.revision
     gate.touch()
     rows = wait_until(lambda: terminal_without_rpc(venue / "host" / "host.sqlite"))
-    assert [row[1] for row in rows] == ["succeeded", "succeeded"], rows
+    assert [row[1] for row in rows] == ["succeeded", "succeeded"], str(rows)
     gate.unlink()
 
     reconnected = provider.jobs(driver, request.id)
