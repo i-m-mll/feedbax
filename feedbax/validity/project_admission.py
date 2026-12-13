@@ -17,7 +17,7 @@ from feedbax.contracts.effective_success import ExcludedProduct, EvaluationSubje
 from feedbax.contracts.outputs import SUMMARY, joins_items
 from feedbax.contracts.receipt_validity import FileDifference, InputDifference, ReceiptValidity, VersionNotice
 from feedbax.contracts.request_refs import ContentRef, LastMember, ProductRef, by_member
-from feedbax.validity.admission import decide_validity, observe_files, observe_notice
+from feedbax.validity.admission import decide_validity, observe_files, observe_notice, output_form_differences
 from feedbax.validity.environment import read_environment
 from feedbax.persistence.evidence import RecordedFile, trace_files, walk_evidence
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
@@ -124,7 +124,7 @@ class ProjectValidity:
         def decide(catalog: SourceCatalog) -> ReceiptValidity:
             inputs = (*checkpoint_differences, *current_input_differences(view, published.receipt, origins=origins))
             return decide_validity(
-                published.ref, input_differences=inputs, file_differences=self._files(view, published, catalog),
+                published.ref, form_differences=output_form_differences(published.receipt), input_differences=inputs, file_differences=self._files(view, published, catalog),
             )
 
         with phases.attributed("validity"):

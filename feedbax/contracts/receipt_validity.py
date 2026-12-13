@@ -42,6 +42,15 @@ class InputDifference(ReferenceValue):
     detail: Name | None = None
 
 
+class OutputFormDifference(ReferenceValue):
+    """An output stored in a form the present code no longer reads, as its receipt records the output's media type."""
+
+    kind: Literal["output_form"] = "output_form"
+    role: Name
+    before: str
+    after: str
+
+
 type CheckDomain = Literal["code", "environment"]
 
 
@@ -75,8 +84,9 @@ class ResultReplay(ReferenceValue):
     checks: Annotated[tuple[CheckDomain, ...], Field(min_length=1)]
 
 
-type ValidityReason = Annotated[FileDifference | InputDifference, Field(discriminator="kind")]
-"""Evidence that a result is out of date: an input or a recorded file differs from what its receipt bound."""
+type ValidityReason = Annotated[FileDifference | InputDifference | OutputFormDifference, Field(discriminator="kind")]
+"""Evidence that a result is out of date: an input or a recorded file differs from what its receipt bound, or an
+output is stored in a form the present code no longer reads."""
 
 
 class VersionNotice(ReferenceValue):

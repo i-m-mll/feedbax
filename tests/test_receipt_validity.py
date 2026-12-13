@@ -70,11 +70,11 @@ def test_code_registry_and_environment_differences_are_a_notice_and_only_evidenc
     assert [change.distribution for change in notice.environment] == ["jax"]
     receipt = store.store_object(b"receipt")
 
-    made_otherwise = decide_validity(receipt, file_differences=files)
+    made_otherwise = decide_validity(receipt, form_differences=(), file_differences=files)
     assert (made_otherwise.state, made_otherwise.reasons) == ("current", ())
 
     changed = FileDifference(path=SourcePath(scope="project", path="data.csv"), before="0" * 64, after="1" * 64)
-    stale = decide_validity(receipt, file_differences=(changed,))
+    stale = decide_validity(receipt, form_differences=(), file_differences=(changed,))
     assert (stale.state, stale.reasons) == ("stale", (changed,))
 
 
@@ -87,7 +87,7 @@ def test_an_unsettled_data_read_puts_a_result_out_of_date_and_an_unsettled_impor
     )
     catalog = SourceCatalog({"project": tmp_path})
     notice = observe_notice((trace,), catalog=catalog, registry={}, environment={}, read_object=store.get_object)
-    result = decide_validity(store.store_object(b"receipt"), file_differences=observe_files(trace_files(trace), catalog=catalog))
+    result = decide_validity(store.store_object(b"receipt"), form_differences=(), file_differences=observe_files(trace_files(trace), catalog=catalog))
     assert result.state == "stale"
     (reason,) = result.reasons
     assert (reason.kind, reason.path, reason.status) == ("file", data, "indeterminate")
@@ -110,7 +110,7 @@ def test_a_changed_file_inside_feedbax_is_a_code_notice_and_a_changed_project_fi
     catalog = SourceCatalog({scope: tmp_path / scope for scope in ("feedbax", "project")})
 
     def validity(trace: CodeTrace):
-        return decide_validity(receipt, file_differences=observe_files(trace_files(trace), catalog=catalog))
+        return decide_validity(receipt, form_differences=(), file_differences=observe_files(trace_files(trace), catalog=catalog))
 
     both = validity(trace)
     assert (both.state, [reason.path for reason in both.reasons]) == ("stale", [authored])

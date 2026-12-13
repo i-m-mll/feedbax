@@ -2568,6 +2568,13 @@ export type OutputBoundaryEnd = {
   "port": string;
 };
 
+export type OutputFormDifference = {
+  "kind"?: "output_form";
+  "role": string;
+  "before": string;
+  "after": string;
+};
+
 export type OutputNotKept = {
   "code": "output_not_kept";
   "at"?: Place;
@@ -8069,7 +8076,7 @@ export type ValidationTrialV2 = {
   "combination"?: "cross" | "zip";
 };
 
-export type ValidityReason = FileDifference | InputDifference;
+export type ValidityReason = FileDifference | InputDifference | OutputFormDifference;
 
 export type ValueAboveMaximum = {
   "code": "value_above_maximum";
@@ -13887,6 +13894,15 @@ export const OutputBoundaryEndSchema: z.ZodType<OutputBoundaryEnd> = z.lazy(() =
   z.object({
     "owner": z.literal("outputs"),
     "port": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
+  }).strict()
+);
+
+export const OutputFormDifferenceSchema: z.ZodType<OutputFormDifference> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("output_form").optional(),
+    "role": z.string().min(1),
+    "before": z.string(),
+    "after": z.string(),
   }).strict()
 );
 
@@ -21140,7 +21156,7 @@ export const ValidationTrialV2Schema: z.ZodType<ValidationTrialV2> = z.lazy(() =
 );
 
 export const ValidityReasonSchema: z.ZodType<ValidityReason> = z.lazy(() =>
-  z.union([FileDifferenceSchema, InputDifferenceSchema])
+  z.union([FileDifferenceSchema, InputDifferenceSchema, OutputFormDifferenceSchema])
 );
 
 export const ValueAboveMaximumSchema: z.ZodType<ValueAboveMaximum> = z.lazy(() =>
@@ -21915,6 +21931,7 @@ export interface ContractTypeMap {
   OrdinalColorScale: OrdinalColorScale;
   OutcomeUnknown: OutcomeUnknown;
   OutputBoundaryEnd: OutputBoundaryEnd;
+  OutputFormDifference: OutputFormDifference;
   OutputNotKept: OutputNotKept;
   OutputUnreadable: OutputUnreadable;
   OutputsElement: OutputsElement;
@@ -23229,6 +23246,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   OrdinalColorScale: OrdinalColorScaleSchema,
   OutcomeUnknown: OutcomeUnknownSchema,
   OutputBoundaryEnd: OutputBoundaryEndSchema,
+  OutputFormDifference: OutputFormDifferenceSchema,
   OutputNotKept: OutputNotKeptSchema,
   OutputUnreadable: OutputUnreadableSchema,
   OutputsElement: OutputsElementSchema,

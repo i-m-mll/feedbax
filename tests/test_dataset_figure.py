@@ -16,6 +16,7 @@ from feedbax.analysis.report_document import (
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, FieldDescriptor, TrialFigureTime
 from feedbax.contracts.effective_success import BoundMember, success_content_ref
 from feedbax.contracts.figure_document import (
+    PLOTLY_MEDIA_TYPE,
     FigureBindingError,
     FigureDocument,
     FigureLayerOmission,
@@ -302,7 +303,7 @@ def test_report_shares_repeated_figure_content_and_checks_omissions_before_rende
             ],
         }
     )
-    content = ContentRef(sha256="a" * 64, size=100, media_type="application/json")
+    content = ContentRef(sha256="a" * 64, size=100, media_type=PLOTLY_MEDIA_TYPE)
     figures = {
         "velocity": (FigureView(PlotlyFigureProduct(content=content), 450),),
         "comparison": (FigureView(PlotlyFigureProduct(
@@ -733,7 +734,7 @@ def test_report_repeats_a_view_once_per_run():
 
     def figure(letter: str) -> PlotlyFigureProduct:
         return PlotlyFigureProduct(
-            content=ContentRef(sha256=letter * 64, size=1, media_type="application/json"),
+            content=ContentRef(sha256=letter * 64, size=1, media_type=PLOTLY_MEDIA_TYPE),
         )
 
     def table(cell: str) -> TableContent:

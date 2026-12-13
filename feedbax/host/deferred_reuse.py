@@ -31,7 +31,7 @@ from feedbax.host.records import DeferredReuse
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
 from feedbax.persistence.store_damage import Unreadable, inspect_without_recording
-from feedbax.validity.admission import decide_validity, validity_reason
+from feedbax.validity.admission import decide_validity, output_form_differences, validity_reason
 from feedbax.validity.project_admission import (
     current_input_differences, file_differences, is_long, is_quick, request_kind, reuse_disposition,
 )
@@ -280,7 +280,9 @@ class DeferredAdmissions:
         except _UNAVAILABLE:
             self._execute_or_block(row, pending, "its result cannot be read", quick=quick, long=long)
             return
-        validity = decide_validity(published.ref, file_differences=files)
+        validity = decide_validity(
+            published.ref, form_differences=output_form_differences(published.receipt), file_differences=files,
+        )
         match reuse_disposition(validity, pending["policy"], quick=quick, long=long):
             case "reuse" if self._released(row, published, view):
                 self.db.execute("UPDATE deferred_reuses SET confirmed=1 WHERE job=?", (row["id"],))

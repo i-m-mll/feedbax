@@ -213,6 +213,7 @@ from feedbax.host.live_evaluate import live_objective_series
 from feedbax.contracts.rollout import CannotRun
 from feedbax.project_model_selection import trial_document_slots
 from feedbax.tasks.registry import PythonTaskRegistry
+from feedbax.validity.admission import retired_form
 from feedbax.web.services.axis_values import gather_axes
 from feedbax.web.services.set_authoring import trial_set_choices
 from feedbax.web.services.job_activity import HostEvent, JobActivity
@@ -3203,14 +3204,19 @@ def _operation_value(value: bool | int | float | complex) -> JsonValue:
 
 
 def _light_products(success: Success) -> dict[str, str | None]:
-    """The roles of a result that Studio reads, each with its entry file unless it is a dataset."""
+    """The roles of a result that Studio reads, each with its entry file unless it is a dataset; none whose output is
+    stored in a form the present code no longer reads."""
     if success.request.id.startswith(("analyze:", "synthesize:")):
         return {
             role: None for role, members in success.products.items()
             if len(members) == 1 and members[0].recorded.media_type == DATASET_MEDIA_TYPE
         }
     entries = {PLOTLY_FIGURE_ROLE: "figure.json", TABLE_ROLE: "table.json", "report": REPORT_HTML_NAME}
-    return {role: entry for role, entry in entries.items() if role in success.products}
+    return {
+        role: entry for role, entry in entries.items()
+        if role in success.products
+        and all(retired_form(item.name, item.recorded.media_type) is None for item in success.products[role])
+    }
 
 
 def _drawn_from(view: SuccessView, success: Success) -> list[str]:
