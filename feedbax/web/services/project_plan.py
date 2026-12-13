@@ -1789,6 +1789,7 @@ class ProjectPlanService:
                 rechecks.run(self)
 
         def stop() -> None:
+            self._closing.set()
             woken.set()
             thread.join()
 
