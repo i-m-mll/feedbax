@@ -422,8 +422,6 @@ def remote_opening_rows(facts: RemoteFacts, reviewed: SettledProjectPlan) -> dic
     return rows
 
 
-_FOLLOW_WAIT = 15.0
-"""How long one wait of an in-process follower lasts before it looks whether it was stopped."""
 
 _OPENING_STALLED = "The machine has not taken the runs yet. Retrying."
 
@@ -1187,8 +1185,12 @@ class StudioRemoteRuns:
         def send() -> None:
             after = None
             while not stopped.is_set():
-                latest = self.state(after, wait=_FOLLOW_WAIT)
-                if latest is not None and not stopped.is_set():
+                with self._lock:
+                    self._changed.wait_for(lambda after=after: stopped.is_set() or self._version != after)
+                if stopped.is_set():
+                    return
+                latest = self.state(after)
+                if latest is not None:
                     after = latest.version
                     receive(latest)
 
@@ -1421,6 +1423,12 @@ class ProjectRemoteRuns:
             with self._lock:
                 self._shown -= 1
                 self._reconcile()
+
+    def stop_following(self) -> None:
+        """Stop following the owner's state, whatever wanted it: the backend is ending."""
+        with self._lock:
+            self._shown, self._live = 0, False
+            self._reconcile()
 
     def _reconcile(self) -> None:
         """Follow the owner's state while it is wanted, and no longer. Called under ``_lock``."""

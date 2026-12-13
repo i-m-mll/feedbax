@@ -156,6 +156,8 @@ def create_app(
             for task in maintenance:
                 with suppress(asyncio.CancelledError):
                     await task
+            if remote is not None:
+                remote.stop_following()
             if owner is not None:
                 await asyncio.to_thread(owner.stop_collection)
             # A check may be waiting on the Host: closing the client ends the wait, and the check ends without a word.

@@ -77,11 +77,13 @@ class Machines:
         self.local = JobService(self.journey.host, new_application_registry_bundle())
         self.plans = ProjectPlanService(self.folders, self.local, self.remote)
         self.stack.callback(self.owner.stop_collection)
+        self.stack.callback(self.remote.stop_following)
         self.stack.callback(self.plans.close)
 
     def restart(self) -> None:
         """Stop the owner's Service, abandoning any collection it is making, and start it again."""
         self.owner.stop_collection()
+        self.remote.stop_following()
         self.plans.close()
         self._start()
 
