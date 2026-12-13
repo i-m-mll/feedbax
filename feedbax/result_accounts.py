@@ -34,14 +34,14 @@ from feedbax.contracts.effective_success import (
 )
 from feedbax.contracts.execution_target import attempt_target
 from feedbax.contracts.jobs import (
-    JobReceipt, StudioBoundBestSubject, StudioEvaluationCheckpointGap, StudioTrainCheckpointSource,
+    JobReceipt, StudioEvaluationCheckpointGap, StudioTrainCheckpointSource,
 )
 from feedbax.contracts.loaded_model import ImportedModelProvenance
 from feedbax.contracts.model_origin import ModelOrigin
 from feedbax.contracts.refusal import ObjectInTrash
 from feedbax.contracts.request_identity import DecodedRequest, effective_binding_id, restore_request
 from feedbax.contracts.request_refs import (
-    BestCandidate, BestRank, ContentRef, ProductRef, RequestId, is_synthesized_model_product,
+    BestRank, ContentRef, ProductRef, RequestId, is_synthesized_model_product,
 )
 from feedbax.feeds import Answer, Changed, Cursor, Follower
 from feedbax.file_feed import process_files
@@ -441,7 +441,7 @@ class EvaluationDetail:
     placement: Literal["ordinary", "live"]
     checkpoint_source: StudioTrainCheckpointSource | None = None
     checkpoint_sources: tuple[StudioTrainCheckpointSource, ...] = ()
-    bound_subject: StudioBoundBestSubject | None = None
+    bound_subject: BoundBest | None = None
     trials: tuple[str, ...] = ()
     loaded_model: ImportedModelProvenance | None = None
     model_origin: ModelOrigin | None = None
@@ -865,9 +865,9 @@ def read_evaluation_detail(store: ImmutableArtifactBlobProvider, success: Succes
         evidence = manifest.provenance.metadata["best_rank"]["candidates"]
         (checkpoint,) = checkpoints
         chosen = subject.candidates[subject.winner([candidate["score"] for candidate in evidence])]
-        if chosen.reference.request_id != checkpoint.request_id:
+        if chosen.request_id != checkpoint.request_id:
             raise ValueError("Collected Best result differs from its selected Train subject.")
-        best = project_best_subject(subject, chosen, success.attempt, checkpoint, evidence)
+        best = project_best_subject(subject, success.attempt, checkpoint, evidence)
     return EvaluationDetail(
         checkpoint_gaps=gaps,
         placement="live" if manifest.metadata.get("placement") == "live" else "ordinary",
@@ -886,21 +886,30 @@ def _states_descriptor(store: ImmutableArtifactBlobProvider, states: DatasetProd
         return dataset.descriptor
 
 
+@dataclass(frozen=True)
+class BoundBest:
+    """The Best subject an Evaluate attempt ``consumer_job_id`` is bound to: the winning Train's request and attempt,
+    and a digest of the ranking. Studio names the rank and the winner's run from the plan (`_planned_bound`)."""
+
+    consumer_job_id: str
+    producer_job_id: str
+    producer_request_id: RequestId
+    completed_updates: int
+    selection_sha256: str
+
+
 def project_best_subject(
-    rank: BestRank, chosen: BestCandidate, attempt: str, checkpoint: StudioTrainCheckpointSource, evidence: Any,
-) -> StudioBoundBestSubject:
+    rank: BestRank, attempt: str, checkpoint: StudioTrainCheckpointSource, evidence: Any,
+) -> BoundBest:
     selection = {
         "metric": rank.metric, "order": rank.order, "count": rank.count,
         "candidates": [item.model_dump(mode="json") for item in rank.candidates],
         "evidence": evidence,
     }
-    if rank.group:
-        selection["group"] = rank.group
-    digest = sha256(canonical_json_v2_bytes(selection)).hexdigest()
-    return StudioBoundBestSubject(
-        key=rank.key, variant=chosen.variant, row=chosen.row, consumer_job_id=attempt,
-        producer_job_id=checkpoint.job_id, producer_request_id=checkpoint.request_id,
-        completed_updates=checkpoint.completed_updates, selection_sha256=digest,
+    return BoundBest(
+        consumer_job_id=attempt, producer_job_id=checkpoint.job_id, producer_request_id=checkpoint.request_id,
+        completed_updates=checkpoint.completed_updates,
+        selection_sha256=sha256(canonical_json_v2_bytes(selection)).hexdigest(),
     )
 
 

@@ -181,7 +181,6 @@ from feedbax.contracts.request_refs import (
     BatchMember,
     BatchSetMember,
     BestMember,
-    BestCandidate,
     BestRank,
     ConditionalProduct,
     ContentRef,
@@ -198,7 +197,7 @@ from feedbax.contracts.request_refs import (
     RequestKind,
     UpdateCheckpoint,
     UpdateSeriesMember,
-    best_rank_key,
+    axis_values_id,
     is_synthesized_model_product,
     first_update,
     series_updates,
@@ -274,6 +273,12 @@ class ElementKey:
 class PlannedRankGroup:
     coordinates: Mapping[str, str]
     ranks: tuple[str, ...]
+
+
+def best_rank_key(rank: int, group: Mapping[str, str]) -> str:
+    """A ranked member's key: ``rank-k``, under its group's axis values when grouped (``seed=one/rank-1``)."""
+    name = f"rank-{rank}"
+    return f"{axis_values_id(group)}/{name}" if group else name
 
 
 @dataclass(frozen=True)
@@ -425,6 +430,8 @@ class PlannedInput:
     model_document: ModelDocument | None = field(default=None, repr=False, compare=False)
     best_path: str = field(default="inputs.subject.where.rule", compare=False)
     """Where a ranked member's Best is authored: its role's, or its list item's."""
+    ranked_per: tuple[str, ...] = ()
+    """The axes a ranked member's Best groups its candidates by, whose values its producer rows share."""
     items: tuple[str, ...] = ()
     """The items the member reads of an Evaluate's ``states``: ``summary``, then each output that holds a field its
     reader names, in the receipt's order. Empty for a member of any other output."""
@@ -1648,8 +1655,8 @@ def _member_label(
     rank = binding.member.reference
     if isinstance(rank, BestRank):
         label = f"Rank {rank.rank}"
-        if (rank.group or binding.member.key != rank.key) and "source" in binding.named:
-            values = (sweep_value_name(group[axis]) for axis in sorted(rank.group))
+        if binding.member.key != best_rank_key(rank.rank, {}) and "source" in binding.named:
+            values = (sweep_value_name(group[axis]) for axis in binding.ranked_per)
             return " · ".join((printed["source", binding.named["source"]], *values, label))
         return label
     return next((printed[label, name] for label, name in binding.named.items()), "Input")
@@ -4438,7 +4445,7 @@ class _Compiler:
                     item.member.key, item.coordinates, produced[role][producer.key], horizon, step=step, checkpoint=own,
                 )
             group = {
-                axis: producer.coordinates[axis] for axis in item.member.reference.group
+                axis: producer.coordinates[axis] for axis in item.ranked_per
             } if producer is not None and isinstance(item.member.reference, BestRank) else {}
             return SweepInputMember(
                 item.member.key, group, _member_label(item, group, printed[role]), horizon, step=step, checkpoint=own,
@@ -5814,7 +5821,7 @@ class _Compiler:
         evaluation_trials = None
         variable_labels: set[tuple[str, str]] | None = None
         evaluations: list[EvaluationFields] = []
-        candidate_tasks = {}
+        candidate_tasks: dict[RequestId, object] = {}
         for producer, candidate in zip(subject.candidates, rank.candidates, strict=True):
             model = self.model_sources.get(producer)
             name = f"{producer.variant}/{producer.step}/{producer.row}"
@@ -5824,7 +5831,7 @@ class _Compiler:
             if refusal := _authored_graph_variation_problem(key, payload):
                 return refusal
             lowered = self.lower_evaluate_payload(
-                key, payload, model, candidate.reference, has_differences, document_ids, read, task_additions,
+                key, payload, model, candidate, has_differences, document_ids, read, task_additions,
                 objective=objective, set_variable_labels=set_variable_labels, fields=fields,
             )
             if isinstance(lowered, ProjectDiagnostic):
@@ -5854,25 +5861,29 @@ class _Compiler:
             except (KeyError, ValueError) as error:
                 return problem(f"Best candidate {name}: {diagnostic_detail(error)}")
             remaining = []
+            task = None
             for _, edit in authored_variation(parameters.variation):
                 if edit.path == "task" and edit.op == "replace":
-                    candidate_tasks[candidate.key] = edit.value
+                    task = edit.value
                 else:
                     remaining.append(edit.model_dump(mode="json", exclude_unset=True))
+            if candidate.request_id in candidate_tasks and not same_typed_value(candidate_tasks[candidate.request_id], task):
+                return problem(f"Best candidate {name} is the Train request of another candidate but has another Task.")
+            candidate_tasks[candidate.request_id] = task
             lowered = lowered | {"params": lowered["params"] | {"variation": remaining}}
             if common is not None and not same_typed_value(common, lowered):
                 return problem(f"Best candidate {name} resolves a different Evaluate definition or trial order.")
             common = lowered
         assert common is not None
-        if candidate_tasks:
+        if any(task is not None for task in candidate_tasks.values()):
             params = common["params"]
             first, *_ = candidate_tasks.values()
-            if len(candidate_tasks) == len(rank.candidates) and all(
-                same_typed_value(task, first) for task in candidate_tasks.values()
-            ):
+            if all(same_typed_value(task, first) for task in candidate_tasks.values()):
                 params["variation"] = [{"op": "replace", "path": "task", "value": first}, *params["variation"]]
             else:
-                params["best_variant_tasks"] = candidate_tasks
+                params["best_variant_tasks"] = {
+                    request: task for request, task in candidate_tasks.items() if task is not None
+                }
         return _EvaluatePayload(
             common, unpaired.problems if unpaired is not None else (),
             _shared_evaluation(evaluations) if len(evaluations) == len(subject.candidates) else None,
@@ -7872,20 +7883,18 @@ class _Compiler:
             candidates = []
             keys = []
             waiting = next((producer.key for _, producer in grouped if self.cannot_run(producer.key)), None)
-            for item, producer in grouped:
+            for _, producer in grouped:
                 keys.append(producer.key)
                 if waiting is None:
                     assert isinstance(producer, PlannedRun)
-                    candidates.append(BestCandidate(
-                        key=item.member.key, variant=producer.key.variant, row=producer.key.row,
-                        reference=ProductRef(request_id=producer.request_id, role=role.product_role, select=LastMember()),
-                    ))
+                    candidates.append(
+                        ProductRef(request_id=producer.request_id, role=role.product_role, select=LastMember()),
+                    )
             ranks = []
             for position in range(1, best.count + 1):
                 member: InputMember | PendingMember = (
                     InputMember(key=best_rank_key(position, coordinates), reference=BestRank(
                         metric=best.metric, order=best.order, count=best.count, rank=position, candidates=tuple(candidates),
-                        group=coordinates,
                     )) if waiting is None else PendingMember(
                         key=best_rank_key(position, coordinates),
                         reference=ProducerRow(variant=waiting.variant, step=waiting.step, row=waiting.row),
@@ -7895,7 +7904,7 @@ class _Compiler:
                 ranked.append((PlannedInput(
                     None, member, candidates=tuple(keys), selection=reference,
                     named=MappingProxyType({"source": source}) if source is not None else MappingProxyType({}),
-                    best_path=path,
+                    best_path=path, ranked_per=axes,
                 ), grouped[0][1]))
             planned_groups.append(PlannedRankGroup(MappingProxyType(coordinates), tuple(ranks)))
         return tuple(ranked), {}, replace(subset, rank_groups=tuple(planned_groups))

@@ -232,12 +232,12 @@ def evaluation_subject_objects(
     ):
         raise ValueError("Malformed managed Evaluate subject")
     objects = [source.producer.object, *source.producer.documents]
-    best_key = None
+    best_request = None
     if isinstance(reference, BestRank):
         scores = []
         for candidate, claim in zip(reference.candidates, source.ranked_candidates, strict=True):
             success = read_success_object(claim.receipt, read)
-            if success.request.id != candidate.reference.request_id:
+            if success.request.id != candidate.request_id:
                 raise ValueError("Best receipt lists a different candidate")
             scores.append(final_metric_score(store, success, success.request.id, reference.metric))
             objects.extend((
@@ -247,8 +247,8 @@ def evaluation_subject_objects(
         winner = reference.winner(scores)
         if source.terminal_receipt != source.ranked_candidates[winner].receipt:
             raise ValueError("Evaluate receipt does not retain the ranked producer's terminal receipt")
-        best_key = reference.candidates[winner].key
-        reference = reference.candidates[winner].reference
+        reference = reference.candidates[winner]
+        best_request = reference.request_id
     elif source.ranked_candidates:
         raise ValueError("Fixed Evaluate subject contains Best evidence")
     if not isinstance(reference, ProductRef) or reference.role != "checkpoint" or source.producer.id != reference.request_id:
@@ -269,8 +269,8 @@ def evaluation_subject_objects(
         raise ValueError("Evaluate subject does not name a Train request")
     value = EvaluationSubjectValue.model_validate(bound.descriptor)
     params = RolloutParameters.model_validate(request.spec.params)
-    if best_key is not None:
-        params = params.for_best_candidate(best_key)
+    if best_request is not None:
+        params = params.for_best_candidate(best_request)
     selector = reference.select
     if isinstance(selector, UpdateSeriesMember):
         requested, axis = selector.updates, "update"
@@ -489,7 +489,7 @@ def verify_evaluation_success_evidence(
     if isinstance(subject, BestRank):
         if (
             not isinstance(best, dict)
-            or (best.get("rank"), best.get("key")) != (subject.rank, subject.key)
+            or best.get("rank") != subject.rank
             or len(source.ranked_candidates) != len(subject.candidates)
         ):
             raise ValueError("Accepted Evaluate manifest lacks its ranked candidate evidence")
@@ -497,7 +497,7 @@ def verify_evaluation_success_evidence(
             best["candidates"], source.ranked_candidates, subject.candidates, strict=True,
         ):
             if (evidence_item["request_id"], evidence_item["receipt_sha256"]) != (
-                candidate.reference.request_id, claim.receipt.sha256,
+                candidate.request_id, claim.receipt.sha256,
             ):
                 raise ValueError("Accepted Evaluate manifest names different ranked candidate evidence")
     elif best is not None or source.ranked_candidates:

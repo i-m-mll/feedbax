@@ -351,10 +351,13 @@ def _validate_subset_sources(
                     for member in members
                 )
             else:
-                valid = all(isinstance(member.reference, BestRank) and all(
-                    _matches_producer(entries, variants, source, candidate.variant, candidate.row, candidate.reference)
-                    for candidate in member.reference.candidates
-                ) for member in members)
+                produced = {
+                    entry.request_id for key, entry in entries.items()
+                    if isinstance(key, RunKey) and key.step == source.producer_step
+                }
+                valid = all(isinstance(member.reference, BestRank) and (variants is not None or all(
+                    candidate.request_id in produced for candidate in member.reference.candidates
+                )) for member in members)
             if entry.kind != "evaluate" or not members or not valid:
                 raise ValueError(f"Invalid subset source for {entry.request_id} input {role!r}")
 

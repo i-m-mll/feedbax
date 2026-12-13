@@ -40,7 +40,6 @@ from feedbax.contracts.jobs import (
     JobStatus,
     StopMode,
     StudioActivityJob,
-    StudioBoundBestSubject,
     StudioEvaluationCheckpointAttempt,
     StudioJobEvent,
     StudioUnreadableJob,
@@ -96,7 +95,7 @@ from feedbax.persistence.outputs import (
 )
 from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.result_accounts import (
-    UNREAD, EvaluationDetail, ResultNotKnown, ResultRemoved, ResultView, Unread, project_best_subject, unread,
+    UNREAD, BoundBest, EvaluationDetail, ResultNotKnown, ResultRemoved, ResultView, Unread, project_best_subject, unread,
 )
 from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.validity.admission import LONG_RECEIPT_DURATION, QUICK_RECEIPT_DURATION, validity_reason
@@ -337,7 +336,7 @@ class PlanJobAttempt:
     continues: str | None = None
     checkpoint_source: StudioTrainCheckpointSource | None = None
     output_size_bytes: int | None = None
-    bound_subject: StudioBoundBestSubject | None = None
+    bound_subject: BoundBest | None = None
     """The Best subject an Evaluate attempt that has not succeeded is bound to; a result's is in its detail."""
     checkpoint_attempt: StudioEvaluationCheckpointAttempt | None = None
     light_success: Success | None = None
@@ -375,7 +374,7 @@ class PlanJobAttempt:
     def evaluation_detail(self) -> EvaluationDetail | Unread | None:
         return self.detail.read() if self.detail is not None else None
 
-    def bound(self) -> StudioBoundBestSubject | None:
+    def bound(self) -> BoundBest | None:
         """The Best subject the attempt is bound to: its result's, or the Host's for one not yet succeeded."""
         if self.bound_subject is not None:
             return self.bound_subject
@@ -2829,7 +2828,7 @@ def _subject_wants(planned: PlannedInput) -> tuple[JobInput | None, tuple[_Want,
     if isinstance(reference, BestRank):
         wants: dict[RequestId, _Want] = {}
         for key, candidate in zip(planned.candidates, reference.candidates, strict=True):
-            request = candidate.reference.request_id
+            request = candidate.request_id
             wants.setdefault(request, _Want("subject", Read(request, "checkpoint", Last()), _Ranked(), key))
         return None, tuple(wants.values())
     if (read := checkpoint_read(reference)) is not None:
@@ -3342,7 +3341,7 @@ def _evaluation_checkpoint_attempt(job: dict[str, Any]) -> StudioEvaluationCheck
     })
 
 
-def _best_subject(job: dict[str, Any], view: ResultView) -> StudioBoundBestSubject | None:
+def _best_subject(job: dict[str, Any], view: ResultView) -> BoundBest | None:
     from feedbax.persistence.canonical_evaluate import best_bound_rank, best_rank_metadata
 
     try:
@@ -3355,11 +3354,11 @@ def _best_subject(job: dict[str, Any], view: ResultView) -> StudioBoundBestSubje
         winner = view.read_receipt(TerminalTrainSubject.model_validate(binding["terminal"]).receipt).continuation
         assert winner is not None
         checkpoint = StudioTrainCheckpointSource(
-            job_id=winner.provenance.run_id, request_id=chosen.reference.request_id,
+            job_id=winner.provenance.run_id, request_id=chosen.request_id,
             completed_updates=winner.clock.completed_updates,
         )
         return project_best_subject(
-            rank, chosen, job["id"], checkpoint, best_rank_metadata(rank, binding)["candidates"],
+            rank, job["id"], checkpoint, best_rank_metadata(rank, binding)["candidates"],
         )
     except (KeyError, OSError, ValueError, TypeError):
         return None

@@ -26,7 +26,7 @@ class Ranked:
         return {
             "terminal": self.candidates[self.winner][0].model_dump(mode="json"),
             "best_rank": {
-                "key": self.rule.key, "rank": self.rule.rank, "candidates": [
+                "rank": self.rule.rank, "candidates": [
                     {"terminal": pin.model_dump(mode="json"), "score": score} for pin, score in self.candidates
                 ],
             },
@@ -48,7 +48,7 @@ def rank_best(
     pins: list[TerminalTrainSubject] = []
     waiting: list[str] = []
     for candidate in rule.candidates:
-        read = Read(candidate.reference.request_id, "checkpoint", Last())
+        read = Read(candidate.request_id, "checkpoint", Last())
         host = facts(read.producer)
         results = resolve(read, view, host)
         pin = checkpoint_pin(read, results, view)
@@ -64,7 +64,7 @@ def rank_best(
     if waiting:
         return Waiting(tuple(waiting))
     scores = [
-        final_metric_score(view.store, view.read_receipt(pin.receipt), candidate.reference.request_id, rule.metric)
+        final_metric_score(view.store, view.read_receipt(pin.receipt), candidate.request_id, rule.metric)
         for pin, candidate in zip(pins, rule.candidates, strict=True)
     ]
     return Ranked(rule, tuple(zip(pins, scores, strict=True)), rule.winner(scores))

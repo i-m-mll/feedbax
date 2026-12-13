@@ -78,10 +78,12 @@ def test_grouped_rank_plan_preserves_group_keys_and_diagnoses_invalid_groups():
             assert {axis: coordinate.value_id for axis, coordinate in run.coordinates.items()} == group.coordinates
             request = decode_request(plan.requests[run.request_id], plan.documents.__getitem__)
             rank = request.inputs["subject"][0].reference
-            assert isinstance(rank, BestRank) and rank.group == group.coordinates and rank.rank == position
+            assert isinstance(rank, BestRank) and rank.rank == position
             assert encode_request(request.spec, request.inputs).data == plan.requests[run.request_id]
+            producers = run.inputs["subject"].candidates
             assert len(rank.candidates) == 2
-            assert {item.row.split("seed=")[1] for item in rank.candidates} == {group.coordinates["seed"]}
+            assert {producer.row.split("seed=")[1] for producer in producers} == {group.coordinates["seed"]}
+            assert [item.request_id for item in rank.candidates] == [plan.row(producer).request_id for producer in producers]
     named = deepcopy(raw)
     subject = named["steps"]["baseline"]["inputs"]["subject"]
     named["documents"]["ranked"] = {"label": "Ranked", "schema": "subset", "payload": subject["where"]}
@@ -200,9 +202,7 @@ def test_saved_grouped_best_binds_and_freezes_each_group(inline_host, tmp_path, 
         ).inputs["subject"]
         reference = binding.reference
         assert isinstance(reference, BestRank)
-        assert [(item.variant, item.row, item.reference.request_id) for item in reference.candidates] == [
-            (key.variant, key.row, request_id) for key, request_id in expected
-        ]
+        assert [item.request_id for item in reference.candidates] == [request_id for _, request_id in expected]
         origins = named_plan.sources[run.key]
         assert origins["/inputs/subject/where"] == before_origin
         assert "/inputs/subject" not in origins

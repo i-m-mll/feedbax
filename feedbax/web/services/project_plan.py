@@ -204,7 +204,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.outputs import read_result
 from feedbax.persistence.store_damage import Unreadable, inspect_without_recording
-from feedbax.result_accounts import UNREAD, EvaluationDetail, ResultView, store_followed
+from feedbax.result_accounts import UNREAD, BoundBest, EvaluationDetail, ResultView, store_followed
 from feedbax.persistence.canonical_evaluate import (
     EvaluationResult, decode_evaluation_request, decode_rollout_request, read_evaluation_objective,
 )
@@ -691,7 +691,7 @@ def _planned_evaluation(run: PlannedRun) -> StudioPlanEvaluationRow:
         request_id=run.request_id, trials=len(run.evaluation_trials),
         kept_bytes=run.kept_bytes,
         checkpoint_series=series, checkpoint_rule=rule,
-        subject_rank_key=planned.member.key if planned is not None and isinstance(reference, BestRank) and reference.group
+        subject_rank_key=planned.member.key if planned is not None and isinstance(reference, BestRank) and planned.ranked_per
         else None,
     )
 
@@ -3326,7 +3326,7 @@ def _evaluation_standing(
                 )
                 producers = () if has_terminal else (request,)
             case BestRank(candidates=candidates):
-                producers = tuple(candidate.reference.request_id for candidate in candidates)
+                producers = tuple(candidate.request_id for candidate in candidates)
             case _:
                 producers = ()
         if is_synthesized_model_product(subject):
@@ -3440,7 +3440,7 @@ def _evaluation_run_detail(
     return StudioRunDetail(
         key=StudioSavedTrainKey.model_validate(key, from_attributes=True),
         result=_result_detail(success, subject) if success is not None else None,
-        previous=_result_detail(prior, None) if prior is not None and prior.successful_receipt is not None else None,
+        previous=_result_detail(prior, subject) if prior is not None and prior.successful_receipt is not None else None,
         bound_subject=_planned_bound(latest.bound(), subject) if latest is not None else None,
     )
 
@@ -3518,12 +3518,22 @@ def _subject_checkpoint_path(settled: SettledProjectPlan, run: PlannedRun, plann
     return "/inputs/subject/checkpoint"
 
 
-def _planned_bound(bound: StudioBoundBestSubject | None, planned: PlannedInput | None) -> StudioBoundBestSubject | None:
-    """An attempt's bound rank, keyed by the member it fills: a request keys a rank by its position, the plan by its
-    selection too."""
-    if bound is None or planned is None:
-        return bound
-    return bound.model_copy(update={"key": planned.member.key})
+def _planned_bound(bound: BoundBest | None, planned: PlannedInput | None) -> StudioBoundBestSubject | None:
+    """An attempt's bound rank, named by the plan: the member it fills, and the run of the candidate whose Train
+    request won. None when the plan's rank lists no such candidate."""
+    if bound is None or planned is None or not isinstance(rank := planned.member.reference, BestRank):
+        return None
+    position = next((
+        i for i, candidate in enumerate(rank.candidates) if candidate.request_id == bound.producer_request_id
+    ), None)
+    if position is None:
+        return None
+    winner = planned.candidates[position]
+    return StudioBoundBestSubject(
+        key=planned.member.key, variant=winner.variant, row=winner.row, consumer_job_id=bound.consumer_job_id,
+        producer_job_id=bound.producer_job_id, producer_request_id=bound.producer_request_id,
+        completed_updates=bound.completed_updates, selection_sha256=bound.selection_sha256,
+    )
 
 
 def _train_history(

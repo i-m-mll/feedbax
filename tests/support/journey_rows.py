@@ -131,11 +131,12 @@ def _renamed_rate(definition: dict) -> None:
 
 
 def rename_value(journey: Journey) -> None:
-    """Rename a value of the second Train's axis, which the Evaluate reads one run of as a subject: no Train and no
-    Evaluate has a new request, and Run makes no Train. It makes the Analyzes that stack the Evaluate's renamed runs,
-    and what reads them; the Evaluate runs again only to make the outputs it does not keep for them."""
+    """Rename a value of the second Train's axis, which the Evaluate reads one run of as a subject and the Best Evaluate
+    ranks over: no Train and no Evaluate has a new request, and Run makes no Train and no Best Evaluate. It makes the
+    Analyzes that stack the Evaluate's renamed runs, and what reads them; the Evaluate runs again only to make the
+    outputs it does not keep for them."""
     def requests() -> set[str]:
-        listed = journey.succeeds("result", "outputs", "train", "train_b", "train_c", "conditions", "synth_eval")
+        listed = journey.succeeds("result", "outputs", "train", "train_b", "train_c", "conditions", "best", "synth_eval")
         return {result["request_id"] for result in listed["results"]}
 
     before = requests()
