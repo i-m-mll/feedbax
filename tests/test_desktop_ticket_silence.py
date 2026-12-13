@@ -40,7 +40,7 @@ class _SlowBackends:
 
 @contextmanager
 def _service(monkeypatch) -> Iterator[Path]:
-    monkeypatch.setattr(transport_module, "TICKET_REPEAT_SECONDS", _REPEAT)
+    monkeypatch.setattr(transport_module, "STREAM_REPEAT_SECONDS", _REPEAT)
     app = FastAPI()
     transport = ControlRouter(app)
     transport.register_ticket_route(lambda: False, backends=_SlowBackends(), locations=None)

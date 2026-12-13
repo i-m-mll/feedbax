@@ -295,18 +295,25 @@ class HostClient:
     def answer(self, on_wait: Callable[[], None]) -> JsonObject | None:
         """The Host's reply to a `ping` without a session, a value or an error, or None when nothing listens at the address or the Host
         closed the request unanswered. A Host that has accepted the request is waited for, and `on_wait` runs once
-        after `WAIT_NOTICE_SECONDS`."""
+        after `WAIT_NOTICE_SECONDS`; one that has not answered it within `HANG_SECONDS` is silent, refused as
+        unanswered. The Host answers `ping` on its loop, which serves from the moment it listens, and does no work to
+        answer it, so a busy Host is never read as silent."""
+        silent_at = time.monotonic() + HANG_SECONDS
 
         def longer() -> bool:
             on_wait()
-            return True
+            return time.monotonic() < silent_at
 
         try:
             return self._exchange(
                 self._message("ping", {}, authenticated=False), timeout=HANG_SECONDS, wait=Wait(WAIT_NOTICE_SECONDS, longer),
                 start_host=False,
             )
-        except (OSError, EOFError, Unanswered):
+        except Unanswered as error:
+            if isinstance(error.__cause__, TimeoutError):
+                raise Unanswered() from error.__cause__
+            return None
+        except (OSError, EOFError):
             return None
 
     def _reach(self, on_wait: Callable[[], None]) -> Ready[JsonObject] | Absent:

@@ -388,9 +388,6 @@ fn monitor(
         }
         if let Some(reply) = &quitting {
             match reply.try_recv() {
-                Ok(Ok(value)) if value["status"] == "timed_out" => {
-                    quitting = Some(request_quit(release.clone()));
-                }
                 Ok(Ok(value)) if value["status"] == "ready_to_stop" => quitting = None,
                 Ok(Ok(value)) => {
                     eprintln!("Studio service did not stop: {value}");

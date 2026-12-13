@@ -24,9 +24,11 @@ pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="a macOS app bu
 POLL_SECONDS = 0.2
 
 
-def _until(read, seconds: float, what: str):
-    """Return the first truthy value of `read`, read every `POLL_SECONDS` for at most `seconds`."""
-    for _ in range(int(seconds / POLL_SECONDS)):
+def _until(read, seconds: float | None, what: str):
+    """Return the first truthy value of `read`, read every `POLL_SECONDS` for at most `seconds`, or with None for as
+    long as the suite's guard on the test allows."""
+    began = time.monotonic()
+    while seconds is None or time.monotonic() - began < seconds:
         if value := read():
             return value
         time.sleep(POLL_SECONDS)  # real clock: the deploy is a detached process that reports only through its files
@@ -91,7 +93,7 @@ class Fixture:
             return next((line for line in self.lines("timings.jsonl")
                          if line["commit"] == commit and line["outcome"] in outcomes), None)
 
-        return _until(ended, self.deploy.BUILD_LIMIT + self.deploy.INSTALL_LIMIT, f"a deploy of {commit[:8]}")
+        return _until(ended, None, f"a deploy of {commit[:8]}")
 
     def deploy_change(self, kind: str) -> dict:
         commit = self.commit(kind)
@@ -161,9 +163,8 @@ def _install_old_flow(deploy, seal, folder: Path) -> None:
     archive = release / "Feedbax-Studio-macos-arm64.zip"
     subprocess.run(["/usr/bin/ditto", "-x", "-k", archive, unpacked], check=True, timeout=deploy.BUILD_LIMIT)
     launcher = (unpacked / seal.APP_NAME).rename(unpacked / "Feedbax Studio") / "Contents" / seal.LAUNCHER
-    subprocess.run(
+    importlib.import_module("install").follow(
         [launcher, "install", "--archive", archive, "--receipt", receipt, "--jobs", "defer"],
-        check=True, capture_output=True, timeout=deploy.INSTALL_LIMIT + deploy.COMMAND_GUARD,
     )
     deploy.discard(unpacked)
 
@@ -174,7 +175,6 @@ def _remove_fixture() -> None:
     subprocess.run(
         [sys.executable, ROOT / "desktop" / "fixture.py", "remove", FIXTURE], cwd=ROOT / "desktop",
         check=True, capture_output=True,
-        timeout=importlib.import_module("install").UNINSTALL_LIMIT + importlib.import_module("install").COMMAND_GUARD,
     )
 
 

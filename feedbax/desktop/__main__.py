@@ -75,13 +75,20 @@ class Retirement:
         self._root = str(service.root)
         self._live_sessions = live_sessions
 
-    def retire(self, disposition: ShutdownMode, seconds: float) -> dict:
+    def retire(
+        self, disposition: ShutdownMode, launchd_bound: float | None = None, answered: Callable[[], None] = lambda: None,
+    ) -> dict:
         """Retire the runtime by ``disposition``: ``deferred`` while a job or a live session needs it, ``ready_to_stop``
-        once the Host has released it, ``timed_out`` after ``seconds``. A Host this Service would start is no longer
-        started once it is retired."""
+        once the Host has released it. A Host this Service would start is no longer started once it is retired.
+
+        The wait is on the Host's state: while it answers that the runtime is still settling, this asks again, and a
+        Host that stops answering ends the wait with `HostClient`'s refusal; ``answered`` runs after each answer that
+        the runtime is still settling. ``launchd_bound`` is given only after
+        launchd's SIGTERM, when launchd kills the job at its own exit timeout whatever runs: the result is then
+        ``timed_out`` once that many seconds have passed."""
         if disposition == "defer" and (sessions := self._live_sessions()):
             return {"status": "deferred", "disposition": disposition, "jobs": {"hosted": [], "remote": sessions}}
-        deadline = time.monotonic() + seconds
+        deadline = None if launchd_bound is None else time.monotonic() + launchd_bound
         while True:
             result = self._host.retire_runtime(self._python, self._root, disposition)
             if result["status"] == "deferred":
@@ -89,36 +96,83 @@ class Retirement:
             self._host.prohibit_start()
             if result["status"] in ("released", "absent"):
                 return {"status": "ready_to_stop", "disposition": disposition}
-            if time.monotonic() >= deadline:
+            if deadline is not None and time.monotonic() >= deadline:
                 return {
                     "status": "timed_out", "disposition": disposition, "unsettled_training": result.get("jobs", []),
                 }
+            answered()
             time.sleep(0.1)
 
-    async def stop(self, disposition: ShutdownMode, timeout_seconds: float = 30) -> dict:
-        return await asyncio.to_thread(self.retire, disposition, timeout_seconds)
+    async def stop(self, disposition: ShutdownMode) -> dict:
+        return await asyncio.to_thread(self.retire, disposition)
+
+
+class _Alive:
+    """Print ``{"seconds": n}``, a line of the stop stream, at most every `STREAM_REPEAT_SECONDS` while called: the
+    sign of life that the launcher reading this process's output passes on, as the Service's stop stream does."""
+
+    def __init__(self) -> None:
+        self._began = self._said = time.monotonic()
+
+    def __call__(self) -> None:
+        from feedbax.desktop.control import STREAM_REPEAT_SECONDS
+
+        if (now := time.monotonic()) - self._said >= STREAM_REPEAT_SECONDS:
+            self._said = now
+            print(json.dumps({"seconds": round(now - self._began)}), flush=True)
 
 
 def _register_stop(app, server, windows: ScriptedWindows, retirement: Retirement) -> None:
     """A deferred stop waits while a scripted client holds a window, a job runs or a remote session is live; a
-    checkpoint or forced stop ends held windows as it ends jobs."""
+    checkpoint or forced stop ends held windows as it ends jobs.
+
+    A stop that retires the runtime answers in lines, as a ticket does: ``{"seconds": n}`` while the Host settles
+    its jobs, then the result, or ``{"status": "refused", "refusals": [...]}`` when the Host stopped answering. Its
+    client limits the Service's silence, not the time the jobs take to settle."""
+    from starlette.responses import StreamingResponse
+
     from feedbax.contracts.refusal import Refused, ServiceAlreadyStopping, StopModeUnknown
+    from feedbax.desktop.transport import _line, _repeated
 
     @app.post(CONTROL_ROUTE + "/stop")
     async def stop(request: dict):
         disposition = request.get("disposition")
         if disposition not in ("defer", "checkpoint", "force"):
             raise Refused(StopModeUnknown())
-        async with windows.deciding:
+        await windows.deciding.acquire()
+        settling = None
+        try:
             if server.should_exit:
                 raise Refused(ServiceAlreadyStopping())
             if disposition == "defer" and (held := windows.listed()):
                 return {"status": "deferred", "disposition": disposition, "windows": held}
-            result = await retirement.stop(disposition)
-            if result["status"] == "ready_to_stop":
-                server.should_exit = True
-                windows.end()
-            return result
+
+            async def settle() -> dict:
+                try:
+                    result = await retirement.stop(disposition)
+                    if result["status"] == "ready_to_stop":
+                        server.should_exit = True
+                        windows.end()
+                    return result
+                finally:
+                    windows.deciding.release()
+
+            settling = asyncio.create_task(settle())
+        finally:
+            if settling is None:
+                windows.deciding.release()
+
+        async def answer():
+            try:
+                yield await asyncio.shield(settling)
+            except Refused as refused:
+                yield {"status": "refused", "refusals": [item.model_dump(mode="json") for item in refused.refusals]}
+
+        async def lines():
+            async for line in _repeated(answer()):
+                yield _line(line)
+
+        return StreamingResponse(lines(), media_type="application/x-ndjson")
 
 
 async def _serve_until_stopped(
@@ -134,9 +188,7 @@ async def _serve_until_stopped(
         while not server.started:
             await asyncio.sleep(0.05)
         if retire:
-            result = await retirement.stop("interrupt", timeout_seconds=10)
-            if result["status"] != "ready_to_stop":
-                raise RuntimeError(f"Studio could not release its background runtime: {result}")
+            await retirement.stop("interrupt")
         server.should_exit = True
         windows.end()
 
@@ -334,12 +386,14 @@ def main() -> None:
     parser.add_argument("--frontend", type=Path, help="with --home, the built Studio to serve")
     parser.add_argument("--disposition", choices=("defer", "checkpoint", "force", "interrupt"), default="defer")
     parser.add_argument("--owner-fd", type=int)
-    parser.add_argument("--wait", type=float)
+    parser.add_argument(
+        "--wait", type=float, help="with retire-host after launchd's SIGTERM: launchd's bound on the job's exit",
+    )
     args = parser.parse_args()
     if args.disposition == "interrupt" and args.action != "retire-host":
         parser.error("the interrupt disposition is reserved for runtime retirement")
-    if (args.wait is None) == (args.action == "retire-host"):
-        parser.error("--wait is required for retire-host and accepted by nothing else")
+    if args.wait is not None and args.action != "retire-host":
+        parser.error("--wait is accepted only by retire-host")
     if args.home is not None and args.action != "serve":
         parser.error("--home serves without a release: it takes no other action")
     if args.frontend is not None and args.home is None:
@@ -370,9 +424,9 @@ def main() -> None:
     if args.action == "retire-host":
         try:
             with _service_lock(paths.control, args.owner_fd):
-                result = Retirement(HostClient(paths.host, interpreter=None), service).retire(args.disposition, args.wait)
-                if result["status"] == "timed_out":
-                    raise RuntimeError(f"Studio could not release its background Host: {result}")
+                result = Retirement(HostClient(paths.host, interpreter=None), service).retire(
+                    args.disposition, args.wait, _Alive(),
+                )
                 print(json.dumps(result))
         except _OwnerHeld:
             print(json.dumps({"status": "owner_held"}))

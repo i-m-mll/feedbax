@@ -26,7 +26,7 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.project_io import PROJECT_DECLARATION_SUFFIX, locate_text_project
 from feedbax.desktop.backends import HomeWindow, ProjectWindow
-from feedbax.desktop.control import CONTROL_ROUTE, TICKET_CODES, TICKET_REPEAT_SECONDS, Endpoint, ticket_state
+from feedbax.desktop.control import CONTROL_ROUTE, STREAM_REPEAT_SECONDS, TICKET_CODES, Endpoint, ticket_state
 from feedbax.process_state import Use
 from feedbax.project_location import ProjectFolderInvalid, ProjectFolderLocation, ProjectLocations
 from feedbax.contracts.refusal import (
@@ -186,8 +186,9 @@ async def _disconnected(receive) -> None:
 
 
 async def _repeated(states: AsyncGenerator[dict]) -> AsyncGenerator[dict]:
-    """``states``, and while none follows for `TICKET_REPEAT_SECONDS`, the current one again with the seconds since it
-    was sent (only those seconds before the first), so that a client limits the Service's silence and not its work."""
+    """``states``, and while none follows for `STREAM_REPEAT_SECONDS`, the current one's ``state`` again with the
+    seconds since it was sent (only those seconds before the first, or after a line with no ``state``), so that a
+    client limits the Service's silence and not its work."""
     lines: asyncio.Queue[dict | Exception | None] = asyncio.Queue()
 
     async def produce() -> None:
@@ -206,7 +207,7 @@ async def _repeated(states: AsyncGenerator[dict]) -> AsyncGenerator[dict]:
     try:
         while True:
             try:
-                line = await asyncio.wait_for(lines.get(), TICKET_REPEAT_SECONDS)
+                line = await asyncio.wait_for(lines.get(), STREAM_REPEAT_SECONDS)
             except TimeoutError:
                 yield current | {"seconds": round(time.monotonic() - since)}
                 continue
@@ -214,7 +215,7 @@ async def _repeated(states: AsyncGenerator[dict]) -> AsyncGenerator[dict]:
                 return
             if isinstance(line, Exception):
                 raise line
-            current, since = {"state": line["state"]}, time.monotonic()
+            current, since = ({"state": line["state"]} if "state" in line else {}), time.monotonic()
             yield line
     finally:
         producer.cancel()

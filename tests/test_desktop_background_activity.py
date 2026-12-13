@@ -358,7 +358,7 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
             assert model is not None
             model.provider.verify_object(model.replicas[0].arrays)
             before_cursor = host.events(None)["cursor"]
-            result = asyncio.run(Retirement(jobs.host, _service(release)).stop("interrupt", timeout_seconds=8))
+            result = asyncio.run(Retirement(jobs.host, _service(release)).stop("interrupt"))
             assert result["status"] == "ready_to_stop", result
             assert not host.address.exists()
             assert process_group_member_pids(before["worker_pid"]) == ((), None)
@@ -421,7 +421,7 @@ class Server:
         assert released.exists()
 
 class Runtime:
-    async def stop(self, disposition, *, timeout_seconds):
+    async def stop(self, disposition):
         assert disposition == "interrupt"
         released.touch()
         return {"status": "ready_to_stop"}
@@ -485,7 +485,7 @@ def test_retiring_an_idle_owned_host_reports_ready_to_stop_once_it_has_released_
         return False
 
     with inline_host_at(tmp_path / "host") as client:
-        result = Retirement(HostClient(client.root, interpreter=None), _service(release, runtime)).retire("defer", 30)
+        result = Retirement(HostClient(client.root, interpreter=None), _service(release, runtime)).retire("defer")
         assert result == {"status": "ready_to_stop", "disposition": "defer"}
         assert read_while_held.is_set()
         assert not held(client.root / "host.lock")

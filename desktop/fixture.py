@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from install import COMMAND_GUARD, UNINSTALL_LIMIT, _discard_stage
+from install import _discard_stage, follow
 from seal import APP_NAME, LAUNCHER, MANIFEST, fixtures
 
 
@@ -61,10 +61,7 @@ def remove(fixture: Fixture) -> None:
     """Stop and unregister the fixture with its own installer, then delete its folder."""
     app = fixture.root / APP_NAME
     if app.exists():
-        subprocess.run(
-            [app / "Contents" / LAUNCHER, "uninstall", app, "--jobs", "force"], check=True,
-            timeout=UNINSTALL_LIMIT + COMMAND_GUARD,
-        )
+        follow([app / "Contents" / LAUNCHER, "uninstall", app, "--jobs", "force"])
     if fixture.root.exists():
         _discard_stage(fixture.root)
 
