@@ -976,7 +976,7 @@ def test_the_set_view_names_a_changed_training_setting_by_its_label(studio):
         "revision": folders.read(PROJECT).revision, "step": "five", "set": "set",
     })
     assert view.status_code == 200, view.text
-    changes = {entry["key"]: entry["changes"] for entry in view.json()["entries"]}
+    changes = {entry["key"]: entry["changes"] for entry in view.json()["models"][0]["entries"]}
     rate, = changes["r2"]
     assert rate["value"] == "0.002" and rate["between_runs"] and "address" not in rate
     optimizer, = changes["r1"]
@@ -1034,7 +1034,7 @@ def _sets_reading(folders, client, step):
         "revision": revision, "command": {"kind": "apply_set", "step": step, "set": "masses"},
     })
     assert reply.status_code == 200, reply.text
-    return offered.json()["sets"], [entry["label"] for entry in view.json()["entries"]], reply.json()["problems"]
+    return offered.json()["sets"], [entry["label"] for entry in view.json()["models"][0]["entries"]], reply.json()["problems"]
 
 
 def test_a_set_applies_to_listed_loaded_models_that_read_one_model(tmp_path):
@@ -1064,13 +1064,13 @@ def test_a_set_on_listed_train_steps_of_one_model_applies_as_on_one(studio):
     )
 
 
-def test_listed_models_that_differ_refuse_the_use_of_a_set_once(tmp_path):
-    """Catches a Set used by an Evaluate whose members read different Models planned without a Problem, refused in
-    more than one place, or still refused once the step names its own Model."""
+def test_listed_models_that_differ_refuse_a_set_across_runs_once(tmp_path):
+    """Catches a Set used across the runs of an Evaluate whose members read different Models planned without a
+    Problem, refused in more than one place, or still refused once the step names its own Model."""
     from feedbax.contracts.project_resolution import ResolutionCode
 
     raw = _loaded_project("a", "h")
-    raw["steps"]["listed"]["set_fields"] = {"masses": {"axis": {"set": "masses"}, "sampling": {"kind": "listed"}}}
+    raw["steps"]["listed"]["sweep"]["axes"]["masses"] = {"set": "masses"}
     folders = ProjectFolderService(tmp_path, application_registries())
     save_project(folders.root / PROJECT, Project.model_validate(raw))
 
@@ -1078,7 +1078,7 @@ def test_listed_models_that_differ_refuse_the_use_of_a_set_once(tmp_path):
         plan = folders.read_plan(PROJECT, revision=None).plan
         return [(problem.code, problem.path) for problem in plan.diagnostics if problem.step == "listed"]
 
-    assert problems() == [(ResolutionCode.MODELS_DIFFER, "set_fields.masses")]
+    assert problems() == [(ResolutionCode.MODELS_DIFFER, "sweep.axes.masses.set")]
     raw["steps"]["listed"]["base"]["inline"]["trial_documents"] = {"model": {"document": "point-mass"}}
     save_project(folders.root / PROJECT, Project.model_validate(raw))
     assert all(code != ResolutionCode.MODELS_DIFFER for code, _ in problems())

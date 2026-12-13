@@ -539,24 +539,6 @@ def patched_set_fields(sweep: Sweep | None) -> Iterator[tuple[str, TrialSetField
                 continue
 
 
-def set_field_patches(sweep: Sweep | None) -> Iterator[tuple[str, ...]]:
-    """Where in the sweep each patch that puts a whole use of a Set in trials on some runs is authored."""
-    if sweep is None:
-        return
-    places: list[tuple[tuple[str, ...], PatchSet]] = []
-    for name, axis in sweep.axes.items():
-        if isinstance(axis, NamedAxis):
-            places.extend((("sweep", "axes", name, "values", value), patches)
-                          for value, patches in axis.values.items() if patches is not None)
-    places.extend((("sweep", "rows", name), row) for name, row in sweep.rows.items() if row is not None)
-    places.extend((("sweep", "exceptions", name), exception)
-                  for name, exception in sweep.exceptions.items() if exception is not None)
-    for place, patches in places:
-        for path, write in patches.patches.items():
-            if isinstance(write, SetValue) and (target := set_field_target(path)) is not None and not target.within:
-                yield (*place, "patches", path)
-
-
 def sweep_refines_parent(sweep: Sweep) -> bool:
     """Whether the authored Sweep changes any part of an inherited sweep."""
     return bool(sweep.axes or sweep.rows or sweep.exceptions or not sweep.inherit_rows or "combination" in sweep.model_fields_set)

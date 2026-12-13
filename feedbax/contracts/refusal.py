@@ -600,9 +600,11 @@ class CheckpointMisfit(Refusal, code="checkpoint_misfit", text="{detail}"):
     detail: ServerText
 
 
-class SetFieldInvalid(Refusal, code="set_field_invalid", text="{detail}"):
-    """A Set used in trials that does not fit the row's Task, with the sentence of the fit."""
+class SetFieldInvalid(Refusal, code="set_field_invalid", text="{model}: {detail}"):
+    """A Set used in trials that does not fit the Model or Task of the row, with the sentence of the fit. ``model``
+    names the Model the row was checked against, so runs on different Models are refused apart."""
 
+    model: Name
     detail: ServerText
 
 

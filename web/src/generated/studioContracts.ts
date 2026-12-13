@@ -3900,6 +3900,7 @@ export type SetField = {
 export type SetFieldInvalid = {
   "code": "set_field_invalid";
   "at"?: Place;
+  "model": string;
   "detail": string;
 };
 
@@ -6721,7 +6722,7 @@ export type StudioSetView = {
   "set": string;
   "label": string;
   "variable_labels": Array<string>;
-  "entries": Array<StudioSetViewEntry>;
+  "models": Array<StudioSetViewModel>;
   "placements"?: Array<StudioSetField>;
 };
 
@@ -6736,6 +6737,11 @@ export type StudioSetViewEntry = {
   "variables"?: Array<StudioSetVariable>;
   "changes"?: Array<StudioSetChange>;
   "problems"?: Array<string>;
+};
+
+export type StudioSetViewModel = {
+  "label"?: string | null;
+  "entries": Array<StudioSetViewEntry>;
 };
 
 export type StudioSetViewRequest = {
@@ -8842,8 +8848,9 @@ export const refusalTexts = {
   },
   "set_field_invalid": {
     "kind": "refused",
-    "template": "{detail}",
+    "template": "{model}: {detail}",
     "slots": {
+      "model": "name",
       "detail": "server"
     }
   },
@@ -15724,6 +15731,7 @@ export const SetFieldInvalidSchema: z.ZodType<SetFieldInvalid> = z.lazy(() =>
   z.object({
     "code": z.literal("set_field_invalid"),
     "at": PlaceSchema.optional(),
+    "model": z.string(),
     "detail": z.string(),
   }).strict()
 );
@@ -19399,7 +19407,7 @@ export const StudioSetViewSchema: z.ZodType<StudioSetView> = z.lazy(() =>
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "label": z.string(),
     "variable_labels": z.array(z.string()),
-    "entries": z.array(StudioSetViewEntrySchema),
+    "models": z.array(StudioSetViewModelSchema),
     "placements": z.array(StudioSetFieldSchema).optional(),
   }).strict()
 );
@@ -19416,6 +19424,13 @@ export const StudioSetViewEntrySchema: z.ZodType<StudioSetViewEntry> = z.lazy(()
     "variables": z.array(StudioSetVariableSchema).optional(),
     "changes": z.array(StudioSetChangeSchema).optional(),
     "problems": z.array(z.string()).optional(),
+  }).strict()
+);
+
+export const StudioSetViewModelSchema: z.ZodType<StudioSetViewModel> = z.lazy(() =>
+  z.object({
+    "label": z.union([z.string(), z.null()]).optional(),
+    "entries": z.array(StudioSetViewEntrySchema),
   }).strict()
 );
 
@@ -22578,6 +22593,7 @@ export interface ContractTypeMap {
   StudioSetVariableOrigin: StudioSetVariableOrigin;
   StudioSetView: StudioSetView;
   StudioSetViewEntry: StudioSetViewEntry;
+  StudioSetViewModel: StudioSetViewModel;
   StudioSetViewRequest: StudioSetViewRequest;
   StudioSetsOffered: StudioSetsOffered;
   StudioSetsOfferedRequest: StudioSetsOfferedRequest;
@@ -23893,6 +23909,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioSetVariableOrigin: StudioSetVariableOriginSchema,
   StudioSetView: StudioSetViewSchema,
   StudioSetViewEntry: StudioSetViewEntrySchema,
+  StudioSetViewModel: StudioSetViewModelSchema,
   StudioSetViewRequest: StudioSetViewRequestSchema,
   StudioSetsOffered: StudioSetsOfferedSchema,
   StudioSetsOfferedRequest: StudioSetsOfferedRequestSchema,

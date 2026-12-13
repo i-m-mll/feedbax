@@ -50,6 +50,7 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     ((), "run deep reader"),
     ((), "add element reader"),
     ((), "add subject"),
+    ((), "set in trials on a based Model"),
     ((), "rename value"),
     ((), "add select figure"),
     ((), "add identity select"),

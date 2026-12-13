@@ -195,7 +195,7 @@ function columnLabels(view: StudioSetView, added: readonly string[]) {
 }
 
 /** The entries table: Name, Over, a column per variable label, then Alters, with a family's members beneath it. */
-function SetTable({ model, view }: { model: SetViewModel; view: StudioSetView }) {
+function SetTable({ model, view, entries }: { model: SetViewModel; view: StudioSetView; entries: readonly StudioSetViewEntry[] }) {
   const edits = setEdits(model);
   const { marks } = model;
   const [added, setAdded] = useState<readonly string[]>([]);
@@ -252,11 +252,11 @@ function SetTable({ model, view }: { model: SetViewModel; view: StudioSetView })
       <TableAddColumn />
     </TableHeaderRow></thead>
     <tbody>
-      {view.entries.map((entry, index) => {
+      {entries.map((entry, index) => {
         const open = opened.has(entry.key);
         const chosen = marks.scope?.entry === entry.key;
         return <Fragment key={entry.key}>
-          <EntryRow entry={entry} index={index} count={view.entries.length} labels={labels} adding={addingColumn}
+          <EntryRow entry={entry} index={index} count={entries.length} labels={labels} adding={addingColumn}
             open={open} toggle={() => toggle(entry.key)} chosen={chosen}
             related={!chosen && marks.entries.has(entry.key)} model={model} edits={edits}
             renaming={renaming === entry.key} setRenaming={(editing) => setRenaming(editing ? entry.key : undefined)}
@@ -458,11 +458,15 @@ function NewEntry({ add, done, cells }: { add(label: string): Promise<string | u
   </TableRow>;
 }
 
-/** The Set view's body: the entries table of the shown Set on the step's Model. */
+/** The Set view's body: the entries table of the shown Set on each Model the step's runs read, named when they are several. */
 function SetBody({ model }: { model: SetViewModel }) {
   const read = useSetProjection(model);
-  return <StudioRegion state={studioReadState('set', read.data, read.error, () => { void read.refetch(); })}>
-    {read.data && <SetTable model={model} view={read.data} />}
+  const view = read.data;
+  return <StudioRegion state={studioReadState('set', view, read.error, () => { void read.refetch(); })}>
+    {view?.models.map((drawn, index) => <section key={drawn.label ?? index} className="space-y-1">
+      {drawn.label != null && <h2 className="font-medium">{drawn.label}</h2>}
+      <SetTable model={model} view={view} entries={drawn.entries} />
+    </section>)}
   </StudioRegion>;
 }
 
@@ -514,8 +518,10 @@ function SetInspector({ model }: { model: SetViewModel }) {
   const read = useSetProjection(model);
   const label = labelOf(project.documents, shown.set);
   const steps = setSteps(model.steps, shown.set);
-  const entries = read.data?.entries ?? [];
-  const placed = entries.filter(({ changes }) => !changes?.some(({ between_runs }) => between_runs)).length;
+  const models = read.data?.models ?? [];
+  const entries = models[0]?.entries ?? [];
+  const placed = entries.filter(({ key }) => models.every((drawn) =>
+    !drawn.entries.find((entry) => entry.key === key)?.changes?.some(({ between_runs }) => between_runs))).length;
   return <Inspector name={label} type={studioName('set')}>
     {steps.length > 0 && <FieldRow {...studioLabel('steps')}>
       <ul className="grid gap-0.5">
@@ -706,7 +712,7 @@ function VariableTask({ model, entry, variable: key }: { model: SetViewModel; en
 function SetViewInspector({ model }: { model: SetViewModel }) {
   const read = useSetProjection(model);
   const scope = model.marks.scope;
-  const entry = scope && read.data?.entries.find(({ key }) => key === scope.entry);
+  const entry = scope && read.data?.models[0]?.entries.find(({ key }) => key === scope.entry);
   return entry ? <EntryInspector key={entry.key} model={model} entry={entry} /> : <SetInspector model={model} />;
 }
 

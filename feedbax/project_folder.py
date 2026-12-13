@@ -216,7 +216,7 @@ def _model_sweep_changes(
 ) -> tuple[list[StudioProjectFilePatch], list[Refusal]]:
     """Track moved fields and report removed targets on their authored sweep patches."""
     from feedbax.contracts.project import base_chain
-    from feedbax.contracts.set_document import readable_step_model
+    from feedbax.contracts.set_document import step_models
 
     if project.sweep is None and not any(entry.sweep is not None for entry in project.steps.values()):
         return [], []
@@ -226,8 +226,8 @@ def _model_sweep_changes(
         row.key.step for row in plan.rows if document in row.document_uses or document in row.followed_documents
     }
     readers.update(
-        name for name in project.steps if (model := readable_step_model(project, name)) is not None
-        and document in base_chain(project.documents, model[0])
+        name for name in project.steps
+        if any(document in base_chain(project.documents, model) for model, _ in step_models(project, name))
     )
 
     def target(path: str, at: tuple[str, ...], step: str | None) -> str:
