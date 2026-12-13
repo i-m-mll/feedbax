@@ -5,22 +5,9 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from feedbax.host import HostClient
-from feedbax.process_state import Answer, Failed, Kind, Ready, Start, reach
+from feedbax.process_state import Failed, Kind, Ready, Start, reach
 from feedbax.host.protocol import JsonObject
 from tests.support.hang import HANG_SECONDS
-
-
-def answering(root: Path) -> Kind[JsonObject]:
-    """The Host at `root`, ready once it replies to `ping` at all: a venue's Host refuses a `ping` without its session,
-    and that refusal is its answer."""
-    client = HostClient(root, interpreter=None)
-
-    def answer(on_wait) -> Answer[JsonObject] | None:
-        reply = client.answer(on_wait)
-        return None if reply is None else Answer(reply)
-
-    return Kind("Host", root / "host.lock", answer, lambda reply: True)
 
 
 def reached(kind: Kind[JsonObject], *, start: Start | None, log: Path | None = None) -> JsonObject:
