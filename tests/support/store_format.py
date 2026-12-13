@@ -9,7 +9,7 @@ from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.committed import CommittedResults, run_ref_name
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.persistence.request_restatement import RECORD_REF, Restated, restate_requests
+from feedbax.persistence.request_restatement import RECORD_REF, Restated, restate_objects, restate_requests
 from feedbax.persistence.store_format import INDEX_REF, STORE_FORMAT
 from feedbax.persistence.train_job import _origins, attempt_publications, named_publication
 from feedbax.persistence.train_metrics import read_metric_prefix
@@ -106,22 +106,10 @@ def _restate_objects(
 ) -> None:
     """Restate every record that names an object in ``objects`` or a string in ``strings`` to name its replacement,
     and move the refs and attempt files that name them, as the conversion of request ids does for its records."""
-    from feedbax.persistence.request_restatement import _attempt_files, _move_ref, _Pass, _rewrite_file
     from feedbax.persistence.store_format import _request_id_rule
-    from feedbax.persistence.store_refs import ref_files
 
-    work = _Pass(store, _request_id_rule())
-    work.done.objects.update(objects)
-    work.done.strings.update({old: ref.sha256 for old, ref in objects.items()} | strings)
-    refs = {name: store.read_ref(name) for name, _ in ref_files(store) if name != RECORD_REF}
-    files = list(_attempt_files(store))
-    work.reach(iter([*refs.values(), *(json.loads(path.read_bytes()) for path in files)]))
-    work.run()
-    assert not work.done.left and all(old == new for old, new in work.done.ids.items()), work.done
-    for path in files:
-        _rewrite_file(store, path, work.done)
-    for name, value in refs.items():
-        _move_ref(store, name, value, work.done, work)
+    done = restate_objects(store, _request_id_rule(), objects, strings)
+    assert not done.left and all(old == new for old, new in done.ids.items()), done
 
 
 _STEP_LABELS = ("source", "model", "element")
@@ -133,16 +121,18 @@ def _old_value(value_id: str) -> str:
 
 
 class _OldRule:
-    """The request as the rule before format 5 stated it: every member with its producer row's key, a member a Train or
-    an Evaluate reads with the label of the Model it came from, each step label's value digested over the role, and
-    each Best candidate with its key, variant and row. Its id stands for the old rule's: no reader recomputes one."""
+    """The request as the rule before format 5 stated it: every member with its producer row's key (`default` for a
+    producer of one row that a light step reads), a member a Train or an Evaluate reads with the label of the Model it
+    came from, each step label's value digested over the role, and each Best candidate with its key, variant and row.
+    Its id stands for the old rule's, which no reader recomputes, and is the new one when the request is stated alike.
+    Each dataset its run made states the old values of its step labels."""
 
-    def restate(self, payload: dict, ids, read_document) -> Restated:
-        kind, inputs, keys, ranked = payload["kind"], {}, {}, {}
+    def restate(self, request: str, stored: bytes, payload: dict, read_document) -> Restated:
+        kind, inputs, keys, ranked, values = payload["kind"], {}, {}, {}, []
         for role, members in payload["inputs"].items():
             inputs[role], keys[role] = [], {}
             for member in members:
-                reference = _replaced(member["reference"], ids)
+                reference = member["reference"]
                 if reference.get("$family") == "best_rank":
                     candidates = [
                         {"key": f"candidate-{index}", "variant": "default", "row": f"row-{index}", "reference": item}
@@ -151,11 +141,18 @@ class _OldRule:
                     for item in candidates:
                         ranked.setdefault(item["reference"]["request_id"], []).append(item["key"])
                     reference = reference | {"candidates": candidates}
-                key = member.get("key") or "row-" + sha256_bytes(canonical_json_v2_bytes(reference))[:12]
+                key = member.get("key") or (
+                    "row-" + sha256_bytes(canonical_json_v2_bytes(reference))[:12] if kind in ("train", "evaluate")
+                    else "default"
+                )
                 labels = {
                     name: label | {"value_id": _old_value(label["value_id"])} if name in _STEP_LABELS else label
                     for name, label in member.get("labels", {}).items()
                 }
+                values += [
+                    (label["value_id"], _old_value(label["value_id"]))
+                    for name, label in member.get("labels", {}).items() if name in _STEP_LABELS
+                ]
                 if kind in ("train", "evaluate"):
                     labels = {"model": {"value_id": _old_value(canonical_json_v2_bytes(reference).decode())}}
                 inputs[role].append({"key": key, "reference": reference} | ({"labels": labels} if labels else {}))
@@ -163,23 +160,13 @@ class _OldRule:
         spec = payload["spec"]
         if (tasks := spec.get("params", {}).get("best_variant_tasks")) is not None:
             spec = spec | {"params": spec["params"] | {"best_variant_tasks": {
-                key: task for request, task in tasks.items() for key in ranked[ids.get(request, request)]
+                key: task for producer, task in tasks.items() for key in ranked[producer]
             }}}
         data = canonical_json_v2_bytes({"schema": payload["schema"], "kind": kind, "inputs": inputs, "spec": spec})
-        return Restated(data, f"{kind}:{sha256_bytes(data)}", keys)
+        return Restated(data, request if data == stored else f"{kind}:{sha256_bytes(data)}", keys, tuple(values))
 
-    def effective(self, receipt: dict, request: bytes, read_document) -> str:
-        return "effective:" + sha256_bytes(canonical_json_v2_bytes({**receipt, "effective": None}) + request)
-
-
-def _replaced(value, ids):
-    if isinstance(value, str):
-        return ids.get(value, value)
-    if isinstance(value, list):
-        return [_replaced(item, ids) for item in value]
-    if isinstance(value, dict):
-        return {key: _replaced(item, ids) for key, item in value.items()}
-    return value
+    def effective(self, receipt: dict, request: Restated) -> str:
+        return "effective:" + sha256_bytes(canonical_json_v2_bytes({**receipt, "effective": None}) + request.data)
 
 
 def _whole_entries(store: ImmutableArtifactBlobProvider) -> None:
