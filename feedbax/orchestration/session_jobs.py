@@ -16,7 +16,7 @@ from uuid import UUID
 
 from pydantic import Field, JsonValue
 
-from feedbax.contracts.refusal import OutputUnreadable, ProducerHasNoResult, Refusal, Refused
+from feedbax.contracts.refusal import AdmissionLost, OutputUnreadable, ProducerHasNoResult, Refusal, Refused
 from feedbax.host.protocol import HostDefect
 from feedbax.contracts.artifact_custody import ContentBinding, ContentObjectRef, StoreTransferProgress
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
@@ -556,8 +556,13 @@ class ApprovedSessionRuns:
             if opened.phase != "open":
                 raise SessionError("The approved machine is closing.")
             session = self._attach(self.driver, session_id)
-            recovered = session._recover_submission(identity) if record is not None else None
-            submission = recovered if recovered is not None else session._deliver(identity, delegated)
+            try:
+                recovered = session._recover_submission(identity) if record is not None else None
+                submission = recovered if recovered is not None else session._deliver(identity, delegated)
+            except Refused as refused:
+                if isinstance(refused.refusals[0], AdmissionLost):
+                    self._close(session_id, refused.refusals[0].text())
+                raise
             return self._complete(session, session_id, submission)
 
 
@@ -610,30 +615,33 @@ class SessionJobs:
         local, venue = ImmutableArtifactBlobProvider(Path(request.local_store)), self._venue_jobs.store(request.project)
         _ship(local, venue, _shipment(SuccessView(local), request))
         _ship_continued(local, venue, request.continues)
-        self._venue_jobs.start(
-            request.model_copy(update={"local_store": None, "project_root": None, "environment": None}), token=token,
-            access=self._access, placement=self.placement,
-        )
-        submission = self._await_submission(token)
-        if submission is None:
-            raise SessionError("The machine's admission of the runs ended without a reply.")
-        return submission
+        admitted = request.model_copy(update={"local_store": None, "project_root": None, "environment": None})
+        self._venue_jobs.start(admitted, token=token, access=self._access, placement=self.placement)
+        reply = self._await_reply(token)
+        if reply == "lost":
+            self._venue_jobs.start(admitted, token=token, access=self._access, placement=self.placement)
+            reply = self._await_reply(token)
+        return self._submitted(token, reply)
 
     def _recover_submission(self, token: str) -> StudioJobSubmission | None:
-        """The submission an earlier delivery of ``token`` recorded, once its admission ends; None when it ended
-        without one, so the runs are delivered again."""
+        """The submission an earlier delivery of ``token`` recorded, once its admission ends; None when it was refused
+        or ended without a reply, so the runs are delivered again."""
         try:
-            return self._await_submission(token)
+            reply = self._await_reply(token)
         except (Refused, HostDefect):
             return None
+        return None if reply == "lost" else self._submitted(token, reply)
 
-    def _await_submission(self, token: str) -> StudioJobSubmission | None:
-        """The submission the venue's admission of ``token`` recorded, read while it runs; None when it ended without
-        a reply."""
+    def _await_reply(self, token: str) -> StudioJobSubmission | Literal["lost", "failed"]:
+        """The reply of the venue's admission of ``token``, read while it runs."""
         while (reply := self._venue_jobs.reply(token)) == "running":
             time.sleep(_REPLY_INTERVAL)
-        if reply == "lost":
-            return None
+        return reply
+
+    def _submitted(self, token: str, reply: StudioJobSubmission | Literal["lost", "failed"]) -> StudioJobSubmission:
+        """The submission ``reply`` gives; an admission started again that ended without a reply is refused."""
+        if isinstance(reply, str):
+            raise Refused(AdmissionLost())
         if reply.target != self.placement or reply.token != token:
             raise SessionError("The venue admission returned a different realized target.")
         return reply

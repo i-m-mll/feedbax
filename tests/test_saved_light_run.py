@@ -436,12 +436,12 @@ def test_an_admission_with_every_optional_member_admitted_again_by_its_token_ret
     def admit():
         return jobs.admit_plan(
             folders, settled, run_keys=(train, RunKey("default", "analyze", "default")), token=token("members"),
-            again=(train,), demanded=(1,), until=2,
+            again=(train,), until=2,
         )
 
     first = admit()
     (record,) = inline_host.submissions(token=token("members"))
-    assert {"again", "selected_runs", "demanded", "until"} <= record["record"]["command"].keys()
+    assert {"again", "selected_runs", "until"} <= record["record"]["command"].keys()
     assert admit() == first
     admitted = {item.job_id for item in first.items if item.job_id is not None}
     assert {row["id"] for row in inline_host.jobs()} == admitted

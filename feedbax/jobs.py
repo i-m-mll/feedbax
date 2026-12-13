@@ -797,7 +797,6 @@ class JobService(PlanJobReader):
         *,
         run_keys: Sequence[RunKey],
         token: str,
-        demanded: tuple[int, ...] = (),
         actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
         again: Collection[RunKey | ElementKey] = (),
         viewed: Mapping[RunKey, Collection[str]] = MappingProxyType({}),
@@ -841,10 +840,6 @@ class JobService(PlanJobReader):
         light = _planned_light_runs(reviewed.plan, selected.values(), follow_upstream=expanded is None)
         light = {key: node for key, node in light.items() if _run_of(key) not in refused}
         light_rows = {key.run for key in light if isinstance(key, ElementKey)}
-        if demanded:
-            if evaluate and not train:
-                raise JobConflict("/inputs/subject/checkpoint: a demand of updates belongs to Train.")
-            demanded = finite_coordinates(demanded)
         retargeted = expanded is not None and (tuple(targets) != tuple(run_keys) or bool(expanded.confirmed))
         command = _saved_plan_command(
             "canonical_train" if train or not evaluate else "canonical_evaluate",
@@ -863,7 +858,6 @@ class JobService(PlanJobReader):
                 if expanded is not None and set(expanded.named) != set(targets) else None
             ),
             selected_runs=list(selected) if light else (),
-            demanded=demanded,
         )
         previous = self._retry(token, project=project, continues=None, command=command, placement=placement)
         phases.mark("earlier submission")
@@ -1025,7 +1019,7 @@ class JobService(PlanJobReader):
                 candidate = _Candidate(
                     name, uuid4().hex, run.request_id, data, partial(
                         self._train_job, project, current.plan, run, build, guards=current.plan.steps[key.variant, key.step].guards,
-                        until=until, demanded=demanded, requested=requested,
+                        until=until, requested=requested,
                     ),
                     checkpoint=checkpoint,
                 )
@@ -1453,8 +1447,7 @@ class JobService(PlanJobReader):
 
     def _train_job(
         self, project: str, plan: ProjectPlan, run: PlannedRun, build: SharedBuild,
-        candidate: _Candidate, *, guards: Sequence[Guard], until: int | None, demanded: tuple[int, ...],
-        requested: Collection[int] | None,
+        candidate: _Candidate, *, guards: Sequence[Guard], until: int | None, requested: Collection[int] | None,
     ) -> Job:
         """The job of a Train row that starts; raises `_CannotStart`."""
         try:
@@ -1468,9 +1461,10 @@ class JobService(PlanJobReader):
         attempt = self._train_attempt(spec, guards, until)
         if isinstance(attempt, str):
             raise _CannotStart(attempt)
+        demanded: tuple[int, ...] = ()
         if requested:
             try:
-                demanded = finite_coordinates(tuple(sorted(set(demanded) | set(requested))))
+                demanded = finite_coordinates(tuple(sorted(set(requested))))
             except ValueError as error:
                 raise _CannotStart(f"/demanded: {error}") from error
         binding = binding.model_copy(update={
@@ -2660,12 +2654,12 @@ def _saved_plan_command(
     kind: str, revision: str, semantic_root: str, store: str, requests: Mapping[str, str | None], *,
     until: int | None = None, again: Collection[str] = (), viewed: Mapping[str, Collection[str]] = MappingProxyType({}),
     automatic: bool = False, targets: Sequence[str] | None = None, confirmed: Collection[str] = (),
-    named: Collection[str] | None = None, selected_runs: Sequence[str] = (), demanded: Sequence[int] = (),
+    named: Collection[str] | None = None, selected_runs: Sequence[str] = (),
 ) -> dict[str, Any]:
     """The recorded command of a saved-plan admission of ``requests``, each Train attempt stopping at ``until``.
 
-    ``again``, ``viewed``, ``automatic``, ``targets`` with ``confirmed``, ``named``, ``selected_runs`` and
-    ``demanded`` are recorded when given, and absent otherwise.
+    ``again``, ``viewed``, ``automatic``, ``targets`` with ``confirmed``, ``named`` and ``selected_runs`` are recorded
+    when given, and absent otherwise.
     """
     members: dict[str, Any] = {
         "until": until,
@@ -2676,7 +2670,6 @@ def _saved_plan_command(
         "confirmed": sorted(confirmed) if targets is not None else None,
         "named": sorted(named) if named is not None else None,
         "selected_runs": list(selected_runs) or None,
-        "demanded": list(demanded) or None,
     }
     return {"kind": kind, "reviewed_revision": revision, "semantic_root": semantic_root, "store": store,
             "requests": dict(requests)} | {name: value for name, value in members.items() if value is not None}
