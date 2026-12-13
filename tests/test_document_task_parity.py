@@ -350,8 +350,9 @@ def test_objective_family_reports_one_masked_sum_without_changing_the_loss(funct
     from feedbax.execution.trial_execution import TrialEvaluation
     from feedbax.execution.trial_places import bind_trial_places
     from feedbax.persistence.canonical_evaluate import _objective_points
-    from feedbax.persistence.evaluation_trial_records import read_trial_record, trial_dataset_fields
-    from feedbax.runtime.raw_state import RawStateLayout
+    from feedbax.persistence.evaluation_trial_records import (
+        read_trial_record, recorded_trial_layout, trial_dataset_fields,
+    )
 
     task = compile_task(TaskDocument(
         id="task", variables=(), signals=(),
@@ -408,10 +409,11 @@ def test_objective_family_reports_one_masked_sum_without_changing_the_loss(funct
         task, "states", "update", documented_task=None, trials=("first", "second", "third"), objective=family,
         places=places, scope=ModelMeasureScope((), {}, {}),
     )
-    fields, coords, layout = trial_dataset_fields(
-        task, TrialEvaluation(result, trials, retained, None, traces), RawStateLayout(()),
-        declaration=declaration, leading=("update", "condition"), places=places,
+    fields, coords = trial_dataset_fields(
+        task, TrialEvaluation(result, trials, retained, None, traces), declaration=declaration,
+        leading=("update", "condition"),
     )
+    layout = recorded_trial_layout(task, document=None, states=(), model_outputs=(), places=places)
     for name_, summary in result.terms.items():
         fields[f"objective/terms/{name_}"] = DatasetVariable(np.asarray([[summary.value]]), ("update", "condition"))
         fields[f"objective/coverage/{name_}"] = DatasetVariable(np.asarray([[summary.covered]]), ("update", "condition"))

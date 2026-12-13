@@ -769,7 +769,7 @@ class EvaluationResult:
 
     def viewed(self) -> frozenset[str]:
         """The outputs Scene and trial replay cannot draw without that this result's trial layout, which ``summary``
-        holds, names: the epoch boundaries, and the positions and configurations it recorded."""
+        holds, names: the epoch boundaries, and the Model states that are positions or configurations."""
         return _viewed(self._layout())
 
     def _recorded_scene_points(
@@ -815,7 +815,7 @@ class EvaluationResult:
         with self._open([
             *(name for name in outputs if name in viewed), *self.readable([
                 name for name in outputs if name not in viewed and (
-                    name in clock or name.startswith(("/v1/task/", "objective/"))
+                    name in clock or name in layout.positions or name.startswith(("/v1/task/", "objective/"))
                     or components is not None and _state_vector(name)
                 )
             ]),
@@ -850,7 +850,9 @@ class EvaluationResult:
             state_time = dataset.data("state_time")
             n_steps = len(state_time) - 1
             selection = (*selected, 0)
-            position = retained_model_address(layout.positions[0]).to_text() if layout.positions else None
+            position = next((
+                retained_model_address(name).to_text() for name in layout.positions if name in descriptor.variables
+            ), None)
             points = (
                 self._recorded_scene_points(descriptor.variables, selected[0] if selected else 0, components)
                 if components is not None else ()
@@ -955,7 +957,11 @@ _TERM_PREFIXES = ("objective/terms", "objective/coverage")
 
 
 def _viewed(layout: RecordedTrialLayout) -> frozenset[str]:
-    return frozenset((*EPOCH_FIELDS, *layout.positions, *layout.configurations))
+    """What replay cannot draw without: a Model output that is a position is drawn only when its run made it."""
+    return frozenset((
+        *EPOCH_FIELDS, *(name for name in layout.positions if not name.startswith("/v1/model/output/")),
+        *layout.configurations,
+    ))
 
 
 def _state_vector(name: str) -> bool:

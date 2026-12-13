@@ -153,16 +153,13 @@ def made(store: ImmutableArtifactBlobProvider) -> dict[OutputKey, list[Made]]:
 
 def same_values(output: Made, reference: Made) -> bool:
     """Whether ``output`` holds what ``reference`` holds: the same bytes, or the same values once what records how
-    it was made is set aside. A run that records fewer fields writes a summary indexed by fewer dimensions, so a
-    dataset is compared by each variable and each coordinate its variables use, and a Train's metrics so whatever
-    segments a resume left them in; a figure names the jobs it was drawn from, so a figure or a Report holding one
-    is compared without those names."""
+    it was made is set aside. A Train's metrics are compared by each variable and each coordinate its variables use,
+    whatever segments a resume left them in; a figure names the jobs it was drawn from, so a figure or a Report
+    holding one is compared without those names."""
     if output.product.recorded.sha256 == reference.product.recorded.sha256:
         return True
-    if not (output.kept and reference.store.holds(reference.ref)):
+    if not (output.kept and reference.store.holds(reference.ref)) or dataset_media(output):
         return False
-    if dataset_media(output) and dataset_media(reference):
-        return _same_datasets(output, reference, lambda made: open_stored_dataset(made.store, dataset_member(made.product)))
     if output.product.recorded.media_type == reference.product.recorded.media_type == TRAIN_METRIC_HISTORY_MEDIA_TYPE:
         return _same_datasets(output, reference, lambda made: open_metric_dataset(made.store, made.product.recorded))
     return _content(output.store, output.ref, output.product.recorded.tree) == _content(

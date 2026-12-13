@@ -37,7 +37,6 @@ from feedbax.contracts.rollout import (
     resolve_trial_ids, rollout_objective_sha256, rollout_semantics,
 )
 from feedbax.contracts.rollout_dataset import UpdateAxis, rollout_leading, rollout_update_axis
-from feedbax.contracts.semantic_values import model_state_address, semantic_key
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.persistence.completion import CompletionFileError, read_bound_inputs, refused_error
@@ -89,6 +88,7 @@ if TYPE_CHECKING:
     from feedbax.dataset import Dataset
     from feedbax.execution.evaluation_fields import EvaluationFields
     from feedbax.runtime.graph import Graph
+    from feedbax.contracts.retained_state import RetainedStateField
     from feedbax.runtime.raw_state import RawStateLayout
     from feedbax.execution.trial_execution import TrialEvaluation
     from feedbax.application.bundle import ApplicationRegistryBundle
@@ -115,6 +115,9 @@ class PreparedRollout:
     variant: EvaluationVariant
     graph: Graph
     layout: RawStateLayout
+    """The Model states the run captures: those it keeps."""
+    states: tuple[RetainedStateField, ...]
+    """Every Model state the run can record, kept or not."""
     scorer: RolloutScorer
     slot: SemanticModelSlot | None
     member: ResolvedRolloutMember | ResolvedInitialRollout | ResolvedSynthesizedRollout
@@ -334,15 +337,16 @@ def _prepared_rollout(
     params: RolloutParameters, *, slot: SemanticModelSlot | None = None,
     replicas: tuple[tuple[str, Graph], ...] = (),
 ) -> PreparedRollout:
-    from feedbax.runtime.raw_state import StateLayoutError, bind_raw_state
+    from feedbax.runtime.raw_state import RawStateLayout, StateLayoutError, bind_raw_state
 
     paired, variant = resolved.paired, resolved.variant
     try:
-        layout = bind_raw_state(graph, paired.executable.resolved.graph, kept=resolved.kept)
+        bound = bind_raw_state(graph, paired.executable.resolved.graph)
     except StateLayoutError as error:
         raise CannotRun(error.path, str(error)) from error
+    layout = RawStateLayout(tuple(value for value in bound.values if resolved.kept(value.field.key)))
     return PreparedRollout(
-        paired, variant, graph, layout, resolved.scorer, slot, member,
+        paired, variant, graph, layout, tuple(value.field for value in bound.values), resolved.scorer, slot, member,
         None if resolved.objective is None else rollout_objective_sha256(resolved.objective),
         paired is not resolved.source_pair, resolved.kept, replicas,
     )
@@ -385,7 +389,7 @@ def _prepare_synthesized_rollout(
 def rollout_fields(
     prepared: PreparedRollout, params: RolloutParameters, update_axis: UpdateAxis | None,
 ) -> EvaluationFields:
-    """The fields a run of ``prepared`` records."""
+    """The fields a run of ``prepared`` records: every field the request can record, less those it does not keep."""
     from feedbax.execution.evaluation_fields import declare_evaluation_fields
     from feedbax.contracts.task_document import TaskDocument
 
@@ -395,7 +399,7 @@ def rollout_fields(
         documented_task=variant.task if isinstance(variant.task, TaskDocument) else None,
         trials=prepared.member.trials, objective=paired.objective,
         places=prepared.scorer.places, scope=paired.signal_scope,
-        model_states=tuple(value.field for value in prepared.layout.values), model_outputs=paired.rollout_outputs,
+        model_states=prepared.states, model_outputs=paired.rollout_outputs,
     ).narrowed(prepared.kept)
 
 
@@ -409,7 +413,7 @@ def rollout_dataset(
     from feedbax.contracts.authored_canonical import canonical_sha256
     from feedbax.contracts.rollout_dataset import term_field
     from feedbax.dataset import Dataset, Variable
-    from feedbax.persistence.evaluation_trial_records import trial_dataset_fields
+    from feedbax.persistence.evaluation_trial_records import recorded_trial_layout, trial_dataset_fields
     from feedbax.contracts.task_document import TaskDocument
 
     paired, variant, graph = prepared.paired, prepared.variant, prepared.graph
@@ -420,12 +424,12 @@ def rollout_dataset(
     document = variant.task if isinstance(variant.task, TaskDocument) else None
     declaration = rollout_fields(prepared, params, update_axis)
 
-    variables, state_coordinates = {}, {}
+    variables = {}
     if layout.values:
         history = jax.tree.map(np.asarray, evaluated.history)
         n_trials = evaluated.trials.epochs.starts.shape[0]
         trials = [jax.tree.map(itemgetter(i), history) for i in range(n_trials)]
-        variables, state_coordinates = layout.dataset_fields(trials, axes=(*leading, "trial"))
+        variables = layout.dataset_fields(trials, axes=(*leading, "trial"))
     if evaluated.objective is not None:
         for name, term in evaluated.objective.terms.items():
             if not np.isfinite(term.value):
@@ -438,15 +442,16 @@ def rollout_dataset(
             variables["objective/trial_loss"] = declaration.variable(
                 "objective/trial_loss", evaluated.objective.trial_losses, leading,
             )
-    recorded_outputs = prepared.scorer.execution.model_outputs
-    trial_fields, trial_coordinates, record_layout = trial_dataset_fields(
-        paired.execution.task, evaluated, layout, declaration=declaration, leading=leading, document=document,
-        observation_origins=_kept_observations(declaration, paired.execution.observation_origins, layout),
-        model_outputs=recorded_outputs,
-        places=prepared.scorer.places,
+    origins = paired.execution.observation_origins
+    trial_fields, trial_coordinates = trial_dataset_fields(
+        paired.execution.task, evaluated, declaration=declaration, leading=leading, document=document,
+        observation_origins=origins, states=prepared.states, model_outputs=prepared.scorer.execution.model_outputs,
     )
     variables.update(trial_fields)
-    state_coordinates.update(trial_coordinates)
+    record_layout = recorded_trial_layout(
+        paired.execution.task, document=document, states=prepared.states, model_outputs=paired.rollout_outputs,
+        places=prepared.scorer.places,
+    )
     time = np.arange(paired.execution.task.n_steps + 1, dtype=np.float64) * graph.period_seconds
     variation = params.condition_id()
     attrs = {
@@ -484,29 +489,18 @@ def rollout_dataset(
             coordinate_values[name], descriptor.model_copy(update={"dtype": None}), descriptor.dims,
         )
         for name, descriptor in declaration.clock.items()
+    } | {
+        name: Variable(np.asarray(values), (name,)) for name, values in declaration.axis_values.items()
+        if name in declaration.port.coordinates
     }
     dataset = Dataset.from_arrays(
         variables,
-        coords=coordinates | state_coordinates,
+        coords=coordinates | trial_coordinates,
         attrs=attrs,
         schema_id=STATES_SCHEMA,
     )
     declaration.verify(dataset)
     return dataset
-
-
-def _kept_observations(
-    declaration: EvaluationFields, origins: tuple[tuple[str, str], ...], layout: RawStateLayout,
-) -> tuple[tuple[str, str], ...]:
-    """The Objective's observations a run records: of a kept state, or as a kept output."""
-    states = {
-        model_state_address(value.field.key).to_text() for value in layout.values
-        if value.field.key.startswith("/v1/model/state/")
-    }
-    return tuple(
-        (operand, origin) for operand, origin in origins
-        if origin in states or semantic_key("model", "output", (), origin) in declaration.stored_variables
-    )
 
 
 def _record_rollouts(

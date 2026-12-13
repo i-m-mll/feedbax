@@ -79,16 +79,23 @@ def edit_figure(journey: Journey) -> None:
     assert admitted <= {"analyze", "report"}, admitted
 
 
+def _resp(definition: dict) -> None:
+    """Align `resp` to the target at the first transition, which changes what every `resp` row makes."""
+    definition["documents"]["resp-analysis"]["payload"]["operations"]["align"]["params"]["target_transition"] = 1
+
+
 def add_reader(journey: Journey) -> None:
     """Add a reader of a field of the not-kept Evaluate that nothing read: Run makes the Evaluate's rows again for it,
-    and nothing else that read them before."""
+    and nothing else that read them before. A reader of those rows is admitted to wait for them and then reuses its
+    result, so what Run made is read from the jobs' outcomes."""
     journey.edit(PEEK)
     submission = journey.run()
-    admitted = {
+    outcomes = {job["id"]: job["state"] for job in journey.host.jobs()}
+    made = {
         json.JSONDecoder().raw_decode(item["run_key"])[0][1]
-        for item in submission["items"] if item["disposition"] == "admitted"
+        for item in submission["items"] if item["disposition"] == "admitted" and outcomes[item["job_id"]] != "reused"
     }
-    assert admitted <= {"conditions", "peek"}, admitted
+    assert made <= {"conditions", "peek"}, made
 
 
 def _selected(definition: dict) -> None:
@@ -330,6 +337,7 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "again train": lambda journey: journey.run("train", again=True),
     "again resp": lambda journey: journey.run("resp", again=True),
     "edit figure": edit_figure,
+    "edit resp": lambda journey: journey.edit(_resp),
     "add reader": add_reader,
     "add select figure": add_select_figure,
     "stop keeping and keep": stop_keeping_and_keep,

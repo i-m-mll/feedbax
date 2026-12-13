@@ -12,7 +12,7 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.expression_registry import Evaluation
 from feedbax.contracts.expression_values import DrawValue, Level, ValueBase
 from feedbax.contracts.rollout_dataset import (
-    EPOCH_FIELDS, XY, RolloutModelOutput, point_field as _point_field, task_field as _task_field,
+    EPOCH_FIELDS, RolloutModelOutput, point_field as _point_field, task_field as _task_field,
     term_field as _term_field, trial_variable_key,
 )
 from feedbax.contracts.semantic_values import model_state_address, retained_model_address, semantic_key
@@ -25,23 +25,21 @@ from feedbax.execution.trial_record import SetChoices, intervention_windows, tri
 
 if TYPE_CHECKING:
     from feedbax.contracts.dataset import DatasetDescriptor
+    from feedbax.contracts.retained_state import RetainedStateField
     from feedbax.contracts.task_document import TaskDocument
     from feedbax.dataset import Dataset, Variable
     from feedbax.execution.evaluation_fields import EvaluationFields
     from feedbax.execution.trial_execution import TrialEvaluation
-    from feedbax.runtime.raw_state import RawStateLayout
     from feedbax.tasks.document import TrialSource
 
 
 class RecordedTrialLayout(StrictModel):
-    """Static field layout shared by all members of one evaluation."""
+    """Static field layout shared by all members of one evaluation and every run of its request, whatever it keeps."""
 
     epochs: tuple[str, ...]
     positions: tuple[str, ...]
     configurations: tuple[str, ...]
     discrete_variables: tuple[str, ...] = ()
-    observations: dict[str, str] = Field(default_factory=dict)
-    """Model origin addresses and their dataset variables, including shared raw state."""
     term_places: dict[str, BoundTermPlaces] = Field(default_factory=dict)
 
     def mean_options(self) -> TrialMeanOptions:
@@ -53,22 +51,29 @@ class RecordedTrialLayout(StrictModel):
 
 def read_trial_layout(descriptor: DatasetDescriptor) -> RecordedTrialLayout:
     """Require a retained trial layout understood by the current Store reader."""
+    recorded = descriptor.attrs.get("trial_record")
+    if isinstance(recorded, dict):
+        # A summary written before its layout was the same for every run of a request also lists, as
+        # `observations`, what the port states; it is read as it is until its Evaluate next gets an attempt.
+        recorded = {key: value for key, value in recorded.items() if key != "observations"}
     try:
-        return RecordedTrialLayout.model_validate(descriptor.attrs.get("trial_record"))
+        return RecordedTrialLayout.model_validate(recorded)
     except ValidationError as error:
         raise ValueError("The retained trial layout is unreadable. Run Evaluate again.") from error
 
 
 def trial_dataset_fields(
-    task: TrialSource, evaluated: TrialEvaluation, layout: RawStateLayout, *,
+    task: TrialSource, evaluated: TrialEvaluation, *,
     declaration: EvaluationFields, leading: tuple[str, ...], document: TaskDocument | None = None,
     observation_origins: tuple[tuple[str, str], ...] = (),
-    places: TrialPlacePlan | None = None,
+    states: Sequence[RetainedStateField] = (),
     model_outputs: tuple[RolloutModelOutput, ...] = (),
-) -> tuple[dict[str, Variable], dict[str, Variable], RecordedTrialLayout]:
+) -> tuple[dict[str, Variable], dict[str, Variable]]:
+    """The fields a run keeps of its Task, its Objective and the Model outputs it samples (``model_outputs``), and the
+    coordinates of its Task variables. An Objective's observation of one of the Model's ``states`` is that state's
+    field, not one of its own."""
     import numpy as np
 
-    from feedbax.dataset import Variable
     from feedbax.trial_dataset_coordinates import trial_variable_coordinates
 
     trial = evaluated.trials
@@ -76,12 +81,8 @@ def trial_dataset_fields(
     coords = trial_variable_coordinates(task.interface, trial.variables, dimension="trial", leading=leading, task=document)
 
     def put(path, value):
-        if not declaration.kept(path):
-            return
-        variable = declaration.variable(path, value, leading)
-        fields[path] = variable
-        if "xy" in variable.dims and "xy" not in coords:
-            coords["xy"] = Variable(np.asarray(XY.inline_values), XY.dims)
+        if declaration.kept(path):
+            fields[path] = declaration.variable(path, value, leading)
 
     for field, values in zip(
         EPOCH_FIELDS, trial.epochs, strict=True,
@@ -115,34 +116,34 @@ def trial_dataset_fields(
             values, defined = finite_points(observed.value, observed.defined)
             put(_point_field(name, index, "values"), values)
             put(_point_field(name, index, "defined"), defined)
-    raw_states = {
-        model_state_address(value.field.key).to_text(): value.field.key for value in layout.values
-        if value.field.key.startswith("/v1/model/state/")
-    }
-    observations = {}
+    observed = set(_state_addresses(states))
     for operand, origin in observation_origins:
-        if origin in observations:
+        path = semantic_key("model", "output", (), origin)
+        if origin in observed or not declaration.kept(path):
             continue
-        if origin in raw_states:
-            observations[origin] = raw_states[origin]
-        else:
-            path = semantic_key("model", "output", (), origin)
-            samples = evaluated.retained[operand]
-            if not np.isfinite(samples).all():
-                raise FloatingPointError(f"Nonfinite observations at {origin}")
-            put(path, samples)
-            observations[origin] = path
-    positions = [value.field.key for value in layout.values if value.field.position]
+        observed.add(origin)
+        samples = evaluated.retained[operand]
+        if not np.isfinite(samples).all():
+            raise FloatingPointError(f"Nonfinite observations at {origin}")
+        put(path, samples)
     for output in model_outputs:
-        key = output.key
-        samples = np.asarray(evaluated.history[key])
+        samples = np.asarray(evaluated.history[output.key])
         if not np.isfinite(samples).all():
             raise FloatingPointError(f"Nonfinite observations at {output.address}")
-        put(key, samples)
-        observations[output.address] = key
-        if "xy" in fields[key].dims and output.reset_readable and fields[key].space == "point":
-            positions.append(key)
+        put(output.key, samples)
+    return fields, coords
 
+
+def recorded_trial_layout(
+    task: TrialSource, *, document: TaskDocument | None, states: Sequence[RetainedStateField],
+    model_outputs: Sequence[RolloutModelOutput], places: TrialPlacePlan | None,
+) -> RecordedTrialLayout:
+    """The trial layout of every run of a request, whatever it keeps: from the Task, its Objective's places, and every
+    Model state and root output the request can record (``states``, ``model_outputs``)."""
+    positions = [field.key for field in states if field.position]
+    for output in model_outputs:
+        if output.reset_readable and output.type.space == "point" and output.type.shape == (2,):
+            positions.append(output.key)
     choices = {
         variable.id for variable in document.variables
         if isinstance(variable.value, DrawValue) and variable.value.family == "choice"
@@ -151,17 +152,23 @@ def trial_dataset_fields(
         # All rows of a fixed cohort assign the same fields. Each one has a finite
         # authored set of values in this evaluation, even for real-valued positions.
         choices.update(document.validation_trials[0].variables, document.validation_set_axes)
-    return fields, coords, RecordedTrialLayout(
+    return RecordedTrialLayout(
         epochs=task.epochs,
         positions=tuple(positions),
-        configurations=tuple(value.field.key for value in layout.values if value.field.configuration),
+        configurations=tuple(field.key for field in states if field.configuration),
         discrete_variables=tuple(
             value.id for value in task.interface.variables
             if value.level < Level.STEP and (value.type.base != ValueBase.REAL or value.id in choices)
         ),
-        observations=observations,
         term_places=places.terms if places is not None else {},
     )
+
+
+def _state_addresses(states: Sequence[RetainedStateField]) -> dict[str, str]:
+    """Each Model state's address with its field; a Delay's carry has none."""
+    return {
+        model_state_address(field.key).to_text(): field.key for field in states if field.key.startswith("/v1/model/state/")
+    }
 
 
 def clock_fields(summary: DatasetDescriptor) -> tuple[str, ...]:
@@ -257,7 +264,7 @@ def read_trial_record(
         intervention_windows=groups.get("intervention_window", {}),
         states={
             retained_model_address(name).to_text(): read_position_track(dataset, name, selection)
-            for name in layout.positions
+            for name in layout.positions if name in descriptor.variables
         },
         configurations={
             model_state_address(name).to_text(): dataset.data(name, selection).tolist()
