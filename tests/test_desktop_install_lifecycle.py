@@ -29,6 +29,8 @@ class Service:
         self.verified: list[tuple[str, ...]] = []
         self.state, self.registered = "unavailable", False
         self.start_seconds, self.crashing, self.old_launchers = {}, set(), set()
+        self.homeless: set[str] = set()
+        """Releases whose Service starts and whose home backend cannot: their wait reports `backend_failed`."""
         self.starts = []
         self.live_work = False
         self.controls: dict[str, Path] = {}
@@ -56,6 +58,10 @@ class Service:
                     return {"status": "unavailable"}
                 if self.start_seconds.get(commit, 0) <= float(args[1]):
                     self.state = "ready"
+                if self.state == "ready" and commit in self.homeless:
+                    backend = self.logs / "home.log"
+                    backend.write_text(f"RuntimeError: {commit} cannot import its runtime\n")
+                    return {"status": "backend_failed", "log": str(backend)}
             if self.state == "ready":
                 return {
                     "status": "ready", "release": importlib.import_module("seal").sha256(app / "Contents" / self.installer.MANIFEST),
@@ -303,6 +309,18 @@ def test_a_release_that_fails_to_start_leaves_the_previous_installation(installa
     assert _settled(installer, app, control)
     assert installer.install(_release(installer, releases, "fixed"), "defer")["status"] == "installed"
     assert installer.verify(app)["source_commit"] == "fixed"
+
+
+def test_a_release_whose_home_backend_fails_is_rolled_back_with_the_backends_log(installation, tmp_path):
+    installer, app, control, unrelated, registrations, service, _ = installation
+    releases = tmp_path / "releases"
+    installer.install(_release(installer, releases, "first"), "defer")
+    service.homeless.add("broken")
+    with pytest.raises(installer.InstallationFailed, match="RuntimeError: broken cannot import its runtime"):
+        installer.install(_release(installer, releases, "broken"), "defer")
+    assert installer.verify(app)["source_commit"] == "first"
+    assert service.summary == READY
+    assert _settled(installer, app, control)
 
 
 def test_an_interrupted_install_does_not_block_the_next(installation, tmp_path, monkeypatch):

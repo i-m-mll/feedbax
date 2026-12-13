@@ -197,7 +197,11 @@ def _backends(paths: AppPaths) -> dict[Path, BackendRecord]:
 def test_the_service_starts_only_the_backend_a_project_needs_and_the_home_backend_serves_the_rest(tmp_path):
     """Caught: the Service still builds Studio's application or its rules process, a command for an environment project
     also starts the home backend, or the Start window or a project with no environment is served by another process
-    than the home backend."""
+    than the home backend.
+
+    Measured floor, not a budget: the command for the project with no environment starts the home backend and the Host,
+    4.8 s wall and 7.0 processor s at a private home on this Mac (E2c2, [issue:c670e5f]), which is PE's stated cost of
+    the first window after the home backend has ended."""
     used = environment_project(tmp_path / "repository")
     declaration = _project(tmp_path / "project")
     with _home() as paths:
