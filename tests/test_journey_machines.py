@@ -15,7 +15,7 @@ from feedbax.web.services.remote_runs import remote_facts, remote_project_attemp
 
 from tests.support.journey import Journey, check
 from tests.support.journey_machines import Machines
-from tests.support.journey_rows import FRESH, PEEK, ROW, _apply, resume
+from tests.support.journey_rows import FRESH, PEEK, ROW, _apply, resume, run_until
 
 pytest_plugins = ["tests.support.journey_rows"]
 
@@ -67,6 +67,18 @@ def test_a_train_stopped_on_a_machine_and_collected_is_resumed_here(workspace, r
             journey.new_home()
         resume(journey)
         assert [job for job in journey.jobs() if job["continues"] == attempt], "Resume continues the attempt"
+        check(journey, reference)
+
+
+def test_a_train_stopped_here_then_on_a_machine_is_resumed_from_the_machine(workspace, reference, machines):
+    """Mistake: a Train stopped here by Run Until, then delegated and stopped on a machine, is resumed here from the
+    older attempt here rather than the newer one collected ([issue:ce1aca2])."""
+    journey = workspace((FRESH,))
+    with ExitStack() as stack:
+        run_until(journey)
+        (attempt,) = machines(journey, stack).delegate("train_c", until=1)
+        resume(journey)
+        assert journey.jobs()[-1]["continues"] == attempt, "Resume continues the collected attempt"
         check(journey, reference)
 
 
