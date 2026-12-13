@@ -444,7 +444,8 @@ def test_an_admission_with_every_optional_member_admitted_again_by_its_token_ret
     assert {"again", "selected_runs", "until"} <= record["record"]["command"].keys()
     assert admit() == first
     admitted = {item.job_id for item in first.items if item.job_id is not None}
-    assert {row["id"] for row in inline_host.jobs()} == admitted
+    project = folders.open("members").snapshot.project_id
+    assert {row["id"] for row in inline_host.jobs(project=project)} == admitted
     wait_until(lambda: all(job_row(inline_host, job)["outcome"] is not None for job in admitted))
 
 
