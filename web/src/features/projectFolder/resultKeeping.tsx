@@ -171,10 +171,13 @@ export function useResultHold(project: string, requests: readonly string[]) {
   });
 }
 
-/** The Keep setting, which draws `command`, beside the output's size; `size` is absent while nothing is made. */
-export function KeepRow({ command, keeps, size }: { command: StudioCommand; keeps: boolean; size?: string }) {
+/**
+ * The Keep setting, which draws `command`, beside the output's size; `size` is absent while nothing is made. `field`
+ * is the target a request for the keyboard names it by.
+ */
+export function KeepRow({ command, keeps, size, field }: { command: StudioCommand; keeps: boolean; size?: string; field?: string }) {
   return <FieldRow label={studioName('keep')} help="keep">
-    <span className="flex items-center gap-2">
+    <span data-field={field} className="flex items-center gap-2">
       <span className="flex" {...commandTip(command)}>
         <Checkbox aria-label={studioName('keep')} checked={keeps} disabled={!command.enabled} onCheckedChange={() => command.run()} />
       </span>

@@ -23,7 +23,7 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.expression_values import TextSpan
 from feedbax.contracts.model_origin import ModelProductKey
 from feedbax.contracts.project_sources import pointer
-from feedbax.contracts.studio_place import StudioPlace
+from feedbax.contracts.studio_place import StudioAnalysisPlace, StudioPlace
 
 _log = logging.getLogger(__name__)
 
@@ -1128,6 +1128,8 @@ class KeptOutput(StrictModel):
     at: Place
     """The row that makes it, and the Analyze node when a node makes it: where its Keep is."""
     output: str
+    label: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """An Evaluate output's label, as Plan gives it; a node's output is named by the node ``at`` names."""
     size: int = Field(ge=0)
 
 
@@ -1150,6 +1152,15 @@ class NoSpace(
     """The bytes of ``held`` held for runs that failed."""
     outputs: tuple[KeptOutput, ...] = Field(default=(), exclude_if=lambda value: not value)
     """When the Store's volume is short, what the submission keeps that only runs of other steps read."""
+
+    def line(self) -> str:
+        """The refusal, then each of ``outputs`` on a line of its own, as ``feedbax result stop-keeping`` takes it."""
+        return "\n".join((super().line(), *(
+            f"  {output.at.step}/{output.at.part.element} ({_byte_text(output.size)})"
+            if isinstance(output.at.part, StudioAnalysisPlace)
+            else f"  {output.at.step} --output {output.output} ({_byte_text(output.size)})"
+            for output in self.outputs
+        )))
 
 
 class BackendUnavailable(Refusal, code="backend_unavailable", text="The project backend is unavailable.", kind="unavailable"):

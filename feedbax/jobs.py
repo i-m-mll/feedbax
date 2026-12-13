@@ -939,6 +939,7 @@ class JobService(PlanJobReader):
                         name, uuid4().hex, run.request_id, data,
                         partial(self._evaluation_job, project, current.plan, run, build), "evaluate", at=_row_place(key),
                         model=model, wants=wants, sizes=run.kept_size.fields if run.kept_size is not None else {},
+                        labels=run.output_labels,
                         produces=_demanded_outputs(run.produces, {*demand.get(key, ()), *viewed.get(key, ())}),
                         read=frozenset(demand.get(key, ())), viewed=frozenset(viewed.get(key, ())),
                         last_checkpoint=checkpoint.request_id if isinstance(checkpoint, ProductRef)
@@ -2794,7 +2795,7 @@ def _read_elsewhere(runs: Sequence[_Candidate], predicted: Mapping[str, Mapping[
         if (producer := by_id.get(edge.job)) is not None and _step(producer) != _step(reader)
     }
     return tuple(
-        KeptOutput(at=candidate.at, output=name, size=size)
+        KeptOutput(at=candidate.at, output=name, label=candidate.labels.get(name), size=size)
         for candidate in runs
         if _is_evaluate(candidate) or candidate.id in read_by_other and outputs.kind_of(candidate.request) == "analyze"
         for name, size in predicted[candidate.id].items()
@@ -2897,6 +2898,8 @@ class _Candidate:
     """Whether the Store keeps a light run's outputs."""
     sizes: Mapping[str, int] = field(default_factory=dict)
     """The bytes of each output an Evaluate that starts can make, from its plan."""
+    labels: Mapping[str, str] = field(default_factory=dict)
+    """Plan's label of each output of an Evaluate but its summary."""
     produces: Produces = field(default_factory=dict)
     """What an Evaluate that starts makes: what its step marks kept and what its readers in the submission name."""
     adds: bool = False
