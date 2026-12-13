@@ -22,12 +22,13 @@ from feedbax.contracts.model_checkpoint import model_replica_array_path
 from feedbax.contracts.project import Project
 from feedbax.contracts.jobs import StudioActivityJob
 from feedbax.host import AdmissionItem, Edge, HostClient, ladder
-from feedbax.jobs import JobService, take_custody
+from feedbax.jobs import JobService, resumed_run, take_custody
 from feedbax.job_status import host_cursor
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.method_checkpoint import verify_method_checkpoint_content
-from feedbax.persistence.train_job import attempt_checkpoints, read_train_job
+from feedbax.persistence.receipt_summaries import _studio
+from feedbax.persistence.train_job import publications, read_train_job
 from feedbax.project_folder import ProjectFolder
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.host import held_until_released, inline_job, token, wait_until
@@ -45,8 +46,9 @@ SHORT, LONG = 4, 8
 
 @pytest.fixture
 def collected(tmp_path, monkeypatch):
-    """Two Trains of SHORT and LONG updates run on another Host and collected here, and one Analyze of each that
-    reads its update 2, run here. Yields this Host, the project, its Store and each Analyze's request."""
+    """Two Trains of SHORT and LONG updates run on another Host and collected here, the long one in two attempts (Run
+    Until SHORT, then Resume), and one Analyze of each that reads its update 2, run here. Yields this Host, the
+    project, its Store, each Analyze's request and each Train's newest attempt."""
     install_plugin(monkeypatch, tmp_path, "checkpoint_probe", PROBE, entry="probe")
     registries = application_registries()
     folders = ProjectFolder(tmp_path / "projects", registries)
@@ -78,23 +80,27 @@ def collected(tmp_path, monkeypatch):
         assert not review.plan.diagnostics, [(d.path, d.detail) for d in review.plan.diagnostics]
         return review, {row.key.step: row.key for row in review.plan.rows}
 
-    def settled(client, job):
+    def settled(client, job, state="succeeded"):
         def read():
             (found,) = client.jobs(job_id=job, include_launch=True)
             return found if found["outcome"] is not None else None
 
         row = wait_until(read)
-        assert row["state"] == "succeeded", row["outcome"]
+        assert row["state"] == state, row["outcome"]
         return row
 
     with inline_host_at(tmp_path / "venue") as venue:
         review, keys = save(tmp_path / "venue-results")
-        items = JobService(venue, registries).admit_plan(
-            folders, review, run_keys=(keys["short"], keys["long"]), token=token("venue"),
+        service = JobService(venue, registries)
+        (short,) = service.admit_plan(folders, review, run_keys=(keys["short"],), token=token("venue")).items
+        (first,) = service.admit_plan(
+            folders, review, run_keys=(keys["long"],), token=token("venue-until"), until=SHORT,
         ).items
-        trained = {
-            json.loads(item.run_key.split("/")[0])[1]: settled(venue, item.job_id) for item in items
-        }
+        stopped = settled(venue, first.job_id, "stopped")
+        resumed = service.resume(
+            resumed_run(review, keys["long"]), stopped["id"], token("venue-resume"), guards=(),
+        )
+        trained = {"short": settled(venue, short.job_id), "long": settled(venue, resumed.job_id)}
     with inline_host_at(tmp_path / "here") as here:
         local, keys = save(tmp_path / "results")
         jobs = JobService(here, registries)
@@ -151,6 +157,13 @@ def test_a_snapshot_hashes_the_checkpoints_it_selects_and_a_repeated_one_hashes_
             assert _snapshot(host, local, read)["checkpoint_differences"] == {}
         assert not hashed, f"a repeated read of {name} hashed {sum(hashed.values())} objects"
     assert first["read-short"] == first["read-long"], first
+    _studio.cache_clear()
+    for name, read in reads.items():
+        forget_read_objects(monkeypatch)
+        _snapshot(host, local, read)
+        with _hashed(monkeypatch) as hashed:
+            assert _snapshot(host, local, read)["checkpoint_differences"] == {}
+        assert not hashed, f"a read of {name} after its rebuild hashed {sum(hashed.values())} objects"
 
 
 def test_a_replaced_checkpoint_object_is_noticed_by_the_next_read(collected, monkeypatch):
@@ -160,8 +173,8 @@ def test_a_replaced_checkpoint_object_is_noticed_by_the_next_read(collected, mon
     assert _snapshot(host, local, read)["checkpoint_differences"] == {}
     store = ImmutableArtifactBlobProvider(local.store_path)
     (checkpoint,) = (
-        checkpoint for checkpoint in attempt_checkpoints(store, read_train_job(store, trains["long"]))
-        if checkpoint.pointer.completed_updates == 2
+        job.recovery for job in publications(store, read_train_job(store, trains["long"]).ref)
+        if job.recovery.pointer.completed_updates == 2
     )
     manifest = verify_method_checkpoint_content(store, checkpoint.pointer, checkpoint.content)
     (arrays,) = (file.object for file in store.get_tree(manifest.model.tree).files

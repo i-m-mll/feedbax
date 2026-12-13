@@ -37,7 +37,7 @@ def last_checkpoint_content(
     named = read_named_checkpoint_content(view.store, transaction)
     if named is not None:
         return named
-    published = train_publications(view, request, None, receipt=success).updates.get(last.update)
+    published = train_publications(view, request, None, receipt=success).at(last.update)
     if published is None or published.recovery.pointer.transaction_id != transaction:
         raise ValueError("/inputs/checkpoint: the Store holds no content for the predecessor's last checkpoint.")
     return published.recovery.pointer, published.recovery.content

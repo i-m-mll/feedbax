@@ -163,7 +163,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(private_host, tmp
                 database.db.set_trace_callback(reads.append)
                 try:
                     view = SuccessView(ImmutableArtifactBlobProvider(local.store_path))
-                    assert CurrentCheckpoints(database, view, local.project_id).publications(train_request).chain
+                    assert CurrentCheckpoints(database, view, local.project_id).publications(train_request).lineage
                 finally:
                     database.db.set_trace_callback(None)
             return len(reads)
