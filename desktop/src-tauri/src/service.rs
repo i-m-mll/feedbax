@@ -1648,6 +1648,16 @@ mod tests {
             service.open(Duration::ZERO, |_| {}),
             [Step::Refuse(Fault::NotFound)]
         );
+
+        let service = Service::start();
+        service
+            .states
+            .send(r#"{"state":"refused","fault":"host_did_not_start","log":"/home/host/host.log"}"#)
+            .unwrap();
+        assert_eq!(
+            service.open(Duration::ZERO, |_| {}),
+            [Step::Refuse(Fault::HostDidNotStart)]
+        );
     }
 
     #[test]

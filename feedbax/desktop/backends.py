@@ -25,8 +25,8 @@ from feedbax._private_json import read_private_json, write_private_json
 from feedbax.backends import BackendProcess, BackendSupervisor
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.refusal import (
-    BackendExited, BackendFailed, BackendUnavailable, Refused, RunningServiceDiffers, ServiceStopping, WindowMustReconnect,
-    declared_refusals,
+    BackendExited, BackendFailed, BackendUnavailable, HostDidNotStart, HostDisconnected, HostSourceDiffers, HostUnanswered,
+    ProtocolVersionDiffers, Refused, RunningServiceDiffers, ServiceStopping, WindowMustReconnect, declared_refusals,
 )
 from feedbax.desktop.control import Endpoint, _LocalConnection, bind_studio, call_control, call_ticket, forward
 from feedbax.desktop.release import AppPaths, ServiceRuntime
@@ -342,10 +342,9 @@ class Backends:
     ) -> dict:
         """The ready state of ``window`` from the backend of ``root``, which runs ``interpreter`` and must have loaded
         ``source``, once the home's Host matches the Service's Feedbax. Called under the gate of ``root``."""
+        host = HostClient(self._paths.host, interpreter=self._runtime.host_interpreter(interpreter))
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="studio-host") as checks:
-            matching = checks.submit(timed.call, "the Host check", require_matching_host, HostClient(
-                self._paths.host, interpreter=self._runtime.host_interpreter(interpreter),
-            ), self.feedbax.source)
+            matching = checks.submit(timed.call, "the Host check", require_matching_host, host, self.feedbax.source)
             try:
                 with timed("the backend's start"):
                     backend = self._serve(root, interpreter, starting)
@@ -358,7 +357,7 @@ class Backends:
                 matching.result()
             except Refused as error:
                 _LOG.warning("Project Host check failed: %s", error)
-                raise Refused(RunningServiceDiffers()) from error
+                raise _host_refusal(error, host.log) from error
         with timed("the backend's ticket"):
             ready = backend.ticket(window)
         if ready["source"]["sha256"] != source["sha256"]:
@@ -581,3 +580,15 @@ class Backends:
 
     def close(self) -> None:
         self._supervisor.close()
+
+
+def _host_refusal(refused: Refused, log: Path) -> Refused:
+    """What a ticket states for the Host check's refusal: a Host of other source, or of another release, differs; the
+    Host's own refusals name its ``log``."""
+    match refused.refusals:
+        case [HostSourceDiffers() | ProtocolVersionDiffers()]:
+            return Refused(RunningServiceDiffers())
+        case [HostDidNotStart() | HostDisconnected() | HostUnanswered() as refusal]:
+            return Refused(refusal.model_copy(update={"log": str(log)}))
+        case _:
+            return refused

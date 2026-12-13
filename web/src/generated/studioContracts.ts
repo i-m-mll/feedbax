@@ -1495,11 +1495,13 @@ export type HostClientClosed = {
 export type HostDidNotStart = {
   "code": "host_did_not_start";
   "at"?: Place;
+  "log"?: string | null;
 };
 
 export type HostDisconnected = {
   "code": "host_disconnected";
   "at"?: Place;
+  "log"?: string | null;
 };
 
 export type HostRuntime = {
@@ -1520,6 +1522,7 @@ export type HostSourceDiffers = {
 export type HostUnanswered = {
   "code": "host_unanswered";
   "at"?: Place;
+  "log"?: string | null;
 };
 
 export type ImportedModelProvenance = {
@@ -9760,17 +9763,23 @@ export const refusalTexts = {
   "host_did_not_start": {
     "kind": "unavailable",
     "template": "Studio's run service did not start.",
-    "slots": {}
+    "slots": {
+      "log": "name"
+    }
   },
   "host_disconnected": {
     "kind": "unavailable",
     "template": "Studio's run service did not answer.",
-    "slots": {}
+    "slots": {
+      "log": "name"
+    }
   },
   "host_unanswered": {
     "kind": "unavailable",
     "template": "Studio's run service stopped answering; what it was asked may have been done.",
-    "slots": {}
+    "slots": {
+      "log": "name"
+    }
   },
   "host_client_closed": {
     "kind": "unavailable",
@@ -12515,6 +12524,7 @@ export const HostDidNotStartSchema: z.ZodType<HostDidNotStart> = z.lazy(() =>
   z.object({
     "code": z.literal("host_did_not_start"),
     "at": PlaceSchema.optional(),
+    "log": z.union([z.string(), z.null()]).optional(),
   }).strict()
 );
 
@@ -12522,6 +12532,7 @@ export const HostDisconnectedSchema: z.ZodType<HostDisconnected> = z.lazy(() =>
   z.object({
     "code": z.literal("host_disconnected"),
     "at": PlaceSchema.optional(),
+    "log": z.union([z.string(), z.null()]).optional(),
   }).strict()
 );
 
@@ -12548,6 +12559,7 @@ export const HostUnansweredSchema: z.ZodType<HostUnanswered> = z.lazy(() =>
   z.object({
     "code": z.literal("host_unanswered"),
     "at": PlaceSchema.optional(),
+    "log": z.union([z.string(), z.null()]).optional(),
   }).strict()
 );
 
