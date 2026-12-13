@@ -67,7 +67,7 @@ from feedbax.persistence.evidence import release_staged, stage_outputs
 from feedbax.persistence.dataset import dataset_member, encode_dataset, hold_dataset, open_stored_dataset, publish_dataset, publish_encoded
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.persistence.outputs import read_result
+from feedbax.persistence.outputs import ItemState, read_result
 from feedbax.persistence.evaluation_trial_records import clock_fields, read_trial_clock, read_trial_layout
 from feedbax.plot.dataset_figure import render as render_figure
 from feedbax.plot.figure_trial_clock import FigureRecordedDataset
@@ -84,38 +84,39 @@ def _open_input(
     store: ImmutableArtifactBlobProvider, member: BoundMember, stack: ExitStack,
     held: ImmutableArtifactBlobProvider | None = None,
 ) -> Dataset:
-    """The dataset ``member`` reads: refused as `output_unreadable` when the Store's bytes of it are gone, and as
-    `output_not_kept` when it is not kept and the Host's held bytes are gone."""
+    """The dataset ``member`` reads, from where the Store's reading of its result puts it now: refused as
+    `output_unreadable` when the Store keeps it and its bytes are gone or damaged, and as `output_not_kept` when it
+    is not kept (released since the member was bound, or never kept) and the Host's held bytes are gone."""
+    selection = member.selection
+    producer, output, state = _selected(store, selection) if selection is not None else ("", "", "kept")
     with ExitStack() as reading:
-        if member.kept and member.selection is not None:
-            reading.enter_context(opening(*_output(store, member.selection)))
+        if state == "kept" and selection is not None:
+            reading.enter_context(opening(producer, output))
         if member.content.media_type == TRAIN_METRIC_HISTORY_MEDIA_TYPE:
             return stack.enter_context(open_metric_dataset(store, member.content))
-        if not member.kept:
+        if state != "kept":
             if held is None:
                 raise ValueError(f"Input {member.key!r} is not kept, and this delivery has no held outputs to read it from.")
-            assert member.selection is not None
-            return _open_held(store, held, member.selection, dataset_member(member), stack)
+            return _open_held(held, producer, output, dataset_member(member), stack)
         return stack.enter_context(open_stored_dataset(store, dataset_member(member)))
 
 
-def _output(store: ImmutableArtifactBlobProvider, selection: Selection) -> tuple[str, str]:
-    """The producer request and ``role/member`` of the output ``selection`` reads."""
-    producer = SuccessView(store).read_receipt(selection.receipt)
-    (role,) = {role for role, items in producer.products.items() if any(item.name == selection.member for item in items)}
-    return producer.request.id, f"{role}/{selection.member}"
+def _selected(store: ImmutableArtifactBlobProvider, selection: Selection) -> tuple[str, str, ItemState]:
+    """The producer request, ``role/member`` and current state of the output ``selection`` reads, as the Store's
+    reading of the result states them: not as the reader's receipt recorded them when it bound the output."""
+    reading = read_result(SuccessView(store), selection.receipt)
+    (item,) = (item for item in reading.items() if item.product.name == selection.member)
+    return reading.receipt.request.id, f"{item.role}/{item.product.name}", item.state
 
 
 def _open_held(
-    store: ImmutableArtifactBlobProvider, held: ImmutableArtifactBlobProvider, selection: Selection,
-    ref: DatasetProductRef, stack: ExitStack,
+    held: ImmutableArtifactBlobProvider, producer: str, output: str, ref: DatasetProductRef, stack: ExitStack,
 ) -> Dataset:
-    """Output ``selection``, which the Store does not keep, from the Host's held objects; refused as
+    """Output ``output`` of ``producer``, which the Store does not keep, from the Host's held objects; refused as
     `output_not_kept` when they no longer hold it."""
     try:
         return stack.enter_context(open_stored_dataset(held, ref))
     except FileNotFoundError as error:
-        producer, output = _output(store, selection)
         raise Refused(OutputNotKept(producer=producer, outputs=(output,))) from error
 
 
@@ -196,8 +197,7 @@ def _recorded_figure_trials(
                     return stack.enter_context(open_stored_dataset(success.store, dataset_member(item.product)))
                 if held is None:
                     raise ValueError(f"Output {name!r} is not kept, and this read has no held outputs to read it from.")
-                selection = Selection(receipt=reading.ref, member=name)
-                return _open_held(success.store, held, selection, dataset_member(item.product), stack)
+                return _open_held(held, producer, f"states/{name}", dataset_member(item.product), stack)
         raise Refused(OutputNotKept(producer=producer, outputs=(f"states/{name}",)))
 
     def recorded(

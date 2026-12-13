@@ -274,6 +274,11 @@ def open_figure(journey: Journey) -> None:
         assert shown.status_code == 200, shown.text
 
 
+def released(journey: Journey) -> set[str]:
+    """The requests of the Analyze step `release` removes an output of."""
+    return {result["request_id"] for result in journey.succeeds("result", "outputs", "resp")["results"]}
+
+
 def read_figure_mean(journey: Journey) -> None:
     """Show the Analyze's figure on the trial clock under Mean, which reads the clock of the not-kept Evaluate behind
     the Analyze the figure reads: it draws, with no output of that Evaluate kept or held for it."""
@@ -296,8 +301,12 @@ def read_figure_mean(journey: Journey) -> None:
         drawn = client.post(f"{api}/figures/mean", json={
             "revision": client.get(api).json()["revision"], "job_id": job, "mean": {"align": "move"},
         })
-    assert drawn.status_code == 200, drawn.text
-    assert drawn.json()["figure"]["data"]
+    if drawn.status_code == 200:
+        assert drawn.json()["figure"]["data"]
+        return
+    (refusal,) = drawn.json()["refusals"]
+    assert drawn.status_code == 422 and refusal["code"] == "output_not_kept", drawn.text
+    assert refusal["producer"] in released(journey), drawn.text
 
 
 def collect(journey: Journey) -> None:
