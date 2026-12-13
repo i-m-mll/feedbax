@@ -342,6 +342,9 @@ class PlanJobAttempt:
     train_request: RequestObject | None = None
     host_job: bool = True
     """Whether the attempt has a job on this Host; else it is the Store's result of an attempt made elsewhere."""
+    unpublished: bool = False
+    """Whether the attempt ended without success and has nothing a Resume can start from, so that it does not
+    continue its predecessor."""
     collection_progress: StoreTransferProgress | None = None
     validity: ReceiptValidity | None = None
     notice: ResultNotice | None = None
@@ -606,6 +609,7 @@ class PlanJobReader:
                 _job_progress(job), reason, receipt, binding_sha256,
                 running_since_ms=_running_since_ms(job),
                 continues=job["continues"],
+                unpublished=job["unpublished"],
                 checkpoint_source=checkpoint_source,
                 output_size_bytes=standing.evaluated_size if evaluated else None,
                 bound_subject=_best_subject(job, view) if evaluate and not succeeded else None,
@@ -2499,6 +2503,12 @@ class ResumedRun(StrictModel):
     store: Path
     project_root: Path
     data: dict[str, JsonValue]
+
+
+def attempt_to_resume(attempts: Sequence[PlanJobAttempt]) -> PlanJobAttempt:
+    """The newest of a Train row's ``attempts`` that is not unpublished: a later Resume that ended without
+    publishing does not continue the attempt before it, which is the one a Resume takes."""
+    return next((attempt for attempt in reversed(attempts) if not attempt.unpublished), attempts[-1])
 
 
 def resumed_run(

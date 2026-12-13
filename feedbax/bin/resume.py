@@ -1,4 +1,4 @@
-"""Resume the latest attempt of saved Train rows, in the project's backend."""
+"""Resume the newest attempt with a publication of saved Train rows, in the project's backend."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ def resume_saved_project(args: argparse.Namespace, output: CommandOutput, backen
     from feedbax.contracts.jobs import StudioSubmissionActor
     from feedbax.contracts.model_origin import ModelProductKey
     from feedbax.contracts.refusal import CannotResume, NoAttemptToResume, NotATrainRun, Place, Refused
-    from feedbax.jobs import JobConflict, resumed_run
+    from feedbax.jobs import JobConflict, attempt_to_resume, resumed_run
     from feedbax.web.services.project_plan import saved_step_guards
     from .project_plan import _address
     from .run import select_runs
@@ -41,7 +41,7 @@ def resume_saved_project(args: argparse.Namespace, output: CommandOutput, backen
             continue
         try:
             resumed = jobs.resume(
-                resumed_run(view.settled, key), attempts[-1].job_id, uuid4().hex,
+                resumed_run(view.settled, key), attempt_to_resume(attempts).job_id, uuid4().hex,
                 guards=guards(view.settled.project_id, key.step), until=args.until, actor=actor,
             )
         except (JobConflict, Refused) as error:
