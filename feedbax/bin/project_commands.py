@@ -61,6 +61,10 @@ PROJECT_COMMANDS = {
         "side_run", "List, promote or dismiss the side runs of a project.",
         configure="configure_side_run_parser", backend=True,
     ),
+    "jobs": ProjectCommand(
+        "jobs", "Dismiss a finished job, which lets go of the past results only it holds.",
+        configure="configure_jobs_parser", backend=True,
+    ),
     "result": ProjectCommand(
         "result", "Keep or stop keeping outputs, recompute Analyze and Evaluate results, list kept outputs marked not kept, or list the outputs of results.",
         configure="configure_result_parser", backend=True,
@@ -335,6 +339,17 @@ def configure_side_run_parser(parser: argparse.ArgumentParser) -> None:
         command = commands.add_parser(name, help=summary)
         command.add_argument("id", help="The side run's id or a prefix of it.")
         project_argument(command)
+
+
+def configure_jobs_parser(parser: argparse.ArgumentParser) -> None:
+    commands = parser.add_subparsers(dest="jobs_command", required=True)
+    dismiss = commands.add_parser("dismiss", help="Dismiss a finished job, as the Activity panel does.")
+    dismiss.add_argument("id", help="The job's id.")
+    dismiss.add_argument("--project-dir", type=Path, default=Path("."), help=_PROJECT_DIR_HELP)
+    dismiss.add_argument(
+        "--json", action="store_true", default=argparse.SUPPRESS, help="Write the shared response contract as JSON.",
+    )
+    add_home_argument(dismiss)
 
 
 def configure_result_parser(parser: argparse.ArgumentParser) -> None:
