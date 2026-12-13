@@ -9,7 +9,7 @@ from feedbax.jobs import JobConflict
 
 from tests.support.journey import Journey, check
 from tests.support.journey_machines import Machines
-from tests.support.journey_rows import PEEK, ROW, _apply
+from tests.support.journey_rows import PEEK, ROW, _apply, resume
 
 pytest_plugins = ["tests.support.journey_rows"]
 
@@ -71,3 +71,21 @@ def test_a_row_whose_upstream_was_retired_is_refused_before_a_machine_opens(work
         with pytest.raises(JobConflict, match="cannot run the selection"):
             owner.quote("synth_eval")
         assert owner.provider.opened == 0
+
+
+@pytest.mark.xfail(strict=True, reason="ce1aca2: Resume finds no attempt collected from a machine (lane AT)")
+def test_a_train_finalizing_on_a_machine_is_collected_after_a_restart(workspace, reference, machines):
+    """Mistake: the Service is restarted while a Train stopped by Run Until finalizes on its machine, and the attempt
+    is never collected, so Resume here starts over ([issue:736ba73])."""
+    journey = workspace(True)
+    with ExitStack() as stack:
+        journey.run("train")
+        owner = machines(journey, stack)
+        session = owner.approve("train_c", until=1)
+        owner.finalizing(session)
+        owner.restart()
+        (attempt,) = owner.collect(session)
+        assert journey.store.read_ref(f"jobs/{attempt}") is not None, "the attempt's checkpoints are held here"
+        resume(journey)
+        assert [job for job in journey.jobs() if job["continues"] == attempt], "Resume continues the attempt"
+        check(journey, reference)
