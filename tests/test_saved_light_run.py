@@ -692,13 +692,13 @@ def test_a_late_host_refusal_prunes_only_descendants(inline_host, tmp_path, monk
                 return seeded["id"]
 
             seed(by_name[name(cut)])
-            inserted = store.admit("seed-live", seeds, {"target": record["target"]}, allow_completion=True)
+            inserted = store.admit("seed-live", seeds, {"target": record["target"]})
             assert [item["disposition"] for item in inserted["items"]] == ["admitted"] * len(seeds), inserted
 
             for item in raw:
                 # The production snapshot predates this Store's events. The only new matching rows are live.
                 item["checked_through"] = {"instance": store.instance, "position": 0}
-            result = store.admit(token, raw, record, allow_completion=True)
+            result = store.admit(token, raw, record)
             expected_refused = {name(step) for step in (cut, *downstream)}
             results = {item["run_key"]: item for item in result["items"]}
             assert {key for key, item in results.items() if item["disposition"] == "rejected"} == expected_refused

@@ -90,7 +90,7 @@ class _Saved:
         ]
         record = {"project": PROJECT, "command": {"store": str(self.blobs.root)}, "runs": runs}
         self.admissions += 1
-        return self.host.admit(f"reuse-{self.admissions}", items, record, allow_completion=True)
+        return self.host.admit(f"reuse-{self.admissions}", items, record)
 
     def cursor(self) -> HostCursor:
         return {"instance": self.host.instance, "position": self.host.head()}
