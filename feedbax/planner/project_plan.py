@@ -61,7 +61,7 @@ from feedbax.contracts.project import (
     DifferenceNotApplied, Differences, Document, DocumentReference, InlineBase, LoadedModelDocument, Payload, Project, RootDocument, Step,
     StepBase, StepKind,
     apply_differences, base_chain, diff, json_pointer_parts, member_name, nearest_shared_base, step_keep,
-    step_kept_outputs, step_set_fields,
+    step_kept_outputs, step_lineage_reads, step_set_fields,
     step_text, value_at,
 )
 from feedbax.contracts.run_rule import RuleRefusal, bind_metric_conditions, not_swept, swept_values
@@ -121,6 +121,7 @@ from feedbax.contracts.project_resolution import (
     _TrialResolution,
     compose_document,
     composed_document_sources,
+    compose_reads,
     compose_step,
     reference_write_target,
 )
@@ -135,7 +136,8 @@ from feedbax.contracts.retained_state import RetainedStateField
 from feedbax.contracts.member_stack import shared_dataset_port
 from feedbax.contracts.rollout_dataset import UpdateAxis, rollout_update_axis
 from feedbax.contracts.project_sweep import (
-    STEP_IDENTITY_COORDINATES,
+    STEP_LABELS,
+    StepLabel,
     SUBJECT_CHECKPOINT,
     CheckpointRuleAxis,
     DEFAULT_SWEEP_ROW,
@@ -161,9 +163,7 @@ from feedbax.contracts.project_sweep import (
     input_member_write,
     input_target,
     set_field_patches,
-    merge_named,
     model_field_target,
-    patched_bindings,
     sweep_patch,
 )
 from feedbax.contracts.project_sources import (
@@ -186,6 +186,9 @@ from feedbax.contracts.request_refs import (
     ConditionalProduct,
     ContentRef,
     InputMember,
+    given,
+    reads_alone,
+    ALONE_KEY,
     LastMember,
     MemberLabel,
     ProductRef,
@@ -303,12 +306,6 @@ class PlannedSubset:
         return tuple(rank for group in self.rank_groups for rank in group.ranks)
 
 
-STEP_LABELS = ("source", "model", "element")
-"""The member labels whose values are named things of the project; a request identifies them by content.
-
-``source`` is the step whose states the data came from, ``model`` the Train step, and ``element`` the operation
-output a listed member came from."""
-
 RESERVED_LABELS = frozenset({*STEP_LABELS, "variant", "member"})
 
 
@@ -421,8 +418,8 @@ class PlannedInput:
     """The authored selection that chose this member."""
     followed: FollowedReference | None = field(default=None, compare=False)
     """The authored follow that bound this member: its producer's binding, read through another role's member."""
-    named: Mapping[str, LabelName] = field(default_factory=dict)
-    """What the member's step-valued labels name. The request identifies each by content (`_identified`)."""
+    named: Mapping[StepLabel, LabelName] = field(default_factory=dict)
+    """What the member's step labels name. The request identifies each by content (`_identified`)."""
     model_replicas: tuple[str, ...] | None = None
     """Replica IDs of a document-bound Model available before executing the operation."""
     model_document: ModelDocument | None = field(default=None, repr=False, compare=False)
@@ -441,7 +438,8 @@ class PlannedInput:
 
     @property
     def request_member(self) -> InputMember:
-        """The member a request reads. A row that reads a pending member is blocked and never lowered."""
+        """The member the row reads; its request states what the role's reader is given of it (`given`). A row that reads
+        a pending member is blocked and never lowered."""
         assert isinstance(self.member, InputMember), f"lowered a member waiting on {self.waits_on}"
         return self.member
 
@@ -784,6 +782,16 @@ def planned_input_groups(
     return node.input_groups
 
 
+def request_keys(node: PlannedRun | PlannedElement) -> Mapping[str, tuple[str, ...]]:
+    """Each role's member keys as ``node``'s request states them, in member order: a member read alone has the key
+    that names no producer row (`given`)."""
+    return {
+        role: (ALONE_KEY,) if reads_alone(node.kind, members := tuple(binding.member for binding in bindings))
+        else tuple(member.key for member in members)
+        for role, bindings in planned_input_groups(node).items()
+    }
+
+
 def row_inputs(row: PlannedRow) -> Iterable[PlannedInput]:
     """What a row reads; nothing for a row that reads nothing."""
     if isinstance(row, PlannedRun):
@@ -1079,35 +1087,24 @@ def _restore_evaluation_task_origins(
     return replace(variant, edit_origins=graph_origins | dict(origins))
 
 
-def _step_references(steps: Mapping[str, Step], name: str) -> Iterator[StepReference]:
-    """The step references of step ``name``'s inputs as its base steps compose them (each role's nearest binding),
-    and of every input patch of their sweeps."""
-    chain: dict[str, Step] = {}
-    while name in steps and name not in chain:
-        chain[name] = step = steps[name]
-        if not isinstance(step.base, StepBase):
-            break
-        name = step.base.step
-    inputs: dict[str, InputBinding] = {}
-    for step in reversed(chain.values()):
-        inputs = merge_named(inputs, step.inputs)
-    patched = (binding for step in chain.values() for _, binding in patched_bindings(step.sweep))
-    for binding in (*inputs.values(), *patched):
-        for reference in binding if isinstance(binding, list) else (binding,):
-            if isinstance(reference, StepReference):
-                yield reference
+def _step_references(project: Project, name: str) -> Iterator[StepReference]:
+    """The step references step ``name`` reads, as its base chain composes them: none when the chain does not
+    compose."""
+    reads = compose_reads(project, name)
+    if not isinstance(reads, ProjectDiagnostic):
+        yield from reads.references()
 
 
-def _referenced_steps(steps: Mapping[str, Step], name: str) -> Iterator[str]:
-    """The steps the step's composed inputs and its chain's sweep input patches name, whether or not they exist."""
-    for reference in _step_references(steps, name):
+def _referenced_steps(project: Project, name: str) -> Iterator[str]:
+    """The steps the step reads, whether or not they exist."""
+    for reference in _step_references(project, name):
         yield reference.step
 
 
 def authored_sources(variants: Mapping[str, Project], variant: str, name: str) -> Iterator[tuple[str, str]]:
-    """The steps the step's composed inputs and its chain's sweep input patches name, which compile before it even
-    when it cannot read them: what is shown of its inputs reads their rows."""
-    for reference in _step_references(variants[variant].steps, name):
+    """The steps the step reads, which compile before it even when it cannot read them: what is shown of its inputs
+    reads their rows."""
+    for reference in _step_references(variants[variant], name):
         scope = variants if reference.variants == "all" else reference.variants or (variant,)
         for source in scope:
             if (project := variants.get(source)) is not None and reference.step in project.steps:
@@ -1809,14 +1806,7 @@ class _AuthoredInputs:
         return self.stamp("document", name)
 
     def step_chain(self, name: str) -> tuple[tuple[str, str | None], ...]:
-        chain = {}
-        while name not in chain:
-            chain[name] = self.stamp("step", name)
-            step = self.project.steps.get(name)
-            if step is None or not isinstance(step.base, StepBase):
-                break
-            name = step.base.step
-        return tuple(chain.items())
+        return tuple((member, self.stamp("step", member)) for member in step_lineage_reads(self.project.steps, name))
 
 
 @dataclass(frozen=True)
@@ -3113,8 +3103,11 @@ def _encode_row(
             encoded = request_identity.encode_request(
                 spec,
                 {
-                    **{role: (binding.request_member,) for role, binding in inputs.items()},
-                    **{role: tuple(binding.request_member for binding in members) for role, members in repeated.items()},
+                    **{role: given(kind, (binding.request_member,)) for role, binding in inputs.items()},
+                    **{
+                        role: given(kind, tuple(binding.request_member for binding in members))
+                        for role, members in repeated.items()
+                    },
                 },
                 document_memo=document_memo,
                 capture_train_task=kind == "train",
@@ -3660,14 +3653,7 @@ def _variant_reads(project: Project, row: ExpandedRow) -> Iterator[tuple[Authore
             yield "document", name
             yield from (("document", base) for base in base_chain(project.documents, name))
         elif family == "steps":
-            seen = set()
-            while name not in seen:
-                seen.add(name)
-                yield "step", name
-                step = project.steps.get(name)
-                if step is None or not isinstance(step.base, StepBase):
-                    break
-                name = step.base.step
+            yield from (("step", member) for member in step_lineage_reads(project.steps, name))
 
 
 EVERY = "*"
@@ -4302,7 +4288,7 @@ class _Compiler:
                 authored.setdefault(("document", name), inputs.document_stamp(name))
         authored.update((("step", name), digest) for name, digest in inputs.step_chain(at[1]))
         authored.update(dict.fromkeys(
-            ("step", name) for name in _referenced_steps(project.steps, at[1]) if name not in project.steps
+            ("step", name) for name in _referenced_steps(project, at[1]) if name not in project.steps
         ))
         external = {**self.prepared_reads, **reads}
         files: dict[FileRead, FileObservation] = {}
@@ -7922,10 +7908,10 @@ class _Compiler:
             authored = ("documents", document, "payload", term)
             source = ValueSource("document", document, pointer((term,)))
         else:
-            steps = self.variants[variant].steps
             _, role, *item = at.split(".")
-            while role not in steps[step].inputs and isinstance(base := steps[step].base, StepBase):
-                step = base.step
+            composition = self.compose(variant, step)
+            assert not isinstance(composition, ProjectDiagnostic), "A step's rows plan only when it composes."
+            step = composition.input_authors.get(role, step)
             path = ("inputs", role, *item, "where", term)
             authored = ("steps", step, *path)
             source = ValueSource("step", step, pointer(path), step=step)
@@ -7989,9 +7975,9 @@ class _Compiler:
                 )
         return coordinates
 
-    def carried_names(self, run: PlannedRow) -> dict[str, LabelName]:
-        """What the step-identity coordinates that the row's input axes carried into it name: what they name on the
-        members those axes chose."""
+    def carried_names(self, run: PlannedRow) -> dict[StepLabel, LabelName]:
+        """What the step labels that the row's input axes carried into it name: what they name on the members those
+        axes chose."""
         bindings = _planned_bindings(run)
         expanded = self.expanded.get(run.key)
         if bindings is None or expanded is None:
@@ -8000,15 +7986,14 @@ class _Compiler:
             label: name
             for role, key in expanded.input_keys.items()
             for binding in bindings.get(role, ()) if binding.member.key == key
-            for label, name in binding.named.items()
-            if label in STEP_IDENTITY_COORDINATES and label in binding.coordinates
+            for label, name in binding.named.items() if label in binding.coordinates
         }
 
     def member_labels(
         self, run: PlannedRow, coordinates: Mapping[str, SweepCoordinate], *, gathers_variants: bool,
-    ) -> tuple[dict[str, MemberLabel], dict[str, LabelName]]:
-        """The labels a stacked dataset carries: the content labels, and the step-valued ones by what they name."""
-        named = {"source": step_label_name(self.variants[run.key.variant].steps[run.key.step], run.key.step)}
+    ) -> tuple[dict[str, MemberLabel], dict[StepLabel, LabelName]]:
+        """The labels a stacked dataset carries: the content labels, and the step labels by what they name."""
+        named: dict[StepLabel, LabelName] = {"source": step_label_name(self.variants[run.key.variant].steps[run.key.step], run.key.step)}
         if (model := self.subject_model(run)) is not None:
             named["model"] = model[1]
         else:

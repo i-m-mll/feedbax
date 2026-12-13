@@ -52,6 +52,7 @@ from feedbax.contracts.jobs import (
     StudioVenueStream,
 )
 from feedbax.contracts.model_origin import ModelProductKey
+from feedbax.contracts.studio_place import StudioAnalysisPlace
 from feedbax.contracts.refusal import (
     AdmissionChanged, JobMissing, KeptOutput, NoSpace, ObjectInTrash, Place, Refused, RunsUnconfirmed,
 )
@@ -59,7 +60,7 @@ from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT, LiveEvaluationO
 from feedbax.project_environment import WorkerRuntime
 from feedbax.planner.project_plan import (
     ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedInput, PlannedRow, PlannedRun, ProjectPlan, RunKey, RunProblem,
-    authored_sources, planned_input_groups,
+    authored_sources, planned_input_groups, request_keys,
 )
 from feedbax.contracts.project_resolution import ProjectDiagnostic
 from feedbax.contracts.request_identity import DecodedRequest, decode_request
@@ -90,8 +91,8 @@ from feedbax.persistence.evidence import EvidenceSegment
 from feedbax.contracts.refusal import NoSuchOutput, ProducerHasNoResult, Refusal, UpdateNotSaved
 from feedbax.contracts.dataset import OutputNotKept
 from feedbax.persistence.outputs import (
-    HostFacts, Last, Names, Pending, Read, Updates, can_still_publish, checkpoint_members, checkpoint_pin, checkpoint_read,
-    read_result, resolve, result_pin, series_gaps,
+    HostFacts, Last, Names, Pending, Read, ResultReading, Updates, can_still_publish, checkpoint_members, checkpoint_pin,
+    checkpoint_read, read_result, resolve, result_pin, series_gaps, unmade,
 )
 from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.result_accounts import (
@@ -659,6 +660,11 @@ class PlanJobReader:
         for request in asked:
             with view.status_of(request):
                 current_attempt(request)
+                if request.startswith("train:") and not attempts[request]:
+                    with reading:
+                        held = _held_plan_attempt(view, request)
+                    if held is not None:
+                        attempts[request].append(held)
         return PlanJobAttempts(
             MappingProxyType({request: tuple(rows) for request, rows in attempts.items()}),
             host_answered,
@@ -927,7 +933,7 @@ class JobService(PlanJobReader):
                     data = _plan_run_data(name, current.plan, run)
                     items[name] = _Candidate(
                         name, uuid4().hex, run.request_id, data,
-                        partial(self._evaluation_job, project, current.plan, run, build), "evaluate",
+                        partial(self._evaluation_job, project, current.plan, run, build), "evaluate", at=_row_place(key),
                         model=model, wants=wants, sizes=run.kept_size.fields if run.kept_size is not None else {},
                         produces=_demanded_outputs(run.produces, {*demand.get(key, ()), *viewed.get(key, ())}),
                         read=frozenset(demand.get(key, ())), viewed=frozenset(viewed.get(key, ())),
@@ -956,7 +962,7 @@ class JobService(PlanJobReader):
                     name, uuid4().hex, run.request_id, data, partial(
                         self._train_job, project, current.plan, run, build, guards=current.plan.steps[key.variant, key.step].guards,
                         until=until, requested=requested,
-                    ), "train", model=model, wants=wants,
+                    ), "train", model=model, wants=wants, at=_row_place(key),
                 )
                 runs[name] = data | {"request_id": run.request_id}
             order = list(heavy_selection)
@@ -1151,8 +1157,9 @@ class JobService(PlanJobReader):
         if isinstance(row, PlannedRun) and (problem := row.admission_problem) is not None:
             raise ValueError(f"{problem.path}: {problem.detail}")
         wants = []
+        keys = request_keys(node)
         for role, bindings in planned_input_groups(node).items():
-            for binding in bindings:
+            for key, binding in zip(keys[role], bindings):
                 reference = binding.member.reference
                 if not isinstance(reference, ProductRef):
                     continue
@@ -1163,7 +1170,7 @@ class JobService(PlanJobReader):
                     updates = select.updates if isinstance(select, UpdateSeriesMember) else (select.batch,)
                     wants.append(_Want(
                         role, Read(reference.request_id, "checkpoint", Updates(updates)),
-                        _Members(binding.member.key, series), source,
+                        _Members(key, series), source,
                     ))
                 else:
                     wants.append(_Want(role, _result_read(reference, binding.items), _Result(), source))
@@ -1173,7 +1180,7 @@ class JobService(PlanJobReader):
             data["label"] = run_label(plan, row, node)
         return _Candidate(
             name, uuid4().hex, node.request_id, data, partial(self._light_job, project, plan, build, node), "light",
-            wants=tuple(wants), keep=node.keep if isinstance(node, PlannedElement) else True,
+            at=_node_place(node), wants=tuple(wants), keep=node.keep if isinstance(node, PlannedElement) else True,
         )
 
     def _light_job(
@@ -1272,6 +1279,7 @@ class JobService(PlanJobReader):
             request_id=run.request_id,
             manifest_root=store.root,
             produces=dict(candidate.produces),
+            adds=candidate.adds,
             canonical_request=EvaluationRequestBinding.model_validate(candidate.fields() | dict(
                 request=build.imports.add(raw),
                 checkpoint=subject if not isinstance(subject, ContentRef) and not is_synthesized_model_product(subject) else None,
@@ -1713,6 +1721,7 @@ class JobService(PlanJobReader):
         # A reused producer whose output the Store does not keep, read by a run that is not reused, is reserved
         # instead: the Host runs it only if a reader will execute. Its readers then keep their edges to it.
         demand: set[str] = set()
+        edge_reads = _edge_reads(candidates)
         # A reused Evaluate whose detail a run that is not reused cannot read runs again in the same submission.
         unreadable: set[str] = set()
         while True:
@@ -1757,11 +1766,13 @@ class JobService(PlanJobReader):
                             scratch(candidate.request) if candidate.viewed else None,
                         )
                     ) is not None:
-                        candidate = replace(candidate, produces=later)
+                        candidate = replace(candidate, produces=later, adds=True)
                         reusable = "it has not made an output its readers read"
                     if candidate.id in demand and isinstance(reusable, PublishedSuccess):
                         reusable = self._on_demand(reusable, attempts, policy)
-                    if automatic and isinstance(reusable, DeferredReuse) and read_result(view, reusable.receipt).not_kept():
+                    if automatic and isinstance(reusable, DeferredReuse) and (
+                        named := edge_reads.get(candidate.id)
+                    ) and _lacks(read_result(view, reusable.receipt), named):
                         # Whether the output is still held is known only when the Host settles the reservation; if
                         # it is not, a run is demanded, and an automatic admission starts only quick runs.
                         reusable = self._reservation(reusable.attempt, reusable.receipt, "automatic")
@@ -2061,8 +2072,8 @@ class JobService(PlanJobReader):
 
     def continuable(self, project: str, store: Path, job_id: str) -> ContinuableAttempt:
         """Train attempt ``job_id`` as a Resume continues it: this Host's job of ``project``, or else the entry
-        ``store`` names for an attempt collected from another Host. Refuses an attempt that is no Train, that has
-        nothing to resume from, or that a Resume already continues."""
+        ``store`` names for an attempt with no job here, collected from a machine or run under another Host home.
+        Refuses an attempt that is no Train, that has nothing to resume from, or that a Resume already continues."""
         from feedbax.persistence.effective_success import SuccessView
         from feedbax.persistence.train_job import read_named_train_job
 
@@ -2441,9 +2452,10 @@ def _planned_light_runs(
 def _read_items(node: PlannedRun | PlannedElement) -> dict[str, dict[str, tuple[str, ...]]]:
     """The items each member of ``node``'s inputs reads of an output whose items its reader names, by role and
     member key."""
+    keys = request_keys(node)
     return {
         role: named for role, bindings in planned_input_groups(node).items()
-        if (named := {binding.member.key: binding.items for binding in bindings if binding.items})
+        if (named := {key: binding.items for key, binding in zip(keys[role], bindings) if binding.items})
     }
 
 
@@ -2546,53 +2558,14 @@ def _demanded_outputs(produces: Produces, read: Iterable[str]) -> dict[str, bool
     }
 
 
-def _unmade(produces: Produces, made: Collection[str]) -> dict[str, bool | None]:
-    """``produces`` less the outputs ``made`` holds, for a later attempt of a result: a name it holds, and a prefix
-    under which it holds an output; an output not made stays only below a prefix still to be made. ``summary`` is made
-    by every attempt."""
-    def unmade(name: str) -> bool:
-        return custody(produces, name) is Custody.NOT_MADE
-
-    left = {
-        name: value for name, value in produces.items()
-        if unmade(name) or not (any(item.startswith(name) for item in made) if name.endswith("/") else name in made)
-    }
-    left = {
-        name: value for name, value in left.items()
-        if not unmade(name) or any(
-            prefix.endswith("/") and name.startswith(prefix) and not unmade(prefix) for prefix in left
-        )
-    }
-    if all(unmade(name) for name in left):
-        return {}
-    return {SUMMARY: Custody.KEPT.stored, **left}
-
-
 def _later_attempt(
     produces: Produces, result: PublishedSuccess, view: ResultView, viewed: Collection[str] = (),
     host: HostFacts | None = None,
 ) -> dict[str, bool | None] | None:
     """What a later attempt of an Evaluate's ``result`` makes when its reading lacks an output ``produces`` names
-    (`_unmade`); None when it has each, an output the Host may hold included. An output a window shows, one of
+    (`unmade`); None when it has each, an output the Host may hold included. An output a window shows, one of
     ``viewed``, counts as made not kept only while ``host`` holds it: no reader waits on a reservation for it."""
-    if not produces:
-        return None
-    kept: set[str] = set()
-    held: set[str] = set()
-
-    def unmade() -> dict[str, bool | None] | None:
-        left = _unmade(produces, kept)
-        made = all(name == SUMMARY or name in held or custody(left, name) is Custody.NOT_MADE for name in left)
-        return None if made else left
-
-    for item in read_result(view, result.ref, host).items("states"):
-        if item.state == "kept":
-            kept.add(item.product.name)
-        elif item.product.name not in viewed or item.state == "held":
-            held.add(item.product.name)
-        if unmade() is None:
-            return None
-    return unmade()
+    return unmade(produces, read_result(view, result.ref, host), lambda name: name not in viewed)
 
 
 def _unresolved_input(
@@ -2628,15 +2601,33 @@ def _demanded(
     candidates: Sequence[AdmissionItem | _Candidate], decided: Sequence[AdmissionItem | _Candidate],
     reused: Mapping[str, PublishedSuccess], view: ResultView,
 ) -> set[str]:
-    """The reused producers, by candidate id, whose result has an output the Store does not keep and which a run
-    admitted to execute or to settle later reads."""
-    not_kept = {job_id for job_id, result in reused.items() if read_result(view, result.ref).not_kept()}
+    """The reused producers, by candidate id, of which a run admitted to execute or to settle later reads an item the
+    Store does not keep (`_lacks`)."""
     admitted = {candidate.id for candidate in decided if isinstance(candidate, _Candidate)}
-    return {
-        edge.job
-        for candidate in candidates if isinstance(candidate, _Candidate) and candidate.id in admitted
-        for edge in candidate.edges if not edge.completion and edge.job in not_kept
-    }
+    reads = _edge_reads(candidate for candidate in candidates if isinstance(candidate, _Candidate) and candidate.id in admitted)
+    return {job for job, read in reads.items() if job in reused and _lacks(read_result(view, reused[job].ref), read)}
+
+
+def _edge_reads(candidates: Iterable[AdmissionItem | _Candidate]) -> dict[str, list[Read]]:
+    """What the runs among ``candidates`` read on their edges to each producer of the submission, by its job."""
+    reads: dict[str, list[Read]] = {}
+    for candidate in candidates:
+        if isinstance(candidate, _Candidate):
+            for want, item in zip(candidate.wants, candidate.bound, strict=True):
+                if isinstance(item, InputEdge) and not item.completion:
+                    reads.setdefault(item.job, []).append(want.read)
+    return reads
+
+
+def _lacks(reading: ResultReading, reads: Sequence[Read]) -> bool:
+    """Whether ``reading`` does not keep an item one of ``reads`` names: held, or neither kept nor held, which only the
+    Host settles. The admission's one question for the items its readers name of a result."""
+    return any(
+        (found := reading.item(read.role, name)) is None or found.state != "kept"
+        for read in reads if isinstance(read.items, Names) for name in read.items.names
+    ) or any(
+        found.state != "kept" for read in reads if not isinstance(read.items, Names) for found in reading.items(read.role)
+    )
 
 
 def _unreadable_producers(
@@ -2750,6 +2741,21 @@ def _within_volumes(
     ]
 
 
+def _row_place(key: RunKey) -> Place:
+    return Place(variant=key.variant, step=key.step, row=key.row)
+
+
+def _node_place(node: PlannedRun | PlannedElement) -> Place:
+    """Where a light run is: its row, and its Analyze node when it is one node's."""
+    if isinstance(node, PlannedRun):
+        return _row_place(node.key)
+    run = node.key.run
+    return Place(
+        variant=run.variant, step=run.step, row=run.row,
+        part=StudioAnalysisPlace(part="analysis", element=node.key.name, name=node.label or node.key.name),
+    )
+
+
 def _charged(candidate: _Candidate) -> bool:
     """Whether the volume check charges a run: an Evaluate or a light run."""
     return _is_evaluate(candidate) or is_light_request(candidate.request)
@@ -2760,7 +2766,7 @@ def _is_evaluate(candidate: _Candidate) -> bool:
 
 
 def _step(candidate: _Candidate) -> tuple[str, str]:
-    return candidate.data["scenario_id"], candidate.data["stage_id"]
+    return candidate.at.variant, candidate.at.step
 
 
 def _custody(candidate: _Candidate, name: str) -> Custody:
@@ -2781,7 +2787,7 @@ def _read_elsewhere(runs: Sequence[_Candidate], predicted: Mapping[str, Mapping[
         if (producer := by_id.get(edge.job)) is not None and _step(producer) != _step(reader)
     }
     return tuple(
-        KeptOutput(run=candidate.run_key, output=name, size=size)
+        KeptOutput(at=candidate.at, output=name, size=size)
         for candidate in runs
         if _is_evaluate(candidate) or candidate.id in read_by_other and outputs.kind_of(candidate.request) == "analyze"
         for name, size in predicted[candidate.id].items()
@@ -2868,6 +2874,8 @@ class _Candidate:
     build: Callable[[_Candidate], Job]
     """The job this row starts, with these inputs; raises `_CannotStart`."""
     kind: JobKind
+    at: Place = field(kw_only=True)
+    """The row, and the Analyze node when the run is one node's."""
     model: JobInput | None = None
     """The Model an Evaluate or a Train reads that no run makes: a loaded Model, or a terminal Model the plan pinned."""
     wants: tuple[_Want, ...] = ()
@@ -2884,6 +2892,9 @@ class _Candidate:
     """The bytes of each output an Evaluate that starts can make, from its plan."""
     produces: Produces = field(default_factory=dict)
     """What an Evaluate that starts makes: what its step marks kept and what its readers in the submission name."""
+    adds: bool = False
+    """Whether an Evaluate that starts adds to its request's current result: its receipt restates what it does not
+    make."""
     read: frozenset[str] = frozenset()
     """The outputs of an Evaluate that light runs in the submission read."""
     viewed: frozenset[str] = frozenset()
@@ -3257,10 +3268,11 @@ def take_custody(
 
     A live Train is taken at the source's current entry, which can be newer than the observed one. A succeeded Train
     also brings its final entry, so ``store`` holds every checkpoint it published. The destination Store answers what
-    custody is already held, so a repeat transfers nothing.
+    custody is already held, so a repeat transfers nothing. A succeeded attempt whose request's result here changed
+    after its machine was approved is held beside that result: its attempt is committed and the result here stays.
     """
-    from feedbax.persistence.effective_success import SuccessView
-    from feedbax.persistence.store_sync import collect_success
+    from feedbax.persistence.effective_success import ResultChangedHere, SuccessView
+    from feedbax.persistence.store_sync import collect_success, collect_success_evidence
     from feedbax.persistence.train_job import collect_train_job, held_train_job_ref
 
     kind, state, ref = attempt_evidence(attempt, project=project)
@@ -3278,12 +3290,15 @@ def take_custody(
     view = SuccessView(destination)
     held = view.attempt_ref(attempt_id)
     if held is None:
-        collect_success(
-            source, destination, ref, attempt=attempt_id, request_id=request_id,
-            expected_target=attempt_target(attempt["data"].get("target")),
-            verify=_require_train_continuation if kind == "train" else partial(_verify_evaluate_receipt, attempt),
-            progress=progress,
-        )
+        try:
+            collect_success(
+                source, destination, ref, attempt=attempt_id, request_id=request_id,
+                expected_target=attempt_target(attempt["data"].get("target")),
+                verify=_require_train_continuation if kind == "train" else partial(_verify_evaluate_receipt, attempt),
+                progress=progress,
+            )
+        except ResultChangedHere:
+            collect_success_evidence(source, destination, ref, attempt=attempt_id, request_id=request_id)
     elif held != ref:
         raise JobConflict("The destination Store holds different evidence for this attempt.")
     else:
@@ -3388,6 +3403,21 @@ def _evaluation_result(
         reading=lambda facts: read_result(view, standing.ref, facts),
         held=lambda: held(view.store, success.request.id),
     )
+
+
+def _held_plan_attempt(view: ResultView, request: RequestId) -> PlanJobAttempt | None:
+    """The attempt the Store holds as Train ``request``'s progress, for a request no attempt here has: one that ended
+    without success on another Host home or a machine, which a Resume continues from its newest publication."""
+    from feedbax.persistence.train_job import held_train_tip, read_publication
+
+    if (tip := held_train_tip(view.store, request)) is None:
+        return None
+    try:
+        attempt = read_publication(view.store, tip).attempt
+    except (OSError, ValueError) as error:
+        status, reason = unread_status(unread(error, "The run's held checkpoint is unreadable."))
+        return PlanJobAttempt(tip.sha256, status, None, None, reason, None, request_id=request, host_job=False)
+    return PlanJobAttempt(attempt, JobStatus.STOPPED, None, None, None, None, request_id=request, host_job=False)
 
 
 def _retained_plan_attempt(

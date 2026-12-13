@@ -122,6 +122,34 @@ def add_subject(journey: Journey) -> None:
     assert before < after and admitted.count("resp") == len(after - before), (admitted, before, after)
 
 
+def _renamed_rate(definition: dict) -> None:
+    """The second Train's rate ``high`` renamed ``fast``, its value unchanged, and the Evaluate's subject rule with it."""
+    values = definition["steps"]["train_b"]["sweep"]["axes"]["rate"]["values"]
+    values["fast"] = values.pop("high")
+    (rate,) = definition["steps"]["conditions"]["inputs"]["subject"][1]["where"]["clauses"][0]["rate"]
+    rate["id"] = "fast"
+
+
+def rename_value(journey: Journey) -> None:
+    """Rename a value of the second Train's axis, which the Evaluate reads one run of as a subject: no Train and no
+    Evaluate has a new request, and Run makes no Train. It makes the Analyzes that stack the Evaluate's renamed runs,
+    and what reads them; the Evaluate runs again only to make the outputs it does not keep for them."""
+    def requests() -> set[str]:
+        listed = journey.succeeds("result", "outputs", "train", "train_b", "train_c", "conditions", "synth_eval")
+        return {result["request_id"] for result in listed["results"]}
+
+    before = requests()
+    journey.edit(_renamed_rate)
+    submission = journey.run()
+    outcomes = {job["id"]: job["state"] for job in journey.host.jobs()}
+    made = {
+        json.JSONDecoder().raw_decode(item["run_key"])[0][1]
+        for item in submission["items"] if item["disposition"] == "admitted" and outcomes[item["job_id"]] != "reused"
+    }
+    assert requests() == before
+    assert made <= {"conditions", "resp", "analyze", "report"}, made
+
+
 def _selected(definition: dict) -> None:
     """Add `selected`, an Analyze that reads the heavy runs of the not-kept Evaluate by a `where` rule, restricts them
     to their first condition with a select, and draws a field of the select's output that the select opens."""
@@ -155,6 +183,41 @@ def add_select_figure(journey: Journey) -> None:
         for item in submission["items"] if item["disposition"] == "admitted"
     }
     assert "selected" in admitted, admitted
+
+
+def _identity_selects(definition: dict) -> None:
+    """Add `same`, an Analyze of `resp`'s kept `align/velocity` with two chained selects that choose every condition,
+    the second reading the first's dataset."""
+    documents = definition["documents"]
+    every = {"dimension": "condition", "selection": {"kind": "position"}}
+    documents["same-analysis"] = {"label": "Same", "schema": documents["resp-analysis"]["schema"], "payload": {
+        "inputs": {"states": {"kind": "dataset"}},
+        "operations": {
+            "first": {"label": "First", "operation": "feedbax.select", "inputs": {"dataset": {"input": "states"}}, "params": every},
+            "second": {
+                "label": "Second", "operation": "feedbax.select",
+                "inputs": {"dataset": {"element": "first", "product": "dataset"}}, "params": every,
+            },
+        },
+    }}
+    definition["steps"]["same"] = {
+        "label": "Same", "kind": "analyze", "base": {"document": "same-analysis"},
+        "inputs": {"states": {"step": "resp", "element": "align", "product": "velocity"}},
+    }
+
+
+def add_identity_select(journey: Journey) -> None:
+    """Add an Analyze whose second select reads the dataset of a first select that chose everything, so its output is
+    byte-identical to the dataset it holds open while it publishes: Run admits `same`, and its jobs succeed.
+    Caught: publishing an object already in the Store fails the reader of it with "canonical artifact identity changed
+    during read"."""
+    journey.edit(_identity_selects)
+    submission = journey.run()
+    admitted = {
+        json.JSONDecoder().raw_decode(item["run_key"])[0][1]
+        for item in submission["items"] if item["disposition"] == "admitted"
+    }
+    assert "same" in admitted, admitted
 
 
 def stop_keeping_and_keep(journey: Journey) -> None:
@@ -209,6 +272,32 @@ def open_figure(journey: Journey) -> None:
             journey.settle(project_id(journey.folder))
             shown = replay()
         assert shown.status_code == 200, shown.text
+
+
+def read_figure_mean(journey: Journey) -> None:
+    """Show the Analyze's figure on the trial clock under Mean, which reads the clock of the not-kept Evaluate behind
+    the Analyze the figure reads: it draws, with no output of that Evaluate kept or held for it."""
+    from feedbax.contracts.effective_success import read_effective_request
+    from feedbax.contracts.figure_document import FigureDocument, reads_trial_clock
+
+    def on_clock(receipt) -> bool:
+        document = getattr(read_effective_request(receipt, journey.store.get_object).spec, "document", None)
+        return isinstance(document, FigureDocument) and any(map(reads_trial_clock, document.layers))
+
+    view = SuccessView(journey.store)
+    renders = {view.read_receipt(ref).request.id for ref in view.attempt_refs().values()}
+    (job,) = {
+        receipt.attempt for receipt in (view.read_receipt(authored(view, request)) for request in renders
+                                        if request.startswith("render:"))
+        if on_clock(receipt)
+    }
+    with journey.api() as client:
+        api = f"/api/projects/{project_id(journey.folder)}"
+        drawn = client.post(f"{api}/figures/mean", json={
+            "revision": client.get(api).json()["revision"], "job_id": job, "mean": {"align": "move"},
+        })
+    assert drawn.status_code == 200, drawn.text
+    assert drawn.json()["figure"]["data"]
 
 
 def collect(journey: Journey) -> None:
@@ -333,6 +422,22 @@ def again_synthesize(journey: Journey) -> None:
     journey.run("synthesize", again=True)
 
 
+def automatic_run(journey: Journey) -> None:
+    """Let a window's check of the project run what it reads as out of date and quick, as Studio's maintenance does;
+    every job it starts succeeds."""
+    project = project_id(journey.folder)
+    with journey.api("all") as client:
+        client.app.state.project_plan.read(project, revision=None, maintain_validity=True)
+    journey.settle(project)
+
+
+def run_held_evaluate(journey: Journey) -> None:
+    """Add the Evaluate of the stopped Train's held checkpoint and run it alone: with no reader, it keeps nothing of
+    its fields."""
+    journey.edit(_held_evaluate)
+    journey.run("held")
+
+
 def add_held_evaluate_waiting(journey: Journey) -> None:
     """Add the Evaluate of the stopped Train's held checkpoint and submit it alone, its jobs waiting to start: they pin
     the held checkpoints, since the Train is not run."""
@@ -350,6 +455,73 @@ def retire_train(journey: Journey) -> None:
         journey.succeeds("store", "retire", ".", "--request", request, "--apply", plan["plan"] if "plan" in plan else plan["id"], "--reason", "journey")
 
 
+def _deep_reader(definition: dict) -> None:
+    """Add `train_d`, based on the continued Train, with an axis `start` that starts it from the first Train or from a
+    run of the second; `train_e`, based on `train_d`, which removes `start`; and `deep_eval`, an Evaluate of
+    `train_e`."""
+    steps = definition["steps"]
+    second = deepcopy(steps["conditions"]["inputs"]["subject"][1])
+    steps["train_d"] = {
+        "label": "Restarted", "kind": "train", "base": {"step": "train_c"},
+        "sweep": {"axes": {"start": {"label": "Start", "values": {
+            "first": {"patches": {"inputs.checkpoint": {"value": {"step": "train", "checkpoint": "last"}}}},
+            "second": {"patches": {"inputs.checkpoint": {"value": second}}},
+        }}}},
+    }
+    steps["train_e"] = {"label": "Deep", "kind": "train", "base": {"step": "train_d"}, "sweep": {"axes": {"start": None}}}
+    steps["deep_eval"] = {
+        "label": "Deep evaluated", "kind": "evaluate", "base": {"step": "conditions"},
+        "inputs": {"subject": {"step": "train_e", "checkpoint": "last"}},
+    }
+
+
+def run_deep_reader(journey: Journey) -> None:
+    """Add an Evaluate of a Train three bases deep whose last base removes an axis that starts it from the second
+    Train, and run the Evaluate alone: it is made, and the Run compiles the Evaluate and the two steps it reads, its
+    Train and the first Train, not the second."""
+    journey.edit(_deep_reader)
+    code, out, err = journey.command("run", ".", "deep_eval", "--start-long")
+    assert code == 0 and "and the 2 steps it reads" in err, (code, out, err)
+    journey.settle(project_id(journey.folder))
+    results = journey.succeeds("result", "outputs", "deep_eval")["results"]
+    assert results and all(result["outputs"] for result in results), results
+
+
+def _element_reader(definition: dict) -> None:
+    """Add `spread`, an Analyze with an axis `ddof` that summarizes the elements of the swept `resp` stacked, and
+    `deep`, an Analyze that selects every condition of `spread`'s summaries, one member per `spread` run."""
+    documents, steps = definition["documents"], definition["steps"]
+    spread = deepcopy(steps["analyze"]) | {"label": "Spread"}
+    spread["sweep"] = {"axes": {"ddof": {"label": "Ddof", "values": {
+        "one": {"patches": {"operations.summarize.params.ddof": {"value": 1}}},
+        "zero": {"patches": {"operations.summarize.params.ddof": {"value": 0}}},
+    }}}}
+    steps["spread"] = spread
+    documents["deep-analysis"] = {"label": "Deep", "schema": documents["resp-analysis"]["schema"], "payload": {
+        "inputs": {"summary": {"kind": "dataset"}},
+        "operations": {"every": {
+            "label": "Every condition", "operation": "feedbax.select", "inputs": {"dataset": {"input": "summary"}},
+            "params": {"dimension": "condition", "selection": {"kind": "position"}},
+        }},
+    }}
+    steps["deep"] = {
+        "label": "Deep", "kind": "analyze", "base": {"document": "deep-analysis"},
+        "inputs": {"summary": {"step": "spread", "element": "summarize", "product": "summary"}},
+    }
+
+
+def add_element_reader(journey: Journey) -> None:
+    """Add an Analyze that reads an element of an Analyze that stacks the elements of a swept Analyze: Run admits both.
+    Caught: the reader is refused because the entries of its members carry `element` ([issue:86e5470])."""
+    journey.edit(_element_reader)
+    submission = journey.run()
+    admitted = {
+        json.JSONDecoder().raw_decode(item["run_key"])[0][1]
+        for item in submission["items"] if item["disposition"] == "admitted"
+    }
+    assert admitted == {"spread", "deep"}, admitted
+
+
 def resume(journey: Journey) -> None:
     journey.succeeds("resume", ".", "train_c")
     journey.settle(journey.jobs()[-1]["project"])
@@ -364,12 +536,15 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "edit resp": lambda journey: journey.edit(_resp),
     "add reader": add_reader,
     "add subject": add_subject,
+    "rename value": rename_value,
     "add select figure": add_select_figure,
+    "add identity select": add_identity_select,
     "stop keeping and keep": stop_keeping_and_keep,
     "keep field": keep_field,
     "release": release,
     "release kept field": release_target,
     "open figure": open_figure,
+    "read figure mean": read_figure_mean,
     "collect": collect,
     "retire": retire,
     "restart Host": Journey.restart,
@@ -383,10 +558,18 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "add reader of the held checkpoint": add_held_reader,
     "add synthesized train": add_synthesized_train,
     "again synthesize": again_synthesize,
+    "run Evaluate of the held checkpoint": run_held_evaluate,
+    "again Evaluate of the held checkpoint": lambda journey: journey.run("held", again=True),
+    "automatic run": automatic_run,
     "add Evaluate of the held checkpoint, waiting": add_held_evaluate_waiting,
     "again resp, waiting": lambda journey: journey.submit_waiting("resp", again=True),
     "retire train": retire_train,
+    "run deep reader": run_deep_reader,
+    "add element reader": add_element_reader,
 }
+
+WAITING = frozenset({"again resp, waiting", "add Evaluate of the held checkpoint, waiting"})
+"""The operations that leave jobs waiting to start until the row delivers them."""
 
 _CODE = (Path(feedbax.__file__).parent, Path(__file__).parent, Path(__file__).parents[2] / "uv.lock")
 
@@ -497,7 +680,13 @@ def workspace(states, tmp_path_factory, tmp_path, monkeypatch) -> Iterator[Calla
                 journey.save()
                 journey.serve("host")
                 return journey
-            return make(state).begin(tmp_path / "work", stack)
+            # Saving a state stops its Host, which would stop the jobs a waiting operation holds: the operations from
+            # the first of those on run on the row's own copy.
+            held = next((index for index, name in enumerate(state) if name in WAITING), len(state))
+            journey = make(state[:held]).begin(tmp_path / "work", stack)
+            for name in state[held:]:
+                OPERATIONS[name](journey)
+            return journey
 
         yield begin
 

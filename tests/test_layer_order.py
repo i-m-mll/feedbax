@@ -116,14 +116,6 @@ SERVICE: tuple[str, ...] = (
 )
 NOT_IN_SERVICE: tuple[str, ...] = ("feedbax.application", "feedbax.planner", "feedbax.jobs", "feedbax.project_folder")
 
-SERVICE_BUILDS: dict[tuple[str, str], str] = {
-    ("feedbax/desktop/__main__.py", target): "the Service builds the Studio application, which E2c2 moves to a backend"
-    for target in (
-        "feedbax.bin.command_route", "feedbax.desktop.last_seen", "feedbax.desktop.preferences",
-        "feedbax.desktop.remote_control", "feedbax.desktop.remote_runs", "feedbax.web.app", "feedbax.web.serve",
-    )
-}
-"""Each import of the Service that reaches ``NOT_IN_SERVICE``, with its reason. It may only shrink."""
 
 
 def _module(path: Path) -> str:
@@ -213,8 +205,8 @@ def _within(module: str, prefixes: tuple[str, ...]) -> bool:
 
 def test_the_service_loads_no_registry_planner_or_project_folder() -> None:
     """Each module a Service import can load, with the packages it runs, follows every import but those of
-    ``UPWARD`` and ``SERVICE_BUILDS``; none is in ``NOT_IN_SERVICE``."""
-    excepted = set(UPWARD) | set(SERVICE_BUILDS)
+    ``UPWARD``; none is in ``NOT_IN_SERVICE``."""
+    excepted = set(UPWARD)
     reached: dict[str, str | None] = dict.fromkeys(SERVICE)
     pending = list(SERVICE)
     used = set()
@@ -238,4 +230,3 @@ def test_the_service_loads_no_registry_planner_or_project_folder() -> None:
         return " <- ".join(links)
 
     assert [chain(module) for module in sorted(reached) if _within(module, NOT_IN_SERVICE)] == []
-    assert sorted(set(SERVICE_BUILDS) - used) == [], "these imports no longer exist; remove them from SERVICE_BUILDS"

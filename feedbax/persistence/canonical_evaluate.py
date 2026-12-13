@@ -68,7 +68,7 @@ from feedbax.contracts.trial_clock import TrialMeanSelection
 from feedbax.contracts.trial_record import StudioTrialReplayResponse, TrialReplayMean
 from feedbax.contracts.task_document import TaskSource, PythonTaskSelection, TaskDocument
 from feedbax.persistence.evaluation_trial_records import (
-    RecordedTrialLayout, clock_fields, read_linear_state_track, read_trial_layout, read_trial_record,
+    clock_fields, read_linear_state_track, read_trial_layout, read_trial_record,
 )
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.project_subject import imported_model_provenance, read_imported_model
@@ -139,6 +139,9 @@ class BoundEvaluationJobInput(StrictModel):
     produces: dict[str, bool | None]
     """The outputs the run makes and whether the Store keeps each (`feedbax.contracts.outputs.Produces`), by name, or
     by a name prefix ending in ``/`` where the Model's state is known only once realized."""
+    adds: bool = Field(default=False, exclude_if=lambda value: not value)
+    """Whether the run adds to its request's current result: its receipt restates each output of that result it does
+    not make."""
 
 
 def _unexpected_document(digest: str) -> bytes:
@@ -711,8 +714,7 @@ class EvaluationResult:
 
     @property
     def outputs(self) -> tuple[str, ...]:
-        """The result's outputs by name, ``summary`` first, as its newest attempt's receipt lists them and then those
-        of earlier attempts; reading them opens no dataset."""
+        """The result's outputs by name, ``summary`` first, as its receipt lists them; reading them opens no dataset."""
         return tuple(item.product.name for item in self._reading().items("states"))
 
     def readable(self, names: Collection[str]) -> list[str]:
@@ -732,8 +734,7 @@ class EvaluationResult:
     def _open(self, names: Collection[str], *, verify: bool = False) -> Iterator[tuple[Dataset, bool]]:
         """`open`, and whether it read an output the Host holds."""
         from feedbax.dataset import Dataset
-        from feedbax.host.light_jobs import dataset_member
-        from feedbax.persistence.dataset import open_stored_dataset
+        from feedbax.persistence.dataset import dataset_member, open_stored_dataset
 
         store = ImmutableArtifactBlobProvider(self._root)
         self._verified_manifest(store)
@@ -764,13 +765,11 @@ class EvaluationResult:
         with self.open() as summary:
             return summary.descriptor
 
-    def _layout(self) -> RecordedTrialLayout:
-        return read_trial_layout(self._summary())
-
     def viewed(self) -> frozenset[str]:
         """The outputs Scene and trial replay cannot draw without that this result's trial layout, which ``summary``
-        holds, names: the epoch boundaries, and the Model states that are positions or configurations."""
-        return _viewed(self._layout())
+        holds, names: the Model states that are positions or configurations, and the epoch boundaries of a ``summary``
+        written before it held them."""
+        return _viewed(self._summary())
 
     def _recorded_scene_points(
         self, variables: Collection[str], member_index: int, components: ComponentRegistry,
@@ -809,7 +808,7 @@ class EvaluationResult:
         outputs = self.outputs
         summary = self._summary()
         layout = read_trial_layout(summary)
-        if unmade := (viewed := _viewed(layout) | set(viewed)) - set(outputs):
+        if unmade := (viewed := _viewed(summary) | set(viewed)) - set(outputs):
             raise self._refused(sorted(unmade))
         clock = set(clock_fields(summary))
         with self._open([
@@ -956,10 +955,13 @@ _TERM_PREFIXES = ("objective/terms", "objective/coverage")
 """Where a run's ``summary`` holds each authored term's value and coverage, by the term's pointer."""
 
 
-def _viewed(layout: RecordedTrialLayout) -> frozenset[str]:
-    """What replay cannot draw without: a Model output that is a position is drawn only when its run made it."""
+def _viewed(summary: DatasetDescriptor) -> frozenset[str]:
+    """What replay cannot draw without besides ``summary``: a Model output that is a position is drawn only when its
+    run made it."""
+    layout = read_trial_layout(summary)
     return frozenset((
-        *EPOCH_FIELDS, *(name for name in layout.positions if not name.startswith("/v1/model/output/")),
+        *(name for name in clock_fields(summary) if name in EPOCH_FIELDS),
+        *(name for name in layout.positions if not name.startswith("/v1/model/output/")),
         *layout.configurations,
     ))
 

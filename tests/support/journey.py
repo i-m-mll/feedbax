@@ -26,7 +26,8 @@ from feedbax.contracts.effective_success import NotKeptProduct, ReceiptProduct
 from feedbax.contracts.project import Project
 from feedbax.examples import load_shipped_projects
 from feedbax.host import HostClient
-from feedbax.host.light_jobs import dataset_member
+from feedbax.jobs import AutomaticRun
+from feedbax.persistence.dataset import dataset_member
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, store_key
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
@@ -40,15 +41,17 @@ from tests.support.saved_project import save_project
 
 TARGET = "/v1/task/output/target_pos"
 FORCE = "/v1/model/state/plant/effector~1force"
+CLOCK_VIEW = "trials"
+"""The Analyze's figure drawn on the trial clock of the Evaluate behind the Analyze it reads."""
 STEPS = ("train", "train_b", "train_c", "conditions", "resp", "analyze", "synthesize", "synth_eval", "synth_read")
 
 
 def journey_definition(*, kept: bool) -> dict:
     """The chain of the owner's test bank: two Trains and a third, two updates long, that starts from the first's
     checkpoint; an Evaluate of the first Train and one row of the second over a mass axis that keeps only the target
-    unless ``kept``; an Analyze swept over that Evaluate's
-    subjects; an Analyze that reads it, with a figure, and a Report of that figure. Beside it, a Synthesize whose
-    Evaluate keeps nothing unless ``kept``, and an Analyze that reads that Evaluate."""
+    unless ``kept``; an Analyze swept over that Evaluate's subjects; an Analyze that reads it, with a figure, one on the
+    trial clock, and a Report of the first. Beside it, a Synthesize whose Evaluate keeps nothing unless ``kept``, and an
+    Analyze that reads that Evaluate."""
     definition = two_model_definition(MASSES)
     documents, steps = definition["documents"], definition["steps"]
     del steps["conditions_b"]
@@ -74,6 +77,13 @@ def journey_definition(*, kept: bool) -> dict:
         "sweep": {"axes": {"network": {"label": "Network", "input": "states"}}},
     }
     analysis["operations"]["summarize"]["inputs"]["dataset"] = {"input": "states"}
+    analysis["views"][CLOCK_VIEW] = {"label": "Trials", "inputs": {"states": {"input": "states"}}, "figure": {
+        "data": ["states"], "layout": {"trials": {"row": 1, "col": 1}},
+        "layers": {"trials": {
+            "role": "states", "panel": "trials", "mark": "line", "group": ["member", "condition", "trial"],
+            "encode": {"x": "state_time", "y": "parallel_velocity"},
+        }},
+    }}
     steps["analyze"]["inputs"]["states"] = {"step": "resp", "element": "align", "product": "velocity"}
     shipped = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     task = shipped["documents"]["simple-reaches-task"]
@@ -428,11 +438,14 @@ class Journey:
         self.serve(self.host.root.relative_to(self.root.resolve()).as_posix())
 
     @contextmanager
-    def api(self) -> Iterator[TestClient]:
-        """A client of a backend of the project's folder on its own client of the Host, as a Studio window reaches it."""
+    def api(self, automatic_run: AutomaticRun = "off") -> Iterator[TestClient]:
+        """A client of a backend of the project's folder on its own client of the Host, as a Studio window reaches it,
+        whose maintenance runs ``automatic_run``."""
         from feedbax.web.app import create_app
 
-        app = create_app(projects_dir=self.projects, automatic_run="off", host=HostClient(self.host.root, interpreter=None))
+        app = create_app(
+            projects_dir=self.projects, automatic_run=automatic_run, host=HostClient(self.host.root, interpreter=None),
+        )
         with TestClient(app) as client:
             yield client
 

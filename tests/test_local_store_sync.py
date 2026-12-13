@@ -260,7 +260,7 @@ def test_collected_success_preserves_exact_receipts_and_destination_tips(tmp_pat
     )
     consumer = store_request(source, encode_request(
         report_request("collect-consumer"),
-        {"reports": (InputMember(key="selected", reference=ProductRef(
+        {"reports": (InputMember(reference=ProductRef(
             request_id=producer.id, role="reports", select=NamedMember(member="selected"),
         )),)},
     ))

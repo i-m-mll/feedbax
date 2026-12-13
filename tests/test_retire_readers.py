@@ -22,7 +22,7 @@ class Chain:
 
 def _publish(store: ImmutableArtifactBlobProvider, title: str, attempt: str, reads: PublishedSuccess | None) -> PublishedSuccess:
     inputs = {} if reads is None else {"data": (InputMember(
-        key="data", reference=ProductRef(request_id=reads.receipt.request.id, role="output"),
+        reference=ProductRef(request_id=reads.receipt.request.id, role="output"),
     ),)}
     request = store_request(store, encode_request(report_request(title), inputs))
     product = document_product(store, "output", json.dumps({"kind": title}).encode())

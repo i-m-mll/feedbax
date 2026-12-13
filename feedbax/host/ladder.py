@@ -828,13 +828,15 @@ CREATE INDEX job_reads_by_request ON job_reads(request, job);
 def _step_15(db: sqlite3.Connection) -> None:
     """Write the requests each job that may still run reads (`feedbax.host.bindings.record_reads`) into `job_reads`,
     which the held-output release, the order of ready jobs and the readers of a request read in place of the job's
-    edges and launch. A job that cannot run again reads nothing."""
-    from feedbax.host.bindings import may_run, record_reads
+    edges and launch. A job that cannot run again, is blocked, or has a later attempt reads nothing."""
+    from feedbax.host.bindings import forget_superseded, may_run, record_reads
 
     run_script(db, _STEP_15)
-    jobs = db.execute(f"SELECT id, request, launch FROM jobs job WHERE {may_run('job')}").fetchall()
+    jobs = db.execute(f"SELECT id, request, launch FROM jobs job WHERE {may_run('job')} AND job.state <> 'blocked'").fetchall()
     for job, request, launch in jobs:
         record_reads(db, job, request, json.loads(launch))
+    for store_id, request in db.execute("SELECT DISTINCT store_id, request FROM jobs WHERE store_id IS NOT NULL").fetchall():
+        forget_superseded(db, store_id, request)
     _log.info("Host database: recorded what %d jobs that may still run read.", len(jobs))
 
 

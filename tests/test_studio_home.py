@@ -15,12 +15,12 @@ import pytest
 
 from feedbax.contracts.refusal import Refused
 from feedbax.cli import main
-from feedbax.desktop import control
 from feedbax.desktop.control import call_control
 from feedbax.desktop.release import AppPaths, addressed_home
 from feedbax.desktop.service import StudioNotRunning, service_at
 from feedbax.home import HOME_VARIABLE
 from feedbax.host import HostClient
+from feedbax import process_state
 from feedbax.process_state import held
 from tests.support.hang import HANG_SECONDS
 from tests.support.home_service import end_service
@@ -97,7 +97,7 @@ def test_a_busy_installed_service_is_waited_for_and_reported_once(tmp_path, monk
     busy, done = threading.Event(), threading.Event()
     stderr = _Stderr(busy)
     monkeypatch.setattr(sys, "stderr", stderr)
-    monkeypatch.setattr(control, "WAIT_NOTICE_SECONDS", 0)
+    monkeypatch.setattr(process_state, "WAIT_NOTICE_SECONDS", 0)
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     listener.bind(str(address))
     listener.listen()

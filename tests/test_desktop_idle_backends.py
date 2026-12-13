@@ -16,7 +16,7 @@ import psutil
 import pytest
 
 from feedbax.desktop import backends
-from feedbax.desktop.backends import BackendRecord, Backends
+from feedbax.desktop.backends import BackendRecord, Backends, ProjectWindow
 from feedbax.desktop.control import Endpoint, call
 from feedbax.desktop.connection import open_window
 from feedbax.desktop.release import AppPaths, ServiceRuntime, addressed_home
@@ -200,9 +200,9 @@ class _Stubbed:
         self.runtime = ServiceRuntime(Path(sys.executable), tmp_path / "uv", None, tmp_path, None)
 
     def ticket(self, service: Backends, location: ProjectFolderLocation) -> dict:
-        ready = service.ticket(location, location.path.name + ".feedbax", preparing=lambda: None, starting=lambda: None)
-        assert ready is not None
-        return ready
+        return service.ticket(
+            ProjectWindow(location, location.path.name + ".feedbax"), preparing=lambda: None, starting=lambda: None,
+        )
 
 
 class _WatchedGate:

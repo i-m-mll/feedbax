@@ -158,7 +158,7 @@ def test_stack_compares_only_the_scientific_description(attribute, values, kept)
             continue
         reader = TableDocument(dataset="states", rows=["trial"], columns=[{"value": "load"}])
         names = DatasetInputNames(members={"a": "First run", "b": "Second run"}, fields={"load": "Load"})
-        (problem,) = omitted_field_errors(reader, "states", {"trial"}, shared.variables, shared.omitted, ["a", "b"], names)
+        (problem,) = omitted_field_errors(reader, "states", {"trial"}, shared.omitted, ["a", "b"], names)
         assert problem.path == "columns.0.value"
         assert all(name in str(problem) for name in ("Load", "First run", "Second run"))
 

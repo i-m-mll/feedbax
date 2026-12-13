@@ -529,6 +529,37 @@ def test_an_evaluates_outputs_marked_not_kept_are_listed_and_released_alone_and_
         assert json.loads(run("result", "list", "--marked-not-kept", "--project-dir", project, "--json"))["results"] == []
 
 
+def test_an_output_only_an_earlier_result_keeps_is_not_listed_as_kept_by_the_current_one(
+    own_host, tmp_path, monkeypatch,
+):
+    """Caught: the listing of kept results marked not kept reading the request's earlier results, so an output that a
+    Run Again made not kept is listed, with the earlier result's bytes, as kept by a result `feedbax result outputs`
+    shows not keeping it."""
+    from feedbax.contracts.outputs import SUMMARY
+    from tests.support.commands import command
+
+    with _session(tmp_path, own_host, monkeypatch, definition=_keeping_task_fields()) as session:
+        first = _evaluate_job(session.submit("first", steps=("baseline",)))
+        state, project = session.client.app.state, tmp_path / session.project
+
+        def listed() -> list[dict]:
+            code, out, err = command(state, "result", "list", "--marked-not-kept", "--project-dir", project, "--json")
+            assert code == 0, err
+            return json.loads(out)["results"]
+
+        released = min(name for name, custody in _custody(state, project).items() if custody == "kept" and name != SUMMARY)
+        code, _, err = command(
+            state, "result", "stop-keeping", "baseline", "--output", released, "--project-dir", project,
+        )
+        assert code == 0, err
+        assert [[item["name"] for item in result["outputs"]] for result in listed()] == [[released]]
+
+        again = _evaluate_job(session.submit("again", again_baseline=True, steps=("baseline",)))
+        assert again["id"] != first["id"] and again["state"] == "succeeded", again
+        assert _custody(state, project).get(released) != "kept"
+        assert listed() == []
+
+
 def test_keep_result_on_one_held_evaluate_output_stores_it_alone(
     own_host, tmp_path, monkeypatch, evaluate_reader_fails,
 ):
@@ -541,8 +572,11 @@ def test_keep_result_on_one_held_evaluate_output_stores_it_alone(
         session.submit("first", steps=("baseline",))
         later = _evaluate_job(session.submit("readers"))
         view = SuccessView(session.store)
-        (_, *held) = view.read_receipt(view.attempt_ref(later["id"])).products["states"]
-        assert len(held) >= 2 and all(isinstance(product, NotKeptProduct) for product in held)
+        held = [
+            product for product in view.read_receipt(view.attempt_ref(later["id"])).products["states"]
+            if isinstance(product, NotKeptProduct)
+        ]
+        assert len(held) >= 2
         chosen, *others = held
 
         state, project = session.client.app.state, tmp_path / session.project

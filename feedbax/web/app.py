@@ -41,7 +41,6 @@ from feedbax.web import start_phases
 from feedbax.web.boundary import RefusalBoundary, request_failed_contract
 from feedbax.web.families import family_refused
 from feedbax.web.launcher import StudioLauncher
-from feedbax.web.services.desktop_jobs import StudioJobLifecycle
 from feedbax.web.services.backend_journal import backend_journal
 from feedbax.web.services.job_activity import JobActivity
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -90,7 +89,6 @@ class _Answering:
 
 def create_app(
     *,
-    desktop_release: Path | None = None,
     projects_dir: Path | None = None,
     targets: TargetRegistry | None = None,
     remote_runs: RemoteRunsOwner | None = None,
@@ -138,8 +136,6 @@ def create_app(
         app.state.side_runs = SideRuns(app.state.project_folders, app.state.job_service)
         app.state.result_keeping = ResultKeeping(app.state.project_folders, app.state.project_plan, app.state.job_service)
         app.state.store_collection = StoreCollection(app.state.project_folders, app.state.job_service)
-        if desktop_release is not None:
-            app.state.desktop_jobs = StudioJobLifecycle(app.state.job_service, desktop_release, remote_runs)
         maintenance = () if remote is None else (
             asyncio.create_task(_maintain_remote_runs(
                 remote.advance_openings, "Could not advance approved machines.",
@@ -204,7 +200,6 @@ def create_app(
 
 def create_studio_app(
     *,
-    desktop_release: Path | None = None,
     remote_runs: RemoteRunsOwner | None = None,
     launcher: StudioLauncher | None = None,
     rules: str | None = None,
@@ -214,6 +209,6 @@ def create_studio_app(
     """Start a Studio Service on the same JAX cache as the workers it submits to."""
     jax_cache.install(jax_cache.directory_for_host(private_directory(default_root())))
     return create_app(
-        desktop_release=desktop_release, remote_runs=remote_runs, launcher=launcher,
+        remote_runs=remote_runs, launcher=launcher,
         rules=rules, host=host, recorded_folders=recorded_folders,
     )

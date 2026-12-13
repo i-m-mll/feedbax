@@ -44,7 +44,6 @@
       "inputs": {
         "objective": [
           {
-            "key": "default",
             "reference": {
               "sha256": "eabadf04c338d70cc328d7d9b51627c35518aae51cd73e8d5f398750a159dab6",
               "size": 504,
@@ -55,7 +54,6 @@
         ],
         "subject": [
           {
-            "key": "default",
             "reference": {
               "sha256": "d30783bcd98823cb3bbe621a88fb08d72d84d75d786d7d08c21a0ee0ca25de66",
               "size": 3260,
@@ -66,7 +64,6 @@
         ],
         "task": [
           {
-            "key": "default",
             "reference": {
               "sha256": "14defbf89962dd8972f607ae3a9922f871f46928d8d00e8c26a7dac63f07fb5b",
               "size": 8759,
@@ -76,7 +73,7 @@
           }
         ]
       },
-      "id": "evaluate:468892c4482937267eb9ee8f3048d5e629479a9465bc116a5b2262188a28a8d6"
+      "id": "evaluate:a4aedcc4cd8b3b4c66ae515c50051f7fb2f8da5bacb66778b387da18075dfa50"
     },
     {
       "kind": "analyze",

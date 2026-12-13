@@ -68,9 +68,9 @@ from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import EncodedRequest, encode_request
 from feedbax.contracts.project_sweep import (
-    STEP_IDENTITY_COORDINATES, SweepInputMember, differing_labels, entry_coordinates, sweep_value_name,
+    STEP_LABELS, SweepInputMember, differing_labels, entry_coordinates, sweep_value_name,
 )
-from feedbax.contracts.request_refs import InputMember, MemberLabel, ProductRef, UpdateSeriesMember
+from feedbax.contracts.request_refs import InputMember, MemberLabel, ProductRef, UpdateSeriesMember, given
 from feedbax.contracts.dataset_selectors import TASK_VARIABLE_SELECTORS, setting_members
 from feedbax.contracts.rollout_dataset import UPDATE, UPDATE_COORDINATE, trial_variable_key
 from feedbax.contracts.request_specs import (
@@ -455,7 +455,7 @@ class _Lowerer:
         fields ``reader`` names, or of every field of the input when no reader declares them, and its port without
         the fields those items do not hold. A reader that names a field an operation output it reads does not hold,
         because that operation's job did not open it, is refused at its input."""
-        names = [name for _, name in reader_fields(reader, role, source.port.dimensions, source.port.variables)] if (
+        names = [name for _, name in reader_fields(reader, role, source.port.dimensions)] if (
             reader is not None
         ) else [*source.port.variables, *source.port.coordinates]
         bindings = []
@@ -546,17 +546,18 @@ class _Lowerer:
             if producer is None or not producer.entries:
                 entries.append(outer)
                 continue
+            if len({inner.coordinates["element"].value_id for inner in producer.entries if "element" in inner.coordinates}) > 1:
+                raise _ElementIssue(
+                    path, f"Member {outer.key!r} already holds the outputs of several operations; "
+                    "a list stacks one level of operation outputs.",
+                )
             for inner in producer.entries:
-                if "element" in inner.coordinates:
-                    raise _ElementIssue(
-                        path, f"Member {outer.key!r} already holds the outputs of several operations; "
-                        "a list stacks one level of operation outputs.",
-                    )
                 if differing := differing_labels(outer.coordinates, inner.coordinates):
                     raise _ElementIssue(
                         path, f"Member {outer.key!r} carries the labels {differing!r} with values its entries differ from.",
                     )
-                for label in sorted(STEP_IDENTITY_COORDINATES & outer.coordinates.keys() & inner.coordinates.keys()):
+                # A member's element is an operation of its producer, an entry's one of an earlier step: never the same.
+                for label in sorted((STEP_LABELS - {"element"}) & outer.coordinates.keys() & inner.coordinates.keys()):
                     own = binding.named[label]
                     held = producer.names[label][inner.coordinates[label].value_id]
                     if (own.key, own.kind, own.card) != (held.key, held.kind, held.card):
@@ -652,7 +653,7 @@ class _Lowerer:
         if not source.omitted:
             return ()
         return tuple(omitted_field_errors(
-            reader, role, source.port.dimensions, source.port.variables, source.omitted,
+            reader, role, source.port.dimensions, source.omitted,
             [binding.member.key for binding in source.bindings],
             self._dataset_input_names(role, source.bindings, source.labels),
         ))
@@ -707,10 +708,10 @@ class _Lowerer:
             spec = spec.model_copy(update={"names": {
                 label: printed_names(values) for label, values in sorted(names.items()) if label in printed
             }})
-        encoded = encode_request(
-            spec, {role: tuple(binding.request_member for binding in bindings) for role, bindings in inputs.items()}
-        )
         kind = "analyze" if isinstance(spec, AnalysisRequestSpec) else "render"
+        encoded = encode_request(spec, {
+            role: given(kind, tuple(binding.request_member for binding in bindings)) for role, bindings in inputs.items()
+        })
         self.elements.setdefault(name, []).append(PlannedElement(
             ElementKey(self.key, name, member),
             kind,

@@ -2,7 +2,7 @@
 advanced by the Store's journal, so that a question about who holds an object is a lookup.
 
 A receipt is immutable and named by its digest, so its summary never changes: its attempt, request and effective
-binding, the receipt it supersedes, the outputs it lists, the objects it names in its own form, the producer receipts
+binding, the receipt it supersedes, the objects it names in its own form, the producer receipts
 its inputs bound and the files outside Feedbax its evidence recorded. A ref's summary is kept under the Store's root with the journal cursor it
 holds; `ReceiptSummaries.sync` reads only the refs the journal names after that cursor. The record is kept in Studio's
 cache folder, in a file named by its schema; it is never in a project or a Store, and deleting it changes only time.
@@ -75,9 +75,6 @@ CREATE TABLE IF NOT EXISTS producers (
     receipt TEXT NOT NULL, producer TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (receipt, producer)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS producers_by_producer ON producers(producer);
-CREATE TABLE IF NOT EXISTS outputs (
-    receipt TEXT NOT NULL, role TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (receipt, role, name)
-) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS files (
     receipt TEXT NOT NULL, scope TEXT NOT NULL, path TEXT NOT NULL, sha256 TEXT, indeterminate INTEGER NOT NULL
 );
@@ -143,8 +140,6 @@ class ReceiptSummary:
     producers: tuple[ContentObjectRef, ...]
     releasable: tuple[tuple[str, ContentObjectRef], ...]
     """Those of ``products`` a release can drop: the kept datasets'."""
-    outputs: frozenset[tuple[str, str]]
-    """The role and name of every product the receipt lists, kept or not."""
     files: frozenset[RecordedFile] = frozenset()
     recovery: str | None = None
     """The Train attempt whose checkpoint this result's attempt resumed from, whose entry its lineage reads."""
@@ -234,15 +229,14 @@ def _summarise(
             raise
         own = tuple(ContentObjectRef(item) for item in scan_references(closure.store, (ref,)).items())
         if receipt is None:
-            return ReceiptSummary(ref, None, None, None, None, True, own, (), (), (), (), frozenset())
+            return ReceiptSummary(ref, None, None, None, None, True, own, (), (), (), ())
         return ReceiptSummary(
             ref, receipt.attempt, receipt.request.id, receipt.effective, receipt.supersedes, True, own, (), (), (), (),
-            frozenset(), recovery=None if receipt.recovery is None else receipt.recovery.run_id,
+            recovery=None if receipt.recovery is None else receipt.recovery.run_id,
         )
     return ReceiptSummary(
         ref, receipt.attempt, receipt.request.id, receipt.effective, receipt.supersedes, False,
-        parts.own, parts.products, parts.inputs, parts.producers, parts.releasable,
-        frozenset((role, product.name) for role, group in receipt.products.items() for product in group), files,
+        parts.own, parts.products, parts.inputs, parts.producers, parts.releasable, files,
         None if receipt.recovery is None else receipt.recovery.run_id,
     )
 
@@ -355,9 +349,6 @@ class ReceiptSummaries:
                 self._db.executemany("INSERT OR IGNORE INTO producers VALUES (?, ?, ?)", [
                     (item.receipt.sha256, ref.sha256, ref.size_bytes) for ref in item.producers
                 ])
-                self._db.executemany("INSERT OR IGNORE INTO outputs VALUES (?, ?, ?)", [
-                    (item.receipt.sha256, role, name) for role, name in item.outputs
-                ])
 
     def _keep_files(self, receipt: str, files: Iterable[RecordedFile]) -> None:
         """Keep the files ``receipt`` recorded, and that they are made; the caller holds the lock in a transaction."""
@@ -417,8 +408,7 @@ class ReceiptSummaries:
             ContentObjectRef((ref.sha256, size)), attempt, request, effective, superseded, bool(scanned),
             plain(_OWN), named(_PRODUCT), plain(_INPUT),
             _refs(self._query("SELECT producer, size FROM producers WHERE receipt=?", ref.sha256)),
-            named(_RELEASABLE),
-            frozenset(self._query("SELECT role, name FROM outputs WHERE receipt=?", ref.sha256)), files, recovery,
+            named(_RELEASABLE), files, recovery,
         )
         return summary
 
@@ -807,7 +797,7 @@ class ReceiptSummaries:
                 "SELECT receipt FROM receipts WHERE receipt IN (SELECT value FROM json_each(?)) "
                 "AND receipt NOT IN (SELECT object FROM ref_objects WHERE kind=1)", (wanted,),
             )]
-            for table in ("receipts", "objects", "producers", "outputs", "files", "files_made"):
+            for table in ("receipts", "objects", "producers", "files", "files_made"):
                 self._db.executemany(f"DELETE FROM {table} WHERE receipt=?", [(receipt,) for receipt in gone])
             for statement in (
                 "DELETE FROM publications WHERE publication IN (SELECT value FROM json_each(?))",

@@ -169,10 +169,9 @@ from feedbax.contracts.task_document import TaskSource
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.dataset import Dataset
-from feedbax.persistence.dataset import open_stored_dataset, read_descriptor_object
+from feedbax.persistence.dataset import dataset_member, open_stored_dataset, read_descriptor_object
 from feedbax.host.job_completion import read_stored_training_binding
 from feedbax.host.held_outputs import HELD_DIRECTORY, RELEASED
-from feedbax.host.light_jobs import dataset_member
 from feedbax.contracts.train_guard import Guard
 from feedbax import phases
 from feedbax.jobs import (
@@ -366,6 +365,19 @@ class ProjectPlanRead:
             else:
                 reason = None if row_problems or row.problems else "No request could be planned."
                 yield PlanStatusRow(row.key, label, JobStatus.CANNOT_RUN, reason)
+
+    @cached_property
+    def _step_statuses(self) -> dict[StepAt, dict[RunKey, PlanStatusRow]]:
+        return {}
+
+    def status_of(self, key: RunKey) -> PlanStatusRow:
+        """Planned run ``key``'s status, as `status_rows` gives its step's."""
+        at = key.variant, key.step
+        if (statuses := self._step_statuses.get(at)) is None:
+            statuses = self._step_statuses[at] = {
+                row.key: row for row in self.status_rows((at,)) if isinstance(row.key, RunKey)
+            }
+        return statuses[key]
 
     def trash_problems(self, steps: Collection[StepAt] | None) -> Iterator[ObjectInTrash]:
         """For each run of ``steps`` whose result has an object in the trash, the removal that holds it, once."""
@@ -968,10 +980,8 @@ def plan_map(
         step = plan.steps[variant, step_id]
         for role, binding in (step.inputs if step.inputs is not None else step.authored_inputs).items():
             yield role, binding, False
-        project = plan.variant_projects.get(variant)
-        authored = project.steps.get(step_id) if project is not None else None
         numbers: Counter[str] = Counter()
-        for role, binding in patched_bindings(authored.sweep if authored is not None else None):
+        for role, binding in patched_bindings(step.sweep):
             numbers[role] += 1
             yield f"{role}:{numbers[role]}", binding, True
 
@@ -1463,7 +1473,6 @@ def _settled_checkpoint(binding: PlannedInput, producer: PlannedRow | None, jobs
 def run_selection(read: ProjectPlanRead, targets: Collection[RunKey]) -> tuple[RunSelectionRow, ...]:
     """Select a saved plan's dependencies in the same order as the submitted targets."""
     plan = read.settled.plan
-    statuses = {row.key: row for row in read.status_rows() if isinstance(row.key, RunKey)}
     evaluation_problems: dict[RunKey, str] = {}
     for problem in read.evaluation_problems:
         at = problem.at
@@ -1485,7 +1494,7 @@ def run_selection(read: ProjectPlanRead, targets: Collection[RunKey]) -> tuple[R
         prerequisites = tuple(producer for producer, settled in read.upstream_of(key).items() if not settled)
         for producer in prerequisites:
             visit(producer)
-        status = statuses[key]
+        status = read.status_of(key)
         reason = status.reason
         if status.on_run == "cannot":
             problems = plan.row_problems(key)
@@ -2255,9 +2264,7 @@ class ProjectPlanService:
         planned = next((item for item in plan.rows if item.key == key), None)
         if planned is None:
             raise Refused(PlanHasNoRun(at=Place(variant=variant, step=step, row=row)))
-        project = plan.variant_projects.get(variant)
-        authored = project.steps.get(step) if project is not None else None
-        patched = {role for role, _ in patched_bindings(authored.sweep if authored is not None else None)}
+        patched = {role for role, _ in patched_bindings(plan.steps[variant, step].sweep)}
         roles: dict[str, list[StudioRunFollowedMember]] = {}
         for role, bound in getattr(planned, "inputs", {}).items():
             members = bound if isinstance(bound, tuple) else (bound,)
@@ -2936,7 +2943,12 @@ def read_settled_project_plan(
         for observed in remote_attempts:
             if observed.request_id not in requests:
                 continue
-            local = by_request.get(observed.request_id, ())
+            # The Store's held attempt of a Train is known here only by its publications; a machine's observation
+            # also says how it ended.
+            local = tuple(
+                attempt for attempt in by_request.get(observed.request_id, ())
+                if attempt.job_id != observed.job_id or attempt.host_job or attempt.successful_receipt is not None
+            )
             if any(attempt.job_id == observed.job_id for attempt in local):
                 continue
             at = next((index for index, attempt in enumerate(local) if attempt.continues == observed.job_id), len(local))

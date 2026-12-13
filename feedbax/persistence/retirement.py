@@ -946,20 +946,19 @@ def _earlier_attempts(roots: _Roots, attempt: str, previous: ContentObjectRef | 
 def kept_outputs(
     store: ImmutableArtifactBlobProvider, current: Mapping[str, ContentObjectRef], summaries: ReceiptSummaries,
 ) -> dict[str, dict[str, tuple[ContentObjectRef, ...]]]:
-    """For each request's current receipt in ``current``, each kept dataset output by name, with the objects a release
-    of it would drop: those of that result and of each earlier result the release covers. Read from summaries, so a
-    warm call opens no receipt."""
+    """For each request's current receipt in ``current``, each dataset output its result keeps, by name, with its
+    objects: what that result's newest receipt states, whatever the request's earlier results kept. A release of one
+    also covers the earlier results (`_releases`). Read from summaries, so a warm call opens no receipt."""
     roots = _Roots(store, summaries)
     found: dict[str, dict[str, tuple[ContentObjectRef, ...]]] = {}
     for request, ref in current.items():
         summary = roots.summary(ref)
         if summary.attempt is None:
             continue
-        newest = roots.results.attempt_ref(summary.attempt) or ref
+        newest = roots.results.attempt_ref(summary.attempt)
         outputs: dict[str, dict[str, ContentObjectRef]] = {}
-        for receipt in (newest, *_earlier_attempts(roots, summary.attempt, summary.supersedes)):
-            for name, item in roots.summary(receipt).releasable:
-                outputs.setdefault(name, {})[item.sha256] = item
+        for name, item in (summary if newest in (None, ref) else roots.summary(newest)).releasable:
+            outputs.setdefault(name, {})[item.sha256] = item
         found[request] = {name: tuple(objects.values()) for name, objects in outputs.items()}
     return found
 

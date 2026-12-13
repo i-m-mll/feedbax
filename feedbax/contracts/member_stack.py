@@ -13,7 +13,7 @@ from feedbax.contracts.dataset import FieldDescriptor, FieldDType
 from feedbax.contracts.identity import content_key
 from feedbax.contracts.operation import DatasetPort, common_coordinate_value_labels, with_coordinate_value_labels
 from feedbax.contracts.project_sweep import (
-    STEP_IDENTITY_COORDINATES, SweepCoordinate, SweepInputMember, sweep_axis_name, sweep_value_identity_bytes,
+    STEP_LABELS, SweepCoordinate, SweepInputMember, sweep_axis_name, sweep_value_identity_bytes,
 )
 from feedbax.contracts.request_refs import InputMember
 
@@ -170,7 +170,7 @@ class StackLayout:
                 (self.constant[name],) if name in self.constant else self.values[name] if self.values else
                 tuple(member.coordinates.get(name) for member in self.members)
             )
-            if name in STEP_IDENTITY_COORDINATES:
+            if name in STEP_LABELS:
                 fields[name] = FieldDescriptor(dims=dims, dtype="text", stack_kind="step_identity")
                 continue
             known = [coordinate for coordinate in axis if coordinate is not None]

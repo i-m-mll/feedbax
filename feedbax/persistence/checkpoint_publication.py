@@ -51,7 +51,7 @@ def checkpoint_model_objects(
     source = bound.checkpoint_model
     reference = member.reference
     if (
-        source is None or bound.key != member.key or not isinstance(reference, ProductRef)
+        source is None or not isinstance(reference, ProductRef)
         or reference.role != "checkpoint" or not isinstance(reference.select, BatchMember)
         or reference.request_id != source.producer.id
         or reference.select.batch != source.publication.pointer.completed_updates
@@ -101,7 +101,7 @@ def checkpoint_series_objects(
     """Verify a bound series against its authored rule and retained publications, and list what it holds."""
     source, reference = bound.checkpoint_series, member.reference
     if (
-        source is None or bound.key != member.key or not isinstance(reference, ProductRef)
+        source is None or not isinstance(reference, ProductRef)
         or reference.role != "checkpoint" or not isinstance(reference.select, UpdateSeriesMember)
         or reference.request_id != source.producer.id
     ):

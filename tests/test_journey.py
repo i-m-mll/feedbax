@@ -1,11 +1,15 @@
 """The owner's operations, each applied in a state the owner reaches, on a project shaped like the owner's, followed
 by the five checks of `tests.support.journey.check`: what is listed opens, and every value is what one run of the
 project with everything kept makes. A row that fails on develop is an expected failure naming its issue; the lane
-that fixes the issue turns the row on."""
+that fixes the issue turns the row on.
+
+The file runs in 60 s warm at 4 workers, in-process ([issue:dad0e56] comment 4422c3f4, point 8). A run that hangs
+dumps every thread's stack after 150 s ([issue:5f999b6])."""
 
 from __future__ import annotations
 
 
+import faulthandler
 import json
 import os
 from pathlib import Path
@@ -27,6 +31,15 @@ from tests.support.journey_rows import FRESH, OPERATIONS, PEEK, PEEK_AGAIN, READ
 pytest_plugins = ["tests.support.journey_rows"]
 pytestmark = pytest.mark.workers
 
+HANG_SECONDS = 150
+
+
+@pytest.fixture(autouse=True)
+def _dump_stacks_on_hang():
+    faulthandler.dump_traceback_later(HANG_SECONDS)
+    yield
+    faulthandler.cancel_dump_traceback_later()
+
 ROWS: list[tuple[tuple[str, ...], str]] = [
     ((), "run"),
     ((), "again row"),
@@ -34,8 +47,12 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     ((), "again resp"),
     ((), "edit figure"),
     ((), "add reader"),
+    ((), "run deep reader"),
+    ((), "add element reader"),
     ((), "add subject"),
+    ((), "rename value"),
     ((), "add select figure"),
+    ((), "add identity select"),
     ((), "stop keeping and keep"),
     ((), "keep field"),
     ((), "release"),
@@ -49,12 +66,14 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     (("again train",), "collect"),
     (("again row",), "new Host home"),
     (("again row",), "release kept field"),
+    (("again row",), "add reader"),
     (("release",), "again resp"),
     (("release",), "new Host home"),
     (("release kept field",), "again row"),
     (("release kept field",), "new Host home"),
     (("release kept field",), "collect"),
     (("release kept field",), "open figure"),
+    ((), "read figure mean"),
     (("release kept field",), "add reader"),
     (("new Host home",), "again row"),
     (("new Host home",), "again train"),
@@ -72,6 +91,8 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     ((FRESH, "run until", "new Host home"), "resume"),
     ((FRESH, "run until"), "collect"),
     ((FRESH, "run until", "add reader of the held checkpoint"), "add reader of the held checkpoint"),
+    ((FRESH, "run until", "run Evaluate of the held checkpoint"), "add reader of the held checkpoint"),
+    ((FRESH, "run until", "add reader of the held checkpoint", "again Evaluate of the held checkpoint"), "automatic run"),
     ((FRESH,), "add synthesized train"),
     (("again synthesize",), "run"),
     (("again resp, waiting",), "release"),
@@ -82,8 +103,6 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
 ]
 
 EXPECTED_FAILURES: dict[tuple[tuple[str, ...], str], str] = {
-    (("again row", "edit resp"), "run"): "60d2fcc: a reader due after a Run Again is not given the fields it reads",
-    ((FRESH, "run until", "new Host home"), "resume"): "ce1aca2: a Train stopped by Run Until is not resumed from a new home",
 }
 """Each row that fails on develop, with its issue."""
 
@@ -135,8 +154,9 @@ def _keep_force(definition: dict) -> None:
 def test_a_reader_added_after_a_run_again_binds_the_newest_attempt(journey, reference, kept):
     """71d83ec0's Run Again candidate: an Evaluate row makes a field, not kept unless ``kept``, for a reader; with no
     reader of that field, the row runs again (with the reader of its other fields), and the new attempt does not make
-    the field unless it is kept; a new reader of the field then binds an attempt. Caught: the new reader binds an
-    attempt earlier than the one made for it, such as the one the Run Again replaced."""
+    the field unless it is kept; a new reader of the field then binds the newest attempt: one made for it, or the Run
+    Again's when that kept the field. Caught: the new reader binds an attempt the Run Again replaced, or the field is
+    made again though the newest attempt keeps it."""
     if kept:
         journey.edit(_keep_force)
     journey.edit(PEEK)
@@ -156,8 +176,9 @@ def test_a_reader_added_after_a_run_again_binds_the_newest_attempt(journey, refe
     latest = _attempts(journey, producer)
     (replacing,) = again.keys() - first.keys()
     assert any(first.values()) and again[replacing] is kept, (first, again)
-    (made_for_it,) = latest.keys() - again.keys()
-    assert _bound(journey, reader, producer) == {made_for_it}, (first, again, latest)
+    made_for_it = latest.keys() - again.keys()
+    assert _bound(journey, reader, producer) == (made_for_it or {replacing}), (first, again, latest)
+    assert len(made_for_it) == (not kept), (first, again, latest)
     check(journey, reference)
 
 

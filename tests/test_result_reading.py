@@ -13,7 +13,7 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, OutputNotKept
 from feedbax.contracts.effective_success import NotKeptProduct, Product, Succession, UncommittedReceipt, successor
 from feedbax.contracts.request_refs import ContentRef
-from feedbax.persistence.outputs import Bound, HostFacts, InScratch, InStore, Names, Read, read_result, resolve
+from feedbax.persistence.outputs import Bound, HostFacts, InScratch, InStore, Names, Read, read_result, resolve, unmade
 
 REQUEST = "evaluate:" + "e" * 64
 
@@ -110,18 +110,20 @@ def released_then_kept(store: Store) -> None:
 
 
 def later_attempt(store: Store) -> None:
+    """An attempt that adds `force` to the result restates `target`, which it did not make."""
     store.publish("a1", [kept("summary"), kept("target")])
-    store.publish("a2", [kept("summary"), not_kept("force")])
+    store.publish("a2", [kept("summary"), not_kept("force"), kept("target")])
 
 
 def later_attempt_after_a_release(store: Store) -> None:
     store.publish("a1", [kept("summary"), kept("target")])
     store.restate("a1", [kept("summary"), not_kept("target")])
-    store.publish("a2", [kept("summary"), not_kept("force")])
+    store.publish("a2", [kept("summary"), not_kept("force"), not_kept("target")])
 
 
 def run_again_then_release(store: Store) -> None:
-    """[issue:dbe5055]: the result's newest receipt is a release that supersedes its own attempt's receipt."""
+    """[issue:dbe5055], [issue:60d2fcc]: Run Again replaces the result and carries nothing of it; the result's newest
+    receipt is a release that supersedes its own attempt's receipt."""
     store.publish("a1", [kept("summary"), kept("target"), not_kept("force")])
     store.publish("a2", [kept("summary"), kept("target")])
     store.restate("a2", [kept("summary"), not_kept("target")])
@@ -134,51 +136,41 @@ def run_on_other_inputs(store: Store) -> None:
 
 
 RESULTS = {
-    "one attempt": (one_attempt, {"summary": ("a1", "kept"), "target": ("a1", "kept"), "force": ("a1", "not_kept")}),
-    "kept then released": (
-        kept_then_released, {"summary": ("a1", "kept"), "target": ("a1", "not_kept"), "force": ("a1", "not_kept")},
-    ),
-    "released then kept": (
-        released_then_kept, {"summary": ("a1", "kept"), "target": ("a1", "not_kept"), "force": ("a1", "kept")},
-    ),
-    "later attempt": (later_attempt, {"summary": ("a2", "kept"), "force": ("a2", "not_kept"), "target": ("a1", "kept")}),
+    "one attempt": (one_attempt, {"summary": "kept", "target": "kept", "force": "not_kept"}),
+    "kept then released": (kept_then_released, {"summary": "kept", "target": "not_kept", "force": "not_kept"}),
+    "released then kept": (released_then_kept, {"summary": "kept", "target": "not_kept", "force": "kept"}),
+    "later attempt": (later_attempt, {"summary": "kept", "force": "not_kept", "target": "kept"}),
     "later attempt after a release": (
-        later_attempt_after_a_release, {"summary": ("a2", "kept"), "force": ("a2", "not_kept"), "target": ("a1", "not_kept")},
+        later_attempt_after_a_release, {"summary": "kept", "force": "not_kept", "target": "not_kept"},
     ),
-    "run again, then release": (
-        run_again_then_release, {"summary": ("a2", "kept"), "target": ("a2", "not_kept"), "force": ("a1", "not_kept")},
-    ),
-    "run on other inputs": (run_on_other_inputs, {"summary": ("a2", "kept"), "target": ("a2", "kept")}),
+    "run again, then release": (run_again_then_release, {"summary": "kept", "target": "not_kept"}),
+    "run on other inputs": (run_on_other_inputs, {"summary": "kept", "target": "kept"}),
 }
 
 
 @pytest.mark.parametrize("newest_only", [False, True], ids=["SuccessView", "ResultView"])
 @pytest.mark.parametrize("case", RESULTS)
-def test_every_reader_reads_each_output_from_the_newest_attempt_that_made_it_in_that_attempts_newest_form(
-    case, newest_only,
-):
+def test_every_reader_reads_each_output_from_the_newest_receipt_of_the_results_attempt(case, newest_only):
     """Caught: an output read from a receipt a release or Keep Result has superseded (kept after its bytes left the
-    Store), from an attempt older than the newest that made it, or from a past result on other inputs; a walk that
-    takes an attempt's own earlier receipt for another attempt ([issue:dbe5055])."""
+    Store), or from any receipt but the result's newest: an earlier attempt, which Run Again replaced, or a past result
+    on other inputs; a walk that takes an attempt's own earlier receipt for another attempt ([issue:dbe5055])."""
     build, expected = RESULTS[case]
     store = Store(newest_only=newest_only)
     build(store)
     current = store.current
     assert current is not None
     reading = read_result(store, current)  # type: ignore[arg-type]
-    found = {item.product.name: (item.attempt, item.state) for item in reading.items()}
-    assert found == expected
-    assert all(item.holder == store.attempts[item.attempt] for item in reading.items())
+    assert {item.product.name: item.state for item in reading.items()} == expected
     attempt = store.read_receipt(current).attempt
+    assert reading.ref == store.attempts[attempt]
     for older in (ref for ref, receipt in store.receipts.values() if receipt.attempt == attempt and not newest_only):
-        assert {item.product.name: (item.attempt, item.state) for item in read_result(store, older).items()} == expected  # type: ignore[arg-type]
+        assert {item.product.name: item.state for item in read_result(store, older).items()} == expected  # type: ignore[arg-type]
 
     scratch = HostFacts(scratch=frozenset(_digest(name) for name in expected))
     resolved = resolve(Read(REQUEST, "states", Names(tuple(expected))), store, scratch)  # type: ignore[arg-type]
     unheld = resolve(Read(REQUEST, "states", Names(tuple(expected))), store)  # type: ignore[arg-type]
     for name, read, held in zip(expected, unheld, resolved, strict=True):
-        attempt, state = expected[name]
-        if state == "kept":
+        if expected[name] == "kept":
             assert isinstance(read, Bound) and isinstance(read.where, InStore), (name, read)
         else:
             assert isinstance(read, OutputNotKept), (name, read)
@@ -187,8 +179,30 @@ def test_every_reader_reads_each_output_from_the_newest_attempt_that_made_it_in_
         assert isinstance(bound, Bound) and bound.evidence.receipt == store.attempts[attempt]  # type: ignore[union-attr]
 
 
-def test_successor_tells_a_custody_receipt_from_another_attempt_of_the_result_and_from_a_past_result():
-    """Caught: a release read as another attempt, or a run on other inputs read as the same result."""
+@pytest.mark.parametrize(("stated", "held", "settles", "made"), [
+    ((kept("force"),), False, False, False),
+    ((not_kept("force"),), True, False, False),
+    ((not_kept("force"),), False, True, False),
+    ((not_kept("force"),), False, False, True),
+    ((), False, True, True),
+    ((), True, False, True),
+], ids=["kept", "held", "settled by a reservation", "neither, stated", "neither, unstated", "unstated, digest held"])
+def test_an_output_a_reader_names_is_made_again_unless_the_result_keeps_or_holds_it(stated, held, settles, made):
+    """[issue:a543464]: the one question to the reading for an output a reader names. Caught: a result that does not
+    state the output at all (an Evaluate run alone, with no reader and nothing kept) counted as having it, or a stated
+    output neither kept nor held counted as had when no reservation settles it."""
+    store = Store()
+    store.publish("a1", [kept("summary"), *stated])
+    current = store.current
+    assert current is not None
+    host = HostFacts(scratch=frozenset({_digest("force")} if held else ()))
+    produces = {"summary": True, "force": False}
+    left = unmade(produces, read_result(store, current, host), lambda name: settles)  # type: ignore[arg-type]
+    assert (left is not None) == made and (left is None or left["force"] is False), left
+
+
+def test_successor_tells_a_custody_receipt_from_another_attempt():
+    """Caught: a release read as another attempt, or another attempt read as the same one."""
     store = Store()
     run_again_then_release(store)
     first = store.publish("a3", [kept("summary")], effective="other")
@@ -197,7 +211,7 @@ def test_successor_tells_a_custody_receipt_from_another_attempt_of_the_result_an
         for _, newer in store.receipts.values() if newer.supersedes is not None
     }
     assert pairs == {
-        ("a2", "a1"): Succession.SAME_RESULT, ("a2", "a2"): Succession.CUSTODY, ("a1", "a1"): Succession.CUSTODY,
+        ("a2", "a1"): Succession.PAST, ("a2", "a2"): Succession.CUSTODY, ("a1", "a1"): Succession.CUSTODY,
         ("a3", "a2"): Succession.PAST,
     }
     assert read_result(store, first).custody == ()  # type: ignore[arg-type]

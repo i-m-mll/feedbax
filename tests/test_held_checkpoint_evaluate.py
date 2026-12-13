@@ -196,7 +196,7 @@ def settled_state(service, project, plan, run):
 @pytest.mark.real_process("A collected Train's held checkpoint is the model an Analyze reads on another Host.")
 def test_analyze_reads_a_held_checkpoint_of_a_collected_train(probe, tmp_path):
     from feedbax.contracts.artifact_custody import ContentObjectRef
-    from feedbax.host.light_jobs import dataset_member
+    from feedbax.persistence.dataset import dataset_member
     from feedbax.persistence.dataset import open_stored_dataset
     from feedbax.web.services.project_plan import read_settled_project_plan
 
@@ -514,9 +514,9 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
     from feedbax.persistence.train_job import (
         held_train_job_ref,
         hold_train_job,
-        held_train_attempt,
+        held_train_tip,
+        read_publication,
         read_train_job,
-        train_lineage,
     )
     from feedbax.web.app import create_app
     from feedbax.web.services.project_plan import run_refusals, run_selection
@@ -586,8 +586,14 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
         assert checkpoint["pointer"]["run_id"] == lost.job_id, "update 2 is the lost attempt's checkpoint"
 
         hold_train_job(store, read_train_job(store, lost.job_id))
-        lineage = train_lineage(store, by_step["train"].request_id, held_train_attempt(store, by_step["train"].request_id))
-        assert [entry.attempt for entry in lineage] == [resumed, lost.job_id], "the late entry does not displace its continuation"
+        tip = held_train_tip(store, by_step["train"].request_id)
+        assert tip is not None
+        newest = read_publication(store, tip)
+        before = newest.header.resumed
+        assert before is not None
+        assert (newest.attempt, read_publication(store, before).attempt) == (resumed, lost.job_id), (
+            "the late entry does not displace its continuation"
+        )
 
         validity = service.read("continued", revision=plan.revision).evaluations[by_step["held"].key].result.validity
         assert validity.state == "current"
@@ -653,7 +659,7 @@ def test_run_with_a_collected_succeeded_train_evaluates_its_last_checkpoint(priv
 )
 def test_run_that_reuses_a_collected_train_reads_its_held_updates(probe, tmp_path):
     from feedbax.contracts.artifact_custody import ContentObjectRef
-    from feedbax.host.light_jobs import dataset_member
+    from feedbax.persistence.dataset import dataset_member
     from feedbax.persistence.dataset import open_stored_dataset
     from tests.support.managed_train_fixture import managed_evaluation_step
 

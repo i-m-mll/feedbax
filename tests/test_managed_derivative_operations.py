@@ -19,7 +19,7 @@ from feedbax.contracts.rollout import ROLLOUT_TYPE
 from feedbax.contracts.task_document import PYTHON_TASK_SCHEMA_ID, STORED_TASK_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.jobs import JobStatus
 from feedbax.jobs import JobService, plan_attempt_key
-from feedbax.host.light_jobs import dataset_member
+from feedbax.persistence.dataset import dataset_member
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView

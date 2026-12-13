@@ -313,8 +313,7 @@ def bind_train_datasets(
     from feedbax.analysis.operation_inputs import verify_dataset
     from feedbax.dataset import Dataset
     from feedbax.persistence.store_damage import opening
-    from feedbax.host.light_jobs import dataset_member
-    from feedbax.persistence.dataset import open_stored_dataset
+    from feedbax.persistence.dataset import dataset_member, open_stored_dataset
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.effective_success import SuccessView
 

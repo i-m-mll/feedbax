@@ -5,7 +5,7 @@ import numpy as np
 from fastapi.testclient import TestClient
 
 from feedbax.contracts.project import Project
-from feedbax.host.light_jobs import dataset_member
+from feedbax.persistence.dataset import dataset_member
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView

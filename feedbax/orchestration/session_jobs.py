@@ -73,10 +73,14 @@ class Delegation(SessionModel):
     until: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
     """The update each delegated Train attempt stops at; none runs it to the end."""
     continues: tuple[dict[str, JsonValue], ...] = Field(default=(), exclude_if=lambda value: not value)
-    """For a Resume: the attempt the one delegated Train continues, last, after the attempts it continues in turn.
+    """For a Resume: the attempt the one delegated Train continues, last, naming its newest publication in this Mac's
+    Store, which is shipped to the venue's Store with what the venue lacks of the attempts it continues
+    (``continued_attempts``). A delegation saved before publications were chained also names those attempts first."""
 
-    Each names its entry in this Mac's Store, which is shipped to the venue's Store (``continued_attempts``).
-    """
+    @property
+    def again(self) -> tuple[RunKey, ...]:
+        """The delegated rows the machine runs again whatever result they have here: every one."""
+        return self.run_keys
 
     @property
     def resumed(self) -> str | None:
@@ -85,19 +89,16 @@ class Delegation(SessionModel):
 
 
 def continued_attempts(store: ImmutableArtifactBlobProvider, request: RequestId, job_id: str) -> tuple[dict[str, JsonValue], ...]:
-    """Train attempt ``job_id`` and those it continues, earliest first, as entries in ``store`` name them: what a
-    machine needs to resume it."""
-    from feedbax.persistence.train_job import held_train_job_ref, train_lineage
+    """Train attempt ``job_id`` with its newest publication in ``store``: what a machine needs to resume it, since its
+    publications' chain reaches those of the attempts it continues."""
+    from feedbax.persistence.train_job import read_named_train_job
 
-    lineage = train_lineage(store, request, job_id)
-    if not lineage or lineage[0].attempt != job_id:
+    job = read_named_train_job(store, job_id)
+    if job is None:
         raise JobConflict("This run has no checkpoint to resume.")
-    chain = []
-    for entry in reversed(lineage):
-        ref = held_train_job_ref(store, entry.attempt)
-        assert ref is not None, "an entry train_lineage read is named in the Store"
-        chain.append({"id": entry.attempt, "request": request, "train_entry": ref.model_dump(mode="json")})
-    return tuple(chain)
+    if job.request.id != request:
+        raise ValueError("A Train attempt's publication names a different request")
+    return ({"id": job_id, "request": request, "train_entry": job.ref.model_dump(mode="json")},)
 
 
 class _Shipped(NamedTuple):
@@ -109,11 +110,17 @@ class _Shipped(NamedTuple):
 
 
 def _shipment(view: SuccessView, delegated: Delegation) -> tuple[_Shipped, ...]:
-    """What ``delegated`` ships to a machine: each upstream request's result, with a Train's last checkpoint.
+    """What ``delegated`` ships to a machine: each upstream request's result, with a Train's last checkpoint, and the
+    newest result here of each row it runs again, which the machine's attempt then supersedes.
 
     Raises Refused when an upstream result or its last checkpoint is absent.
     """
-    shipped = []
+    again = set(delegated.again)
+    shipped = [
+        _Shipped(request, receipt, view.read_receipt(receipt).attempt, None)
+        for key, request in zip(delegated.run_keys, delegated.request_ids or (), strict=False)
+        if key in again and (receipt := view.authored_ref(request)) is not None
+    ]
     for request in delegated.upstream:
         if (receipt := view.authored_ref(request)) is None:
             raise Refused(ProducerHasNoResult(producer=request))
@@ -171,7 +178,8 @@ def _read(reference: ProductRef, items: Sequence[str]) -> Read:
 def _ship_continued(
     source: ImmutableArtifactBlobProvider, destination: RemoteStore, attempts: Sequence[Mapping[str, JsonValue]],
 ) -> None:
-    """Admit at ``destination`` each resumed attempt's entry, as ``source`` holds it."""
+    """Admit at ``destination`` each resumed attempt's newest publication, as ``source`` holds it, sending what
+    ``destination`` lacks."""
     for attempt in attempts:
         deliver_train_job(
             source, destination, ContentObjectRef.model_validate(attempt["train_entry"]),
@@ -580,6 +588,7 @@ def admit_saved_delegation(
     if (resumed := request.resumed) is None:
         return jobs.admit_plan(
             folders, reviewed, run_keys=request.run_keys, token=token, placement=placement, until=request.until,
+            again=request.again,
         )
     (key,) = request.run_keys
     return jobs.resume_submission(

@@ -10,6 +10,7 @@ import pytest
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.project import Project
 from feedbax.host import light_worker
+from feedbax.host.bindings import forget_superseded
 from feedbax.host.held_outputs import HeldOutputs
 from feedbax.host.store import Store
 from feedbax.persistence import artifact_custody
@@ -44,6 +45,30 @@ def test_a_failed_reader_holds_the_output_until_it_is_dismissed(inline_host, tmp
         assert not session.in_store(product)
         shown, _ = session.shown(PRODUCER)
         assert shown["status"] == "succeeded" and shown["result"]["not_kept"] is True
+
+
+def test_a_held_output_whose_bytes_are_gone_fails_its_reader_once_and_is_made_again(
+    inline_host, tmp_path, monkeypatch, reader_fails,
+):
+    """Caught: the reader of a held output whose bytes are gone ends with another code than `output_not_kept`, or the
+    Host keeps the hold, so that every Run after it fails the same way."""
+    with _session(tmp_path, inline_host, monkeypatch) as session:
+        first = session.submit("first")
+        producer = session.element(first, PRODUCER)
+        assert session.element(first, READER)["state"] == "failed"
+        product = session.produced(producer)
+        assert session.held(product)
+        (inline_host.root / "held" / artifact_custody.content_object_relative_path(product.recorded.sha256)).unlink()
+
+        reader_fails.clear()
+        second = session.submit("second", steps=("analyze",))
+        reader = session.element(second, READER)
+        assert reader["state"] == "failed" and reader["outcome"]["error"]["code"] == "output_not_kept"
+        assert not session.holds(producer["request"])
+
+        third = session.submit("third", steps=("analyze",))
+        assert session.element(third, READER)["state"] == "succeeded"
+        assert session.element(third, PRODUCER)["id"] != producer["id"]
 
 
 @pytest.fixture
@@ -382,7 +407,8 @@ def _held(store: Store) -> set[tuple[str, str, str, str]]:
 
 
 def _reading(store: Store, job: str, request: str) -> None:
-    """Record that ``job`` reads ``request``, as admission does for a job that has not succeeded."""
+    """Record that ``job`` reads ``request``, as admission does for a job that has not succeeded; admission also ends
+    the reads of the attempts it supersedes (`forget_superseded`)."""
     store.db.execute("INSERT INTO job_reads(job, request) VALUES (?, ?)", (job, request))
 
 
@@ -406,6 +432,7 @@ def test_a_held_output_is_released_when_no_reader_needs_it(tmp_path, reader, lat
         )
         if state != "succeeded" and job_id != "producer":
             _reading(store, job_id, "analyze:p")
+        forget_superseded(store.db, "store", request)
 
     source = tmp_path / "scratch" / "object"
     source.parent.mkdir()
@@ -562,12 +589,25 @@ def test_an_evaluate_and_an_analyze_that_each_fit_but_not_together_are_not_both_
 ):
     """A first changed submission, on volumes with room, measures what the Evaluate and the Analyze each count; the
     second is admitted on a volume one byte short of their sum. The refusal names, of what the two steps keep, the
-    Evaluate's fields the Analyze reads, and not its own node's output that its next node reads."""
+    Evaluate's fields the Analyze reads, and not its own node's output that its next node reads. Each is placed at the
+    submitted row that makes it, and naming them compiles nothing."""
     from feedbax import jobs as job_service
+    from feedbax.contracts.project_resolution import StepTemplate, compose_step
+    from feedbax.planner.compile_counts import counting
 
     taken: list[tuple[tuple[Path, int], ...]] = []
     take = job_service._VolumeSpace.take
     monkeypatch.setattr(job_service._VolumeSpace, "take", lambda self, *sizes: taken.append(sizes) or take(self, *sizes))
+    naming: list[int] = []
+    read_elsewhere = job_service._read_elsewhere
+
+    def counted(*args):
+        with counting(compose_step, StepTemplate.resolve) as counts:
+            named = read_elsewhere(*args)
+        naming.append(sum(count.calls for count in counts.derivations.values()))
+        return named
+
+    monkeypatch.setattr(job_service, "_read_elsewhere", counted)
     with _session(tmp_path, own_host, monkeypatch, producer_kept=True) as session:
         session.submit("first")
         _aligned_at(session, 1)
@@ -584,5 +624,9 @@ def test_an_evaluate_and_an_analyze_that_each_fit_but_not_together_are_not_both_
     assert dispositions["baseline"][0] != "rejected", dispositions
     disposition, refusal = dispositions[PRODUCER]
     assert disposition == "rejected" and refusal["code"] == "no_space", dispositions
-    (baseline,) = (item["run_key"] for item in submission["items"] if "baseline" in item["run_key"])
-    assert {(output["run"], output["output"]) for output in refusal["outputs"]} == {(baseline, name) for name in read}, refusal
+    (baseline,) = (json.loads(item["run_key"]) for item in submission["items"] if "baseline" in item["run_key"])
+    assert {
+        ((output["at"]["variant"], output["at"]["step"], output["at"]["row"]), output["output"])
+        for output in refusal["outputs"]
+    } == {(tuple(baseline), name) for name in read}, refusal
+    assert naming and not any(naming), naming

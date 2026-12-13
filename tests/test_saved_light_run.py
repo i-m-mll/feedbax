@@ -33,7 +33,7 @@ from feedbax.jobs import JobService, plan_attempt_key
 from feedbax.examples import load_shipped_projects
 from feedbax.host import AdmissionItem
 from feedbax.host.light_worker import replay_light
-from feedbax.host.light_jobs import dataset_member
+from feedbax.persistence.dataset import dataset_member
 from feedbax.host.store import Store
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
@@ -444,7 +444,8 @@ def test_an_admission_with_every_optional_member_admitted_again_by_its_token_ret
     assert {"again", "selected_runs", "until"} <= record["record"]["command"].keys()
     assert admit() == first
     admitted = {item.job_id for item in first.items if item.job_id is not None}
-    assert {row["id"] for row in inline_host.jobs()} == admitted
+    project = folders.open("members").snapshot.project_id
+    assert {row["id"] for row in inline_host.jobs(project=project)} == admitted
     wait_until(lambda: all(job_row(inline_host, job)["outcome"] is not None for job in admitted))
 
 
@@ -691,13 +692,13 @@ def test_a_late_host_refusal_prunes_only_descendants(inline_host, tmp_path, monk
                 return seeded["id"]
 
             seed(by_name[name(cut)])
-            inserted = store.admit("seed-live", seeds, {"target": record["target"]}, allow_completion=True)
+            inserted = store.admit("seed-live", seeds, {"target": record["target"]})
             assert [item["disposition"] for item in inserted["items"]] == ["admitted"] * len(seeds), inserted
 
             for item in raw:
                 # The production snapshot predates this Store's events. The only new matching rows are live.
                 item["checked_through"] = {"instance": store.instance, "position": 0}
-            result = store.admit(token, raw, record, allow_completion=True)
+            result = store.admit(token, raw, record)
             expected_refused = {name(step) for step in (cut, *downstream)}
             results = {item["run_key"]: item for item in result["items"]}
             assert {key for key, item in results.items() if item["disposition"] == "rejected"} == expected_refused

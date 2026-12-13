@@ -30,6 +30,7 @@ def test_a_record_from_before_places_is_adopted_and_a_copy_elsewhere_ends_its_li
     with closing(host.db):
         host.admit("token", [AdmissionItem(job.id, job).to_payload()], {})
     with closing(sqlite3.connect(database)) as db, db:
+        db.execute("DROP TABLE job_reads")
         db.execute("ALTER TABLE session_stream DROP COLUMN root")
         db.execute(f"PRAGMA user_version={ladder.STEPS.index(ladder._step_14)}")
 
