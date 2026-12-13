@@ -99,7 +99,7 @@ def _publish(
         ).ref
 
     if is_synthesized_model_product(subject):
-        from feedbax.persistence.canonical_evaluate import SynthesizedSubjectBinding
+        from feedbax.contracts.job_inputs import SynthesizedSubjectBinding
 
         source = SynthesizedSubjectBinding.model_validate(binding["model_subject"])
         require_evaluation_coverage(computation, ((None, 1, _trial_count(store, manifest)),))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
+from copy import deepcopy
 import fcntl
 import json
 from pathlib import Path
@@ -243,6 +244,30 @@ def status(journey: Journey) -> None:
     assert ROW.split("@")[0] in " ".join(reasons) and not {key: value for key, value in reasons.items() if value}, reasons
 
 
+
+
+def _held_reader(definition: dict) -> None:
+    """Add a reader of `held`, an Evaluate of the continued Train's checkpoint at update 0, which it saved before Run
+    Until stopped it, and which keeps what the not-kept Evaluate keeps; the first edit adds `held` too."""
+    steps = definition["steps"]
+    if "held" not in steps:
+        held = deepcopy(steps["conditions"])
+        held["label"] = "Held"
+        held["inputs"]["subject"] = {"step": "train_c", "checkpoint": {"at": 0}}
+        del held["sweep"]["axes"]["model"]
+        held.pop("keep_outputs", None)
+        steps["held"] = held
+    name = "held_read_b" if "held_read" in steps else "held_read"
+    steps[name] = deepcopy(steps["resp"]) | {"label": name, "inputs": {"states": {"step": "held"}}}
+
+
+def add_held_reader(journey: Journey) -> None:
+    """Add a reader of a not-kept Evaluate of a Train's held checkpoint, then Run. Added a second time, the Evaluate
+    is reserved for its new reader, which pins the held checkpoints, and runs again for it."""
+    journey.edit(_held_reader)
+    journey.run()
+
+
 def resume(journey: Journey) -> None:
     journey.succeeds("resume", ".", "train_c")
     journey.settle(journey.jobs()[-1]["project"])
@@ -271,6 +296,7 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "again row fails": again_row_fails,
     "status": status,
     "resume": resume,
+    "add reader of the held checkpoint": add_held_reader,
 }
 
 @pytest.fixture(scope="session")

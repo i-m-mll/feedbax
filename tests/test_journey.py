@@ -70,6 +70,7 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     ((FRESH, "run until", "restart Host"), "resume"),
     ((FRESH, "run until", "new Host home"), "resume"),
     ((FRESH, "run until"), "collect"),
+    ((FRESH, "run until", "add reader of the held checkpoint"), "add reader of the held checkpoint"),
     ((), "again until"),
     (("again row fails",), "status"),
 ]

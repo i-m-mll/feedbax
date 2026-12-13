@@ -30,6 +30,7 @@ from feedbax.host.protocol import (
     EventPage,
     HostCursor,
     JobEventPage,
+    LIGHT_ENTRYPOINT,
     ReadAgainPage,
     ShutdownMode,
     Job,
@@ -456,12 +457,16 @@ class HostClient:
 
     def admit(self, token: str, items: Sequence[AdmissionItem], *, record: JsonObject) -> Admission:
         def authenticated(job: Job) -> bool:
-            if any(edge.authenticated_completion for edge in job.edges):
-                return True
-            request = job.launch.payload.get("canonical_request")
-            return bool(job.launch.payload.get("checkpoints")) or (
-                isinstance(request, dict) and (request.get("terminal") is not None or request.get("held") is not None)
+            """Whether the job waits for checkpoints or pins a result: the Host authenticates either at admission.
+            The client knows an edge's producer job and not its request, so each edge stands for its job here."""
+            from feedbax.contracts.job_inputs import EdgeRow, decode, kind_of
+
+            payload = job.launch.payload
+            inputs = decode(
+                kind_of(job.request, job.launch.warm_entrypoint, payload, LIGHT_ENTRYPOINT), payload,
+                [EdgeRow(edge.job_id, edge.job_id, edge.authenticated_completion) for edge in job.edges],
             )
+            return bool(inputs.pins) or any(edge.completion for edge in inputs.edges)
 
         requires_authentication = any(
             item.terminal_reuse is not None or (item.job is not None and authenticated(item.job))

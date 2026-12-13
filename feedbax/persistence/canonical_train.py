@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING
 from pydantic import Field, field_validator, model_validator
 
 from feedbax.checkpoint_coordinates import finite_coordinates
-from feedbax.contracts.artifact_custody import ArtifactBlobCustodyError, ContentBinding, ContentObjectRef
+from feedbax.contracts.artifact_custody import ArtifactBlobCustodyError, ContentObjectRef
+from feedbax.contracts.job_inputs import StoreTrainStart
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.effective_success import RequestObject
@@ -40,12 +41,6 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
 
 
-class StoreTrainStart(StrictModel):
-    """A predecessor Train's committed receipt and its terminal checkpoint content, read with no producer job."""
-
-    receipt: ContentObjectRef
-    pointer: CheckpointLatestPointer
-    content: ContentBinding
 
 
 class CanonicalTrainRequestBinding(StrictModel):
