@@ -90,8 +90,8 @@ from feedbax.persistence.evidence import EvidenceSegment
 from feedbax.contracts.refusal import NoSuchOutput, ProducerHasNoResult, Refusal, UpdateNotSaved
 from feedbax.contracts.dataset import OutputNotKept
 from feedbax.persistence.outputs import (
-    HostFacts, Last, Names, Pending, Read, Updates, can_still_publish, checkpoint_members, checkpoint_pin, checkpoint_read,
-    read_result, resolve, result_pin, series_gaps,
+    HostFacts, Last, Names, Pending, Read, ResultReading, Updates, can_still_publish, checkpoint_members, checkpoint_pin,
+    checkpoint_read, read_result, resolve, result_pin, series_gaps, unmade,
 )
 from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.result_accounts import (
@@ -1272,6 +1272,7 @@ class JobService(PlanJobReader):
             request_id=run.request_id,
             manifest_root=store.root,
             produces=dict(candidate.produces),
+            adds=candidate.adds,
             canonical_request=EvaluationRequestBinding.model_validate(candidate.fields() | dict(
                 request=build.imports.add(raw),
                 checkpoint=subject if not isinstance(subject, ContentRef) and not is_synthesized_model_product(subject) else None,
@@ -1757,7 +1758,7 @@ class JobService(PlanJobReader):
                             scratch(candidate.request) if candidate.viewed else None,
                         )
                     ) is not None:
-                        candidate = replace(candidate, produces=later)
+                        candidate = replace(candidate, produces=later, adds=True)
                         reusable = "it has not made an output its readers read"
                     if candidate.id in demand and isinstance(reusable, PublishedSuccess):
                         reusable = self._on_demand(reusable, attempts, policy)
@@ -2546,53 +2547,14 @@ def _demanded_outputs(produces: Produces, read: Iterable[str]) -> dict[str, bool
     }
 
 
-def _unmade(produces: Produces, made: Collection[str]) -> dict[str, bool | None]:
-    """``produces`` less the outputs ``made`` holds, for a later attempt of a result: a name it holds, and a prefix
-    under which it holds an output; an output not made stays only below a prefix still to be made. ``summary`` is made
-    by every attempt."""
-    def unmade(name: str) -> bool:
-        return custody(produces, name) is Custody.NOT_MADE
-
-    left = {
-        name: value for name, value in produces.items()
-        if unmade(name) or not (any(item.startswith(name) for item in made) if name.endswith("/") else name in made)
-    }
-    left = {
-        name: value for name, value in left.items()
-        if not unmade(name) or any(
-            prefix.endswith("/") and name.startswith(prefix) and not unmade(prefix) for prefix in left
-        )
-    }
-    if all(unmade(name) for name in left):
-        return {}
-    return {SUMMARY: Custody.KEPT.stored, **left}
-
-
 def _later_attempt(
     produces: Produces, result: PublishedSuccess, view: ResultView, viewed: Collection[str] = (),
     host: HostFacts | None = None,
 ) -> dict[str, bool | None] | None:
     """What a later attempt of an Evaluate's ``result`` makes when its reading lacks an output ``produces`` names
-    (`_unmade`); None when it has each, an output the Host may hold included. An output a window shows, one of
+    (`unmade`); None when it has each, an output the Host may hold included. An output a window shows, one of
     ``viewed``, counts as made not kept only while ``host`` holds it: no reader waits on a reservation for it."""
-    if not produces:
-        return None
-    kept: set[str] = set()
-    held: set[str] = set()
-
-    def unmade() -> dict[str, bool | None] | None:
-        left = _unmade(produces, kept)
-        made = all(name == SUMMARY or name in held or custody(left, name) is Custody.NOT_MADE for name in left)
-        return None if made else left
-
-    for item in read_result(view, result.ref, host).items("states"):
-        if item.state == "kept":
-            kept.add(item.product.name)
-        elif item.product.name not in viewed or item.state == "held":
-            held.add(item.product.name)
-        if unmade() is None:
-            return None
-    return unmade()
+    return unmade(produces, read_result(view, result.ref, host), lambda name: name not in viewed)
 
 
 def _unresolved_input(
@@ -2628,14 +2590,26 @@ def _demanded(
     candidates: Sequence[AdmissionItem | _Candidate], decided: Sequence[AdmissionItem | _Candidate],
     reused: Mapping[str, PublishedSuccess], view: ResultView,
 ) -> set[str]:
-    """The reused producers, by candidate id, whose result has an output the Store does not keep and which a run
-    admitted to execute or to settle later reads."""
-    not_kept = {job_id for job_id, result in reused.items() if read_result(view, result.ref).not_kept()}
+    """The reused producers, by candidate id, of which a run admitted to execute or to settle later reads an item the
+    Store does not keep: held, or neither kept nor held, which only the Host can settle."""
     admitted = {candidate.id for candidate in decided if isinstance(candidate, _Candidate)}
+    readings: dict[str, ResultReading] = {}
+
+    def kept(job: str, read: Read) -> bool:
+        if job not in readings:
+            readings[job] = read_result(view, reused[job].ref)
+        reading = readings[job]
+        if isinstance(read.items, Names):
+            return all(
+                (item := reading.item(read.role, name)) is not None and item.state == "kept" for name in read.items.names
+            )
+        return all(item.state == "kept" for item in reading.items(read.role))
+
     return {
-        edge.job
+        item.job
         for candidate in candidates if isinstance(candidate, _Candidate) and candidate.id in admitted
-        for edge in candidate.edges if not edge.completion and edge.job in not_kept
+        for want, item in zip(candidate.wants, candidate.bound, strict=True)
+        if isinstance(item, InputEdge) and not item.completion and item.job in reused and not kept(item.job, want.read)
     }
 
 
@@ -2884,6 +2858,9 @@ class _Candidate:
     """The bytes of each output an Evaluate that starts can make, from its plan."""
     produces: Produces = field(default_factory=dict)
     """What an Evaluate that starts makes: what its step marks kept and what its readers in the submission name."""
+    adds: bool = False
+    """Whether an Evaluate that starts adds to its request's current result: its receipt restates what it does not
+    make."""
     read: frozenset[str] = frozenset()
     """The outputs of an Evaluate that light runs in the submission read."""
     viewed: frozenset[str] = frozenset()

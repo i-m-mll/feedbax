@@ -452,13 +452,14 @@ def kept_form(products: Products, names: Container[str] | None = None) -> Produc
     """``products`` with each not-kept product in its kept form, its bytes then in the Store; with ``names``, only the
     products so named."""
     return {
-        role: tuple(
-            Product(name=product.name, content=product.recorded, descriptor=product.descriptor)
-            if names is None or product.name in names else product
-            for product in members
-        )
+        role: tuple(_kept(product) if names is None or product.name in names else product for product in members)
         for role, members in products.items()
     }
+
+
+def _kept(product: ReceiptProduct) -> Product:
+    """``product`` in its kept form."""
+    return Product(name=product.name, content=product.recorded, descriptor=product.descriptor)
 
 
 def not_kept_form(products: Products, descriptors: Mapping[Sha256, ContentObjectRef]) -> Products:
@@ -504,18 +505,15 @@ class Succession(Enum):
 
     CUSTODY = "custody"
     """The same attempt: only the form of its outputs differs, kept or not kept (a release or Keep Result)."""
-    SAME_RESULT = "same_result"
-    """Another attempt with the same effective id: the earlier still supplies the outputs the later did not make."""
     PAST = "past"
-    """Another attempt on other inputs: the earlier is a past result of the request."""
+    """Another attempt: the earlier is a past result of the request. A later attempt that added outputs to it restates
+    the ones it did not make, so the earlier supplies nothing."""
 
 
 def successor(newer: AttemptLink, older: AttemptLink) -> Succession:
     """What ``newer`` is to ``older``, the receipt it supersedes. The only reader of what ``supersedes`` means."""
     if newer.attempt is not None and newer.attempt == older.attempt:
         return Succession.CUSTODY
-    if newer.effective is not None and newer.effective == older.effective:
-        return Succession.SAME_RESULT
     return Succession.PAST
 
 
@@ -530,7 +528,7 @@ def custody_chain[L: AttemptLink](
             case Succession.CUSTODY:
                 ref, link = older, found
                 yield ref, link
-            case Succession.SAME_RESULT | Succession.PAST:
+            case Succession.PAST:
                 return
             case unreachable:
                 assert_never(unreachable)
@@ -560,14 +558,34 @@ def newest_form(newest: Success, receipt: Success) -> Products:
 
 def states_made(receipt: Success, made: Products, read: Callable[[ContentObjectRef], Success | None]) -> bool:
     """Whether ``receipt`` states ``made``, what its attempt made as its run recorded it: as made, or, when it is a
-    custody successor (a release or Keep Result), in the other form. ``read`` gives a receipt, None when the Store does
-    not hold it."""
+    custody successor (a release or Keep Result), in the other form. Any other output it states is restated from the
+    result its attempt added to: the receipt its attempt's first receipt supersedes states it, in its kept form, with
+    the same effective id, which is checked where the Store holds that receipt. ``read`` gives a receipt, None when
+    the Store does not hold it."""
     if receipt.products == made:
         return True
-    if kept_form(receipt.products) != kept_form(made) or receipt.supersedes is None:
+    stated = {(role, product.name): product for role, members in receipt.products.items() for product in members}
+    own = {(role, product.name): product for role, members in made.items() for product in members}
+    if any(key not in stated or _kept(stated[key]) != _kept(product) for key, product in own.items()):
         return False
-    older = read(receipt.supersedes)
-    return older is not None and successor(receipt, older) is Succession.CUSTODY
+    first, older = receipt, None
+    while first.supersedes is not None and (older := read(first.supersedes)) is not None:
+        if successor(first, older) is not Succession.CUSTODY:
+            break
+        first, older = older, None
+    if first is receipt and any(stated[key] != product for key, product in own.items()):
+        return False
+    restated = {key: product for key, product in stated.items() if key not in own}
+    if not restated:
+        return True
+    if first.supersedes is None:
+        return False
+    if older is None:
+        return True
+    earlier = {(role, product.name): product for role, members in older.products.items() for product in members}
+    return older.effective == receipt.effective and all(
+        key in earlier and _kept(earlier[key]) == _kept(product) for key, product in restated.items()
+    )
 
 
 def read_committed_success(

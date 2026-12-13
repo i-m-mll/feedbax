@@ -49,6 +49,7 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     (("again train",), "collect"),
     (("again row",), "new Host home"),
     (("again row",), "release kept field"),
+    (("again row",), "add reader"),
     (("release",), "again resp"),
     (("release",), "new Host home"),
     (("release kept field",), "again row"),
@@ -72,6 +73,7 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     ((FRESH, "run until", "new Host home"), "resume"),
     ((FRESH, "run until"), "collect"),
     ((FRESH, "run until", "add reader of the held checkpoint"), "add reader of the held checkpoint"),
+    ((FRESH, "run until", "run Evaluate of the held checkpoint"), "add reader of the held checkpoint"),
     ((FRESH,), "add synthesized train"),
     (("again synthesize",), "run"),
     (("again resp, waiting",), "release"),
@@ -82,7 +84,6 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
 ]
 
 EXPECTED_FAILURES: dict[tuple[tuple[str, ...], str], str] = {
-    (("again row", "edit resp"), "run"): "60d2fcc: a reader due after a Run Again is not given the fields it reads",
     ((FRESH, "run until", "new Host home"), "resume"): "ce1aca2: a Train stopped by Run Until is not resumed from a new home",
 }
 """Each row that fails on develop, with its issue."""
@@ -135,8 +136,9 @@ def _keep_force(definition: dict) -> None:
 def test_a_reader_added_after_a_run_again_binds_the_newest_attempt(journey, reference, kept):
     """71d83ec0's Run Again candidate: an Evaluate row makes a field, not kept unless ``kept``, for a reader; with no
     reader of that field, the row runs again (with the reader of its other fields), and the new attempt does not make
-    the field unless it is kept; a new reader of the field then binds an attempt. Caught: the new reader binds an
-    attempt earlier than the one made for it, such as the one the Run Again replaced."""
+    the field unless it is kept; a new reader of the field then binds the newest attempt: one made for it, or the Run
+    Again's when that kept the field. Caught: the new reader binds an attempt the Run Again replaced, or the field is
+    made again though the newest attempt keeps it."""
     if kept:
         journey.edit(_keep_force)
     journey.edit(PEEK)
@@ -156,8 +158,9 @@ def test_a_reader_added_after_a_run_again_binds_the_newest_attempt(journey, refe
     latest = _attempts(journey, producer)
     (replacing,) = again.keys() - first.keys()
     assert any(first.values()) and again[replacing] is kept, (first, again)
-    (made_for_it,) = latest.keys() - again.keys()
-    assert _bound(journey, reader, producer) == {made_for_it}, (first, again, latest)
+    made_for_it = latest.keys() - again.keys()
+    assert _bound(journey, reader, producer) == (made_for_it or {replacing}), (first, again, latest)
+    assert len(made_for_it) == (not kept), (first, again, latest)
     check(journey, reference)
 
 

@@ -50,7 +50,7 @@ from feedbax.host.bindings import (
 from feedbax.host.held_outputs import HELD_DIRECTORY, HeldOutputs, held_state
 from feedbax.persistence.artifact_custody import content_object_relative_path
 from feedbax.host import memory
-from feedbax.contracts.outputs import makes_not_kept
+from feedbax.contracts.outputs import Custody, custody, makes_not_kept
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostCursor, MalformedCall, can_resume_attempt
 from feedbax.host.records import TerminalReuse
 from feedbax.persistence.store_damage import Unreadable, inspect_without_recording, opening
@@ -950,7 +950,12 @@ class Store:
             target=attempt_target(json.loads(row["data"]).get("target")),
             execution_evidence=self._execution_evidence(outcome),
         )
-        self._hold_not_kept(row, self._success_view(payload["manifest_root"]).read_receipt(ref).products)
+        products = self._success_view(payload["manifest_root"]).read_receipt(ref).products
+        # The outputs the job made: its receipt also restates those of the result it adds to.
+        self._hold_not_kept(row, {
+            role: tuple(product for product in items if custody(payload["produces"], product.name) is not Custody.NOT_MADE)
+            for role, items in products.items()
+        })
         return outcome | {"store_success": ref.model_dump(mode="json")}
 
     def _hold_not_kept(self, row: sqlite3.Row, products: Products) -> None:

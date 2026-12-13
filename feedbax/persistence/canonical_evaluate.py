@@ -139,6 +139,9 @@ class BoundEvaluationJobInput(StrictModel):
     produces: dict[str, bool | None]
     """The outputs the run makes and whether the Store keeps each (`feedbax.contracts.outputs.Produces`), by name, or
     by a name prefix ending in ``/`` where the Model's state is known only once realized."""
+    adds: bool = Field(default=False, exclude_if=lambda value: not value)
+    """Whether the run adds to its request's current result: its receipt restates each output of that result it does
+    not make."""
 
 
 def _unexpected_document(digest: str) -> bytes:
@@ -711,8 +714,7 @@ class EvaluationResult:
 
     @property
     def outputs(self) -> tuple[str, ...]:
-        """The result's outputs by name, ``summary`` first, as its newest attempt's receipt lists them and then those
-        of earlier attempts; reading them opens no dataset."""
+        """The result's outputs by name, ``summary`` first, as its receipt lists them; reading them opens no dataset."""
         return tuple(item.product.name for item in self._reading().items("states"))
 
     def readable(self, names: Collection[str]) -> list[str]:
