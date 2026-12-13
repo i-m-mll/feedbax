@@ -46,6 +46,7 @@ from feedbax.contracts.jobs import (
     StudioSavedEvaluationRead,
     StudioSavedEvaluationReplayRequest,
     StudioSavedMachineQuoteRequest,
+    StudioSavedTrainKey,
     StudioSavedTrainRunRequest,
     StudioPlanCheckFailed,
     StudioPlanStepChecked,
@@ -667,6 +668,23 @@ def dismissed_job(state: State, job_id: str) -> StudioActivityJob:
     seen = remote.acknowledge(state.job_service, job_id) if remote is not None else state.job_service.acknowledge(job_id)
     state.job_activity.put(seen)
     return seen
+
+
+def dismissed_opening(state: State, project_id: str, key: RunKey) -> None:
+    """Dismiss on a run whose machine opening failed: its row of that opening ends."""
+    remote = state.remote_runs
+    if remote is None:
+        raise Refused(MachineApprovalUnavailable())
+    folders = state.project_folders
+    store = folders.read_authored_snapshot(project_id, revision=None).store_path
+    remote.dismiss_opening(folders.project_id(project_id), store, key)
+
+
+@router.post("/projects/{project_id}/runs/dismiss", status_code=204)
+def dismiss_run(project_id: ProjectName, body: StudioSavedTrainKey, request: Request, response: Response) -> None:
+    _project_response(response, lambda: dismissed_opening(
+        request.app.state, project_id, RunKey(body.variant, body.step, body.row),
+    ))
 
 
 @router.post("/jobs/{job_id}/seen")

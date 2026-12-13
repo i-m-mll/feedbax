@@ -20,7 +20,8 @@ from typing import Literal, Protocol
 from uuid import UUID, uuid4
 
 
-from feedbax.contracts.refusal import Refused
+from feedbax.contracts.model_origin import ModelProductKey
+from feedbax.contracts.refusal import NoFailedOpening, Refused
 from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
 from feedbax.contracts.execution_target import (
     LOCAL_PROFILE, LOCAL_RUN_KINDS, LOCAL_TARGET_ID, SESSION_RUN_KINDS, CloseWhenIdle, ExecutionTargets, ReadyTarget,
@@ -48,7 +49,7 @@ from feedbax.jobs import (
 )
 from feedbax.orchestration.session import (
     HeldAttempt, LiveSession, ProviderMachineObservation, SessionAuthorization, SessionDriver, SessionError,
-    SessionRecord, SessionRequest, recorded_held, recorded_live_sessions,
+    RecordsBehind, SessionRecord, SessionRequest, recorded_held, recorded_live_sessions,
 )
 from feedbax.orchestration.session_jobs import (
     ApprovedRowStatus, ApprovedRunClosed, ApprovedRunVisibility, ApprovedSessionRuns, Delegation,
@@ -181,6 +182,10 @@ class RemoteRunsOwner(Protocol):
 
     def acknowledge(self, local: JobService, job_id: str) -> StudioActivityJob | None:
         """Mark an observed job seen, or None when no machine holds it."""
+        ...
+
+    def dismiss_opening(self, project: str, store: Path, key: RunKey) -> tuple[RequestId, ...]:
+        """End the row ``key`` of the failed openings of ``project`` for ``store``; the requests of the rows ended."""
         ...
 
     def close(self, session_id: UUID) -> None: ...
@@ -1320,6 +1325,15 @@ class StudioRemoteRuns:
             self._moved()
         return seen
 
+    def dismiss_opening(self, project: str, store: Path, key: RunKey) -> tuple[RequestId, ...]:
+        ended = tuple(
+            request for openings in self._composed.openings.values() for request in openings.dismiss(project, store, key)
+        )
+        if ended:
+            with self._lock:
+                self._moved()
+        return ended
+
     def close(self, session_id: UUID) -> None:
         with self._lock:
             observation = self._observations.get(session_id)
@@ -1492,8 +1506,17 @@ class ProjectRemoteRuns:
         with self._lock:
             return self._state[0].version if self._state is not None else None
 
+    def _records[T](self, read: Callable[[Path], Iterable[T]]) -> tuple[T, ...]:
+        """What ``read`` reads of each controller's records. Records of an earlier release are brought up to date by
+        the owner, the home backend, when it starts: it is asked once, and they are read again."""
+        try:
+            return tuple(item for root in self.owner.controllers for item in read(root))
+        except RecordsBehind:
+            self.owner.state()
+            return tuple(item for root in self.owner.controllers for item in read(root))
+
     def _held(self, project: str, store: Path) -> tuple[HeldAttempt, ...]:
-        return tuple(held for root in self.owner.controllers for held in recorded_held(root, project, store))
+        return self._records(lambda root: recorded_held(root, project, store))
 
     def catalog(self, kinds: Sequence[RequestKind]) -> ExecutionTargets:
         return remote_catalog(self._read(), kinds)
@@ -1516,12 +1539,13 @@ class ProjectRemoteRuns:
         live; that session is then followed until none is."""
         held = self._held(reviewed.project_id, reviewed.store_path)
         failed = tuple(
-            remote_opening(opening) for root in self.owner.controllers
-            for opening in recorded_failed_openings(root, reviewed.project_id, reviewed.store_path)
+            remote_opening(opening) for opening in self._records(
+                lambda root: recorded_failed_openings(root, reviewed.project_id, reviewed.store_path),
+            )
         )
         with self._lock:
             current = self._state
-        if current is None and any(recorded_live_sessions(root) for root in self.owner.controllers):
+        if current is None and self._records(recorded_live_sessions):
             latest = self.owner.state()
             assert latest is not None
             current = latest, remote_facts(latest)
@@ -1672,6 +1696,16 @@ class ProjectRemoteRuns:
     def acknowledge(self, local: JobService, job_id: str) -> StudioActivityJob:
         seen = self.owner.acknowledge(local, job_id)
         return seen if seen is not None else local.acknowledge(job_id)
+
+    def dismiss_opening(self, project: str, store: Path, key: RunKey) -> None:
+        """Dismiss: end the row ``key`` of the failed openings of ``project`` for ``store``, and check again the
+        statuses that read it."""
+        ended = self.owner.dismiss_opening(project, store, key)
+        if not ended:
+            raise Refused(NoFailedOpening(run=ModelProductKey.model_validate(key, from_attributes=True)))
+        self.journal.append({MACHINES}, {
+            f"machines:{project}:{store}": MachineFactsChanged(project, store, frozenset(ended), frozenset()),
+        })
 
     def close(self, session_id: UUID) -> None:
         self.owner.close(session_id)

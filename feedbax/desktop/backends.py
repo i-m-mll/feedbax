@@ -35,7 +35,7 @@ from feedbax.host.python import python_argv
 from feedbax.host.source import host_source
 from feedbax.process_state import IDLE_SECONDS
 from feedbax.host.source import HostSource
-from feedbax.orchestration.session import recorded_live_sessions
+from feedbax.orchestration.session import RecordsBehind, recorded_live_sessions
 from feedbax.project_environment import (
     ENVIRONMENT_VARIABLE, EnvironmentFailure, EnvironmentFault, StudioFeedbax, UvProject, environment_root,
     project_environment,
@@ -382,8 +382,15 @@ class Backends:
     def keep_remote_runs(self) -> None:
         """Start the home backend if the app's remote runs have a session to keep up: one approved, opening, open or
         closing, as the venue's controller recorded it. A session is not closed while one of its attempts is
-        uncollected."""
-        if self._owns_remote_runs and recorded_live_sessions(self._paths.runpod_controller):
+        uncollected. Records of an earlier release are kept up too: the home backend brings them up to date when it
+        starts."""
+        if not self._owns_remote_runs:
+            return
+        try:
+            live = bool(recorded_live_sessions(self._paths.runpod_controller))
+        except RecordsBehind:
+            live = True
+        if live:
             with self._gated(None, _Phases(None)):
                 self._supervisor.serve(None, self._start_home)
 

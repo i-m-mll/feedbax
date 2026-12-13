@@ -43,9 +43,9 @@ class Service:
             control = self.controls.get(_manifest(self.installer, app)["source_commit"], self.control)
             return {"control": str(control), "logs": str(self.logs)}
         if action == "live-sessions":
-            from feedbax.orchestration.session import recorded_live_sessions
+            from feedbax.orchestration.venue_history import staged_answer
 
-            return {"sessions": [str(session.request.id) for session in recorded_live_sessions(self.runpod)]}
+            return staged_answer(self.runpod)
         assert app == self.destination
         assert self._installing(), f"`service {action}` ran while no installer held installing.lock"
         commit = _manifest(self.installer, app)["source_commit"]
@@ -504,6 +504,46 @@ def test_an_install_or_uninstall_waits_for_a_recorded_remote_session_whatever_it
     assert installer.uninstall(app, jobs) == refused
     assert installer.verify(app)["source_commit"] == "first" and service.summary == READY
     assert sorted(path.name for path in app.parent.iterdir()) == [installer.APP_NAME]
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_an_install_over_records_of_an_earlier_release_is_deferred_by_their_live_session_and_writes_nothing(
+    installation, tmp_path, version,
+):
+    """Caught: the staged release could not read the machine records the installed one wrote, so an install went on
+    under a live remote session, or it upgraded them in place beside the running Service."""
+    from tests.support.desktop_idle_remote import Controller
+    from tests.support.held import as_release
+
+    installer, app, control, unrelated, registrations, service, _ = installation
+    releases = tmp_path / "releases"
+    installer.install(_release(installer, releases, "first"), "defer")
+    session = Controller(service.runpod).record("open")
+    database = service.runpod / "sessions.sqlite3"
+    as_release(database, version)
+    recorded = database.read_bytes()
+    assert installer.install(_release(installer, releases, "second"), "defer")["jobs"] == {"remote": [str(session)]}
+    assert database.read_bytes() == recorded
+    assert installer.verify(app)["source_commit"] == "first" and service.summary == READY
+
+
+def test_an_install_over_records_of_a_later_release_is_refused(installation, tmp_path):
+    """Caught: a release older than the machine records guessed at them and went on with the install."""
+    import sqlite3
+
+    from feedbax.orchestration.session import RECORDS_VERSION
+    from tests.support.desktop_idle_remote import Controller
+
+    installer, app, control, unrelated, registrations, service, _ = installation
+    releases = tmp_path / "releases"
+    installer.install(_release(installer, releases, "first"), "defer")
+    Controller(service.runpod)
+    with sqlite3.connect(service.runpod / "sessions.sqlite3") as db:
+        db.execute(f"PRAGMA user_version={RECORDS_VERSION + 1}")
+    assert installer.install(_release(installer, releases, "second"), "defer").items() >= {
+        "status": "refused", "code": "records_newer", "records": RECORDS_VERSION + 1, "release": RECORDS_VERSION,
+    }.items()
+    assert installer.verify(app)["source_commit"] == "first" and service.summary == READY
 
 
 def test_a_release_with_another_designated_requirement_is_refused_before_the_stop(installation, tmp_path):

@@ -1,4 +1,4 @@
-"""Dismiss a finished job, in the project's backend."""
+"""Dismiss a finished job, or a run whose machine opening failed, in the project's backend."""
 
 from __future__ import annotations
 
@@ -8,8 +8,18 @@ from .project_commands import CommandBackend, CommandOutput
 
 
 def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
-    from feedbax.web.api.jobs import dismissed_job
+    from feedbax.web.api.jobs import dismissed_job, dismissed_opening
 
+    if args.run is not None:
+        from .run import select_runs
+        from feedbax.contracts.refusal import Place, Refused, UnknownRun
+
+        (keys, _) = select_runs(backend.compile_steps(args.project_dir, [args.run]).plan, [args.run])
+        if len(keys) != 1:
+            raise Refused(UnknownRun(detail=f"{args.run!r} names {len(keys)} runs, not one.", at=Place(path=args.run)))
+        dismissed_opening(backend.state, backend.open_project(args.project_dir), keys[0])
+        output.write(f"{args.run}\tdismissed")
+        return 0
     seen = dismissed_job(backend.state, args.id)
     if output.json:
         output.response(seen)

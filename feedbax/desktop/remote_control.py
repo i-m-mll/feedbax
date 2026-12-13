@@ -21,6 +21,8 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import TypeAdapter
 
 from feedbax.contracts.base import StrictModel
+from feedbax.contracts.project_resolution import RunKey
+from feedbax.contracts.request_refs import RequestId
 from feedbax.contracts.train_guard import Guard
 from feedbax.contracts.jobs import (
     RemoteQuoteRequest, RemoteRunsState, StopMode, StudioActivityJob, StudioJobEventHistory, StudioJobStopItem,
@@ -78,6 +80,12 @@ class _Job(StrictModel):
 
 class _Close(StrictModel):
     session_id: UUID
+
+
+class _DismissOpening(StrictModel):
+    project: str
+    store: Path
+    key: RunKey
 
 
 class _Spending(StrictModel):
@@ -172,6 +180,10 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
     @app.post(ROUTE + "/acknowledge", include_in_schema=False)
     def acknowledge(body: _Job):
         return answer(lambda: owner.acknowledge(local(), body.job_id))
+
+    @app.post(ROUTE + "/dismiss-opening", include_in_schema=False)
+    def dismiss_opening(body: _DismissOpening):
+        return answer(lambda: list(owner.dismiss_opening(body.project, body.store, body.key)))
 
     @app.post(ROUTE + "/close", include_in_schema=False)
     def close(body: _Close):
@@ -366,6 +378,9 @@ class RemoteRunsClient:
     def acknowledge(self, local: JobService, job_id: str) -> StudioActivityJob | None:
         raw = self._call("acknowledge", _Job(job_id=job_id))
         return StudioActivityJob.model_validate(raw) if raw is not None else None
+
+    def dismiss_opening(self, project: str, store: Path, key: RunKey) -> tuple[RequestId, ...]:
+        return tuple(self._call("dismiss-opening", _DismissOpening(project=project, store=store, key=key)))
 
     def close(self, session_id: UUID) -> None:
         self._call("close", _Close(session_id=session_id), timeout=120)

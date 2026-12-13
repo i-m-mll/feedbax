@@ -840,6 +840,12 @@ class NoAttemptToResume(Refusal, code="no_attempt_to_resume", text="{run} has no
     run: ModelProductKey
 
 
+class NoFailedOpening(
+    Refusal, code="no_failed_opening", text="{run} has no failed machine opening to dismiss.", kind="conflict",
+):
+    run: ModelProductKey
+
+
 class CannotResume(Refusal, code="cannot_resume", text="{run}: {detail}"):
     run: ModelProductKey
     detail: ServerText

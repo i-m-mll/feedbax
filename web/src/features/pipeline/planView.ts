@@ -63,6 +63,8 @@ export interface PlanRunView {
   readonly reason?: string;
   readonly openingReason?: string;
   readonly openingErrors?: readonly string[];
+  /** Whether the run failed because its machine opening did, which Dismiss ends. */
+  readonly failedOpening?: boolean;
   /** The phase the run's live attempt is in. */
   readonly phase?: string;
   readonly progress?: NonNullable<StudioActivityJob["progress"]>;

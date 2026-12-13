@@ -46,3 +46,26 @@ def custody_states(controllers: tuple[Path, ...]) -> dict[str, str]:
             with closing(sqlite3.connect(database)) as db:
                 states.update(db.execute("SELECT attempt, json_extract(observed, '$.state') FROM session_custody"))
     return states
+
+
+def as_release(database: Path, version: int) -> None:
+    """Rewrite the controller database ``database``, at the current version, as release ``version`` (1 or 2) wrote it:
+    an approved opening's failure on the opening, no ended rows, and for 1 no `ended` on custody records."""
+    with closing(sqlite3.connect(database)) as db, db:
+        db.executescript(
+            """
+            DROP INDEX session_delegations_unsubmitted;
+            DROP INDEX session_delegations_project;
+            DROP INDEX session_openings_closing;
+            ALTER TABLE session_openings ADD COLUMN failure TEXT;
+            UPDATE session_openings SET failure=(
+                SELECT d.failure FROM session_delegations d WHERE d.session=session_openings.session AND d.token=d.session
+            );
+            ALTER TABLE session_delegations DROP COLUMN failure;
+            ALTER TABLE session_delegations DROP COLUMN ended_rows;
+            CREATE INDEX session_delegations_unsubmitted ON session_delegations(session) WHERE submission IS NULL;
+            """
+        )
+        if version == 1:
+            db.executescript("DROP INDEX session_custody_held; ALTER TABLE session_custody DROP COLUMN ended;")
+        db.execute(f"PRAGMA user_version={version}")

@@ -324,25 +324,35 @@ def upgrade_journal(db: sqlite3.Connection) -> None:
         db.execute(statement)
 
 
+class RecordsBehind(SessionError):
+    """The controller database was last written by an earlier release; its owner, the home backend, brings it to
+    `RECORDS_VERSION` when it starts."""
+
+
+class RecordsNewer(SessionError):
+    """The controller database was written by a later release than this one, which does not read it."""
+
+    def __init__(self, records: int) -> None:
+        super().__init__(f"The machine records are of version {records}; this Studio reads version {RECORDS_VERSION}.")
+        self.records = records
+
+
 @contextmanager
 def recorded_db(root: Path) -> Iterator[sqlite3.Connection | None]:
     """The controller database at ``root`` opened to read, without writing or taking ownership of it, whichever
-    process recorded it; None when nothing was ever recorded there. One that no release at `RECORDS_VERSION` has
-    written to is read from a copy in memory brought to it, which its owner brings to it when it next starts."""
+    process recorded it; None when nothing was ever recorded there. Raises `RecordsBehind` for one that no release at
+    `RECORDS_VERSION` has written to."""
     database = root / "sessions.sqlite3"
     if not database.exists():
         yield None
         return
     with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
-        if db.execute("PRAGMA user_version").fetchone()[0] == RECORDS_VERSION:
-            yield db
-            return
-        from feedbax.orchestration.venue_history import upgrade_records
-
-        with closing(sqlite3.connect(":memory:")) as copy:
-            db.backup(copy)
-            upgrade_records(copy)
-            yield copy
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version > RECORDS_VERSION:
+            raise RecordsNewer(version)
+        if version < RECORDS_VERSION:
+            raise RecordsBehind(f"The machine records at {root} are of an earlier Studio.")
+        yield db
 
 
 def recorded_tables(db: sqlite3.Connection) -> set[str]:
@@ -357,22 +367,25 @@ def recorded_live_sessions(root: Path) -> tuple[LiveSession, ...]:
     """The sessions recorded at the controller ``root`` that are approved and not yet opened, opening, open or
     closing, read without writing or taking ownership of them, whichever process recorded them. The read follows the
     live sessions, not the closed ones."""
-    live: dict[UUID, LiveSession] = {}
     with recorded_db(root) as db:
-        if db is None:
-            return ()
-        tables = recorded_tables(db)
-        if "sessions" in tables:
-            for (state,) in db.execute(
-                f"SELECT state FROM sessions WHERE json_extract(state, '$.phase') IN ({', '.join('?' * len(LIVE_PHASES))})"
-                " ORDER BY rowid", LIVE_PHASES,
-            ):
-                record = strict_model_validate_json(SessionRecord, state)
-                live[record.launch.request.id] = LiveSession(record.launch.request, record.phase)
-        if {"session_openings", "session_delegations"} <= tables:
-            for (_, request) in db.execute(UNSETTLED_OPENINGS):
-                approved = strict_model_validate_json(SessionRequest, request)
-                live.setdefault(approved.id, LiveSession(approved, "approved"))
+        return live_sessions(db) if db is not None else ()
+
+
+def live_sessions(db: sqlite3.Connection) -> tuple[LiveSession, ...]:
+    """The live sessions the controller database ``db``, at `RECORDS_VERSION`, records (`recorded_live_sessions`)."""
+    live: dict[UUID, LiveSession] = {}
+    tables = recorded_tables(db)
+    if "sessions" in tables:
+        for (state,) in db.execute(
+            f"SELECT state FROM sessions WHERE json_extract(state, '$.phase') IN ({', '.join('?' * len(LIVE_PHASES))})"
+            " ORDER BY rowid", LIVE_PHASES,
+        ):
+            record = strict_model_validate_json(SessionRecord, state)
+            live[record.launch.request.id] = LiveSession(record.launch.request, record.phase)
+    if {"session_openings", "session_delegations"} <= tables:
+        for (_, request) in db.execute(UNSETTLED_OPENINGS):
+            approved = strict_model_validate_json(SessionRequest, request)
+            live.setdefault(approved.id, LiveSession(approved, "approved"))
     return tuple(live.values())
 
 
