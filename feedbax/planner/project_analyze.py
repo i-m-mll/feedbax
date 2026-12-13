@@ -747,7 +747,7 @@ class _Lowerer:
             if (producer := self._producer(binding)) is not None and len(producer.entries) > 1
         ]
         names = tuple(dict.fromkeys(label for binding in bindings for label in binding.member.labels))
-        if not names:
+        if not names and not expands:
             return None
         if takes == "one":
             if expands:
