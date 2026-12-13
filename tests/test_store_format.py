@@ -17,7 +17,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.committed import run_ref_name
 from feedbax.persistence.effective_success import PublishedSuccess, SuccessView, store_request
 from feedbax.persistence.store_check import check_store
-from feedbax.persistence.store_format import StoreFormatError
+from feedbax.persistence.store_format import STORE_FORMAT, StoreFormatError
 from feedbax.persistence.store_sync import collect_success_evidence, import_packet, sync_store
 from feedbax.result_accounts import ResultView
 from scripts.proofs.effective_binding_witness import report_request
@@ -119,7 +119,7 @@ def test_a_store_written_with_the_success_index_is_converted_once_when_opened(tm
 
     converted = _reopened(store.root)
     assert _refs(store.root) == expected
-    assert json.loads((store.root / "store.json").read_bytes()) == {"format": 3, "id": store_id}
+    assert json.loads((store.root / "store.json").read_bytes()) == {"format": STORE_FORMAT, "id": store_id}
     assert not (store.root / "refs" / "proof").exists() and not (store.root / "retention").exists()
     assert _objects(store.root) == objects
     view = SuccessView(converted)
@@ -136,7 +136,7 @@ def test_a_result_view_converts_a_store_written_with_the_success_index(tmp_path)
     artifact_custody._opened.discard(store.root.resolve())
 
     view = ResultView(store.root)
-    assert json.loads((store.root / "store.json").read_bytes())["format"] == 3
+    assert json.loads((store.root / "store.json").read_bytes())["format"] == STORE_FORMAT
     assert view.attempt_ref("reader-01") == results["reader"].ref
 
 
@@ -144,8 +144,8 @@ def test_a_store_a_later_release_wrote_is_refused(tmp_path):
     """Caught: a Store in a format this release does not know opened as if it were its own."""
     store, _ = _results(tmp_path)
     before = _refs(store.root)
-    _store_document(store, {"format": 4, "id": store.read_stored_id()})
-    with pytest.raises(StoreFormatError, match="format 4"):
+    _store_document(store, {"format": STORE_FORMAT + 1, "id": store.read_stored_id()})
+    with pytest.raises(StoreFormatError, match=f"format {STORE_FORMAT + 1}"):
         _reopened(store.root)
     assert _refs(store.root) == before
 
