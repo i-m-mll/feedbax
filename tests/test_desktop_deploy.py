@@ -243,16 +243,14 @@ def test_a_deploy_deferred_by_a_scripts_window_names_it_and_installs_when_the_sc
     assert [wait["for"] for wait in timings(machine)[-1]["waits"]] == [waited], "the record says what the wait was for"
 
 
-def test_a_production_deploy_removes_fixture_state_unused_for_a_day_unless_its_fixture_is_installed(deploy):
+def test_a_production_deploy_removes_fixture_state_neither_declared_nor_installed(deploy):
     seal = importlib.import_module("seal")
-    day_ago = deploy.time.time() - deploy.UNUSED_FIXTURE_STATE_SECONDS - 60
-    for name in ("stale", "installed"):
-        (deploy.fixture_state(name) / "checkout").mkdir()
-        os.utime(deploy.state(name), (day_ago, day_ago))
+    names = (*deploy.DECLARED_FIXTURES, "undeclared", "installed")
+    for name in names:
+        (deploy.state(name) / "checkout").mkdir(parents=True)
     (seal.fixtures() / "installed").mkdir(parents=True)
-    deploy.fixture_state("used")
-    deploy.remove_unused_fixture_states()
-    assert sorted(entry.name for entry in (deploy.state() / "fixtures").iterdir()) == ["installed", "used"]
+    deploy.remove_undeclared_fixture_states()
+    assert {entry.name for entry in (deploy.state() / "fixtures").iterdir()} == {*deploy.DECLARED_FIXTURES, "installed"}
 
 
 def test_resolving_the_uv_binary_removes_other_versions(deploy, tmp_path):

@@ -18,7 +18,6 @@ from __future__ import annotations
 import argparse
 import ast
 import json
-import os
 import re
 import shlex
 import subprocess
@@ -48,9 +47,10 @@ SIGNING_TEAM = "5N6K6Y3R5N"
 UV_PINS = "feedbax/desktop/venue_release.py"
 JOB_RECHECK_SECONDS = 60
 STALE_FIXTURE_SECONDS = 86400
-UNUSED_FIXTURE_STATE_SECONDS = 86400
-"""How long a fixture's state folder in the deploy's cache stays after its last use while no fixture of its name is
-installed."""
+ACCEPTANCE_FIXTURE = "deploy"
+DECLARED_FIXTURES = frozenset({ACCEPTANCE_FIXTURE, f"{ACCEPTANCE_FIXTURE}-old", f"{ACCEPTANCE_FIXTURE}-repository"})
+"""The folders of the deploy's fixture cache that this code uses: the deploy acceptance fixture's state, the
+release of the earlier packaging it installs first, and the repository whose develop it deploys."""
 BUILD_LIMIT = 5400
 """A build without a base and with a cold Cargo target; measured 200 s."""
 ENVIRONMENT_LIMIT = 600
@@ -67,23 +67,15 @@ def state(fixture: str | None = None) -> Path:
     return root if fixture is None else root / "fixtures" / fixture
 
 
-def fixture_state(name: str) -> Path:
-    """The state folder `name` in the deploy's fixture cache, created if missing and marked used now."""
-    folder = state(name)
-    folder.mkdir(parents=True, exist_ok=True)
-    os.utime(folder)
-    return folder
-
-
-def remove_unused_fixture_states() -> None:
-    """Remove each fixture state folder unused for `UNUSED_FIXTURE_STATE_SECONDS` whose fixture is not installed."""
+def remove_undeclared_fixture_states() -> None:
+    """Remove each folder of the deploy's fixture cache that is not in `DECLARED_FIXTURES` and whose fixture is not
+    installed."""
     folder = state() / "fixtures"
     if not folder.is_dir():
         return
-    installed = {fixture.name for fixture in installed_fixtures()}
-    now = time.time()
+    kept = DECLARED_FIXTURES | {fixture.name for fixture in installed_fixtures()}
     for entry in folder.iterdir():
-        if entry.name not in installed and now - entry.stat().st_mtime > UNUSED_FIXTURE_STATE_SECONDS:
+        if entry.name not in kept:
             discard(entry)
 
 
@@ -99,9 +91,9 @@ class FileLedger:
 
 
 def job(fixture: str | None = None) -> post_merge.Job:
+    folder = state(fixture)
     if fixture is None:
-        return post_merge.Job(TITLE, state(), COMMAND)
-    folder = fixture_state(fixture)
+        return post_merge.Job(TITLE, folder, COMMAND)
     return post_merge.Job(
         f"{TITLE} to fixture {fixture}", folder, (*COMMAND, "--fixture", fixture), FileLedger(folder / "ledger.jsonl"),
         folder / "hooks.jsonl",
@@ -525,7 +517,7 @@ def main() -> None:
         return
     if args.fixture is None:
         _warn_stale_fixtures()
-        remove_unused_fixture_states()
+        remove_undeclared_fixture_states()
     machine = Effects(deploy.state, args.fixture)
     outcome = post_merge.serve(
         deploy, post_merge.repository(here), _notifying(machine, lambda run: reconcile(run, machine)),

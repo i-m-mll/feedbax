@@ -34,6 +34,7 @@ def _until(read, seconds: float, what: str):
 
 
 FIXTURE = "deploy"
+"""`deploy.ACCEPTANCE_FIXTURE`, whose state folders a deploy keeps."""
 ROOT = Path(__file__).resolve().parents[1]
 CHANGED = {
     "python": "feedbax/desktop/__init__.py",
@@ -184,15 +185,15 @@ def _remove_fixture() -> None:
 def fixture(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "desktop"))
     deploy, seal = importlib.import_module("deploy"), importlib.import_module("seal")
-    state = deploy.fixture_state(FIXTURE)
-    repository = deploy.fixture_state(f"{FIXTURE}-repository")
-    old = deploy.fixture_state(f"{FIXTURE}-old")
+    state = deploy.state(FIXTURE)
+    repository = state.parent / f"{FIXTURE}-repository"
     _remove_fixture()
     for record in ("timings.jsonl", "ledger.jsonl", "notices.jsonl", "hooks.jsonl", "reconciled"):
         (state / record).unlink(missing_ok=True)
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    repository.parent.mkdir(parents=True, exist_ok=True)
     _clone(ROOT, repository, head)
-    _install_old_flow(deploy, seal, old)
+    _install_old_flow(deploy, seal, state.parent / f"{FIXTURE}-old")
     yield Fixture(deploy, seal, repository, seal.installation_path(seal.FIXTURE_PREFIX + FIXTURE))
     _remove_fixture()
 
