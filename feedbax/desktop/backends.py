@@ -1,4 +1,5 @@
-"""Route native project windows to the backend for the project's locked environment."""
+"""Route native windows to backends: a project's window to the backend of its locked environment, and the Start and
+Activity windows and every project with no environment of its own to the home backend."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from enum import Enum
 from hashlib import sha256
 from pathlib import Path
 from threading import Event, Lock, Thread
@@ -32,9 +34,10 @@ from feedbax.host import HostClient, require_matching_host
 from feedbax.host.python import python_argv
 from feedbax.host.source import host_source
 from feedbax.process_state import IDLE_SECONDS
+from feedbax.host.source import HostSource
 from feedbax.project_environment import (
-    ENVIRONMENT_VARIABLE, EnvironmentFailure, EnvironmentFault, StudioFeedbax, StudioRuntime, UvProject,
-    environment_root, project_environment,
+    ENVIRONMENT_VARIABLE, EnvironmentFailure, EnvironmentFault, StudioFeedbax, UvProject, environment_root,
+    project_environment,
 )
 from feedbax.project_location import ProjectFolderLocation
 
@@ -42,6 +45,34 @@ from feedbax.project_location import ProjectFolderLocation
 _LOG = logging.getLogger("uvicorn.error")
 KEPT_LOGS = 5
 """How many of an environment's backend logs remain: the newest."""
+
+
+class HomeWindow(Enum):
+    """A window of the home backend that opens no project."""
+
+    START = "start"
+    ACTIVITY = "activity"
+
+
+@dataclass(frozen=True)
+class ProjectWindow:
+    location: ProjectFolderLocation
+    declaration: str
+    """The name of the project's declaration file in its folder."""
+
+
+type Window = HomeWindow | ProjectWindow
+
+
+def _ticket_body(window: Window) -> dict:
+    """What a backend's own ticket route is asked for ``window``."""
+    match window:
+        case ProjectWindow(location=location, declaration=declaration):
+            return {"project_file": str(location.path / declaration), "folder_inode": location.inode}
+        case HomeWindow.ACTIVITY:
+            return {"activity": True}
+        case HomeWindow.START:
+            return {}
 
 
 class OpenedFolder(StrictModel):
@@ -59,7 +90,11 @@ class BackendRecord(StrictModel):
     last_seen: Path
     folders: tuple[OpenedFolder, ...]
     remote_runs: Path | None = None
-    """The app's control socket, where its one owner of remote runs answers; None when the app has no machines."""
+    """The home backend's control socket, where the app's one owner of remote runs answers; None for the home backend
+    itself and when the app has no machines."""
+    release: Path | None = None
+    """For the home backend of an installed Studio, the release's Contents: it checks the release's runtime at its start
+    and owns the app's remote runs."""
     idle_seconds: float = IDLE_SECONDS
     """How long nothing must use the backend before it may end."""
 
@@ -88,7 +123,7 @@ class _Backend:
     """The ticket calls waiting on the backend, which closing it shuts down."""
     ended: Event = field(default_factory=Event)
 
-    def ticket(self, location: ProjectFolderLocation, declaration: str) -> dict:
+    def ticket(self, window: Window) -> dict:
         """The backend's ready state, waited for as long as the backend runs: its startup imports the project's
         packages before it answers, which takes as long as it takes."""
         # Store the desired state first, so a reloader between this write and the ticket opens the same folder.
@@ -96,13 +131,15 @@ class _Backend:
             if self.closed is not None:
                 raise _again(self.closed)
             previous = self.record
-            folders = {entry.path: entry for entry in previous.folders}
-            folders[location.path] = OpenedFolder(path=location.path, inode=location.inode)
-            if tuple(folders.values()) != previous.folders:
-                updated = previous.model_copy(update={"folders": tuple(folders.values())})
-                updated.write(self.record_path)
-                self.record = updated
-        selected = {"project_file": str(location.path / declaration), "folder_inode": location.inode}
+            if isinstance(window, ProjectWindow):
+                location = window.location
+                folders = {entry.path: entry for entry in previous.folders}
+                folders[location.path] = OpenedFolder(path=location.path, inode=location.inode)
+                if tuple(folders.values()) != previous.folders:
+                    updated = previous.model_copy(update={"folders": tuple(folders.values())})
+                    updated.write(self.record_path)
+                    self.record = updated
+        selected = _ticket_body(window)
         held: list[socket.socket] = []
 
         def connected(call: socket.socket) -> None:
@@ -156,7 +193,7 @@ class _Backend:
 class _Phases:
     """Log how long each phase of one environment's ticket took, as it ends, so that a wait leaves a record."""
 
-    root: Path
+    root: Path | None
 
     @contextmanager
     def __call__(self, phase: str) -> Iterator[None]:
@@ -166,7 +203,10 @@ class _Phases:
             yield
             outcome = "took"
         finally:
-            _LOG.info("Ticket for %s: %s %s %.1f s.", self.root, phase, outcome, time.monotonic() - started)
+            _LOG.info(
+                "Ticket for %s: %s %s %.1f s.", self.root or "the home backend", phase, outcome,
+                time.monotonic() - started,
+            )
 
     def call[T](self, phase: str, function: Callable[..., T], *args: object) -> T:
         with self(phase):
@@ -177,10 +217,12 @@ def _again(refusal: Refused) -> Refused:
     return Refused(*refusal.refusals)
 
 
-def _new_log(paths: AppPaths, root: Path, port: int) -> Path:
-    """A new, empty log for a backend of the environment at ``root``, in Studio's own folder, after which only the
-    newest ``KEPT_LOGS`` of that environment's logs remain."""
-    folder = paths.logs / "backends" / f"{root.name}-{sha256(os.fsencode(root)).hexdigest()[:12]}"
+def _new_log(paths: AppPaths, root: Path | None, port: int) -> Path:
+    """A new, empty log for a backend of the environment at ``root``, or the home backend's, in Studio's own folder,
+    after which only the newest ``KEPT_LOGS`` of that environment's logs remain."""
+    folder = paths.logs / "backends" / (
+        "home" if root is None else f"{root.name}-{sha256(os.fsencode(root)).hexdigest()[:12]}"
+    )
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     log = folder / f"{datetime.now(UTC):%Y%m%dT%H%M%S%fZ}-b{port}.log"
     log.touch(mode=0o600, exist_ok=False)
@@ -189,7 +231,7 @@ def _new_log(paths: AppPaths, root: Path, port: int) -> Path:
     return log
 
 
-def _call(control: Path, action: str, body: dict, *, timeout: float) -> dict:
+def _call(control: Path, action: str, body: dict | None, *, timeout: float | None) -> dict:
     try:
         return call_control(control, action, body=body, timeout=timeout)
     except (ConnectionError, FileNotFoundError, TimeoutError) as error:
@@ -197,17 +239,20 @@ def _call(control: Path, action: str, body: dict, *, timeout: float) -> dict:
 
 
 class Backends:
-    """One backend per uv project and one Host for the Studio home. A backend that exits, or that no window, command
-    or job has used for ``idle_seconds``, ends alone, and the next ticket for its environment starts another.
-    ``holds_window`` says whether a scripted window is open on an environment's backend. ``feedbax`` is the Feedbax
-    the Service loaded, which every environment imports."""
+    """One backend per uv project, the home backend (key None) for every window that has no environment of its own,
+    and one Host for the Studio home. A backend that exits, or that no window, command or job has used for
+    ``idle_seconds``, ends alone, and the next ticket for its environment starts another. ``holds_window`` says whether
+    a scripted window is open on an environment's backend. ``feedbax`` is the Feedbax the Service loaded, which every
+    environment imports.
+
+    Where the app has remote runs (an installed release), the home backend owns them: it starts before any other
+    backend, and is used while any other backend runs."""
 
     def __init__(
-        self, paths: AppPaths, runtime: ServiceRuntime, *, remote_runs: Path | None = None,
-        idle_seconds: float = IDLE_SECONDS, holds_window: Callable[[Path], bool] = lambda root: False,
+        self, paths: AppPaths, runtime: ServiceRuntime, *,
+        idle_seconds: float = IDLE_SECONDS, holds_window: Callable[[Path | None], bool] = lambda root: False,
     ) -> None:
         self._paths = paths
-        self._remote_runs = remote_runs
         self.idle_seconds = idle_seconds
         self._holds_window = holds_window
         self._uv = str(runtime.uv)
@@ -218,6 +263,14 @@ class Backends:
         # Every backend ends with the Service that started it, so an earlier Service's backends have no files.
         for earlier in (paths.cache / "tmp").glob("b[0-9]*"):
             shutil.rmtree(earlier)
+
+    def outdated(self) -> bool:
+        """Whether the Feedbax source on disk differs from ``feedbax``, the one the Service loaded."""
+        return host_source() != self.feedbax.source
+
+    @property
+    def _owns_remote_runs(self) -> bool:
+        return self._runtime.release is not None
 
     def running(self) -> bool:
         """Whether any backend runs."""
@@ -232,71 +285,120 @@ class Backends:
                         return location
         return None
 
-    def ticket(
-        self, location: ProjectFolderLocation, declaration: str, *,
-        preparing: Callable[[], None], starting: Callable[[], None], routed: Callable[[Path], None] = lambda root: None,
-    ) -> dict | None:
-        """The ready state of a ticket from the backend of the project's environment; ``routed`` hears that
-        environment's root before the backend is asked, while no backend of it can end."""
-        root = environment_root(location.path)
-        if root is None:
-            return None
-        timed = _Phases(root)
+    @contextmanager
+    def _gated(self, root: Path | None, timed: _Phases) -> Iterator[None]:
+        """Hold the gate of ``root``'s backend: no other ticket for it is issued, and it is not ended, meanwhile."""
         with timed("the environment's earlier ticket"):
             gate = self._supervisor.gate(root)
             gate.acquire()
         try:
-            with timed("the environment check"):
-                environment = project_environment(
-                    location.path, uv=self._uv, feedbax=self.feedbax, store=self._paths.cache / "bytecode",
-                    preparing=preparing,
-                )
-            if isinstance(environment, EnvironmentFailure):
-                _LOG.info("%s", environment)
-                code = "sync_failed" if environment.fault is EnvironmentFault.NO_UV else environment.fault.value
-                refusal = declared_refusals()[code]
-                raise Refused(
-                    refusal(feedbax=str(environment.feedbax)) if environment.feedbax is not None and code == "feedbax_differs"
-                    else refusal(),
-                )
-            if isinstance(environment, StudioRuntime):
-                return None
-            routed(root)
-            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="studio-host") as checks:
-                matching = checks.submit(timed.call, "the Host check", require_matching_host, HostClient(
-                    self._paths.host, interpreter=self._runtime.host_interpreter(environment.interpreter),
-                ), self.feedbax.source)
-                try:
-                    with timed("the backend's start"):
-                        backend = self._supervisor.serve(root, lambda: self._start(root, environment, starting))
-                except (OSError, ValueError) as error:
-                    _LOG.warning("Could not start project backend: %s", error)
-                    raise Refused(BackendFailed()) from error
-                if backend is None:
-                    raise Refused(ServiceStopping())
-                try:
-                    matching.result()
-                except Refused as error:
-                    _LOG.warning("Project Host check failed: %s", error)
-                    raise Refused(RunningServiceDiffers()) from error
-            with timed("the backend's ticket"):
-                ready = backend.ticket(location, declaration)
-            if ready["source"]["sha256"] != environment.source["sha256"]:
-                _LOG.info("Restarting the backend of %s, which started from other Feedbax source.", root)
-                backend.process.restart()
-                with timed("the restarted backend's ticket"):
-                    ready = backend.ticket(location, declaration)
-                if ready["source"]["sha256"] != environment.source["sha256"]:
-                    _LOG.warning("The restarted backend of %s started from other Feedbax source.", root)
-                    raise Refused(BackendFailed(log=str(backend.log)))
-            return ready
+            yield
         finally:
             gate.release()
 
-    def _start(self, root: Path, environment: UvProject, starting: Callable[[], None]) -> _Backend:
+    def ticket(
+        self, window: Window, *,
+        preparing: Callable[[], None], starting: Callable[[], None],
+        routed: Callable[[Path | None], None] = lambda root: None,
+    ) -> dict:
+        """The ready state of a ticket for ``window`` from the backend of the project's environment, or from the home
+        backend; ``routed`` hears that environment's root, None for the home backend, before the backend is asked,
+        while no backend of it can end."""
+        if isinstance(window, ProjectWindow) and (root := environment_root(window.location.path)) is not None:
+            timed = _Phases(root)
+            with self._gated(root, timed):
+                with timed("the environment check"):
+                    environment = project_environment(
+                        window.location.path, uv=self._uv, feedbax=self.feedbax, store=self._paths.cache / "bytecode",
+                        preparing=preparing,
+                    )
+                if isinstance(environment, EnvironmentFailure):
+                    _LOG.info("%s", environment)
+                    code = "sync_failed" if environment.fault is EnvironmentFault.NO_UV else environment.fault.value
+                    refusal = declared_refusals()[code]
+                    raise Refused(
+                        refusal(feedbax=str(environment.feedbax))
+                        if environment.feedbax is not None and code == "feedbax_differs" else refusal(),
+                    )
+                if isinstance(environment, UvProject):
+                    routed(root)
+                    return self._ready(root, window, environment.interpreter, environment.source, starting, timed)
+        timed = _Phases(None)
+        with self._gated(None, timed):
+            routed(None)
+            return self._ready(None, window, self._runtime.python, self.feedbax.source, starting, timed)
+
+    def _ready(
+        self, root: Path | None, window: Window, interpreter: Path, source: HostSource, starting: Callable[[], None],
+        timed: _Phases,
+    ) -> dict:
+        """The ready state of ``window`` from the backend of ``root``, which runs ``interpreter`` and must have loaded
+        ``source``, once the home's Host matches the Service's Feedbax. Called under the gate of ``root``."""
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="studio-host") as checks:
+            matching = checks.submit(timed.call, "the Host check", require_matching_host, HostClient(
+                self._paths.host, interpreter=self._runtime.host_interpreter(interpreter),
+            ), self.feedbax.source)
+            try:
+                with timed("the backend's start"):
+                    backend = self._serve(root, interpreter, starting)
+            except (OSError, ValueError) as error:
+                _LOG.warning("Could not start a Studio backend: %s", error)
+                raise Refused(BackendFailed()) from error
+            if backend is None:
+                raise Refused(ServiceStopping())
+            try:
+                matching.result()
+            except Refused as error:
+                _LOG.warning("Project Host check failed: %s", error)
+                raise Refused(RunningServiceDiffers()) from error
+        with timed("the backend's ticket"):
+            ready = backend.ticket(window)
+        if ready["source"]["sha256"] != source["sha256"]:
+            _LOG.info("Restarting the backend of %s, which started from other Feedbax source.", root or "the home")
+            backend.process.restart()
+            with timed("the restarted backend's ticket"):
+                ready = backend.ticket(window)
+            if ready["source"]["sha256"] != source["sha256"]:
+                _LOG.warning("The restarted backend of %s started from other Feedbax source.", root or "the home")
+                raise Refused(BackendFailed(log=str(backend.log)))
+        return ready
+
+    def _serve(self, root: Path | None, interpreter: Path, starting: Callable[[], None]) -> _Backend | None:
+        """The backend of ``root``, started if none runs; None once the Service stops. A project backend of an app with
+        remote runs is started after the home backend, under its gate, so that the home backend is running and cannot
+        end until the project backend is kept."""
+        if root is None or not self._owns_remote_runs:
+            return self._supervisor.serve(root, lambda: self._start(root, interpreter, starting, remote_runs=None))
+        with self._gated(None, _Phases(None)):
+            home = self._supervisor.serve(None, self._start_home)
+            if home is None:
+                return None
+            return self._supervisor.serve(
+                root, lambda: self._start(root, interpreter, starting, remote_runs=home.control),
+            )
+
+    def _start_home(self) -> _Backend:
+        return self._start(None, self._runtime.python, lambda: None, remote_runs=None)
+
+    def start_home(self) -> None:
+        """Start the home backend if none runs, as an installed Studio does at its start so that its remote runs are
+        kept while no window is open."""
+        with self._gated(None, _Phases(None)):
+            self._supervisor.serve(None, self._start_home)
+
+    def live_sessions(self) -> list[str]:
+        """The app's live remote sessions, which its home backend owns; none when that backend does not run."""
+        home = self._supervisor.kept(None)
+        if home is None or not self._owns_remote_runs:
+            return []
+        return _call(home.control, "remote-runs/live-sessions", None, timeout=None)["sessions"]
+
+    def _start(
+        self, root: Path | None, interpreter: Path, starting: Callable[[], None], *, remote_runs: Path | None,
+    ) -> _Backend:
         starting()
         with ExitStack() as scope:
-            listener = scope.enter_context(bind_studio(self._paths, environment=environment.root))
+            listener = scope.enter_context(bind_studio(self._paths, environment=root))
             endpoint = Endpoint.create(listener.getsockname()[1])
             control = self._paths.backend_socket(endpoint.port)
             record_path = self._paths.control / f"b{endpoint.port}.json"
@@ -309,10 +411,12 @@ class Backends:
             # The owner listens before handing off, so ticket requests wait for a starting backend.
             listener.listen()
             channel.listen()
+            release = self._runtime.release
             record = BackendRecord(
                 port=endpoint.port, generation=endpoint.generation, session=secrets.token_urlsafe(32),
                 frontend=self._frontend, preferences=self._paths.settings / "studio.json",
-                last_seen=self._paths.last_seen, folders=(), remote_runs=self._remote_runs,
+                last_seen=self._paths.last_seen, folders=(), remote_runs=remote_runs,
+                release=release.contents if root is None and release is not None else None,
                 idle_seconds=self.idle_seconds,
             )
             record.write(record_path)
@@ -327,32 +431,35 @@ class Backends:
             scope.callback(clear_temporary)
             # One log for the backend, which a restart after a signal appends to.
             log = _new_log(self._paths, root, endpoint.port)
+            name = "the home backend" if root is None else str(root)
 
             def spawn() -> subprocess.Popen:
                 fd, private_fd = listener.fileno(), channel.fileno()
                 clear_temporary()
                 temporary.mkdir(mode=0o700, parents=True)
-                env = os.environ | {ENVIRONMENT_VARIABLE: str(environment.root), "TMPDIR": str(temporary)}
+                env = os.environ | {"TMPDIR": str(temporary)} | (
+                    {} if root is None else {ENVIRONMENT_VARIABLE: str(root)}
+                )
                 env.pop("FEEDBAX_DESKTOP_RELEASE_ROOT", None)
                 with log.open("ab") as output:
                     return subprocess.Popen(
                         python_argv(
-                            str(environment.interpreter), "-I",
+                            str(interpreter), "-I",
                             "-m", "feedbax.desktop.serve", "--fd", str(fd), "--owner", str(os.getpid()),
                             "--desktop-record", str(record_path), "--control-fd", str(private_fd),
                         ),
-                        env=env, cwd=environment.root, pass_fds=(fd, private_fd), process_group=0,
-                        stdout=output, stderr=subprocess.STDOUT,
+                        env=env, cwd=root if root is not None else self._paths.workspace,
+                        pass_fds=(fd, private_fd), process_group=0, stdout=output, stderr=subprocess.STDOUT,
                     )
 
-            process = BackendProcess(spawn, str(environment.root))
+            process = BackendProcess(spawn, name)
             scope.callback(process.close)
             backend = _Backend(scope.pop_all(), record_path, control, record, process, log)
 
             def exited(result: int | Exception) -> None:
                 with backend.lock:
                     answered = backend.answered
-                _LOG.warning("The backend of %s wrote its output to %s.", root, log)
+                _LOG.warning("The backend of %s wrote its output to %s.", name, log)
                 backend.close(Refused(
                     BackendExited(status=result, log=str(log)) if answered and isinstance(result, int)
                     else BackendFailed(log=str(log))
@@ -365,10 +472,19 @@ class Backends:
             ).start()
             return backend
 
-    def _end_when_unused(self, root: Path, backend: _Backend) -> None:
+    def _kept_for(self, root: Path | None, backend: _Backend) -> bool:
+        """Whether ``backend`` is used by something only the Service knows: a scripted window open on it, or, for the
+        home backend of an app with remote runs, any other backend."""
+        if self._holds_window(root):
+            return True
+        return root is None and self._owns_remote_runs and any(
+            other is not backend for other in self._supervisor.active()
+        )
+
+    def _end_when_unused(self, root: Path | None, backend: _Backend) -> None:
         """Ask ``backend`` whether it is unused each time it could be, and close it when it has ended. The question is
-        asked under the environment's gate, so that no ticket is being issued while it is decided, and not while a
-        scripted window is open on the backend."""
+        asked under the environment's gate, so that no ticket is being issued while it is decided, and not while
+        something only the Service knows uses the backend."""
         wait = self.idle_seconds
         while not backend.ended.wait(wait):
             wait = self.idle_seconds
@@ -376,18 +492,21 @@ class Backends:
             if not gate.acquire(blocking=False):
                 continue
             try:
-                if self._holds_window(root):
+                if self._kept_for(root, backend):
                     continue
                 try:
                     answer = call_control(backend.control, "end-unused", body={}, timeout=None)
                 except (OSError, http.client.HTTPException, ValueError, Refused) as error:
-                    _LOG.warning("Could not ask the backend of %s whether it is used: %s", root, error)
+                    _LOG.warning("Could not ask the backend of %s whether it is used: %s", root or "the home", error)
                     continue
                 if not answer["ended"]:
                     wait = answer["idle_in"]
                     continue
                 if self._supervisor.discard(root, backend):
-                    _LOG.info("Ending the backend of %s, which nothing has used for %g s.", root, self.idle_seconds)
+                    _LOG.info(
+                        "Ending the backend of %s, which nothing has used for %g s.", root or "the home",
+                        self.idle_seconds,
+                    )
                     backend.close()
                 return
             finally:

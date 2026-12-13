@@ -21,8 +21,8 @@ import pytest
 from feedbax.backends import end_group
 from feedbax.contracts.refusal import Refused
 from feedbax.desktop import backends
-from feedbax.desktop.backends import BackendRecord, Backends
-from feedbax.desktop.control import Endpoint, _LocalConnection, call, call_ticket
+from feedbax.desktop.backends import BackendRecord, Backends, ProjectWindow
+from feedbax.desktop.control import Endpoint, _LocalConnection, call_ticket
 from feedbax.desktop.release import AppPaths, ServiceRuntime, addressed_home
 from feedbax.desktop.service import service_at
 from feedbax.desktop.transport import DesktopTransport
@@ -218,7 +218,8 @@ def test_a_ticket_waits_for_a_starting_backend_until_it_exits_and_then_says_it_f
     def ticket():
         try:
             outcome.append(supervisor.ticket(
-                ProjectFolderLocation.selected(folder), "slow.feedbax", preparing=lambda: None, starting=lambda: None,
+                ProjectWindow(ProjectFolderLocation.selected(folder), "slow.feedbax"),
+                preparing=lambda: None, starting=lambda: None,
             ))
         except Exception as error:
             outcome.append(error)
@@ -466,17 +467,11 @@ def test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_thro
     client = build_opener(HTTPCookieProcessor(CookieJar()))
     host = HostClient(paths.host, interpreter=None)
 
-    def health():
-        try:
-            return call(paths, "health", timeout=HANG_SECONDS)
-        except (OSError, TimeoutError):
-            return None
-
     service = service_at(addressed_home(studio_root))
     try:
         ticket = call_ticket(service.control, {"project_folder": str(folder)}, timeout=HANG_SECONDS)
         origin = ticket["origin"]
-        assert origin != health()["origin"]
+        assert origin != call_ticket(service.control, {}, timeout=HANG_SECONDS)["origin"], "the home backend's"
         token = ticket["ticket"]
         exchange = Request(f"{origin}/_desktop/exchange", method="POST",
                            headers={"Origin": origin, "X-Feedbax-Ticket": token})
