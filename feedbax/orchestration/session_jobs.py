@@ -413,7 +413,7 @@ class ApprovedSessionRuns:
                     "INSERT INTO session_openings(session, approval, adoption_token) VALUES (?, ?, ?)",
                     (identity, approval.model_dump_json(), token_urlsafe()),
                 )
-                self._end_rows(db, delegated.project, delegated.local_store, delegated.run_keys, replaced=identity)
+                self._end_rows(db, delegated.project, delegated.local_store, delegated.run_keys, keeping=identity)
             elif (
                 strict_model_validate_json(_OpeningApproval, prior[0]) != approval
                 or strict_model_validate_json(Delegation, prior[1]) != delegated
@@ -422,42 +422,38 @@ class ApprovedSessionRuns:
 
     @staticmethod
     def _end_rows(
-        db: sqlite3.Connection, project: str, store: str, keys: Collection[RunKey], *, replaced: str | None = None,
-        session: str | None = None,
-    ) -> None:
-        """End ``keys`` among the rows of the failed openings of ``project`` for ``store``: those of ``session``, or
-        with ``replaced`` those of every other, which the opening ``replaced`` approves again."""
+        db: sqlite3.Connection, project: str, store: str, keys: Collection[RunKey], *, keeping: str | None = None,
+    ) -> tuple[RequestId, ...]:
+        """End ``keys`` among the rows of the failed openings of ``project`` for ``store``, except those of the opening
+        ``keeping``; the requests of the rows ended."""
         rows = db.execute(
-            f"""SELECT a.session, json_extract(d.request, '$.run_keys'), d.ended_rows
-                FROM ({_FAILED_OF_PROJECT}) AS failed
-                JOIN session_openings a ON a.session=failed.session
-                JOIN session_delegations d ON d.session=a.session AND d.token=a.session
-                WHERE a.session {'!=' if replaced is not None else '='} ?""",
-            (project, store, replaced if replaced is not None else session),
+            f"""SELECT d.session, json_extract(d.request, '$.run_keys'), json_extract(d.request, '$.request_ids'),
+                d.ended_rows FROM ({_FAILED_OF_PROJECT}) AS failed
+                JOIN session_delegations d ON d.session=failed.session AND d.token=d.session
+                WHERE failed.session IS NOT ?""",
+            (project, store, keeping),
         ).fetchall()
-        for failed, run_keys, ended_json in rows:
+        requests: list[RequestId] = []
+        for failed, run_keys, request_ids, ended_json in rows:
             ended = _ROWS.validate_json(ended_json)
-            more = tuple(key for key in _ROWS.validate_json(run_keys) if key in keys and key not in ended)
+            more = [
+                (key, request) for key, request in zip(_ROWS.validate_json(run_keys), json.loads(request_ids), strict=True)
+                if key in keys and key not in ended
+            ]
             if more:
                 db.execute(
                     "UPDATE session_delegations SET ended_rows=? WHERE session=? AND token=session",
-                    (_ROWS.dump_json((*ended, *more)).decode(), failed),
+                    (_ROWS.dump_json((*ended, *(key for key, _ in more))).decode(), failed),
                 )
+                requests.extend(request for _, request in more)
+        return tuple(requests)
 
-    def dismiss(self, session_id: UUID, key: RunKey) -> bool:
-        """End the row ``key`` of the failed opening ``session_id``, which the person dismissed; whether it was one."""
+    def dismiss(self, project: str, store: Path, key: RunKey) -> tuple[RequestId, ...]:
+        """End the row ``key`` of each failed opening of ``project`` for ``store``, which the person dismissed; the
+        requests of the rows ended, none when no failed opening shows that row."""
         with self.driver.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            found = db.execute(
-                """SELECT json_extract(request, '$.project'), json_extract(request, '$.local_store') FROM session_delegations
-                   WHERE session=? AND token=session""",
-                (str(session_id),),
-            ).fetchone()
-            if found is None:
-                return False
-            before = db.total_changes
-            self._end_rows(db, *found, (key,), session=str(session_id))
-            return db.total_changes > before
+            return self._end_rows(db, project, str(store), (key,))
 
     def staged(self, session_id: UUID, *, project: str) -> bool:
         with self.driver.connection() as db:

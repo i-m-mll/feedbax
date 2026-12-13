@@ -395,6 +395,14 @@ export function resumeStudioJob(project: string, jobId: string, run: StudioSaved
   });
 }
 
+/** Dismiss on `project`'s saved row `run` whose machine opening failed: its row of that opening ends. */
+export async function dismissFailedOpening(project: string, run: StudioSavedTrainKey) {
+  const path = `/api/projects/${encodeURIComponent(project)}/runs/dismiss`;
+  await requestResponse(path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(run),
+  }).catch((error: unknown) => { throw asApiRequestError(error, path); });
+}
+
 export function acknowledgeStudioJob(jobId: string) {
   return readContract(`/api/jobs/${encodeURIComponent(jobId)}/seen`, 'StudioActivityJob', {
     method: 'POST',

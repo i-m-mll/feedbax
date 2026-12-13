@@ -753,7 +753,7 @@
     "listCount": "How many values the list holds in each trial.",
     "repeatCount": "How many times the epochs run, the first time included.",
     "cross": "Every pairing of the values.",
-    "dismiss": "Take a settled run off the list.",
+    "dismiss": "Take a settled run off the list, or a run's failed machine opening off the run.",
     "effector": "Path of the controlled endpoint; the goal is dashed.",
     "evaluate": "A step that runs trained or synthesized Models on a Task and records the trials.",
     "exceptions": "Changes that apply to only some of a step's runs.",

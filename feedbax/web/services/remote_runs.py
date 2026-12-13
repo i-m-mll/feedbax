@@ -20,7 +20,8 @@ from typing import Literal, Protocol
 from uuid import UUID, uuid4
 
 
-from feedbax.contracts.refusal import Refused
+from feedbax.contracts.model_origin import ModelProductKey
+from feedbax.contracts.refusal import NoFailedOpening, Refused
 from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
 from feedbax.contracts.execution_target import (
     LOCAL_PROFILE, LOCAL_RUN_KINDS, LOCAL_TARGET_ID, SESSION_RUN_KINDS, CloseWhenIdle, ExecutionTargets, ReadyTarget,
@@ -181,6 +182,10 @@ class RemoteRunsOwner(Protocol):
 
     def acknowledge(self, local: JobService, job_id: str) -> StudioActivityJob | None:
         """Mark an observed job seen, or None when no machine holds it."""
+        ...
+
+    def dismiss_opening(self, project: str, store: Path, key: RunKey) -> tuple[RequestId, ...]:
+        """End the row ``key`` of the failed openings of ``project`` for ``store``; the requests of the rows ended."""
         ...
 
     def close(self, session_id: UUID) -> None: ...
@@ -1320,6 +1325,15 @@ class StudioRemoteRuns:
             self._moved()
         return seen
 
+    def dismiss_opening(self, project: str, store: Path, key: RunKey) -> tuple[RequestId, ...]:
+        ended = tuple(
+            request for openings in self._composed.openings.values() for request in openings.dismiss(project, store, key)
+        )
+        if ended:
+            with self._lock:
+                self._moved()
+        return ended
+
     def close(self, session_id: UUID) -> None:
         with self._lock:
             observation = self._observations.get(session_id)
@@ -1682,6 +1696,16 @@ class ProjectRemoteRuns:
     def acknowledge(self, local: JobService, job_id: str) -> StudioActivityJob:
         seen = self.owner.acknowledge(local, job_id)
         return seen if seen is not None else local.acknowledge(job_id)
+
+    def dismiss_opening(self, project: str, store: Path, key: RunKey) -> None:
+        """Dismiss: end the row ``key`` of the failed openings of ``project`` for ``store``, and check again the
+        statuses that read it."""
+        ended = self.owner.dismiss_opening(project, store, key)
+        if not ended:
+            raise Refused(NoFailedOpening(run=ModelProductKey.model_validate(key, from_attributes=True)))
+        self.journal.append({MACHINES}, {
+            f"machines:{project}:{store}": MachineFactsChanged(project, store, frozenset(ended), frozenset()),
+        })
 
     def close(self, session_id: UUID) -> None:
         self.owner.close(session_id)

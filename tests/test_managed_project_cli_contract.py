@@ -717,6 +717,30 @@ def test_a_finished_job_is_dismissed_from_the_command_line(inline_host, tmp_path
     assert (code, problems[0].code) == (2, "job_missing")
 
 
+def test_a_run_whose_machine_opening_failed_is_dismissed_from_the_command_line(tmp_path, backend_at):
+    from feedbax.bin.project_commands import CommandBackend
+    from feedbax.orchestration.session_jobs import recorded_failed_openings
+    from feedbax.web.services.remote_runs import ProjectRemoteRuns
+    from tests.support.failed_openings import CountedOwner, FailedOpenings
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    save_project(declaration.parent, managed_train_project(batches=10), name="managed")
+    state = backend_at(projects)
+    at = CommandBackend(state, tmp_path, {})
+    project = at.open_project(declaration)
+    store = state.project_folders.read_authored_snapshot(project, revision=None).store_path
+    (key,) = (row.key for row in at.compile_steps(declaration, ["train"]).plan.rows if row.key.step == "train")
+    controller = FailedOpenings(tmp_path / "controller")
+    controller.failed(project, store, key.row, variant=key.variant, step=key.step)
+    state.remote_runs = ProjectRemoteRuns(CountedOwner((controller.driver.root,), controller.openings))
+
+    assert command(state, "jobs", "dismiss", "--run", "train", "--project-dir", declaration)[:2] == (0, "train\tdismissed\n")
+    assert recorded_failed_openings(controller.driver.root, project, store) == ()
+    code, _, err = command(state, "jobs", "dismiss", "--run", "train", "--project-dir", declaration, "--json")
+    assert (code, written_refusals(err)[0].code) == (2, "no_failed_opening")
+
+
 def test_results_are_kept_stopped_recomputed_and_listed_from_the_command_line(
     inline_host, tmp_path, backend_at, monkeypatch,
 ):

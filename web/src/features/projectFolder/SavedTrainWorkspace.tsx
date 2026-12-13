@@ -4,7 +4,7 @@ import { resultsRead, type EvaluationRow, type ShownPlan } from './shownPlan';
 import { editedRun, knownRun, namedRunOf, pendingRun, runOnceKnown } from './namedRun';
 import { useStore } from 'zustand';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { approveSavedRun, fetchExecutionTargets, fetchStoppedCheckpoint, quoteSavedRun, runSavedTrain } from '@/api/jobs';
+import { approveSavedRun, dismissFailedOpening, fetchExecutionTargets, fetchStoppedCheckpoint, quoteSavedRun, runSavedTrain } from '@/api/jobs';
 import { ApiRequestError, answerKind, isUnanswered, concernsProject, refusalMessage } from '@/api/request';
 import { isStudioDefect, shownError } from '@/api/shownErrors';
 import {
@@ -404,8 +404,16 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       ...owner ? [sets.duplicateRun(owner, runs)] : [],
       ...owner && stepKinds[owner.kind].checkpoints && runs.length === 1 ? [exportModel(runs[0])] : [],
       ...owner?.id === step?.id ? sideRuns.runMenu(runs) : [],
+      ...runs.length === 1 && runs[0].failedOpening ? [dismissOpening(runs[0])] : [],
     ];
   };
+  /** Dismiss on a run whose machine opening failed: its row of that opening ends. */
+  function dismissOpening(run: PlanRunView) {
+    return bindStudioCommand('dismiss', () => {
+      void perform(async (current) => { await dismissFailedOpening(current.project_id, savedRunKey(run.id)); },
+        (reason) => ({ kind: 'runs', reasons: { [run.id]: reason } }));
+    }, { subject: run.label, instance: run.id });
+  }
   /** Export: the Model and weights of a checkpointing run's latest successful update, as a model file. */
   function exportModel(run: PlanRunView) {
     const row = shown?.rows.find(({ key }) => savedRunId(key) === run.id);
@@ -2452,6 +2460,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     if (canResume) runCommands.push(bindStudioCommand('resume', () => resume(), { enabled: resumeEnabled }), resumeUntilCommand!);
     runCommands.push(bindStudioCommand('openRun', () => { if (exactRow) showRun(exactRow.key); }, { enabled: !!exactJob }));
   }
+  const exactRun = exactRow && step?.runs.find(({ id }) => id === savedRunId(exactRow.key));
+  if (exactRun?.failedOpening) runCommands.push(dismissOpening(exactRun));
   /** A slot's pin: unpin when pinned; else, on a view a pin keeps, pin to the selected step and its run. */
   function slotPinning(slot: ProjectWindowSlot): SlotPinning | undefined {
     const pin = pins[slot];

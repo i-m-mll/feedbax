@@ -285,6 +285,22 @@ test('Opening refusal survives reload on the exact approved row', { tag: '@slow'
     const replay = await request.post(`${path}/approve`, { data: accepted.request().postDataJSON() });
     expect(replay.status(), await replay.text()).toBe(202);
     expect(await replay.json()).toEqual(await accepted.json());
+
+    // Dismiss is on the failed run's menu and, with the run selected, in the palette; it takes the failure off the run.
+    const mark = page.locator('[data-map-step="train"] [data-result-run]').first();
+    await mark.click();
+    await mark.click({ button: 'right' });
+    await expect(page.getByRole('menu').getByRole('menuitem', { name: studioName('dismiss') })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: studioName('commandPalette'), exact: true }).click();
+    const dismissed = page.waitForResponse((response) => new URL(response.url()).pathname === `${projectPath}/runs/dismiss`);
+    await page.getByRole('dialog', { name: studioName('commandPalette') })
+      .getByRole('option', { name: new RegExp(`^${studioName('dismiss')}\\b`) }).click();
+    expect((await dismissed).status()).toBe(204);
+    await expect(runs.getByText(studioRunStatus('failed'), { exact: true })).toBeHidden();
+    expect((await trainPlan(request, projectPath, snapshot.revision)).rows)
+      .toEqual([expect.objectContaining({ attempts: [] })]);
+    expect((await trainPlan(request, projectPath, snapshot.revision)).rows[0].status).not.toBe('failed');
   } finally {
     await unlink(refusal);
   }
