@@ -235,6 +235,7 @@ class HostClient:
         self.interpreter = interpreter
         self.owner = owner
         self.address = socket_path(self.root)
+        self.log = self.root / "host.log"
         self._attachment = attachment
         self._session = session
         self._start_lock = threading.Lock()
@@ -336,7 +337,7 @@ class HostClient:
     def _start(self, lock: int) -> Launched:
         assert self.interpreter is not None
         process = launch_host(self.root, self.interpreter, owner=self.owner, lock=lock)
-        return Launched(process.poll, self.root / "host.log")
+        return Launched(process.poll, self.log)
 
     def _exchange(self, message: bytes, *, timeout: float, wait: Wait, start_host: bool) -> JsonObject:
         with self._start_lock:

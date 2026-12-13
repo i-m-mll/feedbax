@@ -8,7 +8,7 @@ from feedbax.desktop.control import TICKET_CODES, ticket_refused, ticket_state
 # The faults desktop/src-tauri/src/opening.rs deserializes, spelled there.
 RUST_FAULTS = {
     "lock_stale", "sync_failed", "no_feedbax", "feedbax_differs", "host_differs", "not_found", "project_invalid",
-    "backend_failed", "backend_exited", "stopping",
+    "backend_failed", "backend_exited", "stopping", "host_did_not_start", "host_disconnected", "host_unanswered",
 }
 
 

@@ -1402,7 +1402,10 @@ class MessageTooLarge(Refusal, code="message_too_large", text="This is too large
 
 
 class HostDidNotStart(Refusal, code="host_did_not_start", text="Studio's run service did not start.", kind="unavailable"):
-    """Its cause is in the log beside the Host's database."""
+    """Its cause is in the Host's log."""
+
+    log: Name | None = absent()
+    """The Host's log, which the Service names when it refuses a ticket."""
 
 
 class HostDisconnected(
@@ -1410,12 +1413,18 @@ class HostDisconnected(
 ):
     """No answer came: the Host was absent, or the connection ended. The transport's error is the exception's cause."""
 
+    log: Name | None = absent()
+    """The Host's log, which the Service names when it refuses a ticket."""
+
 
 class HostUnanswered(
     Refusal, code="host_unanswered",
     text="Studio's run service stopped answering; what it was asked may have been done.", kind="unavailable",
 ):
     """The call may have reached the Host, and its answer did not arrive."""
+
+    log: Name | None = absent()
+    """The Host's log, which the Service names when it refuses a ticket."""
 
 
 class HostClientClosed(

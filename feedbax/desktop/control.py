@@ -33,7 +33,7 @@ _PORT = "port.json"
 
 TICKET_CODES = frozenset({
     "lock_stale", "sync_failed", "no_feedbax", "feedbax_differs", "host_differs", "not_found", "project_invalid",
-    "backend_failed", "backend_exited", "stopping",
+    "backend_failed", "backend_exited", "stopping", "host_did_not_start", "host_disconnected", "host_unanswered",
 })
 """The faults a ticket stream's ``refused`` line states, which the Rust shell reads by these strings."""
 _REFUSALS = TypeAdapter(list[AnyRefusal])
