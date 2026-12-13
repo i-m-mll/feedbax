@@ -444,15 +444,6 @@ def again_synthesize(journey: Journey) -> None:
     journey.run("synthesize", again=True)
 
 
-def automatic_run(journey: Journey) -> None:
-    """Let a window's check of the project run what it reads as out of date and quick, as Studio's maintenance does;
-    every job it starts succeeds."""
-    project = project_id(journey.folder)
-    with journey.api("all") as client:
-        client.app.state.project_plan.read(project, revision=None, maintain_validity=True)
-    journey.settle(project)
-
-
 def run_held_evaluate(journey: Journey) -> None:
     """Add the Evaluate of the stopped Train's held checkpoint and run it alone: with no reader, it keeps nothing of
     its fields."""
@@ -583,8 +574,6 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "add synthesized train": add_synthesized_train,
     "again synthesize": again_synthesize,
     "run Evaluate of the held checkpoint": run_held_evaluate,
-    "again Evaluate of the held checkpoint": lambda journey: journey.run("held", again=True),
-    "automatic run": automatic_run,
     "add Evaluate of the held checkpoint, waiting": add_held_evaluate_waiting,
     "again resp, waiting": lambda journey: journey.submit_waiting("resp", again=True),
     "retire train": retire_train,

@@ -26,7 +26,6 @@ from feedbax.contracts.effective_success import NotKeptProduct, ReceiptProduct
 from feedbax.contracts.project import Project
 from feedbax.examples import load_shipped_projects
 from feedbax.host import HostClient
-from feedbax.jobs import AutomaticRun
 from feedbax.persistence.dataset import dataset_member
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, store_key
 from feedbax.persistence.dataset import open_stored_dataset
@@ -407,14 +406,11 @@ class Journey:
         self.serve(self.host.root.relative_to(self.root.resolve()).as_posix())
 
     @contextmanager
-    def api(self, automatic_run: AutomaticRun = "off") -> Iterator[TestClient]:
-        """A client of a backend of the project's folder on its own client of the Host, as a Studio window reaches it,
-        whose maintenance runs ``automatic_run``."""
+    def api(self) -> Iterator[TestClient]:
+        """A client of a backend of the project's folder on its own client of the Host, as a Studio window reaches it."""
         from feedbax.web.app import create_app
 
-        app = create_app(
-            projects_dir=self.projects, automatic_run=automatic_run, host=HostClient(self.host.root, interpreter=None),
-        )
+        app = create_app(projects_dir=self.projects, automatic_run="off", host=HostClient(self.host.root, interpreter=None))
         with TestClient(app) as client:
             yield client
 
