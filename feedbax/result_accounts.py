@@ -29,7 +29,7 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import AttemptProvenance, ReceiptEvidence, SourceSnapshot
 from feedbax.contracts.dataset import REPLICATE_DIM, DatasetDescriptor, DatasetProductRef
 from feedbax.contracts.effective_success import (
-    EvaluationSubjectValue, Product, RequestObject, Success, TerminalTrainSubject, UncommittedReceipt,
+    EvaluationSubjectValue, RequestObject, Success, TerminalTrainSubject, UncommittedReceipt,
     read_success_object, read_success_request,
 )
 from feedbax.contracts.execution_target import attempt_target
@@ -48,6 +48,7 @@ from feedbax.file_feed import process_files
 from feedbax.persistence import store_journal
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.committed import attempt_ref_name
+from feedbax.persistence.outputs import read_result
 from feedbax.persistence.effective_success import SuccessView, run_ref_name, terminal_train_subject
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
 from feedbax.persistence.trash import InTrash
@@ -458,6 +459,8 @@ class ResultStanding:
     checkpoint_source: StudioTrainCheckpointSource | None
     evidence: EvidenceSegment | None = None
     """The execution's own evidence, when the receipt records it."""
+    evaluated_size: int | None = None
+    """The bytes the Store keeps of an Evaluate's result, as its reading lists them; None for another kind."""
 
     @property
     def receipt(self) -> JobReceipt:
@@ -466,13 +469,6 @@ class ResultStanding:
 
             return JobReceipt(manifest_id=evaluation_manifest_id(self.success.attempt), manifest_sha256=manifest.sha256)
         return JobReceipt(manifest_id=self.success.attempt, manifest_sha256=self.ref.sha256)
-
-    @property
-    def evaluated_size(self) -> int | None:
-        """The bytes the Store keeps of an Evaluate's states, as its receipt records them: its kept outputs only."""
-        if self.success.evaluation_manifest is None:
-            return None
-        return sum(item.content.size for item in self.success.products["states"] if isinstance(item, Product))
 
 
 type Unread = str | ObjectInTrash
@@ -729,6 +725,7 @@ class ResultView(SuccessView):
         return ResultStanding(
             ref, success, segment.provenance if segment is not None else None,
             self._collected_checkpoint(success), segment,
+            evaluated_size=read_result(self, ref).kept_bytes() if success.evaluation_manifest is not None else None,
         )
 
     def detail(self, ref: ContentObjectRef) -> EvaluationDetail | Unread | None:
