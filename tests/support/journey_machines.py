@@ -135,9 +135,10 @@ class Machines:
     def open(self, *steps: str, row: str | None = None) -> list[str]:
         """Open a machine for ``steps`` without a quote, as an approval that the Plan no longer offers does: a row
         that has a current result here runs again on the machine. Then collect it."""
-        return self.collect(self._open(steps, row))
+        return self.collect(self.start(*steps, row=row))
 
-    def _open(self, steps: tuple[str, ...], row: str | None):
+    def start(self, *steps: str, row: str | None = None):
+        """Open a machine for ``steps`` without a quote, as `open` does, and deliver them; the session."""
         reviewed, keys = self.keys(*steps, row=row)
         request = TargetRegistry((self.profile,), (self.provider,)).session_request(
             self.profile.id, session_id=uuid4(), environment=ENVIRONMENT,
