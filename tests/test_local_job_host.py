@@ -574,7 +574,7 @@ def test_an_ownerless_host_stays_while_it_has_jobs_then_exits_and_its_successor_
             held, processes = await asyncio.to_thread(_started_with_a_live_job, client, tmp_path)
             workers.extend(processes)
             await asyncio.to_thread(admit, client, "queued", queued)
-            host.idle_exit_seconds = 0
+            host.use.period = 0
             seen = ticks
             await wait_until_async(lambda: ticks >= seen + 3 or task.done())
             assert not task.done()
@@ -596,11 +596,13 @@ def test_an_ownerless_host_stays_while_it_has_jobs_then_exits_and_its_successor_
         assert job_row(successor, queued.id, "succeeded")
 
 
-@pytest.mark.real_process("A client whose first Host process exits finding the root held starts a second that answers.")
-def test_a_client_starts_a_host_after_one_that_held_the_root_exits_unanswered(private_hosts, monkeypatch):
-    """As when a client arrives while an idle Host is exiting: its first start finds the root held."""
+@pytest.mark.real_process("Clients that meet a root held by a Host that does not answer must wait, then start one real Host.")
+def test_a_client_waits_out_a_host_that_holds_the_root_unanswered_and_then_starts_one(private_hosts, monkeypatch):
+    """As when a client arrives while an idle Host is exiting, or while another client's Host is starting: the root is
+    held and nothing answers. The clients wait without a limit, and once it is free, one of them starts the next Host."""
     import fcntl
 
+    from feedbax import process_state
     from feedbax.host import client as client_module
 
     root = private_hosts / "host"
@@ -613,14 +615,38 @@ def test_a_client_starts_a_host_after_one_that_held_the_root_exits_unanswered(pr
         return launched[-1]
 
     monkeypatch.setattr(client_module, "launch_host", recorded)
-    client = HostClient(root, interpreter=Path(sys.executable))
-    with ThreadPoolExecutor(1) as pool:
+    probes = []
+    probe = process_state.held
+    monkeypatch.setattr(process_state, "held", lambda lock: probes.append(lock) or probe(lock))
+    clients = [HostClient(root, interpreter=Path(sys.executable)) for _ in range(3)]
+    with ThreadPoolExecutor(len(clients)) as pool:
         with (root / "host.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            answer = pool.submit(client.ping)
-            wait_until(lambda: launched and launched[0].poll() is not None)
-        assert answer.result(timeout=HANG_SECONDS)["pid"] == launched[-1].pid
-    assert len(launched) == 2
+            answers = [pool.submit(client.ping) for client in clients]
+            wait_until(lambda: len(probes) >= 10 * len(clients))
+            assert not launched and not any(answer.done() for answer in answers)
+        pids = {answer.result(timeout=HANG_SECONDS)["pid"] for answer in answers}
+    assert len(launched) == 1 and pids == {launched[0].pid}
+
+
+@pytest.mark.real_process("Clients started together at a root with no Host must start exactly one real Host process.")
+@pytest.mark.parametrize("count", [1, 3, 8])
+def test_clients_started_together_at_a_root_with_no_host_start_one(private_hosts, monkeypatch, count):
+    from feedbax.host import client as client_module
+
+    root = private_hosts / "host"
+    launched = []
+    launch = client_module.launch_host
+
+    def recorded(*args, **kwargs):
+        launched.append(launch(*args, **kwargs))
+        return launched[-1]
+
+    monkeypatch.setattr(client_module, "launch_host", recorded)
+    clients = [HostClient(root, interpreter=Path(sys.executable)) for _ in range(count)]
+    with ThreadPoolExecutor(count) as pool:
+        pids = {answer["pid"] for answer in pool.map(lambda client: client.ping(), clients)}
+    assert len(launched) == 1 and pids == {launched[0].pid}
 
 
 @pytest.mark.parametrize("removal", ["rename", "delete"])

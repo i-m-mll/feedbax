@@ -21,6 +21,7 @@ from feedbax.desktop.release import AppPaths, addressed_home
 from feedbax.desktop.service import StudioNotRunning, service_at
 from feedbax.home import HOME_VARIABLE
 from feedbax.host import HostClient
+from feedbax.process_state import held
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
 from tests.support.managed_train_fixture import managed_train_project
@@ -238,7 +239,7 @@ def test_a_host_a_backend_starts_ends_when_the_backend_is_killed(tmp_path):
     finally:
         backend.send_signal(signal.SIGKILL)
         backend.wait(HANG_SECONDS)
-    wait_until(lambda: not HostClient(root, interpreter=None)._host_lock_held())
+    wait_until(lambda: not held(root / "host.lock"))
 
 
 @pytest.mark.real_process("`feedbax run` must start a real Host in a named home that keeps running after it exits.")

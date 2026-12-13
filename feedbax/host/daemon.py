@@ -43,7 +43,7 @@ from feedbax.host.protocol import (
 from feedbax.host.session import SessionFence
 from feedbax.host.source import host_source
 from feedbax.host.store import TERMINAL, Store, StorePublicationPending
-from feedbax.process_state import IDLE_SECONDS
+from feedbax.process_state import IDLE_SECONDS, Use
 
 _log = logging.getLogger("feedbax.host")
 
@@ -168,13 +168,16 @@ class Host:
         required_expiry_ms: int | None = None,
         idle_exit_seconds: float = IDLE_SECONDS,
         executor: Executor | None = None,
+        lock: int | None = None,
     ):
+        """`lock` is a descriptor of `host.lock` that the process starting this Host took for it; without one the
+        Host takes the lock itself."""
         self.root = private_directory(root)
         identity = os.stat(root)
         self.root_identity = (identity.st_dev, identity.st_ino)
         if not local_filesystem(root):
             raise OSError(f"Host state root must be on a local filesystem: {root}")
-        self.lock = (root / "host.lock").open("a")
+        self.lock = (root / "host.lock").open("a") if lock is None else os.fdopen(lock, "a")
         try:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -229,7 +232,7 @@ class Host:
         self.workers: dict[int, Worker] = {}
         self.requests: set[asyncio.Task] = set()
         self.connections: set[asyncio.StreamWriter] = set()
-        # The open connections that count as use: each has made a request not marked `background`.
+        # The open connections that hold the Host: each has made a request not marked `background`.
         self.using: set[asyncio.StreamWriter] = set()
         self.closing = False
         self.profiles: dict[str, dict] = {}
@@ -247,8 +250,7 @@ class Host:
         self.identity_errors: set[str] = set()
         self.publication_errors: dict[str, str] = {}
         self.last_clock_delta = time.time() - time.monotonic()
-        self.idle_exit_seconds = idle_exit_seconds
-        self.last_used = time.monotonic()
+        self.use = Use(idle_exit_seconds)
 
     def _open_store(self) -> Store:
         """Open the database on the writer thread, which alone uses this connection."""
@@ -580,18 +582,21 @@ class Host:
         )
 
     def _idle(self, working: bool) -> bool:
-        """Whether this Host has outlived its use: it has had no work and no client for the idle grace period.
+        """Whether this Host has outlived its use, by the idle rule: it has had no work and no client for the idle
+        period. A Host that decides so is stopping from then on.
 
         Only an ownerless Host outside a venue ends this way. An owned Host ends with its owner, and a venue's
         watchdog keeps its Host until the venue's cutoff.
         """
         if self.owner is not None or self.session is not None:
             return False
-        now = time.monotonic()
-        if working or self.using:
-            self.last_used = now
+        if working:
+            self.use.used()
             return False
-        return now - self.last_used >= self.idle_exit_seconds
+        if self.use.idle_in() > 0:
+            return False
+        self.exiting = True
+        return True
 
     def _watch_owner(self) -> None:
         if self.owner is None:
@@ -1057,7 +1062,7 @@ class Host:
                 continue
             recovering = False
             if self._idle(working):
-                _log.info("No job or client for %g s; exiting.", self.idle_exit_seconds)
+                _log.info("No job or client for %g s; exiting.", self.use.period)
                 return
             try:
                 await asyncio.wait_for(self.wake.wait(), timeout=POLL_SECONDS)
@@ -1201,6 +1206,8 @@ class Host:
                     identity["runtime"] = runtime.model_dump(mode="json")
                 if (writing := self.writing) is not None:
                     identity["writing"] = {"op": writing[0], "seconds": time.monotonic() - writing[1]}
+                if self.exiting:
+                    identity["stopping"] = True
                 return {"version": VERSION, "pid": os.getpid(), "source": dict(self.source), **identity}
             case "events":
                 return await self._events(**message)
@@ -1236,8 +1243,9 @@ class Host:
         try:
             message = json.loads(raw)
             if not (isinstance(message, dict) and message.pop("background", False) is True):
-                self.using.add(writer)
-                self.last_used = time.monotonic()
+                if writer not in self.using:
+                    self.using.add(writer)
+                    self.use.hold()
             if isinstance(message, dict) and isinstance(message.get("op"), str):
                 timing.op = message["op"]
                 timing.arguments = {
@@ -1298,7 +1306,7 @@ class Host:
                 self.connections.discard(writer)
                 if writer in self.using:
                     self.using.discard(writer)
-                    self.last_used = time.monotonic()
+                    self.use.release()
             if exiting:
                 self.shutdown_acknowledged = True
                 self._notify()

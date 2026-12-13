@@ -50,10 +50,12 @@ from feedbax.host import client as _client_module
 from feedbax.desktop.release import AppPaths
 from feedbax.file_feed import process_files as _process_files
 from feedbax.home import HOME_VARIABLE
-from feedbax.host.io import OWNER_ENV
+from feedbax.host.io import OWNER_ENV, private_directory
 from feedbax.host.protocol import HostCursor
 from scripts.full_suite import PROCESS_MARKS
+from feedbax.process_state import Launched
 from tests.support.hang import HANG_SECONDS
+from tests.support.reach import reached
 
 
 def no_guards(_project: str, _step: str) -> tuple:
@@ -142,11 +144,11 @@ def _require_round(item: pytest.Item | None) -> None:
 
 
 def _recorded_launch(
-    root: Path, interpreter: Path, env: Mapping[str, str] | None = None, *, owner: int | None = None,
+    root: Path, interpreter: Path, env: Mapping[str, str] | None = None, *, owner: int | None = None, lock: int,
 ) -> subprocess.Popen:
     _require_round(_running)
     _client_starts.append(root.resolve())
-    return _launch_host(root, interpreter, env, owner=owner)
+    return _launch_host(root, interpreter, env, owner=owner, lock=lock)
 
 
 @pytest.hookimpl(wrapper=True)
@@ -165,15 +167,12 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 def _launch(root: Path, env: Mapping[str, str]) -> _Started:
-    process = _launch_host(root, Path(sys.executable), env)
-    log_path = root / "host.log"
-    deadline = time.monotonic() + HANG_SECONDS
-    while (pid := _answering(root)) is None:
-        if process.poll() is not None:
-            raise AssertionError(f"The Host exited at start with status {process.returncode}; see {log_path}.")
-        if time.monotonic() >= deadline:
-            raise AssertionError(f"The Host did not answer within {HANG_SECONDS} s; see {log_path}.")
-        time.sleep(_STEP_SECONDS)
+    log = private_directory(root) / "host.log"
+
+    def start(lock: int) -> Launched:
+        return Launched(_launch_host(root, Path(sys.executable), env, lock=lock).poll, log)
+
+    pid = reached(_client(root).kind(), start=start, log=log)["pid"]
     started = _Started(root.resolve(), env, pid)
     _started[started.root] = started
     return started
