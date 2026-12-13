@@ -1121,10 +1121,13 @@ class JobService(PlanJobReader):
         result that cannot be read."""
         read, use = want.read, want.use
         producer = read.producer
-        # A result pinned where it is reused waits on no job: the Host is asked only what closes a series' gaps.
-        reused = producer in at and not isinstance(use, _Members) and not (isinstance(use, _Subject) and use.gaps)
-        host = None if reused else facts(producer)
-        results = resolve(read, view, host, at=at)
+        # A producer's receipt answers a read of its result or of its last checkpoint whatever the Host runs: the Host
+        # is asked only when there is none, or for a Train's updates.
+        host = None
+        results = resolve(read, view, at=at)
+        if isinstance(read.items, Updates) or any(isinstance(result, ProducerHasNoResult) for result in results):
+            host = facts(producer)
+            results = resolve(read, view, host, at=at)
         match use:
             case _Subject() | _Ranked() | _Start():
                 gaps = isinstance(use, _Subject) and use.gaps
