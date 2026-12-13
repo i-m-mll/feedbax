@@ -22,7 +22,7 @@ from tests.support.host import wait_until
 from tests.support.inline_host import InlineExecutor, deliveries_held, inline_host_at
 from tests.support.journey import FORCE, STEPS, Journey, authored, check, copy_folder, job_rows, project_id
 from tests.support.store_format import format_two
-from tests.support.journey_rows import FRESH, OPERATIONS, PEEK, PEEK_AGAIN, READER, ROW, _unpeek
+from tests.support.journey_rows import FRESH, OPERATIONS, PEEK, PEEK_AGAIN, READER, ROW, _unpeek, state_group
 
 pytest_plugins = ["tests.support.journey_rows"]
 pytestmark = pytest.mark.workers
@@ -92,7 +92,7 @@ EXPECTED_FAILURES: dict[tuple[tuple[str, ...], str], str] = {
 
 
 def _row(state: tuple[str, ...], operation: str):
-    marks = []
+    marks = state_group(state)
     if (state, operation) in EXPECTED_FAILURES:
         marks.append(pytest.mark.xfail(strict=True, reason=EXPECTED_FAILURES[state, operation]))
     return pytest.param(state, operation, marks=marks, id=" > ".join((*state, operation)))
@@ -102,10 +102,8 @@ def _row(state: tuple[str, ...], operation: str):
 def test_an_operation_in_a_state_leaves_every_result_readable_and_equal_to_the_reference(
     workspace, reference, state, operation,
 ):
-    fresh = state[:1] == (FRESH,)
-    journey = workspace(fresh)
-    for step in (*state[fresh:], operation):
-        OPERATIONS[step](journey)
+    journey = workspace(state)
+    OPERATIONS[operation](journey)
     check(journey, reference)
 
 
