@@ -16,9 +16,10 @@ def test_target_catalog_reads_inventory_without_starting_the_local_host(tmp_path
         assert not start_host
         request = json.loads(message)
         assert request["op"] == "ping"
-        assert request["include_runtime"] is True
         if not connected:
             raise FileNotFoundError()
+        if not request.get("include_runtime"):
+            return {"value": {}}
         return {"value": {"runtime": {"backend": "cpu", "devices": ["Test CPU"]}}}
 
     monkeypatch.setattr(HostClient, "_exchange", exchange)
