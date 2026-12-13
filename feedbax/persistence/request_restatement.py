@@ -64,6 +64,8 @@ from feedbax.persistence.store_refs import ref_files
 
 REQUEST_ID = re.compile(r"(train|evaluate|analyze|synthesize|render|report):[0-9a-f]{64}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+_ATTEMPT = re.compile(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])")
+"""An attempt id, as a ref's name or an attempt file's path states it."""
 STEP_LABEL_VALUE = re.compile(r"members-[0-9a-f]{64}(-[0-9]+)?")
 """A step label's value, which digests the references of the members it names (`store_format._request_id_rule`)."""
 RECEIPT_SCHEMA = "feedbax.proof.effective-success.v2"
@@ -195,6 +197,8 @@ class _Pass:
         self.headers: dict[str, tuple[Json, set[str]] | None] = {}
         self.aside: set[str] = set()
         """Every record left under its old id."""
+        self.attempts: dict[str, str] = {}
+        """Each attempt's request, from its receipts and its Train header."""
         self.done = done or Conversion()
 
     def object_path(self, digest: str) -> Path:
@@ -247,6 +251,8 @@ class _Pass:
                 self.outputs.update(item["content"]["sha256"] for item in items)
         if value.get("schema_version") == CHECKPOINT_MANIFEST_SCHEMA:
             self.states[_checkpoint_state(value)] = digest
+        if isinstance(attempt := value.get("attempt"), str) and isinstance(request := value.get("request"), dict):
+            self.attempts[attempt] = request["id"]
 
     def reach(self, roots: Iterable[Json]) -> None:
         """Read every record the values in ``roots`` reach, nearest first: a receipt, which a ref names, is read
@@ -450,6 +456,11 @@ class _Pass:
         aside_refs = {name for name, value in refs.items() if self._set_aside(name.split("/"), value)}
         units = {_unit(store, path) for path, data, value in files if self._set_aside((sha256_bytes(data),), value)}
         aside_files = [(path, value) for path, _, value in files if _unit(store, path) in units]
+        for name in sorted(aside_refs):
+            self._owned(f"ref {name}", name, [refs[name]])
+        for unit in sorted(units):
+            values = [value for path, value in aside_files if _unit(store, path) == unit]
+            self._owned(unit.relative_to(store.root).as_posix(), unit.relative_to(store.root).as_posix(), values)
         self.done.held = self._held([*(refs[name] for name in aside_refs), *(value for _, value in aside_files)])
         tally.seconds["run"] = time.perf_counter() - start
         if record:
@@ -480,6 +491,25 @@ class _Pass:
             self._left(text for text in stated if REQUEST_ID.fullmatch(text)) is not None
             or not self.aside.isdisjoint(stated)
         )
+
+    def _owned(self, subject: str, name: str, values: list[Json]) -> None:
+        """Refuse to set aside ``subject`` unless a request left owns it: its name states that request or an attempt
+        of it, or else every request its value, and each record its value names, states as its own, by id or by
+        attempt, is left. A ref that names records of several results would otherwise take those restated out of
+        readers' reach."""
+        owners = {found[0] for found in REQUEST_ID.finditer(name)}
+        owners.update(self.attempts[found] for found in _ATTEMPT.findall(name) if found in self.attempts)
+        if not owners:
+            named = [self.records[text].value for value in values for text in _strings(value) if text in self.records]
+            for value in (*values, *named):
+                if isinstance(value, dict):
+                    if isinstance(request := value.get("request"), dict) and isinstance(request.get("id"), str):
+                        owners.add(request["id"])
+                    for key in ("attempt", "run_id"):
+                        if isinstance(attempt := value.get(key), str) and attempt in self.attempts:
+                            owners.add(self.attempts[attempt])
+        if not owners or any(self._left((owner,)) is None for owner in owners):
+            raise ValueError(f"The conversion would set aside {subject}, which no request it leaves owns")
 
     def _held(self, roots: Iterable[Json]) -> tuple[ContentObjectRef, ...]:
         """Every object the Store holds that ``roots`` reach, through the records that name them."""
