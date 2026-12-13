@@ -143,6 +143,7 @@ def test_a_job_admitted_before_the_store_key_authenticates_its_store_after_it(tm
         db.execute("INSERT INTO viewer_holds VALUES (?,?,0)", (stored, "evaluate:" + "b" * 64))
         db.execute("ALTER TABLE session_stream DROP COLUMN root")
         db.execute("DROP TABLE job_reads")
+        db.execute("ALTER TABLE jobs DROP COLUMN resumable")
         db.execute(f"PRAGMA user_version={ladder.STEPS.index(ladder._step_13)}")
 
     host = Store(database)

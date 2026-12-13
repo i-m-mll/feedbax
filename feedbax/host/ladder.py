@@ -828,21 +828,48 @@ CREATE INDEX job_reads_by_request ON job_reads(request, job);
 def _step_15(db: sqlite3.Connection) -> None:
     """Write the requests each job that may still run reads (`feedbax.host.bindings.record_reads`) into `job_reads`,
     which the held-output release, the order of ready jobs and the readers of a request read in place of the job's
-    edges and launch. A job that cannot run again, is blocked, or has a later attempt reads nothing."""
-    from feedbax.host.bindings import forget_superseded, may_run, record_reads
+    edges and launch. A job may still run when it is live, or ended without success with no later success of its
+    request and was not dismissed. One that cannot run again, is blocked, or has a later attempt reads nothing."""
+    from feedbax.host.bindings import inputs
 
     run_script(db, _STEP_15)
-    jobs = db.execute(f"SELECT id, request, launch FROM jobs job WHERE {may_run('job')} AND job.state <> 'blocked'").fetchall()
+    jobs = db.execute(
+        f"""SELECT id, request, launch FROM jobs job WHERE job.state IN {_LIVE} OR (
+            job.state IN ('failed', 'stopped', 'interrupted')
+            AND NOT EXISTS (
+                SELECT 1 FROM jobs later
+                WHERE later.store_id = job.store_id AND later.request = job.request AND later.seq > job.seq
+            )
+            AND NOT EXISTS (SELECT 1 FROM records WHERE key = 'activity/seen/' || job.id)
+        )"""
+    ).fetchall()
     for job, request, launch in jobs:
-        record_reads(db, job, request, json.loads(launch))
-    for store_id, request in db.execute("SELECT DISTINCT store_id, request FROM jobs WHERE store_id IS NOT NULL").fetchall():
-        forget_superseded(db, store_id, request)
+        db.executemany(
+            "INSERT INTO job_reads(job, request) VALUES (?, ?)",
+            [(job, read) for read in sorted(inputs(db, job, request, json.loads(launch)).reads)],
+        )
     _log.info("Host database: recorded what %d jobs that may still run read.", len(jobs))
+
+
+_STEP_16 = """
+ALTER TABLE job_reads ADD COLUMN store_id TEXT;
+UPDATE job_reads SET store_id = (SELECT store_id FROM jobs WHERE jobs.id = job_reads.job);
+CREATE INDEX job_reads_by_store ON job_reads(store_id, job);
+ALTER TABLE jobs ADD COLUMN resumable INTEGER GENERATED ALWAYS AS (
+    state IN ('stopped', 'failed', 'interrupted') AND (checkpoint IS NOT NULL OR (state = 'stopped' AND delivery = 0))
+) VIRTUAL;
+"""
+
+
+def _step_16(db: sqlite3.Connection) -> None:
+    """Key `job_reads` by Store, so that the jobs that hold a Store's inputs are read without its history, and state
+    once, as the column `resumable`, that an ended Train attempt may be resumed."""
+    run_script(db, _STEP_16)
 
 
 STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (
     _step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7, _step_8, _step_9, _step_10, _step_11, _step_12,
-    _step_13, _step_14, _step_15,
+    _step_13, _step_14, _step_15, _step_16,
 )
 """Step `n` carries a database from version `n - 1` to version `n`."""
 

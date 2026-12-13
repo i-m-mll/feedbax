@@ -51,7 +51,7 @@ from feedbax.host.held_outputs import HELD_DIRECTORY, HeldOutputs, held_state
 from feedbax.persistence.artifact_custody import content_object_relative_path
 from feedbax.host import memory
 from feedbax.contracts.outputs import Custody, custody, makes_not_kept
-from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostCursor, MalformedCall, can_resume_attempt
+from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostCursor, MalformedCall
 from feedbax.host.records import TerminalReuse
 from feedbax.persistence.store_damage import Unreadable, inspect_without_recording, opening
 
@@ -108,7 +108,10 @@ CREATE TABLE jobs (
     train_entry_error TEXT,
     submitted_at_ms INTEGER,
     ended_at_ms INTEGER,
-    binding_sha256 TEXT
+    binding_sha256 TEXT,
+    resumable INTEGER GENERATED ALWAYS AS (
+        state IN ('stopped', 'failed', 'interrupted') AND (checkpoint IS NOT NULL OR (state = 'stopped' AND delivery = 0))
+    ) VIRTUAL
 );
 CREATE INDEX jobs_by_end ON jobs(ended_at_ms);
 CREATE INDEX jobs_by_state ON jobs(state, slot, seq);
@@ -238,9 +241,11 @@ CREATE INDEX held_outputs_by_digest ON held_outputs(sha256);
 CREATE TABLE job_reads (
     job TEXT NOT NULL REFERENCES jobs(id),
     request TEXT NOT NULL,
+    store_id TEXT,
     PRIMARY KEY (job, request)
 ) WITHOUT ROWID;
 CREATE INDEX job_reads_by_request ON job_reads(request, job);
+CREATE INDEX job_reads_by_store ON job_reads(store_id, job);
 CREATE TABLE viewer_holds (
     store_id TEXT NOT NULL,
     request TEXT NOT NULL,
@@ -2145,6 +2150,7 @@ class Store:
             )
             view["continues"] = row["resumes"]
             view["continued"] = bool(row["continued"])
+            view["resumable"] = bool(row["resumable"])
             if include_launch:
                 view["launch"] = json.loads(row["launch"])
             view["edges"] = [
@@ -2989,7 +2995,7 @@ class Store:
                         ) else None
                         return _CompletionCandidate(binding, None, rejections, waiting, observation)
             state = attempt["state"]
-            resumable = can_resume_attempt(state, attempt["checkpoint"], attempt["delivery"])
+            resumable = bool(attempt["resumable"])
             boundary = json.loads(attempt["checkpoint"]) if resumable and attempt["checkpoint"] is not None else (
                 None if resumable else resume
             )
