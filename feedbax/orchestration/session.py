@@ -10,6 +10,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal, NamedTuple, Protocol
 from uuid import UUID
@@ -22,7 +23,7 @@ from feedbax.contracts.execution_target import (
     LOCAL_TARGET_ID, CloseWhenIdle as CloseWhenIdle, KeepOpen as KeepOpen, OpeningObservation, OpeningStep,
     SessionLifecycle, SessionTarget, TargetId, TargetRealization, VenueObservation,
 )
-from feedbax.contracts.strict_json import strict_model_validate_json
+from feedbax.contracts.strict_json import strict_json_loads, strict_model_validate_json
 from feedbax.host.client import HostClient
 from feedbax.host.io import private_directory
 from feedbax.host.protocol import JsonObject, SessionAccess
@@ -257,10 +258,19 @@ def session_records(root: Path) -> tuple[SessionRecord, ...]:
         ))
 
 
-UNSETTLED_OPENINGS = """FROM session_openings a
-    JOIN session_delegations d ON d.session=a.session AND d.token=a.session
-    WHERE a.failure IS NULL AND (d.submission IS NULL OR a.close_reason IS NOT NULL) ORDER BY a.rowid"""
-"""Approved openings that have not yet delivered their runs, or are closing after they could not."""
+UNSETTLED_OPENINGS = """SELECT a.session, json_extract(a.approval, '$.request') FROM session_openings a
+    WHERE a.failure IS NULL AND a.session IN (
+        SELECT d.session FROM session_delegations d WHERE d.submission IS NULL AND d.token=d.session
+        UNION SELECT o.session FROM session_openings o
+        JOIN session_delegations e ON e.session=o.session AND e.token=o.session
+        WHERE o.close_reason IS NOT NULL AND o.failure IS NULL
+    ) ORDER BY a.rowid"""
+"""Approved openings that have not yet delivered their runs, or are closing after they could not: each one's session
+and approved request. Read through the partial indexes `_create_journal` makes, so not in proportion to the openings
+that delivered."""
+
+LIVE_PHASES = ("opening", "open", "closing")
+LIVE_ATTEMPT_STATES = ("queued", "assigned", "running", "stopping")
 
 
 class LiveSession(NamedTuple):
@@ -269,25 +279,91 @@ class LiveSession(NamedTuple):
     """``approved``: an approved opening with no session record yet."""
 
 
-def recorded_live_sessions(root: Path) -> tuple[LiveSession, ...]:
-    """The sessions recorded at the controller ``root`` that are approved and not yet opened, opening, open or
-    closing, read without writing or taking ownership of them, whichever process recorded them."""
+@contextmanager
+def recorded_db(root: Path) -> Iterator[sqlite3.Connection | None]:
+    """The controller database at ``root`` opened to read, without writing or taking ownership of it, whichever
+    process recorded it; None when nothing was ever recorded there."""
     database = root / "sessions.sqlite3"
     if not database.exists():
-        return ()
-    live: dict[UUID, LiveSession] = {}
+        yield None
+        return
     with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
-        tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        yield db
+
+
+def recorded_tables(db: sqlite3.Connection) -> set[str]:
+    return {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+
+def recorded_live_sessions(root: Path) -> tuple[LiveSession, ...]:
+    """The sessions recorded at the controller ``root`` that are approved and not yet opened, opening, open or
+    closing, read without writing or taking ownership of them, whichever process recorded them. The read follows the
+    live sessions, not the closed ones."""
+    live: dict[UUID, LiveSession] = {}
+    with recorded_db(root) as db:
+        if db is None:
+            return ()
+        tables = recorded_tables(db)
         if "sessions" in tables:
-            for (state,) in db.execute("SELECT state FROM sessions ORDER BY rowid"):
+            for (state,) in db.execute(
+                f"SELECT state FROM sessions WHERE json_extract(state, '$.phase') IN ({', '.join('?' * len(LIVE_PHASES))})"
+                " ORDER BY rowid", LIVE_PHASES,
+            ):
                 record = strict_model_validate_json(SessionRecord, state)
-                if record.phase != "closed":
-                    live[record.launch.request.id] = LiveSession(record.launch.request, record.phase)
+                live[record.launch.request.id] = LiveSession(record.launch.request, record.phase)
         if {"session_openings", "session_delegations"} <= tables:
-            for (request,) in db.execute(f"SELECT json_extract(a.approval,'$.request') {UNSETTLED_OPENINGS}"):
+            for (_, request) in db.execute(UNSETTLED_OPENINGS):
                 approved = strict_model_validate_json(SessionRequest, request)
                 live.setdefault(approved.id, LiveSession(approved, "approved"))
     return tuple(live.values())
+
+
+def shown_held(attempt: JsonObject) -> bool:
+    """Whether a collected attempt is shown from its custody record: it did not succeed, or its record says why its
+    success is not the result here. Any other collected success is the Store's."""
+    return attempt["state"] != "succeeded" or bool((attempt.get("outcome") or {}).get("error"))
+
+
+@dataclass(frozen=True)
+class HeldAttempt:
+    """An ended attempt observed on a machine, as its custody record says it ended, for the Store ``store``."""
+
+    session: UUID
+    store: Path
+    attempt: JsonObject
+
+    @property
+    def project(self) -> str:
+        return str(self.attempt["project"])
+
+
+HELD_INDEX = """CREATE INDEX IF NOT EXISTS session_custody_held
+    ON session_custody(json_extract(observed, '$.project'), store) WHERE ended=0"""
+"""The custody records a project's plan reads: those not ended, by project and Store."""
+
+
+def recorded_held(root: Path, project: str, store: Path) -> tuple[HeldAttempt, ...]:
+    """The attempts of ``project`` that machines ran for ``store`` and that ended, as the controller ``root`` recorded
+    their custody, which a status shows from that record (`shown_held`), in the order custody was taken. A record ends
+    when its attempt is dismissed or its request's success is later collected into the Store; an ended one is not
+    read. Read without writing, and only this project's records for this Store."""
+    with recorded_db(root) as db:
+        if db is None or "session_custody" not in recorded_tables(db):
+            return ()
+        columns = {name for (_, name, *_rest) in db.execute("PRAGMA table_info(session_custody)")}
+        # A controller no release since `ended` has written to has ended no record.
+        ended = " AND ended=0" if "ended" in columns else ""
+        rows = db.execute(
+            f"""SELECT session, store, observed FROM session_custody
+                WHERE json_extract(observed, '$.project')=? AND store=?{ended}
+                AND json_extract(observed, '$.state') NOT IN ({', '.join('?' * len(LIVE_ATTEMPT_STATES))})
+                ORDER BY rowid""",
+            (project, str(store), *LIVE_ATTEMPT_STATES),
+        ).fetchall()
+    return tuple(
+        held for session, held_store, observed in rows
+        if shown_held((held := HeldAttempt(UUID(session), Path(held_store), strict_json_loads(observed))).attempt)
+    )
 
 
 class SessionDriver:
@@ -308,6 +384,7 @@ class SessionDriver:
                     id TEXT PRIMARY KEY, state TEXT NOT NULL, token TEXT NOT NULL
                 )"""
             )
+            db.execute("CREATE INDEX IF NOT EXISTS sessions_phase ON sessions(json_extract(state, '$.phase'))")
 
     @contextmanager
     def connection(self) -> Iterator[sqlite3.Connection]:

@@ -1200,17 +1200,9 @@ class RemoteOpening(StrictModel):
     """The attempt this opening resumes, if it is a Resume."""
 
 
-class RemoteHeldAttempt(StrictModel):
-    """A terminal attempt whose content a Store on this Mac holds, as the machine it ran on last reported it: how it
-    ended, which this Mac's Host has no row for."""
-
-    session_id: UUID
-    store: str
-    attempt: dict[str, JsonValue]
-
-
 class RemoteRunsState(StrictModel):
-    """Everything the owner of remote runs knows; every read of remote runs is a function of this document."""
+    """Everything the owner of remote runs knows of its machines, approvals and account. The attempts a closed
+    session's machine ran are in the controller's records (`recorded_held`), which every backend reads itself."""
 
     version: int = Field(ge=0)
     catalog_version: int = Field(ge=0)
@@ -1219,7 +1211,6 @@ class RemoteRunsState(StrictModel):
     queued: list[StudioRemoteSession]
     openings: list[RemoteOpening]
     cursors: list[StudioVenueCursor]
-    held: list[RemoteHeldAttempt]
     spending: StudioSpending | None = Field(default=None, exclude_if=lambda value: value is None)
     """How machine spending is approved, where the owner can approve it."""
     runpod: RunPodAccount | None = Field(default=None, exclude_if=lambda value: value is None)

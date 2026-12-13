@@ -46,6 +46,7 @@ from tests.support.store_damage import writable_store_object
 from tests.support.store_transport import loopback_store
 from tests.support.canonical_train_admission import saved_chain
 from tests.support.host import no_guards, resume
+from tests.support.held import held_attempts
 
 ISSUER_KEY = b"fixture issuing key for portable Train collection"
 
@@ -111,7 +112,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
         return request, state, session, source, submission.items
 
     def observe():
-        remote.observe(local_jobs)
+        owner.observe(local_jobs)
 
     def venue_row(session, job):
         (row,) = session.host.jobs(job_id=job, include_launch=True)
@@ -180,8 +181,8 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
 
         def ended(job):
             """The collected attempt as its machine last reported it, and the Activity row Studio shows for it."""
-            (attempt,) = [held.attempt for held in owner.state().held if held.attempt["id"] == job] or (None,)
-            shown = {row.job_id: row for row in remote_project_attempts(remote_facts(owner.state()), reviewed)}.get(job)
+            (attempt,) = [held.attempt for held in held_attempts(owner.controllers) if held.attempt["id"] == job] or (None,)
+            shown = {row.job_id: row for row in remote_project_attempts(remote_facts(owner.state(), held_attempts(owner.controllers)), reviewed)}.get(job)
             return attempt and (attempt, shown)
 
         wrong = failed | {"train_entry": control_ref.model_dump(mode="json")}

@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 import json
+from types import SimpleNamespace
 import sqlite3
 from pathlib import Path
 from threading import Condition, Event
@@ -163,6 +164,7 @@ def test_a_machines_job_is_read_from_its_kept_log_and_a_waiting_read_returns_whe
     app = FastAPI()
     app.include_router(jobs.router)
     app.state.remote_runs = _Machines(session.history)
+    app.state.job_service = SimpleNamespace(host=SimpleNamespace(jobs=lambda **_: []))
     with TestClient(app) as client, ThreadPoolExecutor(1) as pool:
         assert client.get(f"/api/jobs/{TRAIN}/log").json() == {"text": "epoch 1\n", "start": 0, "end": 8}
         waiting = pool.submit(client.get, f"/api/jobs/{TRAIN}/log", params={"start": 8, "wait": 10})

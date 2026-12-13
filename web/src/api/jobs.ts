@@ -266,8 +266,9 @@ export function fetchStudioJobFrame(jobId: string, signal?: AbortSignal) {
   return readContract(`/api/jobs/${encodeURIComponent(jobId)}/frame`, 'StudioRunFrame', { signal });
 }
 
-export function fetchStudioJobs(signal?: AbortSignal) {
-  return readContract('/api/jobs', 'StudioJobSnapshot', { signal });
+/** The Activity of this Mac, and with `machines` that of the machines, read only while a window shows them. */
+export function fetchStudioJobs(signal?: AbortSignal, machines = false) {
+  return readContract(machines ? '/api/jobs?machines=true' : '/api/jobs', 'StudioJobSnapshot', { signal });
 }
 
 export async function warmStudioWorkers() {

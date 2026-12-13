@@ -272,8 +272,11 @@ def _runtime(service: ServiceRuntime) -> dict[str, object]:
 def _register_remote_runs(app, backends: Backends) -> None:
     """Forward every call of the app's remote runs, from a project backend or a `feedbax runpod` command, to the home
     backend that owns them."""
+    from collections.abc import AsyncIterator
+    from contextlib import ExitStack
+
     from starlette.concurrency import run_in_threadpool
-    from starlette.responses import Response
+    from starlette.responses import Response, StreamingResponse
 
     from feedbax.desktop.control import REMOTE_RUNS_ROUTE
 
@@ -282,6 +285,21 @@ def _register_remote_runs(app, backends: Backends) -> None:
         status, content = await run_in_threadpool(backends.remote_runs, request.method, target, await request.body())
         return Response(content, status_code=status, media_type="application/json")
 
+    async def remote_runs_states(request) -> Response:
+        """The home backend's stream of the remote runs' documents, which holds it while the stream is open."""
+        held = ExitStack()
+        readline = await run_in_threadpool(held.enter_context, backends.remote_runs_stream(request.url.path))
+
+        async def lines() -> AsyncIterator[bytes]:
+            try:
+                while line := await run_in_threadpool(readline):
+                    yield line
+            finally:
+                await run_in_threadpool(held.close)
+
+        return StreamingResponse(lines(), media_type="application/x-ndjson")
+
+    app.add_route(REMOTE_RUNS_ROUTE + "/states", remote_runs_states, methods=["GET"], include_in_schema=False)
     app.add_route(REMOTE_RUNS_ROUTE + "/{action:path}", remote_runs, methods=["GET", "POST"], include_in_schema=False)
 
 

@@ -62,7 +62,8 @@ def desktop_app() -> ASGIApp:
     host = HostClient(interpreter=Path(sys.executable) if release is not None else None)
     owner = load_remote_runs(AppPaths.resolve(instance_root=release.fixture_root), release) if release is not None else None
     remote_runs: RemoteRunsOwner | None = (
-        owner if owner is not None else RemoteRunsClient(record.remote_runs) if record.remote_runs is not None else None
+        owner if owner is not None
+        else RemoteRunsClient(record.remote_runs, record.remote_records) if record.remote_runs is not None else None
     )
 
     def recorded_folders() -> Iterator[ProjectFolderLocation]:

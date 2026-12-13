@@ -28,7 +28,7 @@ from feedbax.contracts.refusal import (
     BackendExited, BackendFailed, BackendUnavailable, Refused, RunningServiceDiffers, ServiceStopping, WindowMustReconnect,
     declared_refusals,
 )
-from feedbax.desktop.control import Endpoint, bind_studio, call_control, call_ticket, forward
+from feedbax.desktop.control import Endpoint, _LocalConnection, bind_studio, call_control, call_ticket, forward
 from feedbax.desktop.release import AppPaths, ServiceRuntime
 from feedbax.host import HostClient, require_matching_host
 from feedbax.host.python import python_argv
@@ -93,6 +93,8 @@ class BackendRecord(StrictModel):
     remote_runs: Path | None = None
     """The Service's control socket, which forwards a call of the app's remote runs to the home backend that owns them;
     None for the home backend itself and when the app has no machines."""
+    remote_records: tuple[Path, ...] = ()
+    """With ``remote_runs``, the roots of the controllers whose records the backend reads itself."""
     release: Path | None = None
     """For the home backend of an installed Studio, the release's Contents: it checks the release's runtime at its start
     and owns the app's remote runs."""
@@ -401,6 +403,34 @@ class Backends:
             with self._forwarding_lock:
                 self._forwarding -= 1
 
+    @contextmanager
+    def remote_runs_stream(self, target: str) -> Iterator[Callable[[], bytes]]:
+        """The lines with which the home backend answers a stream of the app's remote runs at ``target``, started if
+        none runs, read one at a time; an empty line once it ends. While the block lasts the home backend does not
+        end, and leaving it shuts the stream."""
+        with self._gated(None, _Phases(None)):
+            home = self._supervisor.serve(None, self._start_home)
+            if home is None:
+                raise Refused(ServiceStopping())
+            with self._forwarding_lock:
+                self._forwarding += 1
+        held: list[socket.socket] = []
+        connection = _LocalConnection(home.control, timeout=None, connected=held.append)
+        try:
+            try:
+                connection.request("GET", target)
+                response = connection.getresponse()
+            except (ConnectionError, FileNotFoundError) as error:
+                raise Refused(BackendUnavailable()) from error
+            yield response.readline
+        finally:
+            for sock in held:
+                with suppress(OSError):
+                    sock.shutdown(socket.SHUT_RDWR)
+            connection.close()
+            with self._forwarding_lock:
+                self._forwarding -= 1
+
     def live_sessions(self) -> list[str]:
         """The app's live remote sessions, which its home backend owns; none when that backend does not run."""
         home = self._supervisor.kept(None)
@@ -431,6 +461,7 @@ class Backends:
                 port=endpoint.port, generation=endpoint.generation, session=secrets.token_urlsafe(32),
                 frontend=self._frontend, preferences=self._paths.settings / "studio.json",
                 last_seen=self._paths.last_seen, folders=(), remote_runs=remote_runs,
+                remote_records=(self._paths.runpod_controller,) if remote_runs is not None else (),
                 release=release.contents if root is None and release is not None else None,
                 idle_seconds=self.idle_seconds,
             )

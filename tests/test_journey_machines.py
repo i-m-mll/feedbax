@@ -16,6 +16,7 @@ from feedbax.web.services.remote_runs import remote_facts, remote_project_attemp
 from tests.support.journey import Journey, check
 from tests.support.journey_machines import Machines
 from tests.support.journey_rows import FRESH, PEEK, ROW, _apply, resume, run_until
+from tests.support.held import held_attempts
 from tests.support.publication_gate import publication_gate
 
 pytest_plugins = ["tests.support.journey_rows"]
@@ -124,7 +125,9 @@ def test_a_row_run_again_here_after_its_machine_was_approved_is_collected_beside
         view = SuccessView(journey.store)
         assert view.authored_ref(request) == here, "the result here stays"
         assert view.attempt_ref(attempt) is not None, "the machine's attempt is held beside it"
-        (shown,) = [job for job in remote_project_attempts(remote_facts(owner.owner.state()), reviewed)
+        (shown,) = [job for job in remote_project_attempts(
+                        remote_facts(owner.owner.state(), held_attempts(owner.owner.controllers)), reviewed,
+                    )
                     if job.job_id == attempt]
         assert shown.reason == RESULT_CHANGED_HERE["message"], "the row says why its machine's result is not current"
         check(journey, reference)

@@ -100,7 +100,7 @@ test('Machine approval reviews the saved selection and collects the remote resul
     const meter = runs.getByRole('progressbar', { name: studioRunStatus('collecting') });
     await expect.poll(async () => Number(await meter.getAttribute('max'))).toBeGreaterThan(0);
     expect(Number(await meter.getAttribute('value'))).toBeLessThan(Number(await meter.getAttribute('max')));
-    const live = await request.get('/api/jobs', { params: { project: snapshot.project_id } });
+    const live = await request.get('/api/jobs', { params: { project: snapshot.project_id, machines: true } });
     expect((await live.json() as StudioJobSnapshot).jobs).toEqual([
       expect.objectContaining({ target: expect.objectContaining({ kind: 'session', session_id: approvalReceipt.session_id }) }),
     ]);
@@ -133,7 +133,7 @@ test('Machine approval reviews the saved selection and collects the remote resul
   await expect(card).toBeHidden({ timeout: jobTimeout });
   await unlink(meter);
   expect(await attempts()).toEqual([attempt]);
-  const activityAfter = await request.get('/api/jobs');
+  const activityAfter = await request.get('/api/jobs', { params: { machines: true } });
   const recorded = await activityAfter.json() as StudioJobSnapshot;
   const session = approvalReceipt.session_id;
   const source = recorded.venue_cursors?.find(({ session_id }) => session_id === session);
@@ -167,7 +167,7 @@ test('A set of six remote rows keeps its Jobs states and commands across reloads
   const rows = (await trainPlan(request, projectPath, snapshot.revision)).rows;
   expect(rows).toHaveLength(6);
   const jobs = async () => {
-    const response = await request.get('/api/jobs', { params: { project: snapshot.project_id } });
+    const response = await request.get('/api/jobs', { params: { project: snapshot.project_id, machines: true } });
     expect(response.ok(), await response.text()).toBe(true);
     return (await response.json() as StudioJobSnapshot).jobs;
   };

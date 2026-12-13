@@ -5,7 +5,7 @@ A count does not depend on the machine's load. The wall time of a cold open is c
 
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
 from functools import wraps
 import gc
@@ -1790,9 +1790,9 @@ def test_an_earlier_revisions_job_at_a_shown_rows_address_reads_that_row_again(t
 
 
 class _Machines:
-    """An owner of machines whose state the test sets."""
+    """An owner of machines whose state the test sets, sent to each follower as it moves."""
 
-    refresh_seconds = 3600.0
+    controllers: tuple[Path, ...] = ()
 
     def __init__(self) -> None:
         from feedbax.contracts.execution_target import ExecutionTargets
@@ -1800,9 +1800,10 @@ class _Machines:
 
         self.document = RemoteRunsState(
             version=0, catalog_version=0, catalog=ExecutionTargets(default="local", targets=()),
-            machines=[], queued=[], openings=[], cursors=[], held=[],
+            machines=[], queued=[], openings=[], cursors=[],
         )
         self.venue_events: list = []
+        self.followers: list = []
 
     def venue_history(self, stream, *, after: int, through: int, projects):
         from feedbax.contracts.jobs import StudioJobEventHistory
@@ -1811,20 +1812,20 @@ class _Machines:
             cursor=through, events=[event for event in self.venue_events if event.project_id in projects],
         )
 
-    def state(self, after: int | None = None):
+    def state(self, after: int | None = None, wait: float = 0):
         return None if after == self.document.version else self.document
+
+    def follow(self, receive):
+        from threading import Thread
+
+        self.followers.append(receive)
+        Thread(target=receive, args=(self.document,), daemon=True).start()
+        return lambda: self.followers.remove(receive)
 
     def move(self, **changes) -> None:
         self.document = self.document.model_copy(update={"version": self.document.version + 1, **changes})
-
-    def advance_openings(self) -> None:
-        pass
-
-    def observe(self, local_jobs) -> None:
-        pass
-
-    def stop_collection(self) -> None:
-        pass
+        for receive in tuple(self.followers):
+            receive(self.document)
 
 
 def test_a_machines_change_reads_only_the_statuses_of_the_request_it_changed_whatever_the_project_or_its_edits(
@@ -1842,7 +1843,9 @@ def test_a_machines_change_reads_only_the_statuses_of_the_request_it_changed_wha
     for name, (steps, edits) in {"small": (SMALL, 0), "rest of the project": (LARGE, 0), "edits": (SMALL, 2)}.items():
         machines = _Machines()
         root = tmp_path / name.replace(" ", "-")
-        with _status_reads(monkeypatch, inline_host) as reads, studio(root, steps, machines) as (client, _, revision):
+        with _status_reads(monkeypatch, inline_host) as reads, studio(root, steps, machines) as (
+            client, _, revision,
+        ), ExitStack() as stack:
             project = client.get(URL).json()["project_id"]
             remote = client.app.state.remote_runs
             assert client.get("/api/jobs", params={"project": project}).status_code == 200
@@ -1871,19 +1874,17 @@ def test_a_machines_change_reads_only_the_statuses_of_the_request_it_changed_wha
                     ],
                 )
 
-            remote.refresh()
+            stack.enter_context(remote.shown())
+            wait_until(lambda remote=remote: remote.followed_version is not None and _drained(client))
             reads.clear()
             machines.move(catalog_version=1)
-            remote.refresh()
             machines.move(openings=[opening(None)])
-            remote.refresh()
             wait_until(
                 lambda expected=expected: expected <= {request for requests, _ in reads for request in requests} and _drained(client),
             )
             assert {request for requests, _ in reads for request in requests} == expected, name
             reads.clear()
             machines.move(openings=[opening("connecting")])
-            remote.refresh()
             wait_until(lambda: reads and _drained(client))
             assert {request for requests, _ in reads for request in requests} == {run.request_id}, name
 
@@ -1903,7 +1904,7 @@ def test_a_venue_event_reads_the_statuses_of_its_requests_holders_and_readers_an
         machines = _Machines()
         with _status_reads(monkeypatch, inline_host) as reads, studio(tmp_path / name.replace(" ", "-"), steps, machines) as (
             client, _, revision,
-        ):
+        ), ExitStack() as stack:
             project = client.get(URL).json()["project_id"]
             assert client.get("/api/jobs", params={"project": project}).status_code == 200
             requested_train_runs(client, project, revision)
@@ -1918,10 +1919,10 @@ def test_a_venue_event_reads_the_statuses_of_its_requests_holders_and_readers_an
                 cursor=1, job_id="venue-job", project_id=project, request_id=run.request_id, kind="terminal", data={},
             )]
             remote = client.app.state.remote_runs
-            remote.refresh()
+            stack.enter_context(remote.shown())
+            wait_until(lambda remote=remote: remote.followed_version is not None and _drained(client))
             reads.clear()
             machines.move(cursors=[StudioVenueCursor(session_id=uuid4(), stream_id="stream", cursor=1)])
-            remote.refresh()
             wait_until(
                 lambda expected=expected: expected <= {request for requests, _ in reads for request in requests} and _drained(client),
             )

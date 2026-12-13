@@ -34,6 +34,7 @@ from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, evidenc
 from tests.support.store_transport import loopback_store
 from tests.support.canonical_train_admission import saved_chain
 from tests.support.application_registry import application_registries, new_application_registry_bundle
+from tests.support.held import held_attempts
 
 ISSUER_KEY = b"fixture issuing key for Resume on a machine"
 
@@ -94,7 +95,7 @@ def test_a_lost_train_resumes_on_a_second_machine(private_host, tmp_path, monkey
         destination = ImmutableArtifactBlobProvider(reviewed.store_path)
 
         def observe():
-            remote.observe(local_jobs)
+            owner.observe(local_jobs)
 
         def machine(run_keys):
             opening = TargetRegistry((profile,), (provider,)).session_request(
@@ -138,7 +139,9 @@ def test_a_lost_train_resumes_on_a_second_machine(private_host, tmp_path, monkey
         held = read_train_job(destination, cut)
         provider.lose(opened.venue)
         (gate / "hold-32").unlink()
-        lost = wait_until(lambda: observe() or [held.attempt for held in owner.state().held if held.attempt["id"] == cut])
+        lost = wait_until(lambda: observe() or [
+            held.attempt for held in held_attempts(owner.controllers) if held.attempt["id"] == cut
+        ])
         assert [attempt["state"] for attempt in lost] == ["interrupted"]
         assert not private_host.jobs(job_id=cut), "a collected attempt has no row on this Host"
 
