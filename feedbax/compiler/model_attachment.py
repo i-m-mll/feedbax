@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from feedbax.component_registry import ComponentRegistry
+from feedbax.component_registry.declarations import split_lowering_metadata
 from feedbax.compiler.model_document import (
     LoweredModelDocument, ModelCompilationProblem, complete_model_fields, lower_model_document,
 )
@@ -199,7 +200,8 @@ def resolve_effective_model(
                         name = element.path[1]
                         declaration = components.get(component["type"])
                         declared = declaration is not None and name in declaration.params.model.model_fields
-                        if name not in component["fields"] and not declared:
+                        _, metadata = split_lowering_metadata(component["type"], {name: difference.value}, declaration)
+                        if name not in component["fields"] and not declared and name not in metadata:
                             raise ValueError("The addressed component field no longer exists")
                 edit.set_field(address, difference.value, functions=functions, attachment=attachment)
                 continue
