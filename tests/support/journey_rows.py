@@ -442,17 +442,14 @@ def _deep_reader(definition: dict) -> None:
 
 def run_deep_reader(journey: Journey) -> None:
     """Add an Evaluate of a Train three bases deep whose last base removes an axis that starts it from the second
-    Train, and run the Evaluate alone: it is admitted, and the Run compiles the Evaluate, its Train and the first
-    Train, not the second."""
+    Train, and run the Evaluate alone: it is made, and the Run compiles the Evaluate and the two steps it reads, its
+    Train and the first Train, not the second."""
     journey.edit(_deep_reader)
-    code, submission, err = journey.json("run", ".", "deep_eval", "--start-long")
-    assert code == 0, (code, submission, err)
-    dispositions = {
-        json.JSONDecoder().raw_decode(item["run_key"])[0][1]: item["disposition"] for item in submission["items"]
-    }
-    assert dispositions.get("deep_eval") == "admitted" and "rejected" not in dispositions.values(), submission["items"]
-    assert "the 2 steps it reads" in err, err
-    journey.settle(submission["project_id"])
+    code, out, err = journey.command("run", ".", "deep_eval", "--start-long")
+    assert code == 0 and "and the 2 steps it reads" in err, (code, out, err)
+    journey.settle(project_id(journey.folder))
+    results = journey.succeeds("result", "outputs", "deep_eval")["results"]
+    assert results and all(result["outputs"] for result in results), results
 
 
 def resume(journey: Journey) -> None:
