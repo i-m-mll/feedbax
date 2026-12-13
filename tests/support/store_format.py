@@ -8,6 +8,7 @@ from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.committed import CommittedResults, run_ref_name
+from feedbax.persistence.effective_success import SuccessView
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.persistence.request_restatement import RECORD_REF, Conversion, Restated, restate_objects, restate_requests
 from feedbax.persistence.store_format import INDEX_REF, STORE_FORMAT
@@ -28,6 +29,51 @@ def format_four(store: ImmutableArtifactBlobProvider) -> Conversion:
         assert store.compare_and_swap_ref(RECORD_REF, expected=store.read_ref(RECORD_REF), replacement=None)
     store_document(store, {"format": 4, "id": store.read_stored_id()})
     return done
+
+
+def release_product(store: ImmutableArtifactBlobProvider, product: str) -> None:
+    """Release, in ``store`` as format 4 wrote it, the dataset ``product`` of each Analyze result that made it, as a
+    release before format 5 could while a Train read it: the result records it not kept, naming its descriptor
+    object, and the Store holds no bytes of it. Each record that names a result is restated to name the rewrite."""
+    from feedbax.contracts.effective_success import Product
+    from feedbax.persistence.artifact_custody import content_object_relative_path
+    from feedbax.persistence.dataset import dataset_member, encode_dataset, open_stored_dataset
+
+    def released(item: dict) -> dict:
+        if item["name"] != product:
+            return item
+        content = ContentObjectRef((item["content"]["sha256"], item["content"]["size"]))
+        descriptor = descriptors.get(content.sha256)
+        if descriptor is None:
+            with open_stored_dataset(store, dataset_member(Product.model_validate(item))) as dataset:
+                descriptor = descriptors[content.sha256] = store.store_object(encode_dataset(dataset).descriptor)
+            assert descriptor.sha256 == item["descriptor"]["descriptor_sha256"], item
+        return item | {"descriptor_object": [descriptor.sha256, descriptor.size_bytes], "kept": False}
+
+    descriptors: dict[str, ContentObjectRef] = {}
+    receipts: dict[str, ContentObjectRef] = {}
+    with store._exclusive_lock():
+        for ref in SuccessView(store).attempt_refs().values():
+            receipt = json.loads(store.get_object(ref))
+            if not receipt["request"]["id"].startswith("analyze:"):
+                continue
+            products = {role: [released(item) for item in items] for role, items in receipt["products"].items()}
+            if products != receipt["products"]:
+                receipts[ref.sha256] = store.store_object(canonical_json_v2_bytes(receipt | {"products": products}))
+        assert receipts, f"no Analyze result makes {product}"
+        for digest in descriptors:
+            (store.root / content_object_relative_path(digest)).unlink()
+        restate_objects(store, _Unchanged(), receipts, {})
+
+
+class _Unchanged:
+    """The rule of a Store whose requests a rewrite of its records leaves as they are."""
+
+    def restate(self, request: str, stored: bytes, payload: dict, read_document) -> Restated:
+        return Restated(stored, request, {})
+
+    def effective(self, receipt: dict, request: Restated) -> str:
+        return receipt["effective"]
 
 
 def format_three(store: ImmutableArtifactBlobProvider) -> None:

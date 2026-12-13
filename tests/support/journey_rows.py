@@ -24,7 +24,8 @@ from tests.support.journey import (
     FORCE, STEPS, Journey, Reference, Saved, authored, code_installed, dataset_media, install_code, made, project_id,
     relocate, run_reference, write_code,
 )
-from tests.support.store_format import old_summaries, format_four, format_one, format_three
+from feedbax.persistence.request_restatement import SET_ASIDE, _substituted
+from tests.support.store_format import old_summaries, format_four, format_one, format_three, release_product
 
 ROW = "conditions@mass=nominal--model=default"
 """One row of the not-kept Evaluate."""
@@ -357,21 +358,31 @@ def _format_four_with_host(journey: Journey) -> None:
     """Rewrite the Store as format 4 wrote it and the Host's rows as the release that wrote it left them: each row
     states its request's id and object as format 4 does. Two more rows are from before as well: a copy of an Evaluate
     blocked when a prerequisite ended, and a copy of an Analyze queued with nothing to wait for, whose request the
-    Host's scheduler would decode. The Store converts when the Host next opens it."""
+    Host's scheduler would decode. The stacked Analyze's summary, which a Train reads, is released as that release
+    could (`release_product`). The Store converts when the Host next opens it."""
     import sqlite3
 
     journey.stop()
     held = _train_refs(journey.store)
     done = format_four(journey.store)
+    release_product(journey.store, SUMMARY["product"])
     earlier = {new: old for new, old in (done.strings | done.ids).items() if new != old}
     pattern = re.compile("|".join(map(re.escape, sorted(earlier, key=len, reverse=True))))
+
+    def sized(text: str) -> str:
+        """``text`` with each object it names by digest and size, as JSON, named by format 4's."""
+        try:
+            value = json.loads(text)
+        except ValueError:
+            return text
+        return json.dumps(_substituted(value, done), separators=(",", ":")) if isinstance(value, dict | list) else text
     with sqlite3.connect(journey.root / "host" / "host.sqlite") as database:
         columns = [name for (_, name, *_) in database.execute("PRAGMA table_info(jobs)") if name != "seq"]
         texts = ("request", "launch", "data", "outcome", "checkpoint", "train_entry")
         for row in database.execute(f"SELECT id, {', '.join(texts)} FROM jobs").fetchall():
             database.execute(
                 f"UPDATE jobs SET {', '.join(f'{name}=?' for name in texts)} WHERE id=?",
-                (*(value and pattern.sub(lambda found: earlier[found[0]], value) for value in row[1:]), row[0]),
+                (*(value and pattern.sub(lambda found: earlier[found[0]], sized(value)) for value in row[1:]), row[0]),
             )
         olds = set(earlier.values())
         for job, kind in zip(BEFORE, ("evaluate", "analyze")):
@@ -394,15 +405,40 @@ def _format_four_with_host(journey: Journey) -> None:
             )
     artifact_custody._opened.discard(journey.store.root.resolve())
     journey.serve("host")
-    assert held and _train_refs(journey.store) == held
+    after, aside = _train_refs(journey.store), journey.store.root / SET_ASIDE / "refs"
+    assert held and not (moved := [
+        name for name, value in held.items() if after.get(name) != value and not (aside / name).is_file()
+    ]), (moved, sorted(path.relative_to(aside).as_posix() for path in aside.rglob('*')) if aside.exists() else None)
+    assert after.keys() <= held.keys(), after.keys() - held.keys()
+
+
+def _set_aside_reader(definition: dict) -> None:
+    """Add a Train that reads the stacked Analyze's summary."""
+    steps = definition["steps"]
+    train = deepcopy(steps["train"]) | {"label": "Trained on the released summary", "inputs": {"summary": SUMMARY}}
+    train["base"]["inline"]["method"] = "journey_code.summary_read"
+    steps["aside_train"] = train
+
+
+def add_set_aside_reader(journey: Journey) -> None:
+    """Run a new Train that reads the stacked Analyze's summary, whose header states its members' step labels."""
+    journey.edit(_set_aside_reader)
+    journey.run("aside_train")
 
 
 def status_converted(journey: Journey) -> None:
     """Read the status and the jobs of a project whose Store converted while the Host held rows from before: every
     command answers, the blocked and the queued row read as ended by an earlier release, and Resume continues the Train
-    Run Until stopped before the conversion. Caught: the Host decodes a request from before the conversion, in a read
-    or in its scheduler, or Resume continues the row in place of the attempt the conversion restated."""
+    Run Until stopped before the conversion. The conversion set aside a figure and a Train that reads a summary not
+    kept, and a collection names none of their objects, all of them older than its grace. Caught: the Host decodes a
+    request from before the conversion, in a read or in its scheduler, or Resume continues the row in place of the
+    attempt the conversion restated; a reader of results reaches a result set aside, by a ref or an attempt file; a
+    collection would remove an object of one."""
+    import os
+    import time
+
     from feedbax.contracts.refusal import AdmittedByEarlierRelease
+    from feedbax.persistence.request_restatement import read_conversion
 
     code, out, err = journey.command("status", ".")
     assert code == 0, (out, err)
@@ -414,6 +450,15 @@ def status_converted(journey: Journey) -> None:
     assert ended == dict.fromkeys(BEFORE, ("failed", AdmittedByEarlierRelease().code)), ended
     journey.failed |= BEFORE.keys()
     resume_converted(journey)
+    aside = journey.succeeds("store", "converted", ".")["set_aside"]
+    assert {"train", "render"} <= {item["request"].partition(":")[0] for item in aside}, aside
+    held = {ref.sha256 for ref in read_conversion(journey.store).held}
+    past = time.time() - 2 * 86400
+    for path in (journey.store.root / "artifacts" / "sha256").rglob("*"):
+        os.utime(path, (past, past))
+    plan = journey.succeeds("store", "gc", ".")
+    assert held and plan["unreferenced"] and not [gap for gap in plan["gaps"] if gap["blocks"] != "nothing"], plan
+    assert held.isdisjoint(item["object"] for item in plan["unreferenced"]), plan["unreferenced"]
 
 
 SUMMARY = {"step": "analyze", "element": "summarize", "product": "summary"}
@@ -481,7 +526,7 @@ def run_converted(journey: Journey) -> None:
     ]
     assert {kind for _, kind in remade} <= {"render", "report", "evaluate"}, remade
     assert {step for step, kind in remade if kind == "evaluate"} <= {"conditions", "synth_eval"}, remade
-    left = journey.succeeds("store", "converted", ".")["left"]
+    left = journey.succeeds("store", "converted", ".")["set_aside"]
     assert {item["request"] for item in left}.isdisjoint(conversion.ids), left
     assert Counter(item["request"].partition(":")[0] for item in left) == Counter(
         kind for _, kind in remade if kind != "evaluate"
@@ -849,6 +894,7 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "resume": resume,
     "resume converted": resume_converted,
     "status converted": status_converted,
+    "add set-aside reader": add_set_aside_reader,
     "add reader of the held checkpoint": add_held_reader,
     "add reader of an intermediate update": add_held_reader,
     "add synthesized train": add_synthesized_train,
