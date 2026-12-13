@@ -91,6 +91,7 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     ((FRESH, "run until"), "collect"),
     ((FRESH, "run until", "add reader of the held checkpoint"), "add reader of the held checkpoint"),
     ((FRESH, "run until", "run Evaluate of the held checkpoint"), "add reader of the held checkpoint"),
+    ((FRESH, "run until", "add reader of the held checkpoint", "again Evaluate of the held checkpoint"), "automatic run"),
     ((FRESH,), "add synthesized train"),
     (("again synthesize",), "run"),
     (("again resp, waiting",), "release"),
