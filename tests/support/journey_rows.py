@@ -19,7 +19,7 @@ from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from tests.support.journey import (
-    FORCE, Journey, Reference, Saved, authored, install_code, project_id, relocate, run_reference, write_code,
+    FORCE, Journey, Reference, Saved, authored, code_installed, install_code, project_id, relocate, run_reference, write_code,
 )
 from tests.support.store_format import old_summaries, format_four, format_one, format_three
 
@@ -714,11 +714,10 @@ FIRST_RUNS: dict[str, Callable[[Journey], object]] = {
 
 
 @pytest.fixture(scope="session")
-def journey_code(tmp_path_factory) -> Iterator[None]:
-    """The project's own code, installed in this process for the session."""
-    with pytest.MonkeyPatch.context() as patch:
-        install_code(patch, tmp_path_factory.mktemp("journey-code"))
-        yield
+def journey_code(tmp_path_factory) -> None:
+    """The project's own code, written once for the session; each fixture that starts a process of the journey puts it
+    on the paths while it does (`code_installed`)."""
+    install_code(tmp_path_factory.mktemp("journey-code"))
 
 
 @pytest.fixture(scope="session")
@@ -737,6 +736,7 @@ def snapshots(request, journey_code) -> dict[str, Saved]:
                     shutil.rmtree(stale)
             patch.setenv("JAX_PLATFORMS", "cpu")
             patch.setenv("JAX_ENABLE_X64", "0")
+            code_installed(patch)
             run_reference(entry / "reference")
             for name, first in FIRST_RUNS.items():
                 with ExitStack() as stack:
@@ -759,7 +759,11 @@ def reference(snapshots, tmp_path_factory) -> Iterator[Reference]:
         root = tmp_path_factory.mktemp("reference") / "copy"
         saved = snapshots["reference"]
         relocate(saved.root, root, saved.project)
-        yield Reference(root, stack)
+        with pytest.MonkeyPatch.context() as code:
+            # Its Host keeps the paths it started with.
+            code_installed(code)
+            made = Reference(root, stack)
+        yield made
 
 
 @pytest.fixture(scope="session")
@@ -784,6 +788,7 @@ def workspace(states, tmp_path_factory, tmp_path, monkeypatch) -> Iterator[Calla
     ``FRESH`` first, those on the project before any Run, on a Host of its own."""
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    code_installed(monkeypatch)
     with ExitStack() as stack:
 
         def make(state: tuple[str, ...]) -> Saved:
