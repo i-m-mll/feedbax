@@ -25,7 +25,7 @@ from feedbax.contracts.project import Project
 from feedbax.examples import load_shipped_projects
 from feedbax.host import HostClient
 from feedbax.host.light_jobs import dataset_member
-from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, store_key
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
@@ -237,11 +237,17 @@ def project_id(folder: Path) -> str:
 
 def relocate(source: Path, target: Path, project: str) -> None:
     """Copy the journey ``source``, whose project's id is ``project``, to ``target``, as the same project on the same
-    Host: the Host's records name the project by its folder's id, which a copy changes with its path and inode, and
-    its Store by its path."""
+    Host: the Host's records name the project by its folder's id and its Store by its path and its key, which a copy
+    changes with its path and inode."""
     _copy(source, target)
     moved = project_id(target / "projects" / "journey")
-    renames = ((str(source.resolve()), str(target.resolve())), (project, moved))
+    results = Path("projects", "journey", "results")
+    stored = ImmutableArtifactBlobProvider(target / results).read_stored_id()
+    assert stored is not None
+    renames = (
+        (str(source.resolve()), str(target.resolve())), (project, moved),
+        (store_key(stored, source / results), store_key(stored, target / results)),
+    )
     with closing(sqlite3.connect(target / "host" / "host.sqlite")) as database, database:
         for (table,) in database.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
             for column in database.execute(f"PRAGMA table_info('{table}')").fetchall():
@@ -261,6 +267,7 @@ class Journey:
     root: Path
     kept: bool
     stack: ExitStack
+    name: str = "journey"
     edits: list[Edit] = field(default_factory=list)
     host: HostClient | None = None
     host_scope: ExitStack | None = None
@@ -273,7 +280,15 @@ class Journey:
 
     @property
     def folder(self) -> Path:
-        return self.projects / "journey"
+        return self.projects / self.name
+
+    def copy(self, name: str) -> "Journey":
+        """A copy of the project folder, with its Store, as the owner copies it beside the original: another project,
+        with the same edits, reaching the same Host."""
+        _copy(self.folder, self.projects / name)
+        return Journey(
+            self.root, kept=self.kept, stack=self.stack, name=name, edits=list(self.edits), host=self.host,
+        )
 
     @property
     def store(self) -> ImmutableArtifactBlobProvider:

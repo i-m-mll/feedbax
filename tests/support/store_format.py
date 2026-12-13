@@ -35,4 +35,4 @@ def format_one(store: ImmutableArtifactBlobProvider) -> None:
     (store.root / "refs" / "attempts").rmdir()
     (store.root / "refs" / "proof").mkdir()
     store._ref_path(INDEX_REF).write_bytes(artifact_custody._encode_store_document(index))
-    store_document(store, {"id": store.read_store_id()})
+    store_document(store, {"id": store.read_stored_id()})

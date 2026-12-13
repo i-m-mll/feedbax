@@ -66,7 +66,7 @@ def _write_format(store: ImmutableArtifactBlobProvider, step: int) -> None:
 
     write_store_metadata(
         store.root, store.root / "store.json",
-        _encode_store_document({"format": step, "id": store._ensure_store_id_locked()}),
+        _encode_store_document({"format": step, "id": store._ensure_stored_id_locked()}),
         error_factory=ArtifactBlobContainmentError,
     )
 

@@ -21,7 +21,7 @@ from feedbax.contracts.refusal import (
 )
 from feedbax.host import frames, logs
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT
-from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, store_key
 
 
 _log = logging.getLogger("feedbax.host")
@@ -184,9 +184,9 @@ def _store_id(launch: dict) -> str | None:
     if not isinstance(root, str) or not Path(root).is_absolute():
         raise ValueError("Managed jobs require an explicit Store.")
     store = ImmutableArtifactBlobProvider(root)
-    store_id = store.read_store_id()
+    store_id = store.read_stored_id()
     if store_id is None and store.root.is_dir():
-        return store.store_id
+        return store.ensure_stored_id()
     return store_id
 
 
@@ -767,8 +767,55 @@ def _step_12(db: sqlite3.Connection) -> None:
     )
 
 
+def _step_13(db: sqlite3.Connection) -> None:
+    """Key each job by the Store id joined to the path of its launch's Store (`store_key`), so that a copy of a Store
+    folder is another Store. A held output or a viewer hold takes the key of the jobs of its Store that made or read
+    its request, and is deleted when those name no one path. Opens no Store."""
+    derived: dict[tuple[str, str], str] = {}
+    keys: dict[str, tuple[str, str]] = {}
+    claims: dict[tuple[str, str], set[str]] = {}
+    for job, stored, request, root in db.execute(
+        "SELECT id, store_id, request, json_extract(launch, '$.payload.manifest_root') FROM jobs WHERE store_id IS NOT NULL"
+    ):
+        if not isinstance(root, str) or not Path(root).is_absolute():
+            raise ValueError(f"Job {job} names a Store but no Store path.")
+        if (stored, root) not in derived:
+            derived[stored, root] = store_key(stored, root)
+        keys[job] = stored, derived[stored, root]
+        claims.setdefault((stored, request), set()).add(derived[stored, root])
+    for job, request in db.execute(
+        """SELECT edges.job, producer.request FROM edges JOIN jobs producer ON producer.id = edges.parent
+           UNION SELECT jobs.id, retained.key FROM jobs, json_each(jobs.launch, '$.payload.retained') retained"""
+    ):
+        if job in keys:
+            stored, key = keys[job]
+            claims.setdefault((stored, request), set()).add(key)
+    counts = {"rekeyed": 0, "deleted": 0}
+    for table, maker in (("held_outputs", "job"), ("viewer_holds", "NULL")):
+        rekeyed: list[tuple[str, int]] = []
+        deleted: list[tuple[int]] = []
+        for rowid, stored, request, job in db.execute(f"SELECT rowid, store_id, request, {maker} FROM {table}").fetchall():
+            found = set(claims.get((stored, request), ()))
+            if job in keys and keys[job][0] == stored:
+                found.add(keys[job][1])
+            if len(found) == 1:
+                rekeyed.append((found.pop(), rowid))
+            else:
+                deleted.append((rowid,))
+        db.executemany(f"UPDATE {table} SET store_id=? WHERE rowid=?", rekeyed)
+        db.executemany(f"DELETE FROM {table} WHERE rowid=?", deleted)
+        counts["rekeyed"] += len(rekeyed)
+        counts["deleted"] += len(deleted)
+    db.executemany("UPDATE jobs SET store_id=? WHERE id=?", [(key, job) for job, (_, key) in keys.items()])
+    _log.info(
+        "Host database: keyed %d jobs by Store and path; re-keyed %d held outputs and viewer holds and deleted %d that "
+        "no one Store path claims.", len(keys), counts["rekeyed"], counts["deleted"],
+    )
+
+
 STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (
     _step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7, _step_8, _step_9, _step_10, _step_11, _step_12,
+    _step_13,
 )
 """Step `n` carries a database from version `n - 1` to version `n`."""
 

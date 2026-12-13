@@ -865,6 +865,13 @@ def decode_content_tree_descriptor(raw: bytes, tree_ref: ContentTreeRef) -> Cont
     return tree
 
 
+def store_key(stored_id: str, root: Path | str) -> str:
+    """The key a Store is known by outside itself: the id its ``store.json`` states joined to the real path of its
+    folder. A copy of the folder carries the id but not the path, so it is another Store; a link to the folder
+    resolves to the same path, so it is the same Store."""
+    return str(uuid.uuid5(uuid.UUID(stored_id), os.path.realpath(root)))
+
+
 @dataclass(frozen=True, slots=True, init=False)
 class ImmutableArtifactBlobProvider:
     """Explicit local provider for suffixless immutable artifact blobs."""
@@ -930,14 +937,23 @@ class ImmutableArtifactBlobProvider:
 
     @property
     def store_id(self) -> str:
-        """Return the persistent ID, initializing it on first use."""
-        if (store_id := self.read_section(self.read_store_id)) is not None:
-            return store_id
-        with self._exclusive_lock():
-            return self._ensure_store_id_locked()
+        """Return the key the Store is known by outside itself (`store_key`), initializing its identity on first use."""
+        return store_key(self.ensure_stored_id(), self.root)
 
     def read_store_id(self) -> str | None:
-        """Read the persistent identity of an existing Store without creating it."""
+        """Read the key of an existing Store (`store_key`) without creating its identity."""
+        stored = self.read_stored_id()
+        return None if stored is None else store_key(stored, self.root)
+
+    def ensure_stored_id(self) -> str:
+        """Return the id ``store.json`` states, initializing it on first use."""
+        if (stored := self.read_section(self.read_stored_id)) is not None:
+            return stored
+        with self._exclusive_lock():
+            return self._ensure_stored_id_locked()
+
+    def read_stored_id(self) -> str | None:
+        """Read the id ``store.json`` states, which a copy of the folder carries, without creating it."""
         path = self.root / "store.json"
         record = _read_store_document(path)
         if record is None:
@@ -954,8 +970,8 @@ class ImmutableArtifactBlobProvider:
                 pass
         raise ArtifactBlobIntegrityError(f"invalid store identity: {path}")
 
-    def _ensure_store_id_locked(self) -> str:
-        if (store_id := self.read_store_id()) is not None:
+    def _ensure_stored_id_locked(self) -> str:
+        if (store_id := self.read_stored_id()) is not None:
             return store_id
         from feedbax.persistence.store_format import STORE_FORMAT
 
@@ -1009,7 +1025,7 @@ class ImmutableArtifactBlobProvider:
                 return True
             if replacement is not None:
                 self._require_named_objects(replacement)
-            self._ensure_store_id_locked()
+            self._ensure_stored_id_locked()
             self.journal(f"refs/{name}")
             if new is None:
                 path.unlink()
