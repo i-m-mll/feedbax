@@ -184,3 +184,56 @@ def test_a_train_that_learns_only_the_added_value_keeps_every_loaded_value(
         assert not np.array_equal(start[added], end[added])
     assert manifest.provenance.metadata["trained"] == ["cell.modulation"]
     assert manifest.provenance.metadata["initialized_fresh"] == [added]
+
+
+def _field_path(component, name):
+    from feedbax.contracts.model_address import ModelAddress
+    from feedbax.contracts.project_sweep import model_field_path
+
+    return model_field_path(ModelAddress.model_validate({
+        "composites": [],
+        "element": {"kind": "field", "parent": {"kind": "component", "id": component}, "path": ["fields", name]},
+    }))
+
+
+def _trained_values(bundle, plan, step):
+    """The request id and the Model values the Train of `step` updates, from the compiled request."""
+    from feedbax.compiler.trainability import model_trainability
+    from feedbax.contracts.request_identity import decode_request
+    from feedbax.persistence.canonical_train import _resolve_trial
+    from feedbax.runtime._graph_key_schedule import model_initialization_key
+
+    run = next(run for run in plan.runs if run.key.step == step)
+    spec = decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec
+    trial = _resolve_trial(spec.trial_documents.product_documents(), bundle)
+    graph = trial.realize(initialization_key=model_initialization_key(spec.seed, "0")).executable.graph
+    return run.request_id, model_trainability(graph)[0]
+
+
+# Catches a patch refused for naming a component field its Model document leaves out, and one accepted but not applied.
+def test_a_patch_sets_trainable_on_a_component_whose_document_omits_it(modulated_gru_bundle):
+    document = _project()
+    components = document["documents"]["model-2"]["payload"]["interior"]["components"]
+    assert all("trainable" not in components[name]["fields"] for name in ("cell", "readout"))
+    _, open_values = _trained_values(
+        modulated_gru_bundle, compile_project(Project.model_validate(document), modulated_gru_bundle), "cont",
+    )
+
+    patched = _project()
+    patched["steps"]["cont"]["sweep"] = {"axes": {"held": {"values": {"added-only": {"patches": {
+        _field_path("cell", "trainable"): {"value": ["modulation"]},
+        _field_path("readout", "trainable"): {"value": False},
+    }}}}}}
+    plan = compile_project(Project.model_validate(patched), modulated_gru_bundle)
+    assert not plan.diagnostics, plan.diagnostics
+    patched_request, patched_values = _trained_values(modulated_gru_bundle, plan, "cont")
+    assert patched_values == ("cell.modulation",) != open_values
+
+    written = _project()
+    written_components = written["documents"]["model-2"]["payload"]["interior"]["components"]
+    written_components["cell"]["fields"]["trainable"] = ["modulation"]
+    written_components["readout"]["fields"]["trainable"] = False
+    written_request, written_values = _trained_values(
+        modulated_gru_bundle, compile_project(Project.model_validate(written), modulated_gru_bundle), "cont",
+    )
+    assert (patched_request, patched_values) == (written_request, written_values)
