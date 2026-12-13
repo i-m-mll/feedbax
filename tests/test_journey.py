@@ -48,6 +48,7 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     ((), "edit figure"),
     ((), "add reader"),
     ((), "run deep reader"),
+    ((), "add element reader"),
     ((), "add subject"),
     ((), "rename value"),
     ((), "add select figure"),

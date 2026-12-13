@@ -487,6 +487,41 @@ def run_deep_reader(journey: Journey) -> None:
     assert results and all(result["outputs"] for result in results), results
 
 
+def _element_reader(definition: dict) -> None:
+    """Add `spread`, an Analyze with an axis `ddof` that summarizes the elements of the swept `resp` stacked, and
+    `deep`, an Analyze that selects every condition of `spread`'s summaries, one member per `spread` run."""
+    documents, steps = definition["documents"], definition["steps"]
+    spread = deepcopy(steps["analyze"]) | {"label": "Spread"}
+    spread["sweep"] = {"axes": {"ddof": {"label": "Ddof", "values": {
+        "one": {"patches": {"operations.summarize.params.ddof": {"value": 1}}},
+        "zero": {"patches": {"operations.summarize.params.ddof": {"value": 0}}},
+    }}}}
+    steps["spread"] = spread
+    documents["deep-analysis"] = {"label": "Deep", "schema": documents["resp-analysis"]["schema"], "payload": {
+        "inputs": {"summary": {"kind": "dataset"}},
+        "operations": {"every": {
+            "label": "Every condition", "operation": "feedbax.select", "inputs": {"dataset": {"input": "summary"}},
+            "params": {"dimension": "condition", "selection": {"kind": "position"}},
+        }},
+    }}
+    steps["deep"] = {
+        "label": "Deep", "kind": "analyze", "base": {"document": "deep-analysis"},
+        "inputs": {"summary": {"step": "spread", "element": "summarize", "product": "summary"}},
+    }
+
+
+def add_element_reader(journey: Journey) -> None:
+    """Add an Analyze that reads an element of an Analyze that stacks the elements of a swept Analyze: Run admits both.
+    Caught: the reader is refused because the entries of its members carry `element` ([issue:86e5470])."""
+    journey.edit(_element_reader)
+    submission = journey.run()
+    admitted = {
+        json.JSONDecoder().raw_decode(item["run_key"])[0][1]
+        for item in submission["items"] if item["disposition"] == "admitted"
+    }
+    assert admitted == {"spread", "deep"}, admitted
+
+
 def resume(journey: Journey) -> None:
     journey.succeeds("resume", ".", "train_c")
     journey.settle(journey.jobs()[-1]["project"])
@@ -530,6 +565,7 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "again resp, waiting": lambda journey: journey.submit_waiting("resp", again=True),
     "retire train": retire_train,
     "run deep reader": run_deep_reader,
+    "add element reader": add_element_reader,
 }
 
 WAITING = frozenset({"again resp, waiting", "add Evaluate of the held checkpoint, waiting"})

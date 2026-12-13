@@ -9,7 +9,7 @@ from fractions import Fraction
 from graphlib import CycleError, TopologicalSorter
 import math
 from types import MappingProxyType
-from typing import Annotated, Literal, TypeVar
+from typing import Annotated, Literal, TypeVar, get_args
 
 from pydantic import AfterValidator, Field, JsonValue, PrivateAttr, TypeAdapter, ValidationError, model_validator
 
@@ -794,25 +794,28 @@ class SweepInputMember:
     """The member's own checkpoint as a rule reads it (``last`` or an update), when it is one."""
 
 
-STEP_IDENTITY_COORDINATES = frozenset(("source", "model"))
-"""The labels whose values name a step. A request identifies each by content, so its values belong to the role of
-the request that reads them and are comparable only within it."""
+type StepLabel = Literal["source", "model", "element"]
+"""A member label whose values are named things of the project: ``source`` the step whose states the data came from,
+``model`` the Train step, ``element`` the operation output a listed member came from."""
+STEP_LABELS: frozenset[StepLabel] = frozenset(get_args(StepLabel.__value__))
+"""A request identifies each step label's values by content, so they belong to the role of the request that reads
+them and are comparable only within it: by what they name, never by value."""
 
 
 def differing_labels(outer: Mapping[str, SweepCoordinate], inner: Mapping[str, SweepCoordinate]) -> list[str]:
-    """The labels other than step identities that a member and one of its entries both carry with different values.
+    """The labels other than step labels that a member and one of its entries both carry with different values.
     A label both carry with one value is one upstream coordinate reached by two paths, and the entry carries it once.
-    Plan compares step identities by what they name (``_entries``)."""
+    Plan compares step labels by what they name (``_entries``)."""
     return sorted(
-        name for name in outer.keys() & inner.keys() - STEP_IDENTITY_COORDINATES
+        name for name in outer.keys() & inner.keys() - STEP_LABELS
         if outer[name].value_id != inner[name].value_id
     )
 
 
 def entry_coordinates(outer: Mapping[str, SweepCoordinate], inner: Mapping[str, SweepCoordinate]) -> dict[str, SweepCoordinate]:
-    """The labels of an entry of a member: both's, a step identity the member carries in the member's value, which
-    its reader identified over the whole role, where the entry's was identified among one producer's runs."""
-    return {**outer, **inner, **{name: outer[name] for name in STEP_IDENTITY_COORDINATES & outer.keys()}}
+    """The labels of an entry of a member: both's, a step label the member carries in the member's value, which its
+    reader identified over the whole role, where the entry's was identified among one producer's runs."""
+    return {**outer, **inner, **{name: outer[name] for name in STEP_LABELS & outer.keys()}}
 
 
 type SweepInputs = Mapping[str, Sequence[SweepInputMember] | None]
