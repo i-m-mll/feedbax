@@ -13,6 +13,7 @@ import pytest
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.effective_success import SuccessView
 from tests.support.journey import FORCE, Journey, Reference, project_id, relocate, run_reference
+from tests.support.host import wait_until
 from tests.support.store_format import format_one
 
 ROW = "conditions@mass=nominal--model=default"
@@ -180,6 +181,33 @@ def again_until(journey: Journey) -> None:
     )
 
 
+def again_row_fails(journey: Journey) -> None:
+    """Run the not-kept Evaluate's row again with its rollout failing: the row's earlier result stays its result."""
+    from feedbax.host import evaluate_worker
+
+    def failing(*args, **kwargs):
+        raise RuntimeError("Failing on purpose.")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(evaluate_worker, "rollout_dataset", failing)
+        submission = journey.succeeds("run", ".", ROW, "--start-long", "--again")
+        assert "admitted" in {item["disposition"] for item in submission["items"]}, submission["items"]
+        jobs = wait_until(lambda: journey._settled(submission["project_id"]))[0]
+    failed = {job["id"] for job in jobs if job["state"] == "failed"}
+    assert failed and all(job["request"].startswith("evaluate:") for job in jobs if job["id"] in failed)
+    journey.failed |= failed
+
+
+def status(journey: Journey) -> None:
+    """Read the saved status: a succeeded row's reason is its own result's, and no other attempt's."""
+    code, out, err = journey.command("status", ".")
+    assert code == 0, (out, err)
+    header, *rows = out.splitlines()
+    assert header.split("\t") == ["ADDRESS", "ROW", "STATE", "REASON"]
+    reasons = {address: reason for address, _, state, reason in (row.split("\t", 3) for row in rows) if state == "succeeded"}
+    assert ROW.split("@")[0] in " ".join(reasons) and not {key: value for key, value in reasons.items() if value}, reasons
+
+
 def resume(journey: Journey) -> None:
     journey.succeeds("resume", ".", "train_c")
     journey.settle(journey.host.jobs()[-1]["project"])
@@ -204,6 +232,8 @@ OPERATIONS: dict[str, Callable[[Journey], None]] = {
     "format 1 Store": format_one_store,
     "run until": run_until,
     "again until": again_until,
+    "again row fails": again_row_fails,
+    "status": status,
     "resume": resume,
 }
 

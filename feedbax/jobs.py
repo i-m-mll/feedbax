@@ -3765,6 +3765,9 @@ def saved_request_status(
 ) -> tuple[JobStatus, str | None]:
     """Project a request's attempts to its status and the reason that names nothing typed elsewhere.
 
+    A request with a result is succeeded, or stale, with the reason its result's validity gives; another attempt's
+    reason stays on that attempt.
+
     A refused request's problems and a changed definition's place travel as typed references, so
     their reason is ``None``. A request whose latest result a retirement removed, with no other result, reads as one
     never run; one whose result has an object in the trash reads as removed, and its Problem names the removal.
@@ -3781,15 +3784,10 @@ def saved_request_status(
         if latest.status is JobStatus.NOT_CHOSEN:
             return latest.status, latest.reason
         if success is not None and latest.status is not JobStatus.CORRUPT:
-            notice = None
-            if latest != success and latest.status is not JobStatus.REMOVED:
-                notice = latest.reason or f"A later attempt was {latest.status.value.replace('_', ' ')}."
-            if success.validity is not None:
-                validity = validity_reason(success.validity)
-                notice = " ".join(filter(None, (validity, notice))) or None
-                if success.validity.state == "stale":
-                    return JobStatus.STALE, notice
-            return JobStatus.SUCCEEDED, notice
+            if success.validity is None:
+                return JobStatus.SUCCEEDED, None
+            stale = success.validity.state == "stale"
+            return (JobStatus.STALE if stale else JobStatus.SUCCEEDED), validity_reason(success.validity)
         return latest.status, latest.reason
     if changed:
         return JobStatus.STALE, None

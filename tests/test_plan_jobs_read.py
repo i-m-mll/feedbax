@@ -370,7 +370,7 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(inline_host,
         assert retained == finished and failed.status is JobStatus.FAILED
         assert failed.successful_receipt is None
         saved = after_failure.history[same]
-        assert saved.status is JobStatus.SUCCEEDED and saved.reason
+        assert saved.status is JobStatus.SUCCEEDED and saved.reason is None
         assert saved.result is not None and saved.result.receipt == receipt
         projected = next(row for row in after_failure.status_rows() if row.key == same)
         assert (projected.status, projected.reason) == (saved.status, saved.reason)

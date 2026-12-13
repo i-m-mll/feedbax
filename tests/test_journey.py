@@ -58,6 +58,7 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     ((FRESH, "run until", "new Host home"), "resume"),
     ((FRESH, "run until"), "collect"),
     ((), "again until"),
+    (("again row fails",), "status"),
 ]
 
 _NEW_READER = "2d88dd2: a new reader of a not-kept field makes the other readers run again"

@@ -279,6 +279,8 @@ class Journey:
     host_scope: ExitStack | None = None
     homes: int = 0
     timings: dict[str, float] = field(default_factory=dict)
+    failed: set[str] = field(default_factory=set)
+    """The jobs the journey made fail on purpose, which `settle` does not require to succeed."""
 
     @property
     def projects(self) -> Path:
@@ -358,6 +360,7 @@ class Journey:
         failed = {
             job["request"]: job["outcome"] for job in jobs
             if job["state"] not in ("succeeded", "reused", "not_chosen") and not (job["state"] == "stopped" and job["checkpoint"])
+            and job["id"] not in self.failed
         }
         assert not failed, failed
         return jobs
