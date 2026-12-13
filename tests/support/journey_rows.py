@@ -91,6 +91,30 @@ def add_reader(journey: Journey) -> None:
     assert admitted <= {"conditions", "peek"}, admitted
 
 
+def _every_rate(definition: dict) -> None:
+    """The Evaluate takes every run of the second Train, not only its high rate."""
+    del definition["steps"]["conditions"]["inputs"]["subject"][1]["where"]
+
+
+def add_subject(journey: Journey) -> None:
+    """Add a run of the second Train to the Evaluate's subjects, a value of the axis the swept Analyze reads: Run makes
+    the new Evaluate rows and the swept Analyze's rows that read them, and the steps that stack those rows, but no
+    row of the swept Analyze it made before."""
+    def responses() -> set[str]:
+        return {result["request_id"] for result in journey.succeeds("result", "outputs", "resp")["results"]}
+
+    before = responses()
+    journey.edit(_every_rate)
+    submission = journey.run()
+    admitted = [
+        json.JSONDecoder().raw_decode(item["run_key"])[0][1]
+        for item in submission["items"] if item["disposition"] == "admitted"
+    ]
+    after = responses()
+    assert set(admitted) <= {"conditions", "resp", "analyze", "report"}, admitted
+    assert before < after and admitted.count("resp") == len(after - before), (admitted, before, after)
+
+
 def _selected(definition: dict) -> None:
     """Add `selected`, an Analyze that reads the heavy runs of the not-kept Evaluate by a `where` rule, restricts them
     to their first condition with a select, and draws a field of the select's output that the select opens."""
@@ -306,6 +330,7 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "again resp": lambda journey: journey.run("resp", again=True),
     "edit figure": edit_figure,
     "add reader": add_reader,
+    "add subject": add_subject,
     "add select figure": add_select_figure,
     "stop keeping and keep": stop_keeping_and_keep,
     "keep field": keep_field,

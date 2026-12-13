@@ -52,6 +52,29 @@ def budget_project(*, bound: bool = True, arms: dict[str, str] = ARMS) -> dict:
     return raw
 
 
+def swept_budget_project(arms: dict[str, str]) -> dict:
+    """``budget_project`` with its calibrations written as one step with a ``class`` axis, one value for each
+    calibration ``arms`` reads."""
+    raw = budget_project(arms=arms)
+    calibrations = dict.fromkeys(arms.values())
+    for name in calibrations:
+        del raw["steps"][f"calibration-{name}"]
+    raw["steps"]["calibration"] = {
+        "label": "Calibration", "kind": "analyze", "base": {"document": "budget-analysis"},
+        "inputs": {"source": {"step": "source", "product": "diagnostic"}},
+        "sweep": {"axes": {"class": {"label": "Class", "values": {
+            name: {"patches": {"operations.crossing.params.scale": {"value": CALIBRATIONS[name]}}}
+            for name in calibrations
+        }}}},
+    }
+    campaign = raw["steps"]["campaign"]
+    campaign["inputs"] = {"budget": {"step": "calibration", "element": "crossing", "product": "budget"}}
+    campaign["sweep"]["combination"] = {"manual": [
+        {"calibration": f"class={calibration}", "arm": arm} for arm, calibration in arms.items()
+    ]}
+    return raw
+
+
 def compile_budget(bundle, raw):
     return compile_project(Project.model_validate(raw), bundle)
 
