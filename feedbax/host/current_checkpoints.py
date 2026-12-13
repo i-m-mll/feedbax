@@ -8,7 +8,9 @@ from pathlib import Path
 from sqlite3 import Row
 from typing import TYPE_CHECKING
 
-from feedbax.contracts.effective_success import BoundMember, HeldTrainSubject, Success, TerminalTrainSubject, read_success_object
+from feedbax.contracts.effective_success import (
+    BoundMember, HeldTrainSubject, Success, TerminalTrainSubject, last_checkpoint, read_success_object,
+)
 from feedbax.contracts.receipt_validity import InputDifference
 from feedbax.contracts.refusal import Refusal, UpdateNotSaved
 from feedbax.contracts.request_refs import BestRank, RequestId
@@ -150,8 +152,9 @@ class CurrentCheckpoints:
             )
         pin, _ = ranking.candidates[ranking.winner]
         success = self.view.read_receipt(pin.receipt)
-        assert success.continuation is not None
-        return success.request.id, ((success.continuation.clock.completed_updates, pin.model.content.sha256),)
+        last = last_checkpoint(success)
+        assert last is not None
+        return success.request.id, ((last.update, pin.model.content.sha256),)
 
 
 def compare_pinned_checkpoint(root: Path, receipt: Success, binding: dict) -> InputDifference | None:
@@ -166,10 +169,9 @@ def compare_pinned_checkpoint(root: Path, receipt: Success, binding: dict) -> In
             if "terminal" in binding:
                 winner = TerminalTrainSubject.model_validate(binding["terminal"])
                 success = read_success_object(winner.receipt, store.get_object)
-                assert success.continuation is not None
-                selected = success.request.id, (
-                    (success.continuation.clock.completed_updates, winner.model.content.sha256),
-                )
+                last = last_checkpoint(success)
+                assert last is not None
+                selected = success.request.id, ((last.update, winner.model.content.sha256),)
             elif "held" in binding:
                 pin = HeldTrainSubject.model_validate(binding["held"])
                 selected = pin.producer.id, tuple(

@@ -28,6 +28,7 @@ from feedbax.contracts.effective_success import (
     UncommittedReceipt,
     exact_model_checkpoint_input,
     kept_form,
+    last_checkpoint,
     states_made,
     read_committed_success,
     read_effective_request,
@@ -844,7 +845,7 @@ class SuccessView:
 
 
 def _clock(receipt: Success) -> int | None:
-    return receipt.continuation.clock.completed_updates if receipt.continuation is not None else None
+    return last.update if (last := last_checkpoint(receipt)) is not None else None
 
 
 def _restated(made: Products, result: Products) -> Products:

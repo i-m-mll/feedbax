@@ -29,7 +29,7 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import AttemptProvenance, ReceiptEvidence, SourceSnapshot
 from feedbax.contracts.dataset import REPLICATE_DIM, DatasetDescriptor, DatasetProductRef
 from feedbax.contracts.effective_success import (
-    EvaluationSubjectValue, RequestObject, Success, TerminalTrainSubject, UncommittedReceipt,
+    EvaluationSubjectValue, RequestObject, Success, TerminalTrainSubject, UncommittedReceipt, last_checkpoint,
     read_success_object, read_success_request,
 )
 from feedbax.contracts.execution_target import attempt_target
@@ -797,15 +797,16 @@ class ResultView(SuccessView):
 
     def _collected_checkpoint(self, result: Success) -> StudioTrainCheckpointSource | None:
         checkpoints = result.inputs.get("checkpoint", ())
-        if result.continuation is None or len(checkpoints) != 1 or (selection := checkpoints[0].selection) is None:
+        if last_checkpoint(result) is None or len(checkpoints) != 1 or (selection := checkpoints[0].selection) is None:
             return None
         try:
             source = self.read_receipt(selection.receipt)
-            if source.continuation is None or source.continuation.provenance != selection.occurrence:
+            last = last_checkpoint(source)
+            if last is None or last.occurrence.provenance != selection.occurrence:
                 return None
             return StudioTrainCheckpointSource(
                 job_id=source.attempt, request_id=source.request.id,
-                completed_updates=source.continuation.clock.completed_updates,
+                completed_updates=last.update,
             )
         except (OSError, TypeError, ValueError, KeyError):
             return None

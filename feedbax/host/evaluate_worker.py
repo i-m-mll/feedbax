@@ -16,7 +16,7 @@ from feedbax.contracts.artifact_custody import ContentTreeRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import ComputationUnavailable
 from feedbax.contracts.effective_success import (
-    HeldTrainSubject, Product, RequestObject, Success, read_effective_request, read_success_request,
+    HeldTrainSubject, Product, RequestObject, Success, last_checkpoint, read_effective_request, read_success_request,
     success_content_ref,
 )
 from feedbax.contracts.jobs import JobReceipt
@@ -766,10 +766,11 @@ def _replay_preparations(
             raise ValueError("Terminal Evaluate subject lacks its exact Train success")
         pin = terminal_train_subject_at(store, source.terminal_receipt, source.producer.id)
         train, spec = read_terminal_train_subject(store, pin, source.producer.id)
-        if train.continuation is None or train.continuation.provenance != source.terminal_checkpoint:
+        last = last_checkpoint(train)
+        if last is None or last.occurrence.provenance != source.terminal_checkpoint:
             raise ValueError("Retained Train success names a different checkpoint")
         yield _prepare_stored_rollout(
-            store, pin.model, spec, params, train.continuation.clock.completed_updates, kept=kept, registry=registry,
+            store, pin.model, spec, params, last.update, kept=kept, registry=registry,
             objective_override=objective_override,
         )
         return
@@ -875,9 +876,9 @@ def _bound_members(
                 raise ValueError("Store terminal subject requires an authored last checkpoint")
             with opening(producer, selected.role):
                 source, authored = read_terminal_train_subject(store, pin, selected.request_id)
-            occurrence = source.continuation
-            assert occurrence is not None
-            coordinate = occurrence.clock.completed_updates
+            last = last_checkpoint(source)
+            assert last is not None
+            coordinate = last.update
             members = ((coordinate, _opened(producer, selected.role, partial(
                 _prepare_stored_rollout, store, pin.model, authored, selected_params, coordinate,
                 kept=kept, registry=registry, objective_override=objective_override,

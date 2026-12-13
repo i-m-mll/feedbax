@@ -5,7 +5,7 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.effective_success import (
     HeldTrainSubject,
     EVALUATION_SUBJECT_MEDIA_TYPE, BestCandidateEvidence, BoundMember,
-    EvaluationSubjectSource, EvaluationSubjectValue, RequestObject, TerminalTrainSubject, states_made, success_content_ref,
+    EvaluationSubjectSource, EvaluationSubjectValue, RequestObject, TerminalTrainSubject, last_checkpoint, states_made, success_content_ref,
 )
 from feedbax.contracts.dataset import DatasetDescriptor
 from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET
@@ -127,11 +127,12 @@ def _publish(
             BestCandidateEvidence(receipt=TerminalTrainSubject.model_validate(claim["terminal"]).receipt)
             for claim in binding.get("best_rank", {}).get("candidates", ())
         )
-        assert train.continuation is not None
+        last = last_checkpoint(train)
+        assert last is not None
         producer = train.request
         terminal_receipt = pin.receipt
-        terminal_checkpoint = train.continuation.provenance
-        coordinates = (train.continuation.clock.completed_updates,)
+        terminal_checkpoint = last.occurrence.provenance
+        coordinates = (last.update,)
         trees.append(success_content_ref(pin.model.content))
     elif "held" in binding:
         pin = HeldTrainSubject.model_validate(binding["held"])

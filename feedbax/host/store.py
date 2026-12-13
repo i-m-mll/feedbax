@@ -17,7 +17,7 @@ from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import (
     CheckpointPublicationSource, EmptyInputExclusion, ExcludedProduct, HeldTrainSubject, MetricExclusion, NotKeptProduct, Products,
-    RequestObject, TerminalTrainSubject, attempt_predecessor, excluded_inputs,
+    RequestObject, TerminalTrainSubject, attempt_predecessor, excluded_inputs, last_checkpoint,
 )
 from feedbax.contracts.refusal import (
     AdmissionChanged, AdmittedElsewhere, AttemptAlreadyRunning, CheckpointUnavailable, CheckpointUnreadable, CollectedAttemptUnreadable,
@@ -3257,11 +3257,12 @@ class Store:
         if train:
             assert isinstance(pin, TerminalTrainSubject)
             predecessor = view.read_receipt(pin.receipt)
-            assert predecessor.continuation is not None
+            last = last_checkpoint(predecessor)
+            assert last is not None
             self.db.execute(
                 "UPDATE jobs SET data=json_set(data, '$.checkpoint_source', json(?)) WHERE id=?",
                 (dump(_checkpoint_source(
-                    predecessor.attempt, read.producer, predecessor.continuation.clock.completed_updates,
+                    predecessor.attempt, read.producer, last.update,
                 )), job["id"]),
             )
         self.append(job, "dependency_bound", binding)
