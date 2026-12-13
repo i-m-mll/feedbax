@@ -7,7 +7,7 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DatasetDescriptor
 from feedbax.contracts.effective_success import (
     EVALUATION_SUBJECT_MEDIA_TYPE, BoundMember, CheckpointPublicationSource,
-    EvaluationSubjectValue, Success, TerminalTrainSubject,
+    EvaluationSubjectValue, Success, TerminalTrainSubject, last_checkpoint,
     read_effective_request, read_success_object, states_made, read_success_request, select_success_product,
     success_content_ref,
 )
@@ -65,13 +65,11 @@ def _checked_terminal(
     store: ImmutableArtifactBlobProvider, pin: TerminalTrainSubject, success: Success, decoded: DecodedRequest,
     request_id: RequestId,
 ) -> DocumentTrainingRequestSpec:
-    checkpoint = success.continuation
+    last = last_checkpoint(success)
     if (
-        decoded.id != request_id or not isinstance(decoded.spec, DocumentTrainingRequestSpec)
-        or checkpoint is None or checkpoint.clock.completed_updates != decoded.spec.target_total
-        or pin.model != select_success_product(ProductRef(
-            request_id=request_id, role="checkpoint", select=LastMember(),
-        ), success)
+        decoded.id != request_id or success.request.id != request_id
+        or not isinstance(decoded.spec, DocumentTrainingRequestSpec)
+        or last is None or last.update != decoded.spec.target_total or pin.model != last.model
     ):
         raise ValueError("Pinned subject differs from the exact terminal Train model")
     verify_success_content(store, pin.model)
@@ -87,7 +85,10 @@ def terminal_train_subject_at(
     success, decoded = (decode or _decode_success(store.get_object))(receipt)
     if attempt is not None and attempt != success.attempt:
         raise ValueError("Pinned Train receipt names a different attempt")
-    model = select_success_product(ProductRef(request_id=request_id, role="checkpoint", select=LastMember()), success)
+    last = last_checkpoint(success)
+    if last is None or success.request.id != request_id:
+        raise ValueError("Pinned subject differs from the exact terminal Train model")
+    model = last.model
     if selection is not None and select_success_product(selection, success) != model:
         raise ValueError(f"Train {request_id} checkpoint/model was not imported")
     pin = TerminalTrainSubject(receipt=receipt, model=model)
@@ -98,9 +99,9 @@ def terminal_train_subject_at(
 def terminal_train_provenance(
     pin: TerminalTrainSubject, success: Success,
 ) -> tuple[list[ParentRef], Provenance]:
-    checkpoint = success.continuation
-    assert checkpoint is not None
-    occurrence = checkpoint.provenance
+    last = last_checkpoint(success)
+    assert last is not None
+    occurrence = last.occurrence.provenance
     return [ParentRef(
         kind="Success", id=success.attempt, role="subject",
         metadata={"manifest_sha256": pin.receipt.sha256, "request_id": success.request.id},
@@ -108,7 +109,7 @@ def terminal_train_provenance(
         kind="TrainingCheckpointTransactionManifest", id=occurrence.transaction_id, role="checkpoint",
         metadata={
             "manifest_sha256": occurrence.manifest_sha256,
-            "completed_updates": checkpoint.clock.completed_updates,
+            "completed_updates": last.update,
             "producer_job_id": occurrence.run_id,
         },
     )])
