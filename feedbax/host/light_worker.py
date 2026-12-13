@@ -180,9 +180,10 @@ def _recorded_figure_trials(
     success: SuccessView, roles: set[str], bindings: Bindings, stack: ExitStack,
     held: ImmutableArtifactBlobProvider | None,
 ) -> dict[str, list[FigureRecordedDataset]]:
-    """Find the exact source clocks, retaining the member keys of stacked Analyze inputs: the Evaluate items each
-    member reads, with its run's ``summary`` and the fields its clock reads, each from the attempt of the run's result
-    that made it, from the Store or, not kept, from `held`."""
+    """Find the exact source clocks, retaining the member keys of stacked Analyze inputs, each alone and as its path
+    from the outermost member, as `dataset_entries` names a member that carries members: the ``summary`` of each
+    Evaluate run a member reads, which holds its trial clock (with `clock_fields` of a ``summary`` written before it
+    did), each from the attempt of the run's result that made it, from the Store or, not kept, from `held`."""
     opened: dict[tuple[str, ...], Dataset] = {}
 
     def open_made(producer: str, holders: Iterable[ContentObjectRef], name: str) -> Dataset:
@@ -200,18 +201,19 @@ def _recorded_figure_trials(
         raise Refused(OutputNotKept(producer=producer, outputs=(f"states/{name}",)))
 
     def recorded(
-        items: tuple[BoundMember, ...], keys: frozenset[str],
+        items: tuple[BoundMember, ...], keys: frozenset[str], outer: str | None,
     ) -> Iterator[tuple[tuple[str, ...], frozenset[str]]]:
         member = items[0]
         if member.selection is None:
             return
-        keys = keys | {member.key}
+        path = member.key if outer is None else f"{outer}/{member.key}"
+        keys = keys | {member.key, path}
         producer = success.read_receipt(member.selection.receipt)
         if not joins_items(producer.request.id, "states"):
             for members in producer.inputs.values():
                 for parent in by_member(members).values():
                     if parent[0].content.media_type == DATASET_MEDIA_TYPE:
-                        yield from recorded(parent, keys)
+                        yield from recorded(parent, keys, path)
             return
         digests = tuple(item.content.sha256 for item in items)
         if digests not in opened:
@@ -222,10 +224,8 @@ def _recorded_figure_trials(
             )
             opened[digests] = Dataset.join([
                 summary, *(
-                    open_made(producer.request.id, holders.values(), name)
-                    for name in clock_fields(summary.descriptor) if name not in bound
+                    open_made(producer.request.id, holders.values(), name) for name in clock_fields(summary.descriptor)
                 ),
-                *(_open_input(success.store, item, stack, held) for name, item in bound.items() if name != SUMMARY),
             ])
         yield digests, keys
 
@@ -233,7 +233,7 @@ def _recorded_figure_trials(
     for role in roles:
         by_digest: dict[tuple[str, ...], frozenset[str]] = {}
         for items in by_member(bindings[role]).values():
-            for digests, keys in recorded(items, frozenset()):
+            for digests, keys in recorded(items, frozenset(), None):
                 by_digest[digests] = by_digest.get(digests, frozenset()) | keys
         sources[role] = [_figure_recorded_dataset(opened[digests], keys) for digests, keys in by_digest.items()]
     return sources

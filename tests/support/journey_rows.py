@@ -274,6 +274,32 @@ def open_figure(journey: Journey) -> None:
         assert shown.status_code == 200, shown.text
 
 
+def read_figure_mean(journey: Journey) -> None:
+    """Show the Analyze's figure on the trial clock under Mean, which reads the clock of the not-kept Evaluate behind
+    the Analyze the figure reads: it draws, with no output of that Evaluate kept or held for it."""
+    from feedbax.contracts.effective_success import read_effective_request
+    from feedbax.contracts.figure_document import FigureDocument, reads_trial_clock
+
+    def on_clock(receipt) -> bool:
+        document = getattr(read_effective_request(receipt, journey.store.get_object).spec, "document", None)
+        return isinstance(document, FigureDocument) and any(map(reads_trial_clock, document.layers))
+
+    view = SuccessView(journey.store)
+    renders = {view.read_receipt(ref).request.id for ref in view.attempt_refs().values()}
+    (job,) = {
+        receipt.attempt for receipt in (view.read_receipt(authored(view, request)) for request in renders
+                                        if request.startswith("render:"))
+        if on_clock(receipt)
+    }
+    with journey.api() as client:
+        api = f"/api/projects/{project_id(journey.folder)}"
+        drawn = client.post(f"{api}/figures/mean", json={
+            "revision": client.get(api).json()["revision"], "job_id": job, "mean": {"align": "move"},
+        })
+    assert drawn.status_code == 200, drawn.text
+    assert drawn.json()["figure"]["data"]
+
+
 def collect(journey: Journey) -> None:
     """Apply a collection that keeps no past result, and empty the trash."""
     _apply(journey, ("store", "gc", ".", "--keep", "none"))
@@ -474,6 +500,7 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "release": release,
     "release kept field": release_target,
     "open figure": open_figure,
+    "read figure mean": read_figure_mean,
     "collect": collect,
     "retire": retire,
     "restart Host": Journey.restart,

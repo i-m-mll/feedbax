@@ -455,7 +455,7 @@ class _Lowerer:
         fields ``reader`` names, or of every field of the input when no reader declares them, and its port without
         the fields those items do not hold. A reader that names a field an operation output it reads does not hold,
         because that operation's job did not open it, is refused at its input."""
-        names = [name for _, name in reader_fields(reader, role, source.port.dimensions, source.port.variables)] if (
+        names = [name for _, name in reader_fields(reader, role, source.port.dimensions)] if (
             reader is not None
         ) else [*source.port.variables, *source.port.coordinates]
         bindings = []
@@ -652,7 +652,7 @@ class _Lowerer:
         if not source.omitted:
             return ()
         return tuple(omitted_field_errors(
-            reader, role, source.port.dimensions, source.port.variables, source.omitted,
+            reader, role, source.port.dimensions, source.omitted,
             [binding.member.key for binding in source.bindings],
             self._dataset_input_names(role, source.bindings, source.labels),
         ))
