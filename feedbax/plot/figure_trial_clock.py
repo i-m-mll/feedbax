@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from feedbax.contracts.member_stack import MEMBER
+from feedbax.contracts.refusal import MeanClockUnmatched, Refused
 from feedbax.contracts.trial_clock import TrialMeanOptions
 from feedbax.dataset import Dataset
 from feedbax.execution.trial_clock import TrialClockRecord
@@ -73,6 +74,6 @@ class FigureTrialSource:
             if (indices := self._selection(source, positions)) is not None
         ]
         if len(matches) != 1:
-            raise ValueError(f"Plotted trial {trial!r} requires one matching retained trial clock.")
+            raise Refused(MeanClockUnmatched(trial=trial))
         (recorded, indices), = matches
         return recorded.read_trial(trial, indices)

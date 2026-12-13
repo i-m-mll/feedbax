@@ -437,3 +437,36 @@ def test_loaded_linear_state_replay_poses_and_averages_retained_replicates(
     assert first.initial.geometry[key].position == tuple(expected_initial)
     assert later.initial is None
     assert later.frames[0].geometry[key].position == tuple(track["samples"][-1])
+
+
+def test_a_mean_over_trials_whose_clock_is_not_one_recorded_clock_is_refused_by_trial(unequal_epochs):
+    """Caught: a figure whose runs record no clock for a plotted trial, or two it cannot tell apart, fails under Mean
+    with a bare exception sentence instead of `mean_clock_unmatched` naming the trial."""
+    from feedbax.contracts.refusal import Refused
+    from feedbax.host.light_worker import _figure_recorded_dataset
+    from feedbax.plot.figure_trial_clock import FigureTrialSource
+
+    recorded = _figure_recorded_dataset(unequal_epochs, frozenset())
+    for sources in ([], [recorded, recorded]):
+        source = FigureTrialSource(unequal_epochs, sources, unequal_epochs.data)
+        with pytest.raises(Refused) as refused:
+            source.project({"condition": (0,), "trial": (1,)})
+        (refusal,) = refused.value.refusals
+        assert (refusal.code, refusal.trial) == ("mean_clock_unmatched", "second")
+
+
+def test_a_mean_over_a_trial_whose_epochs_lie_outside_its_samples_is_refused_by_trial():
+    """Caught: an epoch recorded past the trial's last state sample fails under Mean as a bare exception sentence
+    instead of `mean_epoch_outside_samples` naming the trial."""
+    from feedbax.contracts.refusal import Refused
+    from feedbax.execution.trial_clock import TrialClockRecord, align_trials
+
+    options = TrialMeanOptions(by=[], align=[TrialClockChoice(id="move")])
+    record = TrialClockRecord(
+        id="late", values={}, timeline=[TaskTimelineCue(epoch="move", start=1, end=9, outcome=1)],
+        state_time=_TIME,
+    )
+    with pytest.raises(Refused) as refused:
+        align_trials([record], options, TrialMeanSelection(by=[], align="move"))
+    (refusal,) = refused.value.refusals
+    assert (refusal.code, refusal.trial) == ("mean_epoch_outside_samples", "late")

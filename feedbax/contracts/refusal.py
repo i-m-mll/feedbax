@@ -985,6 +985,23 @@ class ProducerChanged(
     producer: Key
 
 
+class MeanClockUnmatched(
+    Refusal, code="mean_clock_unmatched", text="Mean needs one recorded clock for trial {trial}; the runs the figure reads have none or several.",
+):
+    """A figure under Mean whose plotted trial matches no recorded trial clock, or more than one: its runs record
+    clocks that differ, or that it cannot tell apart."""
+
+    trial: Name
+
+
+class MeanEpochOutsideSamples(
+    Refusal, code="mean_epoch_outside_samples", text="Mean cannot align trial {trial}: an epoch recorded for it lies outside its samples.",
+):
+    """A trial whose recorded epoch boundaries fall outside the samples of its states, so no alignment is defined."""
+
+    trial: Name
+
+
 class OutputUnreadable(Refusal, code="output_unreadable", text="The saved {output} cannot be read."):
     producer: Key
     output: Name
