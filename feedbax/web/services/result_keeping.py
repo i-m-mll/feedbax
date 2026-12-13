@@ -62,8 +62,7 @@ class MarkedNotKept:
     key: ElementKey | RunKey
     request: str
     outputs: Mapping[str, int]
-    """Each output a release of it drops, by name, with the bytes it drops: the result's own and those of the earlier
-    results it covers."""
+    """Each output marked not kept that the result keeps, by name, with the bytes the result keeps of it."""
     label: str
     """Its step and node or run, as Studio shows them."""
     receipt: str

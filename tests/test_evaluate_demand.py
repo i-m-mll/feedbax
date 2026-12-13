@@ -100,6 +100,11 @@ def test_a_results_kept_outputs_stay_held_when_the_readers_that_caused_a_later_a
         current = view.authored_ref(request)
         assert current is not None
         listed = list(read_result(view, current).items())
+        stated = {
+            (role, product.name) for role, products in view.read_receipt(current).products.items()
+            for product in products if not isinstance(product, NotKeptProduct)
+        }
+        assert {(output.role, output.product.name) for output in listed if output.state == "kept"} <= stated, listed
 
         summaries = ReceiptSummaries(None)
         plan = plan_collection(store, stated={request}, keep=Days(0), now=later_on, summaries=summaries)
