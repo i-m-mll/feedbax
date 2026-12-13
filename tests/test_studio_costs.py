@@ -4444,3 +4444,45 @@ def test_a_reader_opens_only_the_outputs_of_the_fields_it_names(inline_host, tmp
         finally:
             folders.close()
     assert field in read["few"] and read["few"] == read["many"] and not read["many"] & {*others}, read
+
+
+def test_a_step_with_parts_is_sent_its_new_status_when_its_last_parts_job_ends(tmp_path, monkeypatch, inline_host):
+    """Caught: the window is never sent an Analyze's status after the jobs of its operations end, because a check of
+    the step alone takes its operations' statuses from an earlier check; or a job's end sends a change of a step that
+    neither holds nor reads its request, or more than one change of its own."""
+    from feedbax.contracts.jobs import StudioPlanCheckFailed, StudioPlanStepChecked
+    from tests.support.checked_runs import requested_train_runs
+    from tests.support.held_outputs import _session
+
+    with _session(tmp_path, inline_host, monkeypatch, producer_kept=True) as session:
+        client = session.client
+        opened = client.get(f"/api/projects/{session.project}").json()
+        project, revision = opened["project_id"], opened["revision"]
+        assert client.get("/api/jobs", params={"project": project}).status_code == 200
+        requested_train_runs(client, project, revision)
+        wait_until(lambda: _drained(client))
+        sent: list[tuple[str, str]] = []
+        with subscribed_steps(client.app.state.project_folders.step_events, [project]) as events:
+
+            def received() -> list[tuple[str, str]]:
+                """Each step's status of its own run in the checks sent since the last clear, in order."""
+                for event in events():
+                    assert not isinstance(event, StudioPlanCheckFailed), event
+                    if isinstance(event, StudioPlanStepChecked):
+                        sent.extend(
+                            (row.key.step, row.status) for row in event.runs.window_map.rows
+                            if row.key.step == event.step.step_id
+                        )
+                return sent
+
+            def analyze() -> str | None:
+                return next((status for step, status in reversed(received()) if step == "analyze"), None)
+
+            jobs = session.submit("first")
+            parts = [request for request in jobs if request.startswith("analyze:")]
+            assert len(parts) == 2 and {job["state"] for job in jobs.values()} == {"succeeded"}
+            wait_until(lambda: analyze() == "succeeded" and _drained(client))
+            sent.clear()
+            _host_event(client, project, parts[-1], "terminal")
+            wait_until(lambda: received() and _drained(client))
+            assert received() == [("analyze", "succeeded")], sent

@@ -3087,8 +3087,9 @@ def _light_histories(
     view: ResultView, nodes: Mapping[RunKey | ElementKey, PlannedRun | PlannedElement],
     known: Mapping[RunKey | ElementKey, LightHistory],
 ) -> Mapping[RunKey | ElementKey, LightHistory]:
-    """The histories of ``nodes`` added to ``known``, the histories of the requests they read from other steps."""
-    histories: dict[RunKey | ElementKey, LightHistory] = dict(known)
+    """The histories of ``nodes`` added to ``known``, the histories of the requests they read from other steps. A
+    history ``known`` holds of one of ``nodes`` is an earlier read's, which these replace."""
+    histories: dict[RunKey | ElementKey, LightHistory] = {key: history for key, history in known.items() if key not in nodes}
 
     def visit(key: RunKey | ElementKey) -> LightHistory:
         if key in histories:
