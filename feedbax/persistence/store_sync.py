@@ -35,7 +35,7 @@ from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.ssh_store import RemoteStore, SSHStoreConnection as SSHStoreConnection
 from feedbax.persistence.train_job import (
     TrainJob, _job_ref, _origins, named_publication, addition_roots, admit_train_job, held_train_job_ref, hold_train_job,
-    read_publication, train_additions, verify_additions,
+    publication_ref, read_publication, train_additions, verify_additions,
 )
 
 type StoreEndpoint = ImmutableArtifactBlobProvider | RemoteStore
@@ -69,7 +69,19 @@ class _TrainSource(StrictModel):
     expected: ContentObjectRef | None = None
     """The exact publication to take, or None for the source's newest."""
     held: ContentObjectRef | None = None
-    """The publication the destination holds; what its chain holds is neither listed nor verified again."""
+    """The publication of the attempt the destination names; what its chain holds is neither listed nor verified
+    again. With none, the destination holds the publication the attempt resumed from (`_Inventory.resumed`)."""
+
+
+class _Resumed(StrictModel):
+    """The publication of another attempt that a Train attempt's first publication follows."""
+
+    attempt: str
+    publication: ContentObjectRef
+
+
+class _HeldQuery(StrictModel):
+    attempt: str
 
 
 type _Selection = _ClosureSource | _SuccessSource | _TrainSource
@@ -81,6 +93,9 @@ class _Inventory(StrictModel):
     custody: dict[str, tuple[ContentObjectRef, ...]] = Field(default_factory=dict, exclude_if=lambda value: not value)
     """For a closure, the custody receipts of each attempt it carries, newest first: the destination commits the newest
     as the attempt's ref unless it has one. When an attempt was accepted is a fact of each Store, so none is carried."""
+    resumed: _Resumed | None = Field(default=None, exclude_if=lambda value: value is None)
+    """For a Train attempt the destination holds nothing of, the publication it resumed from, which the inventory
+    does not carry: the destination must name it as its attempt's newest before admitting this one."""
 
     def carried(self) -> Attempts:
         """The carried attempts' newest receipts, which a destination walk reads custody from."""
@@ -163,6 +178,7 @@ def _inventory(store: ImmutableArtifactBlobProvider, selection: _Selection) -> _
         return _Inventory(closure=closure, objects=objects, custody=carried)
 
     receipts = ReceiptClosure(store, CommittedResults(store))
+    resumed: _Resumed | None = None
     if isinstance(selection, _SuccessSource):
         committed = receipts.receipt_at(selection.receipt)
         if (committed.attempt, committed.request.id) != (selection.attempt, selection.request_id):
@@ -178,22 +194,22 @@ def _inventory(store: ImmutableArtifactBlobProvider, selection: _Selection) -> _
             store, _selected_tip(closure, selection), selection.attempt, selection.request_id, selection.held,
         )
         verify_additions(store, additions)
-        if selection.held is None:
-            origins = _origins(additions.newest.header)
-            objects = receipts.walk(closure)
-        else:
-            origins = ()
-            roots, held = addition_roots(store, additions)
-            objects = tuple(
-                ref for ref in (receipts.walk(StoreClosureRef(roots=roots)) if roots else ()) if ref.sha256 not in held
-            )
+        origins = _origins(additions.newest.header) if selection.held is None else ()
+        roots, held = addition_roots(store, additions)
+        objects = tuple(
+            ref for ref in (receipts.walk(StoreClosureRef(roots=roots)) if roots else ()) if ref.sha256 not in held
+        )
+        if selection.held is None and additions.last is not None:
+            resumed = _Resumed(attempt=additions.last.attempt, publication=additions.last.ref)
 
     by_digest = {ref.sha256: ref for ref in objects}
     for receipt in origins:
         for ref in receipts.for_admission(receipt).objects:
             if by_digest.setdefault(ref.sha256, ref) != ref:
                 raise ValueError(f"Conflicting object evidence: {ref.sha256}")
-    return _Inventory(closure=closure, objects=tuple(by_digest[digest] for digest in sorted(by_digest)))
+    return _Inventory(
+        closure=closure, objects=tuple(by_digest[digest] for digest in sorted(by_digest)), resumed=resumed,
+    )
 
 
 def _verify_source(store: ImmutableArtifactBlobProvider, objects: tuple[ContentObjectRef, ...]) -> None:
@@ -205,30 +221,33 @@ def _unchecked(_: _Inventory) -> None:
     return None
 
 
+def _fetched(source: StoreEndpoint, selection: _Selection) -> _Inventory:
+    """The objects ``source`` holds for ``selection``, read and verified there."""
+    if isinstance(source, RemoteStore):
+        return _Inventory.model_validate_json(source.call("inventory", selection))
+    return source.read_section(partial(_inventory, source, selection))
+
+
 @contextmanager
 def _transfer[T](
-    source: StoreEndpoint, destination: ImmutableArtifactBlobProvider, selection: _Selection,
+    source: StoreEndpoint, destination: ImmutableArtifactBlobProvider, inventory: _Inventory,
     check: Callable[[_Inventory], T] = _unchecked,
     *, progress: Callable[[StoreTransferProgress], None] | None = None,
-) -> Iterator[tuple[_Inventory, T, int]]:
-    """Bring a selection's objects into ``destination`` and hold its lock for admission.
+) -> Iterator[tuple[T, int]]:
+    """Bring an inventory's objects into ``destination`` and hold its lock for admission.
 
-    Yields the inventory, ``check``'s answer under the admission lock, and how many objects were transferred.
-    The objects are read, verified and installed without either Store's lock, since a Store's objects are
-    immutable; admission takes the destination's lock, asks ``check`` again, and moves the refs. A download from
-    another machine also sends its bytes to ``.incoming``. Either asks ``check`` before copying, so that a refused
-    selection copies nothing.
+    Yields ``check``'s answer under the admission lock, and how many objects were transferred. The objects are read,
+    verified and installed without either Store's lock, since a Store's objects are immutable; admission takes the
+    destination's lock, asks ``check`` again, and moves the refs. A download from another machine also sends its bytes
+    to ``.incoming``. Either asks ``check`` before copying, so that a refused selection copies nothing.
     """
     _open_destination(source, destination)
+    destination.read_section(partial(check, inventory), create=True)
     if not isinstance(source, RemoteStore):
-        inventory = source.read_section(partial(_inventory, source, selection))
-        destination.read_section(partial(check, inventory), create=True)
         transferred = sum(destination._clone_object_from(source, ref) for ref in inventory.objects)
         with _locked_store(destination, create=True):
-            yield inventory, check(inventory), transferred
+            yield check(inventory), transferred
         return
-    inventory = _Inventory.model_validate_json(source.call("inventory", selection))
-    destination.read_section(partial(check, inventory), create=True)
     missing = _receive(inventory, destination, prepare=True)
     total_bytes = sum(ref.size_bytes for ref in inventory.objects)
     received = total_bytes - sum(ref.size_bytes for ref in missing)
@@ -246,7 +265,7 @@ def _transfer[T](
     source.connection.copy_objects(source.root, Path(destination.root) / _INCOMING, missing, pull=True)
     _receive(inventory, destination, prepare=False, verified=verified if progress is not None else None)
     with _locked_store(destination, create=True):
-        yield inventory, check(inventory), len(missing)
+        yield check(inventory), len(missing)
 
 
 def _incoming_path(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> Path:
@@ -370,11 +389,13 @@ def sync_store(
     if isinstance(destination, RemoteStore):
         if isinstance(source, RemoteStore):
             raise ValueError("Store transfer requires one local endpoint")
-        inventory, transferred = _push(source, destination, selected, update)
+        inventory = source.read_section(partial(_inventory, source, selected))
+        transferred = _push(source, destination, inventory, update)
     else:
+        inventory = _fetched(source, selected)
         with _transfer(
-            source, destination, selected, lambda inventory: _ref_before(destination, inventory.closure, update),
-        ) as (inventory, current, transferred):
+            source, destination, inventory, lambda inventory: _ref_before(destination, inventory.closure, update),
+        ) as (current, transferred):
             if isinstance(source, RemoteStore):
                 _verify_closure(destination, inventory)
             SuccessView(destination).adopt_custody(inventory.custody)
@@ -383,13 +404,11 @@ def sync_store(
 
 
 def _push(
-    source: ImmutableArtifactBlobProvider, destination: RemoteStore, selection: _Selection,
-    update: _RefUpdate,
-) -> tuple[_Inventory, int]:
-    inventory = source.read_section(partial(_inventory, source, selection))
-    request = _PublishRequest(
-        inventory=inventory, ref=update, admit=selection if not isinstance(selection, _ClosureSource) else None,
-    )
+    source: ImmutableArtifactBlobProvider, destination: RemoteStore, inventory: _Inventory, update: _RefUpdate,
+    admit: _SuccessSource | _TrainSource | None = None,
+) -> int:
+    """Send ``destination`` the objects of ``inventory`` it lacks, then publish it there; how many were sent."""
+    request = _PublishRequest(inventory=inventory, ref=update, admit=admit)
     missing = TypeAdapter(tuple[ContentObjectRef, ...]).validate_json(destination.call("missing", request))
     object_refs = {ref.sha256: ref for ref in inventory.objects}
     if len({ref.sha256 for ref in missing}) != len(missing) or any(
@@ -399,7 +418,7 @@ def _push(
     _verify_source(source, missing)
     destination.connection.copy_objects(Path(source.root), destination.root / _INCOMING, missing, pull=False)
     destination.call("publish", request)
-    return inventory, len(missing)
+    return len(missing)
 
 
 def deliver_success(
@@ -408,7 +427,8 @@ def deliver_success(
 ) -> StoreSyncResult:
     """Push a committed result with its ancestry and admit it at ``destination`` with its original receipt identity."""
     selection = _SuccessSource(receipt=receipt, attempt=attempt, request_id=request_id)
-    inventory, transferred = _push(source, destination, selection, _RefUpdate(name=f"packets/{receipt.sha256}"))
+    inventory = source.read_section(partial(_inventory, source, selection))
+    transferred = _push(source, destination, inventory, _RefUpdate(name=f"packets/{receipt.sha256}"), selection)
     return StoreSyncResult(inventory.closure, transferred, len(inventory.objects) - transferred)
 
 
@@ -416,10 +436,18 @@ def deliver_train_job(
     source: ImmutableArtifactBlobProvider, destination: RemoteStore, entry: ContentObjectRef,
     *, attempt: str, request_id: RequestId,
 ) -> StoreSyncResult:
-    """Push an attempt's exact newest publication, with its chain and what it was bound to, and admit it at
-    ``destination`` for Resume there."""
-    selection = _TrainSource(attempt=attempt, request_id=request_id, expected=entry)
-    inventory, transferred = _push(source, destination, selection, _RefUpdate(name=_job_ref(attempt)))
+    """Push an attempt's exact newest publication and admit it at ``destination`` for Resume there.
+
+    Only the publications ``destination`` lacks are sent: those after the one it names for the attempt, or with none,
+    the attempt's own with what it was bound to, after the attempt it resumed from is delivered the same way.
+    """
+    held = TypeAdapter(ContentObjectRef | None).validate_json(destination.call("held", _HeldQuery(attempt=attempt)))
+    selection = _TrainSource(attempt=attempt, request_id=request_id, expected=entry, held=held)
+    inventory = source.read_section(partial(_inventory, source, selection))
+    if (resumed := inventory.resumed) is not None:
+        deliver_train_job(source, destination, resumed.publication, attempt=resumed.attempt, request_id=request_id)
+    update = _RefUpdate(name=_job_ref(attempt), expected=publication_ref(held) if held is not None else None)
+    transferred = _push(source, destination, inventory, update, selection)
     return StoreSyncResult(inventory.closure, transferred, len(inventory.objects) - transferred)
 
 
@@ -431,9 +459,10 @@ def import_packet(
     """Transfer and admit one exact receipt selection without a Host job."""
     selection = _ClosureSource(selection=packet_ref)
     update = _RefUpdate(name=f"packets/{name}")
+    inventory = _fetched(packet, selection)
     with _transfer(
-        packet, destination, selection, lambda inventory: _ref_before(destination, inventory.closure, update),
-    ) as (inventory, current, transferred):
+        packet, destination, inventory, lambda inventory: _ref_before(destination, inventory.closure, update),
+    ) as (current, transferred):
         (root,) = inventory.closure.roots
         if not isinstance(root, ReceiptRoot):
             raise ValueError("A receipt packet must name an exact receipt")
@@ -493,7 +522,7 @@ def _collect_success(
     selection = _SuccessSource(
         receipt=receipt, attempt=attempt, request_id=request_id, expected_target=expected_target,
     )
-    with _transfer(source, destination, selection, progress=progress) as (inventory, _, _):
+    with _transfer(source, destination, _fetched(source, selection), progress=progress):
         if verify is not None:
             verify(ReceiptClosure(destination).receipt_at(receipt))
         return SuccessView(destination).admit_collected(
@@ -506,20 +535,35 @@ def _collect_train_job(
     *, attempt: str, request_id: RequestId, expected: ContentObjectRef | None,
     progress: Callable[[StoreTransferProgress], None] | None = None,
 ) -> TrainJob:
-    """Advance a Train attempt's Resume custody from the publication ``destination`` holds."""
+    """Advance a Train attempt's Resume custody from the publication ``destination`` holds, taking first the attempt
+    it resumed from when ``destination`` holds none of this one and not that publication."""
+    job = _take_train_job(source, destination, attempt=attempt, request_id=request_id, expected=expected, progress=progress)
+    hold_train_job(destination, job)
+    return job
+
+
+def _take_train_job(
+    source: StoreEndpoint, destination: ImmutableArtifactBlobProvider,
+    *, attempt: str, request_id: RequestId, expected: ContentObjectRef | None,
+    progress: Callable[[StoreTransferProgress], None] | None,
+) -> TrainJob:
     held = held_train_job_ref(destination, attempt)
     selection = _TrainSource(attempt=attempt, request_id=request_id, expected=expected, held=held)
+    inventory = _fetched(source, selection)
+    if (resumed := inventory.resumed) is not None and held_train_job_ref(destination, resumed.attempt) != resumed.publication:
+        _take_train_job(
+            source, destination, attempt=resumed.attempt, request_id=request_id, expected=resumed.publication,
+            progress=progress,
+        )
 
     def already_held(inventory: _Inventory) -> bool:
         return _selected_tip(inventory.closure, selection) == held_train_job_ref(destination, attempt)
 
-    with _transfer(source, destination, selection, already_held, progress=progress) as (inventory, held_now, _):
+    with _transfer(source, destination, inventory, already_held, progress=progress) as (held_now, _):
         tip = _selected_tip(inventory.closure, selection)
         if held_now:
             return read_publication(destination, tip)
-        job = _admit_train_entry(destination, inventory, selection)
-        hold_train_job(destination, job)
-        return job
+        return _admit_train_entry(destination, inventory, selection)
 
 
 def _admit_train_entry(
@@ -540,6 +584,9 @@ def _admit_train_entry(
 
 def _serve(operation: str, root: Path, raw: bytes) -> bytes:
     store = ImmutableArtifactBlobProvider(root)
+    if operation == "held":
+        attempt = _HeldQuery.model_validate_json(raw).attempt
+        return TypeAdapter(ContentObjectRef | None).dump_json(held_train_job_ref(store, attempt))
     if operation == "inventory":
         selection = TypeAdapter(_Selection).validate_json(raw)
         inventory = store.read_section(partial(_inventory, store, selection))

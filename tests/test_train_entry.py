@@ -1,24 +1,27 @@
 """A Train attempt's Store entry advances with each checkpoint its worker publishes."""
 
 from collections import Counter
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import shutil
 import signal
 
 import pytest
 
-from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.host.job_completion import training_binding_path
 from feedbax.jobs import JobService
-from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
 from feedbax.persistence import store_sync
+from feedbax.persistence.receipt_content import tree_objects
 from feedbax.persistence.train_job import (
-    _named, advance_train_job, attempt_checkpoints, publications, read_named_train_job, read_train_job,
+    _named, advance_train_job, attempt_checkpoints, collect_train_job, publications, read_named_train_job,
+    read_train_job,
 )
 from feedbax.web.services.project_folder import ProjectFolderService
-from tests.support.host import job_row, wait_until
+from tests.support.host import job_row, resume, wait_until
 from tests.support.publication_gate import publication_gate
 from tests.support.canonical_train_admission import saved_chain
 from tests.support.application_registry import application_registries, new_application_registry_bundle
@@ -195,3 +198,156 @@ def test_collecting_one_added_checkpoint_reads_no_held_checkpoint(private_host, 
         return sum(trees.values())
 
     assert collect(3) == collect(30), "collecting a checkpoint reads the held checkpoints again"
+
+
+@dataclass(frozen=True)
+class _Machine:
+    """A machine's Store whose transfer operations run in this process, so that what they read is counted."""
+
+    root: PurePosixPath
+
+    @property
+    def connection(self) -> "_Machine":
+        return self
+
+    def call(self, operation: str, request) -> bytes:
+        return store_sync._serve(operation, Path(self.root), request.model_dump_json().encode())
+
+    def copy_objects(self, source, destination, objects, *, pull: bool) -> None:
+        assert not pull
+        for ref in objects:
+            target = Path(destination) / content_object_relative_path(ref.sha256)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(Path(source) / content_object_relative_path(ref.sha256), target)
+
+
+_COUNTED = (
+    "get_object", "get_tree", "verify_object", "verify_observed_object", "read_ref", "store_object",
+    "compare_and_swap_ref", "_clone_object_from", "_store_file", "holds",
+)
+
+
+def _digests(value) -> tuple[str, ...]:
+    if isinstance(value, ContentObjectRef):
+        return (value.sha256,)
+    if isinstance(value, ContentTreeRef):
+        return (value.descriptor.sha256,)
+    return ()
+
+
+@pytest.mark.real_process("Real Train workers publish a stopped attempt and its continuation, whose transfers are counted.")
+def test_collecting_or_delivering_one_publication_reads_no_earlier_one(private_host, tmp_path, monkeypatch):
+    """Caught: collecting a Train attempt's next checkpoint into this Mac, or delivering it to a machine, reads,
+    verifies or sends what a checkpoint before the destination's newest holds, so that it costs in proportion to what
+    the destination holds, including the attempt a continuation resumed from; or reads more refs with another attempt
+    in the Stores; or a continuation taken by a Store that holds nothing of its lineage cannot be read there."""
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    jobs = JobService(private_host, new_application_registry_bundle())
+    try:
+        reviewed, train, child = saved_chain(folders, updates=62, every=2)
+        (item,) = jobs.admit_plan(folders, reviewed, run_keys=(train,), token="stopped", until=50).items
+        stopped = item.job_id
+        assert stopped is not None, item.reason
+        _ended(private_host, stopped, "stopped")
+        continued = resume(jobs, reviewed, stopped, "continued").job_id
+        _ended(private_host, continued, "succeeded")
+        other = _run(private_host, folders, reviewed, child, "other-attempt")
+    finally:
+        folders.close()
+    source = ImmutableArtifactBlobProvider(reviewed.store_path)
+    tip = read_named_train_job(source, continued)
+    assert tip is not None
+    lineage = list(publications(source, tip.ref))[::-1]
+    first = next(index for index, job in enumerate(lineage) if job.attempt == continued)
+    assert first > 21
+    request = tip.request.id
+
+    def own(job) -> set[str]:
+        """What one publication names that no other need share: itself, its Model's files and its validity files."""
+        trees = (job.recovery.content.tree, *((job.recovery.validity,) if job.recovery.validity else ()))
+        return {job.ref.sha256, *(tree.descriptor.sha256 for tree in trees), *(
+            ref.sha256 for tree in trees for ref in tree_objects(source, tree)
+        )}
+
+    owned = [own(job) for job in lineage]
+
+    def at(index: int) -> None:
+        """Name publication ``index`` of the lineage as its attempt's newest in the source."""
+        name = f"jobs/{lineage[index].attempt}"
+        assert source.compare_and_swap_ref(name, expected=source.read_ref(name), replacement=_named(lineage[index].ref))
+
+    def counted(transfer, index: int) -> tuple[int, set[str]]:
+        """Transfer publication ``index``, recording the refs it reads and what it reads, verifies or sends of the
+        publications before ``index - 1``, which the destination holds."""
+        at(index)
+        refs, touched = Counter(), set()
+
+        def recording(method):
+            original = getattr(ImmutableArtifactBlobProvider, method)
+
+            def record(self, *args, **kwargs):
+                if method == "read_ref":
+                    refs[args[0]] += 1
+                touched.update(digest for value in (*args, *kwargs.values()) for digest in _digests(value))
+                return original(self, *args, **kwargs)
+
+            return record
+
+        with monkeypatch.context() as patched:
+            for method in _COUNTED:
+                patched.setattr(ImmutableArtifactBlobProvider, method, recording(method))
+            transfer(lineage[index])
+        return sum(refs.values()), touched & (set().union(*owned[:index - 1]) - set().union(*owned[index - 1:]))
+
+    def collection(destination: Path):
+        store = ImmutableArtifactBlobProvider(destination)
+        return lambda job: collect_train_job(source, store, attempt=job.attempt, request_id=request)
+
+    def delivery(destination: Path):
+        machine = _Machine(PurePosixPath(destination))
+        return lambda job: store_sync.deliver_train_job(source, machine, job.ref, attempt=job.attempt, request_id=request)
+
+    for transfer in (collection, delivery):
+        label = transfer.__name__
+        reads = {}
+        for held in (3, 20, first):
+            destination = transfer(tmp_path / f"{label}-{held}")
+            at(held - 1)
+            destination(lineage[held - 1])
+            count, earlier = counted(destination, held)
+            assert not earlier, f"{label} after {held} touched {len(earlier)} objects of earlier checkpoints"
+            reads[held] = count
+        assert reads[3] == reads[20], (label, reads)
+        held_other = tmp_path / f"{label}-other"
+        (_collect if transfer is collection else _deliver)(source, held_other, other)
+        at(2)
+        transfer(held_other)(lineage[2])
+        assert counted(transfer(held_other), 3)[0] == reads[3], f"{label} reads the other attempt"
+
+        bare = tmp_path / f"{label}-bare"
+        at(first - 1)
+        at(len(lineage) - 1)
+        transfer(bare)(lineage[-1])
+        held = ImmutableArtifactBlobProvider(bare)
+        assert [job.ref for job in publications(held, tip.ref)][::-1] == [job.ref for job in lineage]
+        assert held.read_ref(f"jobs/{stopped}") == _named(lineage[first - 1].ref), "the resumed attempt is named"
+
+
+def _ended(host, job_id: str, state: str) -> None:
+    row = wait_until(lambda: (found if (found := job_row(host, job_id)) and found["outcome"] is not None else None))
+    assert row["state"] == state, row["outcome"]
+
+
+def _collect(source: ImmutableArtifactBlobProvider, destination: Path, attempt: str) -> None:
+    job = read_named_train_job(source, attempt)
+    assert job is not None
+    collect_train_job(source, ImmutableArtifactBlobProvider(destination), attempt=attempt, request_id=job.request.id)
+
+
+def _deliver(source: ImmutableArtifactBlobProvider, destination: Path, attempt: str) -> None:
+    job = read_named_train_job(source, attempt)
+    assert job is not None
+    store_sync.deliver_train_job(
+        source, _Machine(PurePosixPath(destination)), job.ref, attempt=attempt, request_id=job.request.id,
+    )
