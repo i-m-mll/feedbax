@@ -34,8 +34,8 @@ from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.ssh_store import RemoteStore, SSHStoreConnection as SSHStoreConnection
 from feedbax.persistence.train_job import (
-    TrainJobEntry, _entry_ref, _job_ref, _origins, _read_entry, _verify_added, _verify_entry,
-    advance_train_job, extends, held_train_job_ref, hold_train_job,
+    TrainJob, _job_ref, _origins, named_publication, addition_roots, admit_train_job, held_train_job_ref, hold_train_job,
+    read_publication, train_additions, verify_additions,
 )
 
 type StoreEndpoint = ImmutableArtifactBlobProvider | RemoteStore
@@ -67,9 +67,9 @@ class _TrainSource(StrictModel):
     attempt: str
     request_id: RequestId
     expected: ContentObjectRef | None = None
-    """The exact entry to take, or None for the source's current one."""
+    """The exact publication to take, or None for the source's newest."""
     held: ContentObjectRef | None = None
-    """The entry the destination holds; its closure is neither listed nor verified again."""
+    """The publication the destination holds; what its chain holds is neither listed nor verified again."""
 
 
 type _Selection = _ClosureSource | _SuccessSource | _TrainSource
@@ -140,19 +140,12 @@ def _named_closure(store: ImmutableArtifactBlobProvider, name: str) -> StoreClos
     return read_store_closure_ref(value)
 
 
-def _selected_train(
-    store: ImmutableArtifactBlobProvider, closure: StoreClosureRef, selection: _TrainSource,
-) -> tuple[TrainJobEntry, TrainJobEntry | None]:
-    """The selected entry and the held entry it advances, each read from ``store``."""
-    entry = _read_entry(store, closure, selection.attempt, expected=selection.expected)
-    if entry.request.id != selection.request_id:
-        raise ValueError("Collected Train binding differs from the mirrored request")
-    if selection.held is None:
-        return entry, None
-    held = TrainJobEntry.model_validate_json(store.get_object(selection.held))
-    if held.object_ref != selection.held or not extends(entry, held):
-        raise ValueError("Collected Train entry does not extend the held entry of its attempt")
-    return entry, held
+def _selected_tip(closure: StoreClosureRef, selection: _TrainSource) -> ContentObjectRef:
+    """The publication ``closure`` names, which must be the one ``selection`` expects."""
+    tip = named_publication(closure.model_dump(mode="json"))
+    if selection.expected is not None and tip != selection.expected:
+        raise ValueError("Train job entry differs from the observed Store reference")
+    return tip
 
 
 def _inventory(store: ImmutableArtifactBlobProvider, selection: _Selection) -> _Inventory:
@@ -181,16 +174,18 @@ def _inventory(store: ImmutableArtifactBlobProvider, selection: _Selection) -> _
         objects = ()
     else:
         closure = _named_closure(store, _job_ref(selection.attempt))
-        entry, held = _selected_train(store, closure, selection)
-        if held is None:
-            _verify_entry(store, entry)
-            origins = _origins(entry)
+        additions = train_additions(
+            store, _selected_tip(closure, selection), selection.attempt, selection.request_id, selection.held,
+        )
+        verify_additions(store, additions)
+        if selection.held is None:
+            origins = _origins(additions.newest.header)
             objects = receipts.walk(closure)
         else:
-            added = _verify_added(store, entry, held)
             origins = ()
+            roots, held = addition_roots(store, additions)
             objects = tuple(
-                ref for ref in receipts.walk(StoreClosureRef(roots=added.roots)) if ref.sha256 not in added.held
+                ref for ref in (receipts.walk(StoreClosureRef(roots=roots)) if roots else ()) if ref.sha256 not in held
             )
 
     by_digest = {ref.sha256: ref for ref in objects}
@@ -421,7 +416,8 @@ def deliver_train_job(
     source: ImmutableArtifactBlobProvider, destination: RemoteStore, entry: ContentObjectRef,
     *, attempt: str, request_id: RequestId,
 ) -> StoreSyncResult:
-    """Push an attempt's exact entry, with what it was bound to, and admit it at ``destination`` for Resume there."""
+    """Push an attempt's exact newest publication, with its chain and what it was bound to, and admit it at
+    ``destination`` for Resume there."""
     selection = _TrainSource(attempt=attempt, request_id=request_id, expected=entry)
     inventory, transferred = _push(source, destination, selection, _RefUpdate(name=_job_ref(attempt)))
     return StoreSyncResult(inventory.closure, transferred, len(inventory.objects) - transferred)
@@ -509,39 +505,37 @@ def _collect_train_job(
     source: StoreEndpoint, destination: ImmutableArtifactBlobProvider,
     *, attempt: str, request_id: RequestId, expected: ContentObjectRef | None,
     progress: Callable[[StoreTransferProgress], None] | None = None,
-) -> TrainJobEntry:
-    """Advance a Train attempt's Resume custody from the entry ``destination`` holds."""
+) -> TrainJob:
+    """Advance a Train attempt's Resume custody from the publication ``destination`` holds."""
     held = held_train_job_ref(destination, attempt)
     selection = _TrainSource(attempt=attempt, request_id=request_id, expected=expected, held=held)
 
     def already_held(inventory: _Inventory) -> bool:
-        return _entry_ref(inventory.closure, selection.expected) == held_train_job_ref(destination, attempt)
+        return _selected_tip(inventory.closure, selection) == held_train_job_ref(destination, attempt)
 
     with _transfer(source, destination, selection, already_held, progress=progress) as (inventory, held_now, _):
-        ref = _entry_ref(inventory.closure, selection.expected)
+        tip = _selected_tip(inventory.closure, selection)
         if held_now:
-            return _selected_train(destination, inventory.closure, selection)[0]
-        entry = _admit_train_entry(destination, inventory, selection)
-        if entry.object_ref != ref:
-            raise ValueError("Collected Train entry differs from its source closure")
-        hold_train_job(destination, entry)
-        return entry
+            return read_publication(destination, tip)
+        job = _admit_train_entry(destination, inventory, selection)
+        hold_train_job(destination, job)
+        return job
 
 
 def _admit_train_entry(
     store: ImmutableArtifactBlobProvider, inventory: _Inventory, selection: _TrainSource,
-) -> TrainJobEntry:
-    """Admit the results a transferred entry was bound to, unless it extends a held entry, then advance to it."""
-    entry, previous = _selected_train(store, inventory.closure, selection)
-    if previous is None:
+) -> TrainJob:
+    """Admit the results a transferred attempt was bound to, unless the Store held its publications, then name its
+    newest."""
+    tip = _selected_tip(inventory.closure, selection)
+    if held_train_job_ref(store, selection.attempt) is None:
         receipts = ReceiptClosure(store)
-        for origin in _origins(entry):
+        for origin in _origins(read_publication(store, tip).header):
             receipt = receipts.receipt_at(origin)
             SuccessView(store).admit_collected(
                 origin, attempt=receipt.attempt, request_id=receipt.request.id, promote=False,
             )
-    advance_train_job(store, entry)
-    return entry
+    return admit_train_job(store, tip, selection.attempt, selection.request_id)
 
 
 def _serve(operation: str, root: Path, raw: bytes) -> bytes:

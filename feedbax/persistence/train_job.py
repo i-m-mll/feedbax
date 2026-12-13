@@ -1,21 +1,26 @@
-"""Retain and transfer a Train attempt's exact bindings and the checkpoints it has published."""
+"""A Train attempt's publications: one small object per checkpoint, each naming the publication before it.
+
+``jobs/<attempt>`` and ``held/<request>`` name the newest publication; a walk follows ``previous``. A continuation's
+first publication names the publication it resumed from, so one chain is a Train's whole lineage.
+"""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
-from typing import TYPE_CHECKING, NamedTuple
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from pydantic import Field, model_validator
 
 from feedbax.contracts.artifact_custody import (
     ContentBinding, ContentObjectRef, ContentTreeRef, StoreTransferProgress,
 )
-from feedbax.contracts.base import StrictModel, sha256_bytes
+from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
 from feedbax.contracts.effective_success import Bindings, RequestObject, Success
-from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef, read_store_closure_ref
+from feedbax.contracts.store_closure import PublicationRoot, ReceiptRoot, StoreClosureRef, read_store_closure_ref
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.train_metrics import read_metric_prefix
@@ -25,46 +30,86 @@ if TYPE_CHECKING:
 
 
 class TrainJobCheckpoint(StrictModel):
+    """What one publication adds: the Model at an update, its validity tree, and the metric prefix to that update."""
+
     pointer: CheckpointLatestPointer
     content: ContentBinding
     validity: ContentTreeRef | None = Field(default=None, exclude_if=lambda value: value is None)
     metrics_prefix: ContentObjectRef | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-class TrainJobEntry(StrictModel):
+class TrainAttempt(StrictModel):
+    """What every publication of one Train attempt shares, stored once per attempt."""
+
     attempt: str
     request: RequestObject
     inputs: Bindings
     binding: ContentObjectRef
     """The exact bytes of the attempt's ``binding.json``."""
-    checkpoints: tuple[TrainJobCheckpoint, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
-    def exact_attempt(self) -> TrainJobEntry:
-        coordinates = [checkpoint.pointer.completed_updates for checkpoint in self.checkpoints]
-        if (
-            not self.request.id.startswith("train:")
-            or any(checkpoint.pointer.run_id != self.attempt for checkpoint in self.checkpoints)
-            or any(value is None for value in coordinates)
-            or len(set(coordinates)) != len(coordinates)
-            or coordinates != sorted(value for value in coordinates if value is not None)
-        ):
-            raise ValueError("Train progress does not name ordered publications of the exact attempt")
+    def train_request(self) -> TrainAttempt:
+        if not self.request.id.startswith("train:"):
+            raise ValueError("A Train attempt names a request that is no Train")
         return self
+
+
+class TrainPublication(StrictModel):
+    """One checkpoint a Train attempt published, after ``previous``: the publication before it in the attempt, or for
+    a continuation's first, the publication it resumed from."""
+
+    attempt: ContentObjectRef
+    previous: ContentObjectRef | None = Field(default=None, exclude_if=lambda value: value is None)
+    checkpoint: TrainJobCheckpoint
+
+
+@dataclass(frozen=True)
+class TrainJob:
+    """A publication as read, with its attempt: the newest of an attempt is what a Resume continues from."""
+
+    ref: ContentObjectRef
+    publication: TrainPublication
+    header: TrainAttempt
+
+    @property
+    def attempt(self) -> str:
+        return self.header.attempt
+
+    @property
+    def request(self) -> RequestObject:
+        return self.header.request
+
+    @property
+    def inputs(self) -> Bindings:
+        return self.header.inputs
+
+    @property
+    def binding(self) -> ContentObjectRef:
+        return self.header.binding
 
     @property
     def recovery(self) -> TrainJobCheckpoint:
-        return self.checkpoints[-1]
+        return self.publication.checkpoint
+
+    @property
+    def previous(self) -> ContentObjectRef | None:
+        return self.publication.previous
 
     @property
     def object_ref(self) -> ContentObjectRef:
-        """The exact binding object named by the committed job ref."""
-        raw = self._canonical_bytes()
-        digest = sha256_bytes(raw)
-        return ContentObjectRef((digest, len(raw)))
+        return self.ref
 
-    def _canonical_bytes(self) -> bytes:
-        return canonical_json_v2_bytes(self.model_dump(mode="json"))
+
+@dataclass(frozen=True)
+class TrainStart:
+    """An attempt with no publication yet, and the publication it resumed from, if any."""
+
+    attempt: TrainAttempt
+    resumed: ContentObjectRef | None
+
+
+def _canonical(model: StrictModel) -> bytes:
+    return canonical_json_v2_bytes(model.model_dump(mode="json"))
 
 
 def _job_ref(attempt: str) -> str:
@@ -73,88 +118,135 @@ def _job_ref(attempt: str) -> str:
     return f"jobs/{attempt}"
 
 
-def _origins(entry: TrainJobEntry) -> tuple[ContentObjectRef, ...]:
+def _held_ref(request: str) -> str:
+    return f"held/{request}"
+
+
+def _named(tip: ContentObjectRef) -> dict:
+    return StoreClosureRef(roots=(PublicationRoot(publication=tip),), include_ancestry=True).model_dump(mode="json")
+
+
+def named_publication(value: dict) -> ContentObjectRef:
+    roots = read_store_closure_ref(value).roots
+    if len(roots) != 1 or not isinstance(root := roots[0], PublicationRoot):
+        raise ValueError("A Train ref names no publication")
+    return root.publication
+
+
+def _read[T: StrictModel](store: ImmutableArtifactBlobProvider, kind: type[T], ref: ContentObjectRef) -> T:
+    raw = store.get_object(ref)
+    model = kind.model_validate_json(raw)
+    if _canonical(model) != raw:
+        raise ValueError(f"{kind.__name__} is not canonical")
+    return model
+
+
+def read_publication(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> TrainJob:
+    publication = _read(store, TrainPublication, ref)
+    header = _read(store, TrainAttempt, publication.attempt)
+    if publication.checkpoint.pointer.run_id != header.attempt:
+        raise ValueError("A Train publication names a checkpoint of another attempt")
+    return TrainJob(ref, publication, header)
+
+
+def publications(
+    store: ImmutableArtifactBlobProvider, tip: ContentObjectRef, *, until: ContentObjectRef | None = None,
+) -> Iterator[TrainJob]:
+    """The chain from ``tip``, newest first, stopping before ``until``. Within one attempt updates increase; a
+    continuation's first publication follows the one it resumed from, of the same request."""
+    ref: ContentObjectRef | None = tip
+    newer: TrainJob | None = None
+    while ref is not None and ref != until:
+        job = read_publication(store, ref)
+        if newer is not None and (
+            job.request.id != newer.request.id
+            or (job.attempt == newer.attempt
+                and job.recovery.pointer.completed_updates >= newer.recovery.pointer.completed_updates)
+            or job.recovery.pointer.completed_updates > newer.recovery.pointer.completed_updates
+        ):
+            raise ValueError("A Train publication's previous is not an earlier publication of its lineage")
+        yield job
+        newer, ref = job, job.previous
+    if ref != until:
+        raise ValueError("A Train publication chain does not reach its held publication")
+
+
+def publication_roots(
+    store: ImmutableArtifactBlobProvider, closure: StoreClosureRef,
+) -> StoreClosureRef:
+    """``closure`` with each publication root replaced by what its chain holds: each publication and attempt, the
+    attempt's request, documents, binding and input receipts, each checkpoint's trees, and the metric history."""
+    if not any(isinstance(root, PublicationRoot) for root in closure.roots):
+        return closure
+    roots: list[ReceiptRoot | ContentObjectRef | ContentTreeRef] = []
+    headers: set[str] = set()
+    prefixes: set[str] = set()
+    for root in closure.roots:
+        if not isinstance(root, PublicationRoot):
+            roots.append(root)
+            continue
+        for job in publications(store, root.publication):
+            roots.append(job.ref)
+            if job.publication.attempt.sha256 not in headers:
+                headers.add(job.publication.attempt.sha256)
+                roots.extend((job.publication.attempt, job.request.object, *job.request.documents, job.binding))
+                roots.extend(ReceiptRoot(receipt=origin) for origin in _origins(job.header))
+                prefix = job.recovery.metrics_prefix
+                if prefix is not None and prefix.sha256 not in prefixes:
+                    history = read_metric_prefix(store, prefix, completed=job.recovery.pointer.completed_updates)
+                    prefixes.update(ref.sha256 for ref, _ in history.chunks)
+                    roots.extend(history.references)
+            roots.append(job.recovery.content.tree)
+            if job.recovery.validity is not None:
+                roots.append(job.recovery.validity)
+    return closure.model_copy(update={"roots": tuple(roots)})
+
+
+def _origins(header: TrainAttempt) -> tuple[ContentObjectRef, ...]:
     return tuple({
         member.selection.receipt.sha256: member.selection.receipt
-        for members in entry.inputs.values() for member in members if member.selection is not None
+        for members in header.inputs.values() for member in members if member.selection is not None
     }.values())
 
 
-def _closure(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, entry: TrainJobEntry) -> StoreClosureRef:
-    recovery = entry.recovery
-    history = read_metric_prefix(store, recovery.metrics_prefix, completed=recovery.pointer.completed_updates)
-    return _entry_closure(ref, entry, history.references)
-
-
-def _entry_closure(
-    ref: ContentObjectRef, entry: TrainJobEntry, history: tuple[ContentObjectRef, ...],
-) -> StoreClosureRef:
-    return StoreClosureRef(
-        roots=(ref, entry.request.object, *entry.request.documents, entry.binding,
-               *(ReceiptRoot(receipt=origin) for origin in _origins(entry)),
-               *_publication_roots(entry.checkpoints),
-               *history),
-        include_ancestry=True,
-    )
-
-
-def _publication_roots(checkpoints: tuple[TrainJobCheckpoint, ...]) -> tuple[ContentTreeRef, ...]:
-    return (
-        *(checkpoint.content.tree for checkpoint in checkpoints),
-        *(checkpoint.validity for checkpoint in checkpoints if checkpoint.validity is not None),
-    )
-
-
-class _Added(NamedTuple):
-    """What an entry's added publications introduce beyond the entry it extends."""
-
-    history: tuple[ContentObjectRef, ...]
-    """The metric history references the added publications add."""
-    roots: tuple[ContentObjectRef | ContentTreeRef, ...]
-    """The entry, the added publications' trees, and ``history``."""
-    held: frozenset[str]
-    """Digests of the objects named by the last held publication's validity tree."""
-
-
-def _verify_entry(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) -> None:
-    _verify_origin(store, entry)
-    _verify_checkpoints(store, entry)
-
-
-def _verify_origin(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) -> None:
+def _verify_origin(store: ImmutableArtifactBlobProvider, header: TrainAttempt) -> None:
     from feedbax.persistence.canonical_train import StoredTrainBinding
 
-    SuccessView(store).verify_bindings(entry.request, entry.inputs)
-    if StoredTrainBinding.model_validate_json(store.get_object(entry.binding)).request_id != entry.request.id:
+    SuccessView(store).verify_bindings(header.request, header.inputs)
+    if StoredTrainBinding.model_validate_json(store.get_object(header.binding)).request_id != header.request.id:
         raise ValueError("Train binding differs from the retained Train request")
 
 
-def _verify_checkpoints(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) -> None:
-    _verify_added(store, entry, None)
-
-
-def _verify_added(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry, held: TrainJobEntry | None) -> _Added:
-    """Verify the publications ``entry`` adds to ``held``, each object once.
-
-    Objects named by the last held publication's validity tree are held already and are not verified again.
-    """
+def _verify_added(
+    store: ImmutableArtifactBlobProvider, header: TrainAttempt, added: Sequence[TrainJobCheckpoint],
+    last: TrainJobCheckpoint | None,
+) -> None:
+    """Verify the checkpoints ``added`` after ``last``, each object once; what ``last`` names is held already."""
     from feedbax.persistence.method_checkpoint import verify_method_checkpoint_content
     from feedbax.persistence.receipt_content import tree_objects
 
-    last = held.recovery if held is not None else None
-    added = entry.checkpoints[len(held.checkpoints):] if held is not None else entry.checkpoints
+    updates = [checkpoint.pointer.completed_updates for checkpoint in added]
+    if (
+        not added or any(checkpoint.pointer.run_id != header.attempt for checkpoint in added)
+        or updates != sorted(set(updates))
+        or (last is not None and last.pointer.run_id == header.attempt and updates[0] <= last.pointer.completed_updates)
+    ):
+        raise ValueError("Train progress does not name ordered publications of the exact attempt")
+    newest = added[-1]
     history = read_metric_prefix(
-        store, entry.recovery.metrics_prefix, completed=entry.recovery.pointer.completed_updates,
+        store, newest.metrics_prefix, completed=newest.pointer.completed_updates,
         until=last.metrics_prefix if last is not None else None,
     )
     known = frozenset(
         ref.sha256 for ref in tree_objects(store, last.validity)
     ) if last is not None and last.validity is not None else frozenset()
     verified = set(known)
-    prefixes = {node.end_inclusive: ref for ref, node in history.chunks}
+    prefixes: dict[int, ContentObjectRef | None] = {node.end_inclusive: ref for ref, node in history.chunks}
+    if last is not None:
+        prefixes.setdefault(last.pointer.completed_updates, last.metrics_prefix)
     for checkpoint in added:
         manifest = verify_method_checkpoint_content(store, checkpoint.pointer, checkpoint.content)
-        if manifest.identity.request_id != entry.request.id:
+        if manifest.identity.request_id != header.request.id:
             raise ValueError("Train checkpoint differs from the retained Train request")
         if manifest.validity != checkpoint.validity:
             raise ValueError("Train checkpoint validity differs from its exact transaction")
@@ -171,194 +263,261 @@ def _verify_added(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry, he
                     verified.add(ref.sha256)
     for _, node in history.chunks:
         store.verify_object(node.container)
-    return _Added(
-        history=history.references,
-        roots=(entry.object_ref, *_publication_roots(added), *history.references),
-        held=known,
-    )
 
 
-def extends(entry: TrainJobEntry, held: TrainJobEntry) -> bool:
-    """Whether ``entry`` is ``held`` with zero or more later publications."""
-    return (
-        (entry.attempt, entry.request, entry.inputs, entry.binding)
-        == (held.attempt, held.request, held.inputs, held.binding)
-        and entry.checkpoints[:len(held.checkpoints)] == held.checkpoints
-    )
+def advance_train_job(
+    store: ImmutableArtifactBlobProvider, held: TrainJob | TrainStart, added: Sequence[TrainJobCheckpoint],
+) -> ContentObjectRef:
+    """Publish ``added`` after ``held``, the attempt's newest publication, or as its first after what it resumed from.
 
-
-def advance_train_job(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) -> ContentObjectRef:
-    """Advance the attempt's retained entry to ``entry``, which must extend what the Store holds.
-
-    Only the publications that ``entry`` adds are verified, so one advance costs the same at
-    every publication.
+    Only ``added`` is verified and written, one object per checkpoint and one ref, so a publication costs the same
+    however many the attempt holds.
     """
-    name = _job_ref(entry.attempt)
+    if isinstance(held, TrainStart):
+        header, previous = held.attempt, held.resumed
+        last = read_publication(store, previous).recovery if previous is not None else None
+        expected = None
+    else:
+        header, previous, last, expected = held.header, held.ref, held.recovery, held.ref
+    name = _job_ref(header.attempt)
     with store._exclusive_lock():
         current = store.read_ref(name)
-        if current is None:
-            _verify_origin(store, entry)
-            held, kept = None, ()
-        else:
-            closure = read_store_closure_ref(current)
-            held_ref = _entry_ref(closure, None)
-            held = TrainJobEntry.model_validate_json(store.get_object(held_ref))
-            if not extends(entry, held):
-                raise ValueError("Train attempt already has different retained custody")
-            kept = closure.roots[len(_entry_closure(held_ref, held, ()).roots):]
-        history = (*kept, *_verify_added(store, entry, held).history)
-        ref = store.store_object(entry._canonical_bytes())
-        replacement = _entry_closure(ref, entry, history).model_dump(mode="json")
-        if current != replacement and not store.compare_and_swap_ref(name, expected=current, replacement=replacement):
+        if (named_publication(current) if current is not None else None) != expected:
             raise ValueError("Train attempt custody changed during its advance")
-        return ref
+        if isinstance(held, TrainStart):
+            _verify_origin(store, header)
+            attempt = store.store_object(_canonical(header))
+        else:
+            attempt = held.publication.attempt
+        _verify_added(store, header, added, last)
+        for checkpoint in added:
+            previous = store.store_object(_canonical(TrainPublication(
+                attempt=attempt, previous=previous, checkpoint=checkpoint,
+            )))
+        assert previous is not None
+        if not store.compare_and_swap_ref(name, expected=current, replacement=_named(previous)):
+            raise ValueError("Train attempt custody changed during its advance")
+        return previous
+
+
+@dataclass(frozen=True)
+class Additions:
+    """What a Store's newest publication of an attempt adds to the newest a destination holds."""
+
+    newest: TrainJob
+    added: tuple[TrainJob, ...]
+    """The publications after ``last``, oldest first."""
+    last: TrainJob | None
+    """The publication ``added`` follows: the held one, the one the attempt resumed from, or None."""
+    held: ContentObjectRef | None
+
+
+def train_additions(
+    store: ImmutableArtifactBlobProvider, tip: ContentObjectRef, attempt: str, request: str,
+    held: ContentObjectRef | None,
+) -> Additions:
+    """The publications of ``attempt`` from ``tip`` back to ``held``, which they must extend."""
+    added: list[TrainJob] = []
+    last: TrainJob | None = None
+    for job in publications(store, tip):
+        if job.ref == held or job.attempt != attempt:
+            last = job
+            break
+        added.append(job)
+    newest = added[0] if added else read_publication(store, tip)
+    if newest.attempt != attempt or newest.request.id != request:
+        raise ValueError("Collected Train binding differs from the mirrored request")
+    if held is not None and (last.ref if last is not None else None) != held and tip != held:
+        raise ValueError("Collected Train progress does not extend the held progress of its attempt")
+    return Additions(newest, tuple(reversed(added)), last, held)
+
+
+def verify_additions(store: ImmutableArtifactBlobProvider, additions: Additions) -> None:
+    """Verify what ``additions`` adds: its origin too when nothing of the attempt was held."""
+    if not additions.added:
+        return
+    if additions.held is None:
+        _verify_origin(store, additions.newest.header)
+    _verify_added(
+        store, additions.newest.header, tuple(job.recovery for job in additions.added),
+        additions.last.recovery if additions.last is not None else None,
+    )
+
+
+def addition_roots(
+    store: ImmutableArtifactBlobProvider, additions: Additions,
+) -> tuple[tuple[ContentObjectRef | ContentTreeRef, ...], frozenset[str]]:
+    """The roots of what ``additions`` adds to a held publication, and the objects of the held publication's validity
+    tree, which a destination holds already."""
+    from feedbax.persistence.receipt_content import tree_objects
+
+    last = additions.last.recovery if additions.last is not None else None
+    newest = additions.newest.recovery
+    history = read_metric_prefix(
+        store, newest.metrics_prefix, completed=newest.pointer.completed_updates,
+        until=last.metrics_prefix if last is not None else None,
+    )
+    roots: list[ContentObjectRef | ContentTreeRef] = []
+    for job in additions.added:
+        roots.extend((job.ref, job.recovery.content.tree))
+        if job.recovery.validity is not None:
+            roots.append(job.recovery.validity)
+    held = frozenset(
+        ref.sha256 for ref in tree_objects(store, last.validity)
+    ) if last is not None and last.validity is not None else frozenset()
+    return (*roots, *history.references), held
+
+
+def admit_train_job(
+    store: ImmutableArtifactBlobProvider, tip: ContentObjectRef, attempt: str, request: str,
+) -> TrainJob:
+    """Name ``tip``, whose objects ``store`` holds, as ``attempt``'s newest publication, verifying what the attempt
+    published after the newest publication ``store`` held for it: its origin too when it held none."""
+    name = _job_ref(attempt)
+    with store._exclusive_lock():
+        current = store.read_ref(name)
+        additions = train_additions(store, tip, attempt, request, named_publication(current) if current is not None else None)
+        verify_additions(store, additions)
+        if additions.added and not store.compare_and_swap_ref(name, expected=current, replacement=_named(tip)):
+            raise ValueError("Train attempt custody changed during its collection")
+        return additions.newest
+
+
+def _verify_recovery(store: ImmutableArtifactBlobProvider, job: TrainJob) -> None:
+    from feedbax.persistence.method_checkpoint import verify_method_checkpoint_content
+
+    _verify_origin(store, job.header)
+    manifest = verify_method_checkpoint_content(store, job.recovery.pointer, job.recovery.content)
+    if manifest.identity.request_id != job.request.id:
+        raise ValueError("Train checkpoint differs from the retained Train request")
 
 
 def read_train_job(
     store: ImmutableArtifactBlobProvider, attempt: str, *, expected: ContentObjectRef | None = None,
-) -> TrainJobEntry:
-    """Read a committed job entry and authenticate the custody needed for Resume: its origin and every checkpoint."""
-    if (entry := _read_train_job(store, attempt, expected, _verify_entry, history=True)) is None:
+) -> TrainJob:
+    """Read an attempt's newest publication and authenticate what a Resume needs: its origin and its checkpoint."""
+    def section() -> TrainJob | None:
+        job = read_named_train_job(store, attempt)
+        if job is not None:
+            if expected is not None and job.ref != expected:
+                raise ValueError("Train job entry differs from the observed Store reference")
+            _verify_recovery(store, job)
+        return job
+
+    if (job := store.read_section(section)) is None:
         raise FileNotFoundError(f"No collected checkpoint for Train attempt {attempt!r}")
-    return entry
+    return job
 
 
-def read_train_job_entry(store: ImmutableArtifactBlobProvider, attempt: str) -> TrainJobEntry:
-    """Read a committed job entry and authenticate it and its origin, but not its checkpoints.
-
-    A reader verifies the checkpoints it uses, so the cost follows what it returns, not the lineage: the entry's
-    metric history is not read either.
-    """
-    if (entry := _read_train_job(store, attempt, None, _verify_origin, history=False)) is None:
-        raise FileNotFoundError(f"No collected checkpoint for Train attempt {attempt!r}")
-    return entry
-
-
-def read_named_train_job(store: ImmutableArtifactBlobProvider, attempt: str) -> TrainJobEntry | None:
-    """Read the entry the Store names for ``attempt``, authenticating neither its origin nor its checkpoints: a reader
-    verifies the checkpoints it returns. None when the Store collected no checkpoint of ``attempt``, as for an
+def read_named_train_job(store: ImmutableArtifactBlobProvider, attempt: str) -> TrainJob | None:
+    """The newest publication the Store names for ``attempt``, authenticating neither its origin nor its checkpoint: a
+    reader verifies the checkpoints it returns. None when the Store collected no checkpoint of ``attempt``, as for an
     attempt lost or interrupted before its first."""
-    return _read_train_job(store, attempt, None, lambda store, entry: None, history=False)
+    raw = store.read_ref(_job_ref(attempt))
+    if raw is None:
+        return None
+    job = read_publication(store, named_publication(raw))
+    if job.attempt != attempt:
+        raise ValueError("Train job entry differs from its named attempt")
+    return job
+
+
+def held_train_job_ref(store: ImmutableArtifactBlobProvider, attempt: str) -> ContentObjectRef | None:
+    """The newest publication ``store`` holds for ``attempt``, without verifying its content."""
+    raw = store.read_ref(_job_ref(attempt))
+    return named_publication(raw) if raw is not None else None
+
+
+def attempt_checkpoints(store: ImmutableArtifactBlobProvider, job: TrainJob) -> tuple[TrainJobCheckpoint, ...]:
+    """The checkpoints ``job``'s attempt published up to ``job``, oldest first."""
+    found = []
+    for item in publications(store, job.ref):
+        if item.attempt != job.attempt:
+            break
+        found.append(item.recovery)
+    return tuple(reversed(found))
+
+
+def published_at(store: ImmutableArtifactBlobProvider, run_id: str, transaction_id: str, manifest_sha256: str) -> TrainJob:
+    """The publication of attempt ``run_id``'s checkpoint of ``transaction_id``, in its attempt's chain."""
+    job = read_named_train_job(store, run_id)
+    if job is not None:
+        for item in publications(store, job.ref):
+            if item.attempt != run_id:
+                break
+            pointer = item.recovery.pointer
+            if (pointer.transaction_id, pointer.manifest_sha256) == (transaction_id, manifest_sha256):
+                return item
+    raise ValueError("The checkpoint a Train attempt resumed from is not in its predecessor's publications")
 
 
 def attempt_start(store: ImmutableArtifactBlobProvider, receipt: Success) -> int:
     """The update the Train attempt of ``receipt`` started from: its segment's start, or the update of the checkpoint
-    it resumed from, as the entry of the attempt that published that checkpoint holds it."""
+    it resumed from."""
     if receipt.continuation is None:
         raise ValueError("The Train receipt has no final update coordinate")
     recovery = receipt.recovery
     if recovery is None:
         return receipt.continuation.clock.segment_start
-    for checkpoint in read_named_train_job(store, recovery.run_id).checkpoints:
-        pointer = checkpoint.pointer
-        if (pointer.transaction_id, pointer.manifest_sha256) == (recovery.transaction_id, recovery.manifest_sha256):
-            return pointer.completed_updates
-    raise ValueError("The checkpoint a Train attempt resumed from is not in its predecessor's entry")
+    return published_at(
+        store, recovery.run_id, recovery.transaction_id, recovery.manifest_sha256,
+    ).recovery.pointer.completed_updates
 
 
 def held_train_attempt(store: ImmutableArtifactBlobProvider, request: str) -> str | None:
-    """The attempt whose entry the Store holds as ``request``'s progress, if any."""
+    """The attempt whose newest publication the Store holds as ``request``'s progress, if any."""
+    tip = held_train_tip(store, request)
+    return read_publication(store, tip).attempt if tip is not None else None
+
+
+def held_train_tip(store: ImmutableArtifactBlobProvider, request: str) -> ContentObjectRef | None:
+    """The publication the Store holds as ``request``'s progress, if any."""
     raw = store.read_ref(_held_ref(request))
-    if raw is None:
-        return None
-    return TrainJobEntry.model_validate_json(store.get_object(_entry_ref(read_store_closure_ref(raw), None))).attempt
+    return named_publication(raw) if raw is not None else None
 
 
-def _read_train_job(
-    store: ImmutableArtifactBlobProvider, attempt: str, expected: ContentObjectRef | None,
-    verify: Callable[[ImmutableArtifactBlobProvider, TrainJobEntry], None], *, history: bool,
-) -> TrainJobEntry | None:
-    def section() -> TrainJobEntry | None:
-        raw = store.read_ref(_job_ref(attempt))
-        if raw is None:
-            return None
-        entry = _read_entry(store, read_store_closure_ref(raw), attempt, expected=expected, history=history)
-        verify(store, entry)
-        return entry
+def hold_train_job(store: ImmutableArtifactBlobProvider, job: TrainJob) -> None:
+    """Name a collected attempt's newest publication as its request's held progress.
 
-    return store.read_section(section)
-
-
-def _held_ref(request: str) -> str:
-    return f"held/{request}"
-
-
-def hold_train_job(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) -> None:
-    """Name a collected attempt's entry as its request's held progress.
-
-    It replaces the held entry unless that one continues this attempt: an older attempt collected late does not
+    It replaces the held publication unless that one continues this attempt: an older attempt collected late does not
     displace its continuation.
     """
     with store._exclusive_lock():
-        closure = store.read_ref(_job_ref(entry.attempt))
-        if closure is None or _entry_ref(read_store_closure_ref(closure), None) != entry.object_ref:
+        if held_train_job_ref(store, job.attempt) != job.ref:
             raise ValueError("Held Train progress differs from the attempt's retained custody")
-        name = _held_ref(entry.request.id)
+        name = _held_ref(job.request.id)
         current = store.read_ref(name)
         if current is not None:
-            lineage = train_lineage(store, entry.request.id, held_train_attempt(store, entry.request.id))
-            if entry.attempt in (held.attempt for held in lineage[1:]):
+            held = named_publication(current)
+            newest = read_publication(store, held).attempt
+            if newest != job.attempt and any(item.attempt == job.attempt for item in publications(store, held)):
                 return
-        if not store.compare_and_swap_ref(name, expected=current, replacement=closure):
+        if not store.compare_and_swap_ref(name, expected=current, replacement=_named(job.ref)):
             raise ValueError(f"Held Train progress changed during collection: {name}")
 
 
-def train_lineage(store: ImmutableArtifactBlobProvider, request: str, attempt: str | None) -> tuple[TrainJobEntry, ...]:
-    """The entries of ``attempt`` and of each attempt it continues, newest first, as far as the Store holds them."""
-    from feedbax.persistence.canonical_train import StoredTrainBinding
-
-    lineage = []
-    while attempt is not None and (entry := read_named_train_job(store, attempt)) is not None:
-        if entry.request.id != request:
-            raise ValueError("A Train attempt's entry names a different request")
-        binding = StoredTrainBinding.model_validate_json(store.get_object(entry.binding))
-        if binding.request_id != request:
-            raise ValueError("A Train attempt's binding names a different request")
-        lineage.append(entry)
-        attempt = binding.collected_resume or (binding.resume.run_id if binding.resume is not None else None)
+def train_lineage(store: ImmutableArtifactBlobProvider, request: str, attempt: str | None) -> tuple[TrainJob, ...]:
+    """The newest publication of ``attempt`` and of each attempt it continues, newest first, as far as the Store
+    holds them."""
+    if attempt is None or (job := read_named_train_job(store, attempt)) is None:
+        return ()
+    lineage: list[TrainJob] = []
+    for item in publications(store, job.ref):
+        if item.request.id != request:
+            raise ValueError("A Train attempt's publication names a different request")
+        if not lineage or lineage[-1].attempt != item.attempt:
+            lineage.append(item)
     return tuple(lineage)
-
-def _entry_ref(closure: StoreClosureRef, expected: ContentObjectRef | None) -> ContentObjectRef:
-    ref = closure.roots[0]
-    if not isinstance(ref, ContentObjectRef):
-        raise ValueError("Train job closure does not start with its binding object")
-    if expected is not None and ref != expected:
-        raise ValueError("Train job entry differs from the observed Store reference")
-    return ref
-
-
-def _read_entry(
-    store: ImmutableArtifactBlobProvider, closure: StoreClosureRef, attempt: str,
-    *, expected: ContentObjectRef | None, history: bool = True,
-) -> TrainJobEntry:
-    """Read the entry ``closure`` names; ``history=False`` leaves its metric history roots unread and unchecked."""
-    ref = _entry_ref(closure, expected)
-    data = store.get_object(ref)
-    entry = TrainJobEntry.model_validate_json(data)
-    if history:
-        named = closure == _closure(store, ref, entry)
-    else:
-        own = _entry_closure(ref, entry, ())
-        named = closure.include_ancestry == own.include_ancestry and closure.roots[:len(own.roots)] == own.roots
-    if entry.attempt != attempt or not named or data != entry._canonical_bytes():
-        raise ValueError("Train job entry differs from its named closure")
-    return entry
-
-
-def held_train_job_ref(store: ImmutableArtifactBlobProvider, attempt: str) -> ContentObjectRef | None:
-    """The entry ``store`` holds for ``attempt``, without verifying its content."""
-    raw = store.read_ref(_job_ref(attempt))
-    return _entry_ref(read_store_closure_ref(raw), None) if raw is not None else None
 
 
 def collect_train_job(
     source: StoreEndpoint, destination: ImmutableArtifactBlobProvider,
     *, attempt: str, request_id: str, expected: ContentObjectRef | None = None,
     progress: Callable[[StoreTransferProgress], None] | None = None,
-) -> TrainJobEntry:
-    """Advance ``destination``'s entry for ``attempt`` to the source's current one, or to exactly ``expected``.
+) -> TrainJob:
+    """Advance ``destination``'s publications of ``attempt`` to the source's newest, or to exactly ``expected``.
 
-    Only what the held entry does not already name is transferred and verified.
+    Only what the held publication does not already name is transferred and verified.
     """
     from feedbax.persistence.store_sync import _collect_train_job
 

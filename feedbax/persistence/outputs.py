@@ -35,7 +35,7 @@ from feedbax.contracts.request_refs import (
 from feedbax.contracts.rollout import ResolvedRolloutMember
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.persistence.train_job import TrainJobCheckpoint, TrainJobEntry, held_train_attempt, train_lineage
+from feedbax.persistence.train_job import TrainJob, held_train_job_ref, held_train_tip, publications
 
 if TYPE_CHECKING:
     from feedbax.contracts.method_checkpoint import MethodCheckpointManifest
@@ -164,11 +164,16 @@ class HostFacts:
 
 @dataclass(frozen=True)
 class Publications:
-    """What a Train's lineage published: its attempts' entries, newest first, and each update's checkpoint with the
-    entry that published it."""
+    """What a Train's lineage published: its chain of publications, newest first, and each update's publication (the
+    newer, for an update a continuation published again)."""
 
-    attempts: tuple[TrainJobEntry, ...]
-    updates: Mapping[int, tuple[TrainJobCheckpoint, TrainJobEntry]]
+    chain: tuple[TrainJob, ...]
+    updates: Mapping[int, TrainJob]
+
+    @property
+    def last(self) -> TrainJob | None:
+        """The newest publication of the lineage: its last checkpoint."""
+        return self.chain[0] if self.chain else None
 
 
 def resolve(
@@ -375,16 +380,15 @@ def _updates(
     results: list[Resolved] = []
     for update in read.items.updates:
         if (found := published.updates.get(update)) is not None:
-            checkpoint, entry = found
             try:
-                manifest, source = _publication(store.store, checkpoint, entry)
+                manifest, source = _publication(store.store, found)
             except (OSError, ValueError):
                 results.append(OutputUnreadable(producer=read.producer, output=f"{read.role}/{update}"))
                 continue
             product = model_product(manifest)
             results.append(Bound(
                 product.name, product.content, product.descriptor, InStore(),
-                CheckpointModelSourceEvidence(producer=entry.request, publication=source), update,
+                CheckpointModelSourceEvidence(producer=found.request, publication=source), update,
             ))
         elif terminal is not None and terminal[0] == update and ref is not None:
             product = terminal[1]
@@ -417,7 +421,8 @@ def can_still_publish(
         return False
     if not isinstance(read.items, Updates):
         return True
-    reached = max(train_publications(store, read.producer, host.attempts.get(read.producer)).updates, default=-1)
+    last = train_publications(store, read.producer, host.attempts.get(read.producer)).last
+    reached = last.recovery.pointer.completed_updates if last is not None else -1
     unbound = [
         update for update, result in zip(read.items.updates, results, strict=True) if not isinstance(result, Bound)
     ]
@@ -427,45 +432,51 @@ def can_still_publish(
 
 
 def _publication(
-    store: ImmutableArtifactBlobProvider, checkpoint: TrainJobCheckpoint, entry: TrainJobEntry,
+    store: ImmutableArtifactBlobProvider, job: TrainJob,
 ) -> tuple[MethodCheckpointManifest, CheckpointPublicationSource]:
     """A published checkpoint's verified manifest and the evidence a reader records of it."""
     from feedbax.persistence.method_checkpoint import verify_method_checkpoint_content
 
+    checkpoint = job.recovery
     manifest = verify_method_checkpoint_content(store, checkpoint.pointer, checkpoint.content)
     files = {file.relative_path: file.object for file in store.get_tree(checkpoint.content.tree).files}
     return manifest, CheckpointPublicationSource(
         pointer=checkpoint.pointer, transaction=files[checkpoint.pointer.manifest_relative_path],
-        train_binding=entry.binding,
+        train_binding=job.binding,
     )
 
 
 def train_publications(
     store: SuccessView, request: RequestId, attempt: str | None, *, receipt: Success | None = None,
 ) -> Publications:
-    """Every update a Train's lineage published, whichever attempt published it and wherever that attempt ran.
+    """Every update a Train's lineage published, whichever attempt published it and wherever that attempt ran: a
+    walk of one chain of publications.
 
-    The lineage starts from the newest of: the attempt the Host names (its live or latest), the attempt of the
-    request's receipt, and the attempt whose entry the Store holds for the request; each entry's binding names the
-    attempt it continues. ``receipt`` is the request's current receipt, when the caller has read it.
+    The chain starts from the newest of: the newest publication of the attempt the Host names (its live or latest),
+    of the attempt of the request's receipt, and the publication the Store holds for the request. ``receipt`` is the
+    request's current receipt, when the caller has read it.
     """
     if receipt is None and (ref := store.authored_ref(request)) is not None:
         receipt = store.read_receipt(ref)
-    lineages: list[tuple[TrainJobEntry, ...]] = []
-    for start in (attempt, receipt.attempt if receipt is not None else None, held_train_attempt(store.store, request)):
-        if start is not None and not any(start == entry.attempt for lineage in lineages for entry in lineage):
-            if lineage := train_lineage(store.store, request, start):
-                lineages.append(lineage)
-    attempts = {entry.attempt for lineage in lineages for entry in lineage}
+    tips = [
+        tip for tip in (
+            *(held_train_job_ref(store.store, start) for start in (attempt, receipt.attempt if receipt else None)
+              if start is not None),
+            held_train_tip(store.store, request),
+        ) if tip is not None
+    ]
+    named = {tip.sha256 for tip in tips}
+    chains: list[tuple[tuple[TrainJob, ...], frozenset[str]]] = []
+    for tip in tips:
+        if not any(tip.sha256 in refs for _, refs in chains):
+            chain = tuple(publications(store.store, tip))
+            if chain[0].request.id != request:
+                raise ValueError("A Train attempt's publication names a different request")
+            chains.append((chain, frozenset(job.ref.sha256 for job in chain)))
     newest = next(
-        (lineage for lineage in lineages if {entry.attempt for entry in lineage} == attempts),
-        lineages[0] if lineages else (),
+        (chain for chain, refs in chains if refs >= named), chains[0][0] if chains else (),
     )
-    updates = {
-        checkpoint.pointer.completed_updates: (checkpoint, entry)
-        for entry in reversed(newest) for checkpoint in entry.checkpoints
-    }
-    return Publications(newest, updates)
+    return Publications(newest, {job.recovery.pointer.completed_updates: job for job in reversed(newest)})
 
 
 def checkpoint_read(reference: object) -> Read | None:
@@ -573,8 +584,10 @@ def _train_request(store: SuccessView, producer: RequestId, host: HostFacts | No
     if (ref := store.authored_ref(producer)) is not None:
         return store.read_receipt(ref).request
     newest = host.attempts.get(producer) if host is not None else None
-    (entry, *_) = train_publications(store, producer, newest).attempts
-    return entry.request
+    last = train_publications(store, producer, newest).last
+    if last is None:
+        raise ValueError(f"Train {producer} has no publication")
+    return last.request
 
 
 def bound_member(key: Name, bound: Bound) -> BoundMember:
@@ -680,7 +693,7 @@ def gap_closure(
             found = published.updates.get(terminal.clock.completed_updates)
             if found is None:
                 return None
-            _, source = _publication(store.store, *found)
+            _, source = _publication(store.store, found)
             if source.occurrence != terminal.provenance:
                 return None
             path = canonical_manifest_path(
@@ -695,11 +708,12 @@ def gap_closure(
             manifest = store.store.store_object(raw)
             verify_train_terminal(store.store, manifest, source, terminal.clock.completed_updates)
             return EvaluationClosure(kind="completion", checkpoint=source, receipt=manifest)
-        if (host is not None and producer in host.jobs) or not published.updates or max(gaps) > (
-            last := max(published.updates)
+        last = published.last
+        if (host is not None and producer in host.jobs) or last is None or max(gaps) > (
+            last.recovery.pointer.completed_updates
         ):
             return None
-        _, source = _publication(store.store, *published.updates[last])
+        _, source = _publication(store.store, last)
         return EvaluationClosure(kind="recovery", checkpoint=source)
     except (OSError, ValueError):
         return None

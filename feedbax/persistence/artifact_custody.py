@@ -1051,13 +1051,17 @@ class ImmutableArtifactBlobProvider:
         return True
 
     def _require_named_objects(self, value: dict[str, JsonValue]) -> None:
-        from feedbax.contracts.store_closure import STORE_CLOSURE_REF_SCHEMA, ReceiptRoot, StoreClosureRef
+        from feedbax.contracts.store_closure import (
+            STORE_CLOSURE_REF_SCHEMA, PublicationRoot, ReceiptRoot, StoreClosureRef,
+        )
 
         if value.get("schema_version") != STORE_CLOSURE_REF_SCHEMA:
             return
         for root in StoreClosureRef.model_validate(value).roots:
             if isinstance(root, ReceiptRoot):
                 ref = root.receipt
+            elif isinstance(root, PublicationRoot):
+                ref = root.publication
             elif isinstance(root, ContentTreeRef):
                 ref = root.descriptor
             else:

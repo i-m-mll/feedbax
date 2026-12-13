@@ -879,7 +879,7 @@ def _train_entries(
 ) -> list[TrainEntry]:
     """The entry of each Train attempt with no result whose request has a current result that neither holds it nor
     resumed from it."""
-    from feedbax.persistence.train_job import TrainJobEntry
+    from feedbax.persistence.train_job import named_publication, read_publication
 
     resumed = set(roots.summaries.recoveries({ref.sha256 for ref in committed.values()}).values())
     found = []
@@ -887,14 +887,12 @@ def _train_entries(
         if (value := roots.ref(name)) is None or (summary := roots.summaries.ref(roots.key, name)) is None:
             continue
         try:
-            (root, *_) = read_store_closure_ref(value).roots
-            assert isinstance(root, ContentObjectRef)
-            entry = TrainJobEntry.model_validate_json(roots.store.get_object(root))
+            job = read_publication(roots.store, named_publication(value))
         except (ValueError, OSError):
             continue
-        attempt, request = entry.attempt, entry.request.id
+        attempt, request = job.attempt, job.request.id
         current = roots.results.authored_ref(request)
-        if attempt in committed or attempt in resumed or current is None or root.sha256 in holds.receipt(current):
+        if attempt in committed or attempt in resumed or current is None or job.ref.sha256 in holds.receipt(current):
             continue
         found.append(TrainEntry(attempt, request, sum(size or 0 for size in summary.objects.values())))
     return found

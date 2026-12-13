@@ -45,6 +45,7 @@ from feedbax.persistence.evidence import RecordedFile, recorded_files
 from feedbax.persistence.store_refs import ref_files, ref_names
 from feedbax.persistence.store_snapshot import RETIRED_REFS
 from feedbax.persistence.receipt_closure import ReceiptClosure, selection_roots
+from feedbax.persistence.train_job import publication_roots
 
 SCHEMA = 9
 _DIGEST = re.compile(rb"[0-9a-f]{64}")
@@ -488,7 +489,7 @@ class ReceiptSummaries:
             found: list[ContentObjectRef] = []
             receipts: tuple[ContentObjectRef, ...] = ()
             if names.selection is not None:
-                roots = selection_roots(names.selection)
+                roots = selection_roots(publication_roots(store, names.selection))
                 receipts = tuple(root.receipt for root in roots.receipts)
                 found.extend(item for root in roots.receipts for item in root.validity_records)
                 found.extend(roots.objects)

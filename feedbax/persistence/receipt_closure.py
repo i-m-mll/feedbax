@@ -33,6 +33,7 @@ from feedbax.persistence.checkpoint_publication import checkpoint_model_objects,
 from feedbax.persistence.metric_exclusion import exclusion_objects
 from feedbax.persistence.receipt_content import ClosureVisitors, continuation_objects, success_content_objects, tree_objects
 from feedbax.persistence.evidence import receipt_evidence_objects
+from feedbax.persistence.train_job import publication_roots
 
 
 @dataclass(frozen=True)
@@ -248,7 +249,7 @@ class ReceiptClosure:
             if objects.setdefault(ref.sha256, ref) != ref:
                 raise ValueError(f"Conflicting object evidence: {ref.sha256}")
 
-        named = selection_roots(closure)
+        named = selection_roots(publication_roots(self.store, closure))
         pending.extend((root, None) for root in named.receipts)
         for ref in named.objects:
             add(ref)

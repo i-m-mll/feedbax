@@ -33,7 +33,7 @@ from feedbax.persistence.dataset import publish_dataset
 from feedbax.persistence.effective_success import SuccessView, store_request
 from feedbax.persistence.evidence import release_staged, stage_outputs
 from feedbax.persistence.outputs import _publication
-from feedbax.persistence.train_job import TrainJobEntry, read_named_train_job
+from feedbax.persistence.train_job import publications, read_named_train_job
 from feedbax.persistence.checkpoint_publication import read_retained_checkpoint
 from feedbax.persistence.canonical_train import train_attempt_path
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
@@ -129,10 +129,11 @@ def written(module_inline_host, tmp_path_factory) -> Written:
     edited_base = _project()
     edited_base.steps["train"].base.inline["training_config"]["n_batches"] = 4  # type: ignore[union-attr]
     save_project(folders.root / "base", edited_base, store=str(results))
-    (entry_root, *_) = read_store_closure_ref(store.read_ref(f"jobs/{attempts['base-train']}")).roots
-    entry = TrainJobEntry.model_validate_json(store.get_object(entry_root))
-    assert len(entry.checkpoints) > 1
-    _, publication = _publication(store, entry.checkpoints[0], entry)
+    newest = read_named_train_job(store, attempts["base-train"])
+    assert newest is not None
+    (*later, first) = publications(store, newest.ref)
+    assert later
+    _, publication = _publication(store, first)
 
     resumed = _project()
     resumed.steps["train"].base.inline["training_config"]["n_batches"] = 5  # type: ignore[union-attr]
@@ -412,8 +413,8 @@ def test_an_attempt_a_resumed_train_continued_is_in_no_plan_and_is_not_retired_a
     earlier = attempts["resumed-from"]
     assert earlier not in {entry.attempt for entry in plan.train_entries}
     assert earlier not in _attempts((*plan.due, *plan.waiting, *plan.trains))
-    (entry, *_) = read_store_closure_ref(store.read_ref(f"jobs/{earlier}")).roots
-    assert entry.sha256 not in {ref.sha256 for ref in (*plan.unreferenced, *plan.young)}
+    entry = read_named_train_job(store, earlier)
+    assert entry is not None and entry.ref.sha256 not in {ref.sha256 for ref in (*plan.unreferenced, *plan.young)}
     refused = plan_retirement(store, select_attempts(store, attempts=[earlier], selectors=("test",))).refusals
     assert [refusal.subject for refusal in refused] == [f"ref:jobs/{earlier}"], refused
 
@@ -472,10 +473,11 @@ def test_an_applied_collection_removes_what_it_planned_and_a_restore_puts_it_bac
     assert {file.path.split("/", 1)[0] for item in retired.plan.attempts for file in item.files} >= {"checkpoints", "manifests"}
     restore(store, retired.id)
     entry = read_named_train_job(store, train)
+    assert entry is not None
     producer = SuccessView(store).read_attempt(train).receipt.request
-    for checkpoint in entry.checkpoints:
-        read_retained_checkpoint(store, _publication(store, checkpoint, entry)[1], producer)
-        read_method_checkpoint_manifest(train_attempt_path(store.root, train), checkpoint.pointer)
+    for published in publications(store, entry.ref):
+        read_retained_checkpoint(store, _publication(store, published)[1], producer)
+        read_method_checkpoint_manifest(train_attempt_path(store.root, train), published.recovery.pointer)
     load_manifest_bytes(canonical_manifest_path(
         "TrainingRunManifest", training_run_manifest_id(train), root=store.root,
     ).read_bytes())
@@ -728,7 +730,9 @@ def test_an_object_in_the_trash_reads_as_its_removal_until_a_restore(written, mo
     evaluate = view.authored_ref(next(row.request_id for row in plan.rows if row.key.step == "baseline"))
     (element,) = next(row for row in plan.rows if row.key.step == "analyze").requests("profile")
     stopped = job_row(module_inline_host, written.attempts["stopped-train"])
-    (entry, *_) = read_store_closure_ref(store.read_ref(f"jobs/{stopped['id']}")).roots
+    newest = read_named_train_job(store, stopped["id"])
+    assert newest is not None
+    entry = newest.ref
     integrity = sorted((store.root / "integrity").rglob("*"))
 
     def removal(target: ContentObjectRef) -> ObjectInTrash:

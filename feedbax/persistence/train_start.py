@@ -38,9 +38,9 @@ def last_checkpoint_content(
     if named is not None:
         return named
     published = train_publications(view, request, None, receipt=success).updates.get(occurrence.clock.completed_updates)
-    if published is None or published[0].pointer.transaction_id != transaction:
+    if published is None or published.recovery.pointer.transaction_id != transaction:
         raise ValueError("/inputs/checkpoint: the Store holds no content for the predecessor's last checkpoint.")
-    return published[0].pointer, published[0].content
+    return published.recovery.pointer, published.recovery.content
 
 
 def verify_train_start(
