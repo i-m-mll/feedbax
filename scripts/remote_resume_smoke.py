@@ -75,22 +75,16 @@ class Checkpoint:
 
 def held_updates(store: Path, attempt: str) -> tuple[int, ...]:
     """The updates of ``attempt`` whose checkpoints ``store`` holds, cheaply, without verifying them."""
-    from feedbax.contracts.artifact_custody import ContentObjectRef
-    from feedbax.contracts.store_closure import read_store_closure_ref
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-    from feedbax.persistence.train_job import TrainJobEntry
+    from feedbax.persistence.train_job import attempt_checkpoints, read_named_train_job
 
     if not (store / "store.json").is_file():
         return ()
     provider = ImmutableArtifactBlobProvider(store)
-    raw = provider.read_ref(f"jobs/{attempt}")
-    if raw is None:
+    job = read_named_train_job(provider, attempt)
+    if job is None:
         return ()
-    root = read_store_closure_ref(raw).roots[0]
-    if not isinstance(root, ContentObjectRef):
-        raise StudioFailed(f"The Store's entry for {attempt} is not one object.")
-    entry = TrainJobEntry.model_validate_json(provider.get_object(root))
-    return tuple(checkpoint.pointer.completed_updates for checkpoint in entry.checkpoints)
+    return tuple(checkpoint.pointer.completed_updates for checkpoint in attempt_checkpoints(provider, job))
 
 
 def resumed_from(store: Path, attempt: str) -> int:
@@ -98,7 +92,7 @@ def resumed_from(store: Path, attempt: str) -> int:
     predecessor's held entry when the Resume read it."""
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.effective_success import SuccessView
-    from feedbax.persistence.train_job import read_named_train_job
+    from feedbax.persistence.train_job import published_at
 
     provider = ImmutableArtifactBlobProvider(store)
     view = SuccessView(provider)
@@ -108,13 +102,9 @@ def resumed_from(store: Path, attempt: str) -> int:
     recovery = view.read_owned_success(ref).receipt.recovery
     if recovery is None:
         raise StudioFailed(f"{attempt} records no checkpoint it resumed from.")
-    if (predecessor := read_named_train_job(provider, recovery.run_id)) is None:
-        raise StudioFailed(f"The Store holds no entry of {recovery.run_id}, which {attempt} resumed from.")
-    (update,) = (
-        checkpoint.pointer.completed_updates for checkpoint in predecessor.checkpoints
-        if checkpoint.pointer.transaction_id == recovery.transaction_id
-    )
-    return update
+    return published_at(
+        provider, recovery.run_id, recovery.transaction_id, recovery.manifest_sha256,
+    ).recovery.pointer.completed_updates
 
 
 def read_checkpoints(store: Path, attempt: str) -> dict[int, Checkpoint]:
@@ -123,12 +113,12 @@ def read_checkpoints(store: Path, attempt: str) -> dict[int, Checkpoint]:
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.method_checkpoint import verify_method_checkpoint_content
     from feedbax.persistence.model_tree import read_model_tree
-    from feedbax.persistence.train_job import read_train_job
+    from feedbax.persistence.train_job import attempt_checkpoints, read_train_job
     from feedbax.persistence.train_metrics import metric_segments, read_metric_prefix
 
     provider = ImmutableArtifactBlobProvider(store)
     held = {}
-    for checkpoint in read_train_job(provider, attempt).checkpoints:
+    for checkpoint in attempt_checkpoints(provider, read_train_job(provider, attempt)):
         manifest = verify_method_checkpoint_content(provider, checkpoint.pointer, checkpoint.content)
         model = read_model_tree(provider, manifest.model.tree, manifest.model.encoding)
         parameters = {}
