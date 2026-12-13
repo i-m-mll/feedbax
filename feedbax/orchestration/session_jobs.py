@@ -716,13 +716,14 @@ class SessionJobs:
                 assert progress is not None
                 progress(job, update)
 
-            ref = take_custody(
+            custody = take_custody(
                 source, attempt, project=project, store=store,
                 progress=transferred if progress is not None else None,
             )
+            ref = custody.ref
             if attempt["state"] != "succeeded":
                 taken = attempt | {"train_entry": ref.model_dump(mode="json")}
-            elif SuccessView(ImmutableArtifactBlobProvider(store)).authored_ref(str(attempt["request"])) != ref:
+            elif custody.held_beside:
                 taken = attempt | {"outcome": (attempt.get("outcome") or {}) | {"error": RESULT_CHANGED_HERE}}
             else:
                 taken = attempt

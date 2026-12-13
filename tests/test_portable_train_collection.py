@@ -176,7 +176,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
         failed_ref = ContentObjectRef.model_validate(failed["train_entry"])
 
         def collect(attempt):
-            return take_custody(source, attempt, project=project, store=reviewed.store_path)
+            return take_custody(source, attempt, project=project, store=reviewed.store_path).ref
 
         def ended(job):
             """The collected attempt as its machine last reported it, and the Activity row Studio shows for it."""
