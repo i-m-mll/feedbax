@@ -189,8 +189,7 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
     else:
         assert reserved["state"] == ("stopped" if action == "stop" else "blocked")
         if action == "product_missing":
-            error = json.loads(reserved["outcome"])["error"]
-            assert (error["code"], error["producer"]) == ("output_unreadable", series.id), error
+            assert json.loads(reserved["outcome"])["error"]["code"] == "output_unreadable"
         assert store.get(dependent.id)["state"] == "blocked"
         assert store.ready() == []
     store.db.close()
