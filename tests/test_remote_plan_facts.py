@@ -15,7 +15,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from feedbax.contracts.execution_target import ExecutionTargets, SessionTargetProfile
-from feedbax.contracts.jobs import RemoteRunsState
+from feedbax.contracts.jobs import JobStatus, RemoteRunsState
 from feedbax.contracts.project_resolution import RunKey
 import feedbax.orchestration.session as session_module
 from feedbax.orchestration.session import KeepOpen, SessionDriver, recorded_held
@@ -29,7 +29,7 @@ from feedbax.persistence.committed import run_ref_name, run_value
 from feedbax.web.services.project_plan import MACHINES
 from feedbax.web.services.remote_runs import ProjectRemoteRuns
 from tests.support.host import wait_until
-from tests.support.held import REQUEST, interrupted
+from tests.support.held import REQUEST, as_release, interrupted
 from tests.support.journey_machines import ISSUER_KEY, _authorization
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, verify_authorization
 
@@ -212,7 +212,7 @@ def test_a_plan_check_reads_the_records_through_their_indexes_by_project(tmp_pat
 def test_a_plan_check_with_a_live_session_asks_once_and_follows_until_none_is(tmp_path, monkeypatch):
     """Caught: a live session's rows read stale facts, every plan check asked the home backend again, or the
     following outlived the session, as when its opening failed."""
-    from feedbax.contracts.jobs import JobStatus, RemoteOpening, RemoteOpeningRow
+    from feedbax.contracts.jobs import RemoteOpening, RemoteOpeningRow
     from feedbax.web.services import remote_runs as module
 
     def opening(status: JobStatus) -> RemoteOpening:
@@ -321,3 +321,26 @@ def test_a_window_reads_the_machines_only_while_it_shows_them(tmp_path):
         assert owner.asked == 0
         assert client.get("/api/jobs", params={"machines": True}).status_code == 200
         assert owner.asked == 1
+
+
+def test_records_of_an_earlier_release_are_brought_up_to_date_by_the_home_backend_asked_once(tmp_path):
+    """Caught: a plan check over records an earlier release wrote failed on the columns they lack, or upgraded them
+    itself on every check, rather than asking the home backend, which brings them up to date when it starts."""
+    store = tmp_path / "store"
+    controller = _Controller(tmp_path)
+    failed = controller.failed(PROJECT, store, "row")
+    as_release(tmp_path / "sessions.sqlite3", 2)
+
+    class Starting(_Owner):
+        def state(self, after: int | None = None, wait: float = 0):
+            VenueHistory(controller.driver)
+            return super().state(after, wait)
+
+    owner = Starting((tmp_path,))
+    remote = ProjectRemoteRuns(owner)
+    reviewed = SimpleNamespace(project_id=PROJECT, store_path=store, plan=SimpleNamespace(runs=()))
+    remote.plan_facts(reviewed)
+    remote.plan_facts(reviewed)
+    assert owner.asked == 1
+    (shown,) = recorded_failed_openings(tmp_path, PROJECT, store)
+    assert shown.request.id == failed and [row.status for row in shown.rows] == [JobStatus.FAILED]

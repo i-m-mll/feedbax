@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Mapping, Sequence
+from contextlib import closing
 import sqlite3
 from pathlib import Path
 from threading import Condition
@@ -15,8 +16,8 @@ from feedbax.host.records import JobsSnapshot
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.committed import CommittedResults
 from feedbax.orchestration.session import (
-    HELD_INDEX, LIVE_ATTEMPT_STATES, RECORDS_VERSION, SessionDriver, SessionError, recorded_tables, shown_held,
-    upgrade_journal,
+    HELD_INDEX, LIVE_ATTEMPT_STATES, RECORDS_VERSION, LiveSession, RecordsNewer, SessionDriver, SessionError,
+    live_sessions, recorded_tables, shown_held, upgrade_journal,
 )
 
 
@@ -282,15 +283,44 @@ _TABLES = """
 """
 
 
+def staged_live_sessions(root: Path) -> tuple[LiveSession, ...]:
+    """The live sessions recorded at the controller ``root``, as an installer asks a staged release before it replaces
+    the one that recorded them, whatever release that was. Writes nothing: records of an earlier release are read
+    from a copy in memory brought up to date and then discarded. Raises `RecordsNewer` for records of a later one."""
+    database = root / "sessions.sqlite3"
+    if not database.exists():
+        return ()
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version > RECORDS_VERSION:
+            raise RecordsNewer(version)
+        if version == RECORDS_VERSION:
+            return live_sessions(db)
+        with closing(sqlite3.connect(":memory:")) as copy:
+            db.backup(copy)
+            upgrade_records(copy)
+            return live_sessions(copy)
+
+
+def staged_answer(root: Path) -> JsonObject:
+    """A staged release's answer to an installer that asks for the live sessions recorded at the controller ``root``
+    (`service live-sessions`): their ids, or ``records_newer`` with both versions for records of a later release."""
+    try:
+        live = staged_live_sessions(root)
+    except RecordsNewer as newer:
+        return {"status": "records_newer", "records": newer.records, "release": RECORDS_VERSION}
+    return {"sessions": [str(session.request.id) for session in live]}
+
+
 def upgrade_records(db: sqlite3.Connection) -> None:
-    """Bring the controller database ``db`` to `RECORDS_VERSION`, once: the owner's when it starts, or a reader's copy
-    (`recorded_db`)."""
+    """Bring the controller database ``db`` to `RECORDS_VERSION`, once: the home backend's when it starts, or an
+    installer's copy (`staged_live_sessions`)."""
     if db.execute("PRAGMA user_version").fetchone()[0] == RECORDS_VERSION:
         return
     db.execute("BEGIN IMMEDIATE")
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if version > RECORDS_VERSION:
-        raise SessionError(f"This controller database is of a later Studio (version {version}).")
+        raise RecordsNewer(version)
     existing = recorded_tables(db)
     for statement in _TABLES.split(";"):
         if statement.strip():

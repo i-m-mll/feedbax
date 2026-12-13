@@ -48,7 +48,7 @@ from feedbax.jobs import (
 )
 from feedbax.orchestration.session import (
     HeldAttempt, LiveSession, ProviderMachineObservation, SessionAuthorization, SessionDriver, SessionError,
-    SessionRecord, SessionRequest, recorded_held, recorded_live_sessions,
+    RecordsBehind, SessionRecord, SessionRequest, recorded_held, recorded_live_sessions,
 )
 from feedbax.orchestration.session_jobs import (
     ApprovedRowStatus, ApprovedRunClosed, ApprovedRunVisibility, ApprovedSessionRuns, Delegation,
@@ -1492,8 +1492,17 @@ class ProjectRemoteRuns:
         with self._lock:
             return self._state[0].version if self._state is not None else None
 
+    def _records[T](self, read: Callable[[Path], Iterable[T]]) -> tuple[T, ...]:
+        """What ``read`` reads of each controller's records. Records of an earlier release are brought up to date by
+        the owner, the home backend, when it starts: it is asked once, and they are read again."""
+        try:
+            return tuple(item for root in self.owner.controllers for item in read(root))
+        except RecordsBehind:
+            self.owner.state()
+            return tuple(item for root in self.owner.controllers for item in read(root))
+
     def _held(self, project: str, store: Path) -> tuple[HeldAttempt, ...]:
-        return tuple(held for root in self.owner.controllers for held in recorded_held(root, project, store))
+        return self._records(lambda root: recorded_held(root, project, store))
 
     def catalog(self, kinds: Sequence[RequestKind]) -> ExecutionTargets:
         return remote_catalog(self._read(), kinds)
@@ -1516,12 +1525,13 @@ class ProjectRemoteRuns:
         live; that session is then followed until none is."""
         held = self._held(reviewed.project_id, reviewed.store_path)
         failed = tuple(
-            remote_opening(opening) for root in self.owner.controllers
-            for opening in recorded_failed_openings(root, reviewed.project_id, reviewed.store_path)
+            remote_opening(opening) for opening in self._records(
+                lambda root: recorded_failed_openings(root, reviewed.project_id, reviewed.store_path),
+            )
         )
         with self._lock:
             current = self._state
-        if current is None and any(recorded_live_sessions(root) for root in self.owner.controllers):
+        if current is None and self._records(recorded_live_sessions):
             latest = self.owner.state()
             assert latest is not None
             current = latest, remote_facts(latest)

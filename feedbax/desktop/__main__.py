@@ -440,10 +440,9 @@ def main() -> None:
         }))
         return
     if args.action == "live-sessions":
-        from feedbax.orchestration.session import recorded_live_sessions
+        from feedbax.orchestration.venue_history import staged_answer
 
-        live = recorded_live_sessions(paths.runpod_controller)
-        print(json.dumps({"sessions": [str(session.request.id) for session in live]}))
+        print(json.dumps(staged_answer(paths.runpod_controller)))
         return
     if args.action == "retire-host":
         try:

@@ -210,8 +210,12 @@ def _installed(app: Path) -> dict | None:
 def _live_sessions(app: Path, disposition: str) -> dict | None:
     """The outcome that defers an install or uninstall while the controller of the home of the release at ``app``
     records a remote session that is not closed, whatever ``disposition`` says: it is about this Mac's jobs, and a
-    release that replaces the one a machine runs may not read or collect what that machine makes."""
-    sessions = _service(app, "live-sessions")["sessions"]
+    release that replaces the one a machine runs may not read or collect what that machine makes. A release older
+    than the records refuses: it cannot read them. A release made before that refusal prints only its sessions."""
+    live = _service(app, "live-sessions")
+    if live.get("status") == "records_newer":
+        return {"status": "refused", "code": "records_newer", "records": live["records"], "release": live["release"]}
+    sessions = live["sessions"]
     return {"status": "deferred", "disposition": disposition, "jobs": {"remote": sessions}} if sessions else None
 
 
