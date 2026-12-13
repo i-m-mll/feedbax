@@ -243,7 +243,9 @@ def test_installing_a_fixture_release_over_another(releases):
         _ready_as(second)
         _no_journal()
         assert not install._await_exit({host}, 0), f"the first release's Host {host} is still running"
-        assert not install._bundle_hosts(APP)
+        # The install's wait for the home backend starts the new release's own Host, which ends by its idle rule.
+        remaining = install._bundle_hosts(APP)
+        assert host not in remaining and len(remaining) <= 1, remaining
         _report("idle Host", seconds=round(installed.seconds, 1), release=second.name)
 
     with _first_installed(first, second):
