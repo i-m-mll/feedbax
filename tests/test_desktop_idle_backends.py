@@ -17,9 +17,9 @@ import pytest
 
 from feedbax.desktop import backends
 from feedbax.desktop.backends import BackendRecord, Backends, ProjectWindow
-from feedbax.desktop.control import Endpoint, call
+from feedbax.desktop.control import REMOTE_RUNS_ROUTE, Endpoint, _LocalConnection, call
 from feedbax.desktop.connection import open_window
-from feedbax.desktop.release import AppPaths, ServiceRuntime, addressed_home
+from feedbax.desktop.release import FIXTURE_BUNDLE_PREFIX, AppPaths, ServiceRuntime, addressed_home
 from feedbax.desktop.serve import working
 from feedbax.desktop.transport import DesktopTransport
 from feedbax.host import HostClient
@@ -405,13 +405,64 @@ def test_a_backend_in_use_costs_one_control_request_a_period_and_no_host_questio
         stubbed.stack.close()
 
 
-def _short_period_service(root: Path, period: float, log: Path) -> subprocess.Popen:
-    """The Service of the home at ``root``, its backends' idle period ``period``, running until it is stopped."""
+_HOME_BACKEND = """
+import sys
+from pathlib import Path
+from feedbax.desktop import release as installed, remote_control, remote_runs, serve
+from feedbax.web.services.remote_runs import StudioRemoteRuns
+
+installed.Release.load = classmethod(lambda cls, contents: cls(Path(contents), {document!r}, "fixture"))
+serve.installed_runtime = lambda release: None
+remote_control.STREAM_REPEAT_SECONDS = 1
+remote_runs.load_remote_runs = lambda paths, release: StudioRemoteRuns(
+    (), (), attest=lambda *_: None, controllers=(paths.runpod_controller,),
+)
+serve.main()
+"""
+
+_INSTALLED_SERVICE = """
+import shutil, sys
+from pathlib import Path
+import feedbax.revision
+from feedbax.desktop import backends, release as installed
+from feedbax.host.python import python_argv
+
+feedbax.revision.assert_feedbax_revision_exact = lambda locked: locked
+fixture = installed.Release(Path({contents!r}), {document!r}, "fixture")
+installed.ServiceRuntime.checkout = classmethod(
+    lambda cls, frontend: cls(Path(sys.executable), Path(shutil.which("uv")), None, fixture.contents, fixture)
+)
+
+
+def backend_argv(interpreter, *arguments):
+    start = arguments.index("-m")
+    return python_argv(interpreter, *arguments[:start], "-c", {backend!r}, *arguments[start + 2:])
+
+
+backends.python_argv = backend_argv
+"""
+
+
+def _short_period_service(root: Path, period: float, log: Path, *, installed: bool = False) -> subprocess.Popen:
+    """The Service of the home at ``root``, its backends' idle period ``period``, running until it is stopped. With
+    ``installed``, it runs as an installed release's Service does and starts its home backend as one, with a release
+    manifest and an owner of remote runs made for the home, and a stream that repeats each second so that the backend
+    sees a closed stream at once."""
+    document = {
+        "bundle_id": FIXTURE_BUNDLE_PREFIX + "idle", "fixture_root": str(root), "source_commit": "0" * 40,
+        "resources": {"feedbax_project": "."},
+    }
+    contents = Path(__file__).resolve().parents[1]
     code = (
         "import runpy\n"
         "from feedbax.desktop.backends import Backends\n"
         f"Backends.__init__.__kwdefaults__['idle_seconds'] = {period!r}\n"
-        "runpy.run_module('feedbax.desktop', run_name='__main__', alter_sys=True)\n"
+        + (
+            _INSTALLED_SERVICE.format(
+                contents=str(contents), document=document, backend=_HOME_BACKEND.format(document=document),
+            ) if installed else ""
+        )
+        + "runpy.run_module('feedbax.desktop', run_name='__main__', alter_sys=True)\n"
     )
     with log.open("ab") as output:
         return subprocess.Popen(
@@ -481,6 +532,56 @@ def test_an_unused_backend_ends_and_the_next_command_starts_another_while_an_ope
                 command()
                 assert _backend_of(paths, pid, used) != ended
                 assert _backend_of(paths, pid, kept) == kept_backend
+        finally:
+            service.terminate()
+            service.wait(HANG_SECONDS)
+            HostClient(paths.host, interpreter=None).shutdown()
+
+
+def _home_records(paths: AppPaths) -> list[Path]:
+    return [saved for saved in paths.control.glob("b*.json") if BackendRecord.read(saved).release is not None]
+
+
+def _home_backend(paths: AppPaths, service: int) -> psutil.Process | None:
+    """The Service's home backend, the one whose record names a release."""
+    records = _home_records(paths)
+    if not records:
+        return None
+    (record,) = records
+    (process,) = (child for child in psutil.Process(service).children() if str(record) in child.cmdline())
+    return process
+
+
+@pytest.mark.real_process(
+    "A real Service's home backend process exists from the start of a held stream of the remote runs' states until"
+    " the idle period after the stream is released, and not before or after."
+)
+def test_the_home_backend_lives_while_a_states_stream_is_held_and_ends_after_it_is_released(tmp_path):
+    """Caught: the home backend ends under a held `/states` stream, so that the window's remote runs stop mid-stream;
+    or it stays after the stream is released, or the Service ends with it."""
+    period = 1.0
+    with TemporaryDirectory(prefix="fbx-", dir="/tmp") as workspace:
+        root = Path(workspace).resolve()
+        paths = addressed_home(root).paths
+        service = _short_period_service(root, period, tmp_path / "service.log", installed=True)
+        try:
+            pid = wait_until(lambda: _health(paths))["pid"]
+            assert _home_backend(paths, pid) is None, "nothing has asked for the home backend"
+            stream = _LocalConnection(paths.service_socket, timeout=HANG_SECONDS)
+            try:
+                stream.request("GET", REMOTE_RUNS_ROUTE + "/states")
+                response = stream.getresponse()
+                assert response.status == 200 and json.loads(response.readline())["version"] >= 0
+                home = _home_backend(paths, pid)
+                assert home is not None
+                held = _processes(home)
+                time.sleep(4 * period)  # real clock: the stream is held for four idle periods
+                assert all(process.is_running() for process in held)
+            finally:
+                stream.close()
+            wait_until(lambda: not any(process.is_running() for process in held))
+            wait_until(lambda: not _home_records(paths))
+            assert call(paths, "health", timeout=HANG_SECONDS)["pid"] == pid
         finally:
             service.terminate()
             service.wait(HANG_SECONDS)
