@@ -135,7 +135,7 @@ def stack_dataset_members(
         def omitted(
             kept: set[str], variables: Mapping[str, FieldDescriptor], fields: Mapping[str, OmittedField],
         ) -> None:
-            for error in omitted_field_errors(reader, role, kept, variables, fields, keys, names):
+            for error in omitted_field_errors(reader, role, kept, fields, keys, names):
                 raise error
 
     return _stack(datasets, dict(layout.dimensions), _label_coords(layout), omitted)

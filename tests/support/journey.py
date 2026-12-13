@@ -40,15 +40,17 @@ from tests.support.saved_project import save_project
 
 TARGET = "/v1/task/output/target_pos"
 FORCE = "/v1/model/state/plant/effector~1force"
+CLOCK_VIEW = "trials"
+"""The Analyze's figure drawn on the trial clock of the Evaluate behind the Analyze it reads."""
 STEPS = ("train", "train_b", "train_c", "conditions", "resp", "analyze", "synthesize", "synth_eval", "synth_read")
 
 
 def journey_definition(*, kept: bool) -> dict:
     """The chain of the owner's test bank: two Trains and a third, two updates long, that starts from the first's
     checkpoint; an Evaluate of the first Train and one row of the second over a mass axis that keeps only the target
-    unless ``kept``; an Analyze swept over that Evaluate's
-    subjects; an Analyze that reads it, with a figure, and a Report of that figure. Beside it, a Synthesize whose
-    Evaluate keeps nothing unless ``kept``, and an Analyze that reads that Evaluate."""
+    unless ``kept``; an Analyze swept over that Evaluate's subjects; an Analyze that reads it, with a figure, one on the
+    trial clock, and a Report of the first. Beside it, a Synthesize whose Evaluate keeps nothing unless ``kept``, and an
+    Analyze that reads that Evaluate."""
     definition = two_model_definition(MASSES)
     documents, steps = definition["documents"], definition["steps"]
     del steps["conditions_b"]
@@ -74,6 +76,13 @@ def journey_definition(*, kept: bool) -> dict:
         "sweep": {"axes": {"network": {"label": "Network", "input": "states"}}},
     }
     analysis["operations"]["summarize"]["inputs"]["dataset"] = {"input": "states"}
+    analysis["views"][CLOCK_VIEW] = {"label": "Trials", "inputs": {"states": {"input": "states"}}, "figure": {
+        "data": ["states"], "layout": {"trials": {"row": 1, "col": 1}},
+        "layers": {"trials": {
+            "role": "states", "panel": "trials", "mark": "line", "group": ["member", "condition", "trial"],
+            "encode": {"x": "state_time", "y": "parallel_velocity"},
+        }},
+    }}
     steps["analyze"]["inputs"]["states"] = {"step": "resp", "element": "align", "product": "velocity"}
     shipped = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     task = shipped["documents"]["simple-reaches-task"]

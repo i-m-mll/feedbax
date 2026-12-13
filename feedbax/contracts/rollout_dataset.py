@@ -154,15 +154,6 @@ def trial_variable_id(key: str) -> str | None:
     return escaped.replace("~1", "/").replace("~0", "~")
 
 
-def trial_clock_reads(variables: Mapping[str, FieldDescriptor]) -> tuple[str, ...]:
-    """The fields of `variables` a trial clock may read: the epoch fields, and each Task variable with one value per
-    trial, of which the clock reads the discrete ones."""
-    prefix = trial_variable_key("")
-    return (*EPOCH_FIELDS, *(
-        name for name, field in variables.items() if name.startswith(prefix) and "transition" not in field.dims
-    ))
-
-
 def listed_set_entry_key(axis: str) -> str:
     return pointer(("v1", "task", "variable", axis, "entry"))
 
