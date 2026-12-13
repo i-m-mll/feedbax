@@ -85,11 +85,12 @@ class Controller:
         approval = {"request": launch.request.model_dump(mode="json"), "authorization": {}, "hourly_microusd": 1}
         with self.driver.connection() as db:
             db.execute(
-                "INSERT INTO session_delegations(session, token, request, submission) VALUES (?, ?, '{}', ?)",
-                (session, session, "{}" if submitted else None),
+                "INSERT INTO session_delegations(session, token, request, submission, failure) VALUES (?, ?, ?, ?, ?)",
+                (session, session, json.dumps({"run_keys": [{"variant": "main", "step": "train", "row": "row"}]}),
+                 "{}" if submitted else None, failure),
             )
             db.execute(
-                "INSERT INTO session_openings(session, approval, adoption_token, failure) VALUES (?, ?, 'token', ?)",
-                (session, json.dumps(approval), failure),
+                "INSERT INTO session_openings(session, approval, adoption_token) VALUES (?, ?, 'token')",
+                (session, json.dumps(approval)),
             )
         return launch.request.id

@@ -2,39 +2,71 @@
 session is live or a window shows the machines."""
 
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
+from functools import partial
 import json
 import sqlite3
 from pathlib import Path
 from threading import Thread
+import time
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from feedbax.contracts.execution_target import ExecutionTargets
+import pytest
+
+from feedbax.contracts.execution_target import ExecutionTargets, SessionTargetProfile
 from feedbax.contracts.jobs import RemoteRunsState
+from feedbax.contracts.project_resolution import RunKey
 import feedbax.orchestration.session as session_module
-from feedbax.orchestration.session import recorded_held
-from feedbax.orchestration.session_jobs import _create_journal
+from feedbax.orchestration.session import KeepOpen, SessionDriver, recorded_held
+from feedbax.orchestration.session_jobs import (
+    ApprovedRunClosed, ApprovedSessionRuns, Delegation, recorded_failed_openings,
+)
+from feedbax.orchestration.targets import TargetRegistry
 from feedbax.orchestration.venue_history import VenueHistory
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.committed import run_ref_name, run_value
 from feedbax.web.services.project_plan import MACHINES
 from feedbax.web.services.remote_runs import ProjectRemoteRuns
 from tests.support.host import wait_until
-from tests.support.held import interrupted
+from tests.support.held import REQUEST, interrupted
+from tests.support.journey_machines import ISSUER_KEY, _authorization
+from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, verify_authorization
 
 PROJECT = "project"
 
 
-class _Driver:
-    def __init__(self, root: Path) -> None:
-        self.root = root
-        with self.connection() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, state TEXT NOT NULL, token TEXT NOT NULL)")
-            db.execute("CREATE INDEX IF NOT EXISTS sessions_phase ON sessions(json_extract(state, '$.phase'))")
+class _Controller:
+    """A controller's records and the approved openings it stages, which fail before a machine opens."""
 
-    @contextmanager
-    def connection(self) -> Iterator[sqlite3.Connection]:
-        with closing(sqlite3.connect(self.root / "sessions.sqlite3")) as db, db:
-            yield db
+    def __init__(self, root: Path) -> None:
+        self.provider = LocalVenueProvider(root.with_name(f"{root.name}-provider"))
+        self.driver = SessionDriver(
+            root, self.provider, verify_authorization=partial(verify_authorization, key=ISSUER_KEY),
+        )
+        self.history = VenueHistory(self.driver)
+        self.openings = ApprovedSessionRuns(self.driver, lambda driver, session: None)
+        self.profile = SessionTargetProfile(
+            kind="session", id="cpu", label="CPU", driver=self.provider.target, resources={"compute": 1},
+            lifecycle=KeepOpen(), maximum_microusd=720_000,
+        )
+
+    def failed(self, project: str, store: Path, row: str) -> UUID:
+        """Approve an opening of ``row`` of ``project`` for ``store`` that fails before its machine opens."""
+        request = TargetRegistry((self.profile,), (self.provider,)).session_request(
+            self.profile.id, session_id=uuid4(), environment=ENVIRONMENT,
+        )
+        self.openings.stage(
+            Delegation(
+                project=project, revision="0" * 64, semantic_root="0" * 64, run_keys=(RunKey("main", "train", row),),
+                request_ids=(REQUEST,), files={}, local_store=str(store), project_root=str(store.parent),
+            ),
+            request=request, authorization=_authorization(request, expires_at_ms=time.time_ns() // 1_000_000 + 600_000),
+            hourly_microusd=self.provider.rate,
+        )
+        with pytest.raises(ApprovedRunClosed):
+            self.openings._reject(request.id, "No machine of this kind is free.")
+        return request.id
 
 
 class _Owner:
@@ -69,21 +101,31 @@ def _held(history: VenueHistory, project: str, store: Path, attempt: str) -> Non
     history.record_custody(uuid4(), interrupted(attempt) | {"project": project}, store=store, sha256="0" * 64)
 
 
-def _records(root: Path, store: Path, *, asked: int, others: int, closed: int) -> VenueHistory:
-    """A controller whose records hold ``asked`` ended attempts of this project, ``others`` of other projects, and
-    ``closed`` closed sessions."""
-    driver = _Driver(root)
-    history = VenueHistory(driver)
+def _records(root: Path, store: Path, *, asked: int, others: int, closed: int) -> _Controller:
+    """A controller whose records hold ``asked`` ended attempts of this project, ``others`` of other projects and as
+    many of their failed openings, ``closed`` closed sessions, and ``closed`` failed openings of this project that
+    ended: half approved again by a later opening of the same row, half dismissed. One failed opening of this project
+    has not ended."""
+    controller = _Controller(root)
     for index in range(asked):
-        _held(history, PROJECT, store, f"asked-{index}")
+        _held(controller.history, PROJECT, store, f"asked-{index}")
     for index in range(others):
-        _held(history, f"other-{index}", store, f"other-{index}")
-    with driver.connection() as db:
+        _held(controller.history, f"other-{index}", store, f"other-{index}")
+        controller.failed(f"other-{index}", store, "row")
+    for index in range(closed):
+        if index % 2:
+            controller.openings.dismiss(
+                controller.failed(PROJECT, store, f"dismissed-{index}"), RunKey("main", "train", f"dismissed-{index}"),
+            )
+        else:
+            controller.failed(PROJECT, store, "again")
+    controller.failed(PROJECT, store, "again")
+    with controller.driver.connection() as db:
         db.executemany(
             "INSERT INTO sessions VALUES (?, ?, '')",
             ((str(uuid4()), json.dumps({"phase": "closed"})) for _ in range(closed)),
         )
-    return history
+    return controller
 
 
 @contextmanager
@@ -111,8 +153,9 @@ def _steps(monkeypatch, statements: list[str] | None = None) -> Iterator[list[in
 
 def test_a_plan_check_with_no_live_session_reads_only_the_records_in_proportion_to_its_attempts(tmp_path, monkeypatch):
     """Caught: a plan check asked the home backend while no session was live, which kept the home backend running
-    beside every open project; or its read of the records grew with other projects' records or closed sessions.
-    Varies what is asked (this project's attempts), the rest (other projects) and the history (closed sessions)."""
+    beside every open project; or its read of the records grew with other projects' records, closed sessions, or
+    failed openings that were dismissed or approved again. Varies what is asked (this project's attempts), the rest
+    (other projects) and the history (closed sessions and ended failed openings)."""
     sizes = {
         "small": dict(asked=2, others=2, closed=2),
         "asked": dict(asked=40, others=2, closed=2),
@@ -122,7 +165,6 @@ def test_a_plan_check_with_no_live_session_reads_only_the_records_in_proportion_
     steps: dict[str, int] = {}
     for name, size in sizes.items():
         root, store = tmp_path / name, tmp_path / name / "store"
-        root.mkdir()
         _records(root, store, **size)
         owner = _Owner((root,))
         remote = ProjectRemoteRuns(owner)
@@ -131,6 +173,8 @@ def test_a_plan_check_with_no_live_session_reads_only_the_records_in_proportion_
             attempts, openings = remote.plan_facts(reviewed)
         monkeypatch.undo()
         assert len(attempts) == size["asked"] and openings == {}, name
+        (shown,) = recorded_failed_openings(root, PROJECT, store)
+        assert [row.key.row for row in shown.rows] == ["again"], name
         assert owner.asked == 0, ("a plan check with no live session asked the home backend", name)
         steps[name] = counted[0]
     assert steps["rest"] <= steps["small"] * 1.1 + 50, ("the read grew with other projects", steps)
@@ -142,10 +186,10 @@ def test_a_plan_check_reads_the_records_through_their_indexes_by_project(tmp_pat
     """Caught: a plan check scanned a table of the controller's records whole, so its cost grew with every project's
     sessions however few its own were."""
     store = tmp_path / "store"
-    driver = _Driver(tmp_path)
-    VenueHistory(driver)
-    _create_journal(driver)
-    _held(VenueHistory(driver), PROJECT, store, "asked")
+    controller = _Controller(tmp_path)
+    driver = controller.driver
+    _held(controller.history, PROJECT, store, "asked")
+    controller.failed(PROJECT, store, "row")
     remote = ProjectRemoteRuns(_Owner((tmp_path,)))
     reviewed = SimpleNamespace(project_id=PROJECT, store_path=store, plan=SimpleNamespace(runs=()))
     statements: list[str] = []
@@ -204,18 +248,53 @@ def test_an_idle_project_asks_nothing_and_showing_the_machines_follows_once(tmp_
     assert not owner.followers and remote.followed_version is None
 
 
-def test_a_held_record_ends_when_dismissed_or_when_its_request_later_succeeds_here(tmp_path):
-    """Caught: a dismissed attempt, or a failed one whose request a later attempt collected, still read as failed."""
+def test_a_held_record_ends_when_dismissed_or_when_its_request_has_a_result_at_the_next_read(tmp_path):
+    """Caught: a dismissed attempt, or a failed one whose request then had a result in the Store, made here or
+    collected, still read as held, so Resume was offered for it and the project's held records grew without end."""
     store = tmp_path / "store"
-    history = _records(tmp_path, store, asked=2, others=0, closed=0)
+    history = _records(tmp_path, store, asked=2, others=0, closed=0).history
     assert [held.attempt["id"] for held in recorded_held(tmp_path, PROJECT, store)] == ["asked-0", "asked-1"]
     history.dismiss("asked-0")
     assert [held.attempt["id"] for held in recorded_held(tmp_path, PROJECT, store)] == ["asked-1"]
-    succeeded = interrupted("later") | {
-        "project": PROJECT, "state": "succeeded", "outcome": {"outcome": "succeeded"},
-    }
-    history.record_custody(uuid4(), succeeded, store=store, sha256="1" * 64)
+    history.end_resulted(PROJECT, store)
+    assert [held.attempt["id"] for held in recorded_held(tmp_path, PROJECT, store)] == ["asked-1"]
+    result = ImmutableArtifactBlobProvider(store)
+    assert result.compare_and_swap_ref(
+        run_ref_name(REQUEST), expected=None, replacement=run_value(result.store_object(b"a result made here")),
+    )
+    assert [held.attempt["id"] for held in recorded_held(tmp_path, PROJECT, store)] == ["asked-1"]
+    history.end_resulted(PROJECT, store)
     assert recorded_held(tmp_path, PROJECT, store) == ()
+
+
+def test_a_failed_openings_row_ends_when_dismissed_or_approved_again(tmp_path):
+    """Caught: a row whose opening failed stayed failed after Dismiss, or after a later opening of the same row was
+    approved, and every read of the openings kept reading it."""
+    store = tmp_path / "store"
+    controller = _Controller(tmp_path)
+    first = controller.failed(PROJECT, store, "a")
+    with controller.driver.connection() as db:
+        db.execute("UPDATE session_delegations SET request=json_set(request, '$.run_keys', json(?)) WHERE session=?", (
+            json.dumps([{"variant": "main", "step": "train", "row": row} for row in ("a", "b")]), str(first),
+        ))
+        db.execute("UPDATE session_delegations SET request=json_set(request, '$.request_ids', json(?)) WHERE session=?", (
+            json.dumps([REQUEST, REQUEST]), str(first),
+        ))
+
+    def shown() -> list[tuple[UUID, str]]:
+        return [
+            (opening.request.id, row.key.row)
+            for opening in recorded_failed_openings(tmp_path, PROJECT, store) for row in opening.rows
+        ]
+
+    assert shown() == [(first, "a"), (first, "b")]
+    again = controller.failed(PROJECT, store, "a")
+    assert shown() == [(first, "b"), (again, "a")]
+    assert controller.openings.dismiss(first, RunKey("main", "train", "b"))
+    assert not controller.openings.dismiss(first, RunKey("main", "train", "b"))
+    assert shown() == [(again, "a")]
+    assert controller.openings.dismiss(again, RunKey("main", "train", "a"))
+    assert shown() == []
 
 
 def test_a_window_reads_the_machines_only_while_it_shows_them(tmp_path):

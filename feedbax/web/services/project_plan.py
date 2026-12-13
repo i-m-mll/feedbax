@@ -2918,6 +2918,10 @@ def _settled_metric_members[T](members: tuple[T, ...], check: Callable[[T], bool
     return tuple(passing)
 
 
+_HELD_STATUSES = frozenset({JobStatus.FAILED, JobStatus.STOPPED, JobStatus.INTERRUPTED, JobStatus.CORRUPT})
+"""How a machine's attempt that ended without success is shown while its record is held."""
+
+
 def read_settled_project_plan(
     settled: SettledProjectPlan, reader: PlanJobReader, *,
     remote_attempts: Sequence[StudioActivityJob] = (),
@@ -2957,6 +2961,9 @@ def read_settled_project_plan(
         by_request = dict(jobs.by_request)
         for observed in remote_attempts:
             if observed.request_id not in requests:
+                continue
+            if observed.status in _HELD_STATUSES and view.authored_ref(observed.request_id) is not None:
+                # Held for a Resume, which a request with a result here does not take.
                 continue
             # The Store's held attempt of a Train is known here only by its publications; a machine's observation
             # also says how it ended.

@@ -258,12 +258,18 @@ def session_records(root: Path) -> tuple[SessionRecord, ...]:
         ))
 
 
-UNSETTLED_OPENINGS = """SELECT a.session, json_extract(a.approval, '$.request') FROM session_openings a
-    WHERE a.failure IS NULL AND a.session IN (
-        SELECT d.session FROM session_delegations d WHERE d.submission IS NULL AND d.token=d.session
+DELEGATION_SHOWN = "json_array_length(ended_rows) < json_array_length(request, '$.run_keys')"
+"""Whether a delegation has a row not yet ended. An approved opening's row ends when a later opening of the same row
+is approved or when it is dismissed (`ended_rows`); a delegation with every row ended leaves the partial indexes that
+`_create_journal` makes, so no read of the openings grows with them."""
+
+UNSETTLED_OPENINGS = f"""SELECT a.session, json_extract(a.approval, '$.request') FROM session_openings a
+    WHERE a.session IN (
+        SELECT session FROM session_delegations INDEXED BY session_delegations_unsubmitted
+        WHERE submission IS NULL AND failure IS NULL AND {DELEGATION_SHOWN} AND token=session
         UNION SELECT o.session FROM session_openings o
         JOIN session_delegations e ON e.session=o.session AND e.token=o.session
-        WHERE o.close_reason IS NOT NULL AND o.failure IS NULL
+        WHERE o.close_reason IS NOT NULL
     ) ORDER BY a.rowid"""
 """Approved openings that have not yet delivered their runs, or are closing after they could not: each one's session
 and approved request. Read through the partial indexes `_create_journal` makes, so not in proportion to the openings
@@ -279,20 +285,72 @@ class LiveSession(NamedTuple):
     """``approved``: an approved opening with no session record yet."""
 
 
+RECORDS_VERSION = 3
+"""The controller database's `user_version`: 1 once its mirrored `log` events are kept logs, 2 once each custody record
+says whether it has ended (`recorded_held`), 3 once an approved opening's failure and ended rows are on its delegation
+(`DELEGATION_SHOWN`)."""
+
+JOURNAL_INDEXES = f"""
+    CREATE INDEX IF NOT EXISTS session_delegations_unsubmitted ON session_delegations(session)
+        WHERE submission IS NULL AND failure IS NULL AND {DELEGATION_SHOWN};
+    CREATE INDEX IF NOT EXISTS session_openings_closing ON session_openings(session) WHERE close_reason IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS session_delegations_project ON session_delegations(
+        json_extract(request, '$.project'), json_extract(request, '$.local_store')
+    ) WHERE {DELEGATION_SHOWN};
+"""
+"""The indexes through which the approved openings are read: those not yet delivered, failed or ended, those closing,
+and those of a project with a row not ended."""
+
+
+def upgrade_journal(db: sqlite3.Connection) -> None:
+    """Move each approved opening's failure to its delegation, which records its ended rows; within the caller's
+    transaction. A database whose openings were never journaled has nothing to move."""
+    if "session_delegations" not in recorded_tables(db) or "failure" not in recorded_columns(db, "session_openings"):
+        return
+    for statement in (
+        "DROP INDEX IF EXISTS session_delegations_unsubmitted",
+        "DROP INDEX IF EXISTS session_delegations_project",
+        "DROP INDEX IF EXISTS session_openings_closing",
+        "ALTER TABLE session_delegations ADD COLUMN failure TEXT",
+        "ALTER TABLE session_delegations ADD COLUMN ended_rows TEXT NOT NULL DEFAULT '[]'",
+        """UPDATE session_delegations SET failure=(
+            SELECT a.failure FROM session_openings a WHERE a.session=session_delegations.session
+        ) WHERE token=session""",
+        # A failed opening is no longer closing.
+        "UPDATE session_openings SET close_reason=NULL WHERE failure IS NOT NULL",
+        "ALTER TABLE session_openings DROP COLUMN failure",
+        *(statement for statement in JOURNAL_INDEXES.split(";") if statement.strip()),
+    ):
+        db.execute(statement)
+
+
 @contextmanager
 def recorded_db(root: Path) -> Iterator[sqlite3.Connection | None]:
     """The controller database at ``root`` opened to read, without writing or taking ownership of it, whichever
-    process recorded it; None when nothing was ever recorded there."""
+    process recorded it; None when nothing was ever recorded there. One that no release at `RECORDS_VERSION` has
+    written to is read from a copy in memory brought to it, which its owner brings to it when it next starts."""
     database = root / "sessions.sqlite3"
     if not database.exists():
         yield None
         return
     with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
-        yield db
+        if db.execute("PRAGMA user_version").fetchone()[0] == RECORDS_VERSION:
+            yield db
+            return
+        from feedbax.orchestration.venue_history import upgrade_records
+
+        with closing(sqlite3.connect(":memory:")) as copy:
+            db.backup(copy)
+            upgrade_records(copy)
+            yield copy
 
 
 def recorded_tables(db: sqlite3.Connection) -> set[str]:
     return {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+
+def recorded_columns(db: sqlite3.Connection, table: str) -> set[str]:
+    return {name for (_, name, *_rest) in db.execute(f"PRAGMA table_info({table})")}
 
 
 def recorded_live_sessions(root: Path) -> tuple[LiveSession, ...]:
@@ -350,12 +408,9 @@ def recorded_held(root: Path, project: str, store: Path) -> tuple[HeldAttempt, .
     with recorded_db(root) as db:
         if db is None or "session_custody" not in recorded_tables(db):
             return ()
-        columns = {name for (_, name, *_rest) in db.execute("PRAGMA table_info(session_custody)")}
-        # A controller no release since `ended` has written to has ended no record.
-        ended = " AND ended=0" if "ended" in columns else ""
         rows = db.execute(
             f"""SELECT session, store, observed FROM session_custody
-                WHERE json_extract(observed, '$.project')=? AND store=?{ended}
+                WHERE json_extract(observed, '$.project')=? AND store=? AND ended=0
                 AND json_extract(observed, '$.state') NOT IN ({', '.join('?' * len(LIVE_ATTEMPT_STATES))})
                 ORDER BY rowid""",
             (project, str(store), *LIVE_ATTEMPT_STATES),

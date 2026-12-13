@@ -815,6 +815,8 @@ class StudioRemoteRuns:
                     delegation, request=pending.request, authorization=pending.authorization,
                     hourly_microusd=pending.quote.hourly_microusd,
                 )
+                assert delegation.local_store is not None
+                self._history[pending.request.target].end_resulted(delegation.project, Path(delegation.local_store))
             except BaseException:
                 pending.authorization = None
                 self.acknowledge_opening(quote_id)
@@ -1087,6 +1089,7 @@ class StudioRemoteRuns:
                     snapshot["jobs"], session.history.custody(session_id),
                 )
                 for project, store in stores.items():
+                    session.history.end_resulted(project, store)
                     collect = {job.job_id: collectable[job.job_id] for job in activity
                                if job.project_id == project and job.job_id in collectable}
                     if collect:
