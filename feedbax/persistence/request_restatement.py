@@ -14,7 +14,8 @@ in turn. The conversion is therefore one pass over the records the Store's refs 
 - a Train checkpoint manifest's state digest, which its pointer states, is recomputed from the restated manifest;
 - every other record has each old id and old digest it states replaced.
 
-No output is touched: an output names no request id, and a restated record that is an output is a defect. The files
+No output is touched, even one that states a request id, as a figure drawn before format 5 states the Evaluates
+it read: such a figure reads as out of date and is drawn again. The files
 an attempt keeps outside the objects (its checkpoint directory, its run manifest, a manifest reference) are rewritten in
 place the same way, and then every ref: a run ref moves to its new request's name. A request the rule leaves, and every
 record that states it, is left whole under its old id. What was restated and left is recorded in the Store, under
@@ -195,6 +196,8 @@ class _Pass:
         objects = {object_digest: request for request, object_digest in self.requests.items()}
         for digest in order.static_order():
             record = self.records[digest]
+            if digest in self.outputs:
+                continue
             if (left := self._left(record.value)) is not None:
                 if digest in objects:
                     self.done.left[objects[digest]] = left
