@@ -63,6 +63,9 @@ class JobStatus(StrEnum):
     CORRUPT = "corrupt"
     REMOVED = "removed"
     """A succeeded attempt whose result a retirement removed from the Store."""
+    NOT_KNOWN = "not_known"
+    """A succeeded attempt whose result is in a Store this release cannot read: one at another format, which only its
+    own project converts, or one that cannot be opened."""
 
 
 class JobError(StrictModel):

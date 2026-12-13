@@ -32,6 +32,7 @@ const marks = {
   interrupted: ['text-shell-status-warning', 'solid', 'M4 8l4-4'],
   corrupt: ['text-shell-status-failure', 'solid', 'M3 9l3-6 3 6z'],
   removed: ['text-shell-status-idle', 'hollow', 'M3 4h6M4 4v6h4V4M5 2h2'],
+  not_known: ['text-shell-status-idle', 'hollow', 'M4.5 4.5a1.5 1.5 0 1 1 2 1.4c-.4.2-.5.5-.5.9v.7M6 9.5v.5'],
   version: ['text-shell-status-neutral', 'hollow', 'M6 2v8M2 6h8M3.5 3.5l5 5m0-5-5 5'],
   busy: ['text-shell-status-running', 'hollow', 'M6 2a4 4 0 1 1-4 4'],
   unreachable: ['text-shell-status-failure', 'hollow', 'M2 6h2.5m3 0H10M5 4l2 4'],
@@ -131,7 +132,7 @@ export const uncountedRun = 'opacity-50';
 /** Statuses from the one that most needs attention to the one that needs none. */
 const severity: readonly ResultStatus[] = [
   'failed', 'corrupt', 'cannot_run', 'blocked', 'interrupted', 'awaiting_authorization', 'stale', 'version',
-  'stopping', 'running', 'collecting', 'starting', 'queued', 'waiting', 'stopped', 'removed', 'not_run', 'succeeded',
+  'stopping', 'running', 'collecting', 'starting', 'queued', 'waiting', 'stopped', 'removed', 'not_known', 'not_run', 'succeeded',
 ];
 
 /** The status of a set that most needs attention, with how many members have it. */
