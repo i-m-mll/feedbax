@@ -23,6 +23,38 @@ type State = Literal[
 ]
 type Disposition = Literal["admitted", "attached", "reused", "rejected"]
 type ReusePolicy = Literal["selected", "automatic", "prerequisite", "unconfirmed"]
+type StoreRoot = str
+"""The path of a Store a Host call reads or writes. The Host settles that Store's conversion before the call
+(`feedbax.host.conversions`); a call's parameter states that it names a Store by this type, as `StoreAt` or as
+`AdmissionItems`."""
+type StoreAt = tuple[StoreRoot, list[str]]
+"""A Store's path and the names a call reads in it."""
+type AdmissionItems = list[dict]
+"""The items of an admission, each of whose job names its Store as its launch payload's ``manifest_root``."""
+
+
+def store_roots(kind: object, value: object) -> list[str]:
+    """The paths of the Stores ``value``, an argument of type ``kind``, names."""
+    if value is None:
+        return []
+    if kind is StoreRoot:
+        return [value] if isinstance(value, str) else []
+    if kind is StoreAt:
+        return [value[0]] if isinstance(value, list | tuple) and value and isinstance(value[0], str) else []
+    if kind is AdmissionItems:
+        roots = []
+        for item in value if isinstance(value, list) else ():
+            job = item.get("job") if isinstance(item, dict) else None
+            launch = job.get("launch") if isinstance(job, dict) else None
+            payload = launch.get("payload") if isinstance(launch, dict) else None
+            if isinstance(payload, dict) and isinstance(root := payload.get("manifest_root"), str):
+                roots.append(root)
+        return roots
+    return []
+
+
+STORE_KINDS = (StoreRoot, StoreAt, AdmissionItems)
+"""The types by which a Host call's parameter names Stores."""
 
 # Ends a hung exchange with the Host, and only that: no wait that load can stretch may reach it.
 HANG_SECONDS = 60

@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import fcntl
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -18,8 +19,9 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
+from typing import get_args
 
 from feedbax._secure_fs import directory_operation
 from feedbax.contracts.artifact_custody import ContentObjectRef
@@ -39,8 +41,8 @@ from feedbax.host.io import OWNER_ENV, encode, private_directory, socket_path, w
 from feedbax.host.executor import Executor, ProcessExecutor
 from feedbax.host.platform import FileChanges, ProcessExit, local_filesystem
 from feedbax.host.protocol import (
-    HANG_SECONDS, LIGHT_ENTRYPOINT, LIVE_STATES, MAX_RPC_BYTES, VERSION, WRITES, JsonObject, MalformedCall,
-    TERMINAL_STATES, SessionCloseClaim, SessionStatus,
+    HANG_SECONDS, LIGHT_ENTRYPOINT, LIVE_STATES, MAX_RPC_BYTES, STORE_KINDS, VERSION, WRITES, JsonObject, MalformedCall,
+    TERMINAL_STATES, SessionCloseClaim, SessionStatus, store_roots,
 )
 from feedbax.host.session import SessionFence
 from feedbax.host.source import host_source
@@ -72,20 +74,23 @@ _SESSION_READS = {
 }
 
 
+@cache
+def _store_parameters(op: str) -> tuple[tuple[str, object], ...]:
+    """Each parameter of the Host's operation ``op`` that names Stores, with the type by which it names them."""
+    target = getattr(Store, op, None) if op in _READS or op in WRITES else None
+    if not callable(target):
+        return ()
+    found = []
+    for name, parameter in inspect.signature(target).parameters.items():
+        hint = parameter.annotation
+        if kinds := [kind for kind in (hint, *get_args(hint)) if kind in STORE_KINDS]:
+            found.append((name, kinds[0]))
+    return tuple(found)
+
+
 def _named_roots(op: str, message: dict) -> set[str]:
-    """The Stores a call reads or writes, by path."""
-    roots = {message.get(name) for name in (
-        "standing_root", "checkpoint_progress_root", "checkpoint_objective_root", "manifest_root",
-    )}
-    roots.update(message[name][0] for name in ("checkpoint_admission", "attempt_addresses") if message.get(name))
-    if op == "admit":
-        for item in message.get("items") or ():
-            job = item.get("job") if isinstance(item, dict) else None
-            launch = job.get("launch") if isinstance(job, dict) else None
-            payload = launch.get("payload") if isinstance(launch, dict) else None
-            if isinstance(payload, dict):
-                roots.add(payload.get("manifest_root"))
-    return {root for root in roots if isinstance(root, str)}
+    """The paths of the Stores a call's arguments name, by the types of its operation's parameters."""
+    return {root for name, kind in _store_parameters(op) for root in store_roots(kind, message.get(name))}
 
 
 @dataclass(slots=True)
