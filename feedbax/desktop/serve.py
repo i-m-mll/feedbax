@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from feedbax.desktop.release import Release
     from feedbax.host import HostClient
     from feedbax.project_location import ProjectFolderLocation
-    from feedbax.web.services.remote_runs import RemoteRunsOwner
+    from feedbax.web.services.remote_runs import RemoteRunsOwner, StudioRemoteRuns
 
 
 RECORD_VARIABLE = "FEEDBAX_STUDIO_DESKTOP_RECORD"
@@ -60,9 +60,9 @@ def desktop_app() -> ASGIApp:
         installed_runtime(release)
     # The home backend of an installed Studio runs the release's interpreter, which its Host runs.
     host = HostClient(interpreter=Path(sys.executable) if release is not None else None)
+    owner = load_remote_runs(AppPaths.resolve(instance_root=release.fixture_root), release) if release is not None else None
     remote_runs: RemoteRunsOwner | None = (
-        load_remote_runs(AppPaths.resolve(instance_root=release.fixture_root), release) if release is not None
-        else RemoteRunsClient(record.remote_runs) if record.remote_runs is not None else None
+        owner if owner is not None else RemoteRunsClient(record.remote_runs) if record.remote_runs is not None else None
     )
 
     def recorded_folders() -> Iterator[ProjectFolderLocation]:
@@ -79,7 +79,7 @@ def desktop_app() -> ASGIApp:
     transport = DesktopTransport(
         app, Endpoint(record.port, record.generation), session=record.session, use=Use(record.idle_seconds),
     )
-    transport.register_end_unused(lambda: working(host, remote_runs, recorded_folders()))
+    transport.register_end_unused(lambda: working(host, owner, recorded_folders()))
     transport.register_ticket_route(
         lambda: False, rebind_arrangement=register_preferences(app, record.preferences), source=source,
     )
@@ -118,9 +118,9 @@ def installed_runtime(release: Release) -> None:
             raise RuntimeError("Studio numerical distributions do not match the installed release")
 
 
-def working(host: HostClient, remote_runs: RemoteRunsOwner | None, folders: Iterable[ProjectFolderLocation]) -> bool:
-    """Whether a job needs this backend: a live remote session, or a live job at the home's Host of a project it has
-    opened. The Host is asked in the background, so that the question neither keeps it alive nor starts it; a Host
+def working(host: HostClient, remote_runs: StudioRemoteRuns | None, folders: Iterable[ProjectFolderLocation]) -> bool:
+    """Whether a job needs this backend: a live remote session of the remote runs it owns, or a live job at the home's
+    Host of a project it has opened. The Host is asked in the background, so that the question neither keeps it alive nor starts it; a Host
     that does not answer runs no job."""
     from feedbax.contracts.refusal import HostDisconnected, HostUnanswered, Refused
     from feedbax.host.protocol import LIVE_STATES

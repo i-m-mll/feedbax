@@ -27,6 +27,7 @@ from feedbax.host.python import same_python_argv
 from feedbax.process_state import Use
 from feedbax.project_environment import UvProject, environment_root
 from feedbax.project_location import ProjectFolderLocation
+from tests.support.desktop_idle_remote import Controller
 from tests.support.environment_project import environment_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
@@ -263,6 +264,62 @@ def test_a_ticket_asked_while_its_backend_is_ending_gets_a_ready_backend(tmp_pat
         settled.set()
         if asking.ident is not None:
             asking.join(HANG_SECONDS)
+        service.close()
+        stubbed.stack.close()
+
+
+class _Release:
+    """An installed release, as much of one as the Service reads before it starts a backend."""
+
+    def __init__(self, contents: Path) -> None:
+        self.contents = contents
+
+    def resource(self, name: str) -> Path:
+        return self.contents / name
+
+
+def test_an_installed_home_backend_runs_while_remote_runs_need_it_and_otherwise_ends_unused(
+    tmp_path, studio_root, monkeypatch,
+):
+    """Caught: the home backend of an installed Studio starts with the Service though no remote session is live, or
+    not when one is; a project backend keeps it running; a call of the remote runs finds it ended instead of starting
+    it, or it ends while a call is forwarded to it."""
+    stubbed = _Stubbed(tmp_path, studio_root, monkeypatch, lambda stubbed, control: {"ended": True})
+    home = Path("the home backend")
+    forwarded, released = Event(), Event()
+
+    def forward(control, method, target, body):
+        forwarded.set()
+        assert released.wait(HANG_SECONDS)
+        return 200, b'{"sessions": []}'
+
+    monkeypatch.setattr(backends, "forward", forward)
+    runtime = ServiceRuntime(Path(sys.executable), tmp_path / "uv", None, tmp_path, _Release(tmp_path / "Contents"))
+    service = Backends(stubbed.paths, runtime, idle_seconds=0.01)
+    try:
+        service.keep_remote_runs()
+        assert stubbed.started == []
+        location = _project(tmp_path / "sources", "used")
+        stubbed.ticket(service, location)
+        assert stubbed.started == [location.path.parent]
+        record = BackendRecord.read(next(stubbed.paths.control.glob("b*.json")))
+        assert record.remote_runs == stubbed.paths.service_socket
+
+        call = Thread(target=service.remote_runs, args=("GET", "/_desktop/remote-runs/live-sessions", b""))
+        call.start()
+        assert forwarded.wait(HANG_SECONDS)
+        assert stubbed.started[-1] == home
+        time.sleep(0.2)  # real clock: twenty idle periods pass while the call is forwarded
+        assert service._supervisor.kept(None) is not None
+        released.set()
+        call.join(HANG_SECONDS)
+        wait_until(lambda: not service.running())
+
+        Controller(stubbed.paths.runpod_controller).record("open")
+        service.keep_remote_runs()
+        assert stubbed.started[-1] == home and service._supervisor.kept(None) is not None
+    finally:
+        released.set()
         service.close()
         stubbed.stack.close()
 

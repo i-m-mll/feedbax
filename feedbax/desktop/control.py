@@ -21,6 +21,8 @@ from feedbax.contracts.refusal import AnyRefusal, BackendFailed, Refused, Servic
 from feedbax.desktop.release import AppPaths
 
 CONTROL_ROUTE = "/_desktop"
+REMOTE_RUNS_ROUTE = CONTROL_ROUTE + "/remote-runs"
+"""The app's remote runs, which the home backend of an installed Studio owns and the Service forwards to it."""
 TICKET_REPEAT_SECONDS = 15
 """How often the Service repeats a ticket stream's current state, with its seconds, while it works on the ticket."""
 TICKET_SILENCE_SECONDS = 60
@@ -110,6 +112,18 @@ def call_control(
                 raise Refused(*_REFUSALS.validate_python(data["refusals"]))
             raise Refused(ServiceFailed(detail=f"The local service failed (defect {data.get('defect', response.status)})."))
         return data
+    finally:
+        connection.close()
+
+
+def forward(path: Path, method: str, target: str, body: bytes) -> tuple[int, bytes]:
+    """The status and body with which the local server at ``path`` answers ``method`` on ``target``, waited for as
+    long as it takes: the caller's own limit bounds it."""
+    connection = _LocalConnection(path, timeout=None)
+    try:
+        connection.request(method, target, body=body or None, headers={"Content-Type": "application/json"})
+        response = connection.getresponse()
+        return response.status, response.read()
     finally:
         connection.close()
 
