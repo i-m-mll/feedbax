@@ -9,7 +9,7 @@ from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.project_resolution import diagnostic_refusal
 from feedbax.contracts.model_edit import AxisValueRuns, ListedRuns
-from feedbax.contracts.project import Project, RemoveProjectValue, StepBase
+from feedbax.contracts.project import Project, RemoveProjectValue, step_lineage
 from feedbax.contracts.project_io import project_declaration_name
 from feedbax.contracts.project_inputs import InputBinding, StepReference, document_subject, stored_checkpoint_rule
 from feedbax.planner.project_plan import BlockedRow, PlannedRun, PlanSourceIndex, ProjectPlan, RunKey
@@ -53,17 +53,6 @@ class _CheckpointSource:
         return file_value(address, raw, (*self.parts, "patches"), patches | {
             SUBJECT_CHECKPOINT: {"op": "replace", "value": rule},
         })
-
-
-def _ancestors(project: Project, step: str):
-    seen = set()
-    while step not in seen and step in project.steps:
-        seen.add(step)
-        yield step, project.steps[step]
-        base = project.steps[step].base
-        if not isinstance(base, StepBase):
-            break
-        step = base.step
 
 
 def _subject_index(plan: ProjectPlan, key: RunKey, subjects: list[StepReference]) -> int | None:
@@ -145,7 +134,8 @@ def _checkpoint_sources(project: Project, plan: ProjectPlan) -> dict[RunKey, _Ch
 
 
 def _named_source(project: Project, step: str, scope: AxisValueRuns) -> _CheckpointSource | None:
-    for name, candidate in _ancestors(project, step):
+    for name in step_lineage(project.steps, step):
+        candidate = project.steps[name]
         axis = candidate.sweep.axes.get(scope.axis) if candidate.sweep else None
         if isinstance(axis, NamedAxis) and axis.values.get(scope.value) is not None:
             return _CheckpointSource("sweep_value", name, ("sweep", "axes", scope.axis, "values", scope.value))

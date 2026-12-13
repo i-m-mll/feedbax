@@ -10,8 +10,8 @@ from pydantic import JsonValue, ValidationError
 
 from feedbax.contracts.document_kinds import role_schemas
 from feedbax.contracts.matrix_core import resolve_segment
-from feedbax.contracts.project import InlineBase, Project, RootDocument, StepBase
-from feedbax.contracts.project import base_chain, json_pointer_parts
+from feedbax.contracts.project import InlineBase, Project, RootDocument
+from feedbax.contracts.project import base_chain, json_pointer_parts, step_lineage
 from feedbax.contracts.project_inputs import DocumentReference
 from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.project_resolution import compose_document, document_write_target
@@ -114,17 +114,6 @@ def protected_project_fields(
         entry = compose_document(project.documents.get, name, regions=registries)
         return entry.payload if isinstance(entry, RootDocument) else None
 
-    @cache
-    def lineage(name: str) -> tuple[str, ...]:
-        ancestry: list[str] = []
-        while name in project.steps and name not in ancestry:
-            ancestry.append(name)
-            base = project.steps[name].base
-            if not isinstance(base, StepBase) or base.unresolved:
-                break
-            name = base.step
-        return tuple(ancestry)
-
     for _, value in _walk(raw):
         key, pointer = value.get("document"), value.get("pointer")
         if isinstance(key, str) and isinstance(pointer, str) and value.keys() <= _DOCUMENT_FIELDS and not value.get("unresolved"):
@@ -147,7 +136,7 @@ def protected_project_fields(
             observe("steps", step, ("base", "inline", *parts))
 
     for name, step in project.steps.items():
-        ancestors = lineage(name)
+        ancestors = step_lineage(project.steps, name)
         if not ancestors:
             continue
         base = project.steps[ancestors[-1]].base
