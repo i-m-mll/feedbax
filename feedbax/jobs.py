@@ -1720,6 +1720,7 @@ class JobService(PlanJobReader):
         # A reused producer whose output the Store does not keep, read by a run that is not reused, is reserved
         # instead: the Host runs it only if a reader will execute. Its readers then keep their edges to it.
         demand: set[str] = set()
+        edge_reads = _edge_reads(candidates)
         # A reused Evaluate whose detail a run that is not reused cannot read runs again in the same submission.
         unreadable: set[str] = set()
         while True:
@@ -1768,7 +1769,9 @@ class JobService(PlanJobReader):
                         reusable = "it has not made an output its readers read"
                     if candidate.id in demand and isinstance(reusable, PublishedSuccess):
                         reusable = self._on_demand(reusable, attempts, policy)
-                    if automatic and isinstance(reusable, DeferredReuse) and read_result(view, reusable.receipt).not_kept():
+                    if automatic and isinstance(reusable, DeferredReuse) and (
+                        named := edge_reads.get(candidate.id)
+                    ) and _lacks(read_result(view, reusable.receipt), named):
                         # Whether the output is still held is known only when the Host settles the reservation; if
                         # it is not, a run is demanded, and an automatic admission starts only quick runs.
                         reusable = self._reservation(reusable.attempt, reusable.receipt, "automatic")
@@ -2598,26 +2601,32 @@ def _demanded(
     reused: Mapping[str, PublishedSuccess], view: ResultView,
 ) -> set[str]:
     """The reused producers, by candidate id, of which a run admitted to execute or to settle later reads an item the
-    Store does not keep: held, or neither kept nor held, which only the Host can settle."""
+    Store does not keep (`_lacks`)."""
     admitted = {candidate.id for candidate in decided if isinstance(candidate, _Candidate)}
-    readings: dict[str, ResultReading] = {}
+    reads = _edge_reads(candidate for candidate in candidates if isinstance(candidate, _Candidate) and candidate.id in admitted)
+    return {job for job, read in reads.items() if job in reused and _lacks(read_result(view, reused[job].ref), read)}
 
-    def kept(job: str, read: Read) -> bool:
-        if job not in readings:
-            readings[job] = read_result(view, reused[job].ref)
-        reading = readings[job]
-        if isinstance(read.items, Names):
-            return all(
-                (item := reading.item(read.role, name)) is not None and item.state == "kept" for name in read.items.names
-            )
-        return all(item.state == "kept" for item in reading.items(read.role))
 
-    return {
-        item.job
-        for candidate in candidates if isinstance(candidate, _Candidate) and candidate.id in admitted
-        for want, item in zip(candidate.wants, candidate.bound, strict=True)
-        if isinstance(item, InputEdge) and not item.completion and item.job in reused and not kept(item.job, want.read)
-    }
+def _edge_reads(candidates: Iterable[AdmissionItem | _Candidate]) -> dict[str, list[Read]]:
+    """What the runs among ``candidates`` read on their edges to each producer of the submission, by its job."""
+    reads: dict[str, list[Read]] = {}
+    for candidate in candidates:
+        if isinstance(candidate, _Candidate):
+            for want, item in zip(candidate.wants, candidate.bound, strict=True):
+                if isinstance(item, InputEdge) and not item.completion:
+                    reads.setdefault(item.job, []).append(want.read)
+    return reads
+
+
+def _lacks(reading: ResultReading, reads: Sequence[Read]) -> bool:
+    """Whether ``reading`` does not keep an item one of ``reads`` names: held, or neither kept nor held, which only the
+    Host settles. The admission's one question for the items its readers name of a result."""
+    return any(
+        (found := reading.item(read.role, name)) is None or found.state != "kept"
+        for read in reads if isinstance(read.items, Names) for name in read.items.names
+    ) or any(
+        found.state != "kept" for read in reads if not isinstance(read.items, Names) for found in reading.items(read.role)
+    )
 
 
 def _unreadable_producers(

@@ -265,10 +265,6 @@ class ResultReading:
         """The bytes the Store keeps of the result: the sizes of its kept items, whatever their role."""
         return sum(item.product.recorded.size for item in self._items.values() if item.state == "kept")
 
-    def not_kept(self) -> bool:
-        """Whether the result has an output the Store does not keep."""
-        return any(item.state != "kept" for item in self._items.values())
-
     @cached_property
     def custody(self) -> tuple[ContentObjectRef, ...]:
         """The newest receipt's earlier custody receipts, newest first: the same attempt in other forms."""
