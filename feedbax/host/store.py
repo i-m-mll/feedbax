@@ -1336,7 +1336,7 @@ class Store:
                     rank = BestRank.model_validate(payload["canonical_request"]["checkpoint"])
                     from feedbax.persistence.canonical_evaluate import best_bound_rank
 
-                    winner = rank.candidates[best_bound_rank(rank, dict(binding))].reference.request_id
+                    winner = rank.candidates[best_bound_rank(rank, dict(binding))].request_id
                     return Pinned(winner, model_selection(binding))
                 case Excluded():
                     raise ValueError("A job's model is not an exclusion.")
@@ -1907,7 +1907,7 @@ class Store:
             rule = BestRank.model_validate(checkpoint)
         except ValueError as error:
             raise MalformedCall(f"{path}: invalid Best subject: {error}") from error
-        expected = {candidate.reference.request_id for candidate in rule.candidates}
+        expected = {candidate.request_id for candidate in rule.candidates}
         root = job["launch"]["payload"].get("manifest_root")
         if not isinstance(root, str) or not Path(root).is_absolute():
             raise MalformedCall(f"{path}: Best requires an explicit project store.")

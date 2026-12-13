@@ -302,7 +302,7 @@ def best_bound_rank(subject: BestRank, binding: dict, *, store: ImmutableArtifac
     from feedbax.persistence.train_metrics import final_metric_score
 
     evidence = binding["best_rank"]
-    if (evidence["key"], evidence["rank"]) != (subject.key, subject.rank):
+    if evidence["rank"] != subject.rank:
         raise ValueError("Best binding differs from the requested rank.")
     candidates = evidence["candidates"]
     scores = []
@@ -313,7 +313,7 @@ def best_bound_rank(subject: BestRank, binding: dict, *, store: ImmutableArtifac
         if store is not None:
             pin = TerminalTrainSubject.model_validate(claim["terminal"])
             success = read_success_object(pin.receipt, store.get_object)
-            request = candidate.reference.request_id
+            request = candidate.request_id
             if success.request.id != request or final_metric_score(store, success, request, subject.metric) != score:
                 raise ValueError("Best binding differs from its authenticated candidate result.")
         scores.append(score)
@@ -327,10 +327,10 @@ def best_rank_metadata(subject: BestRank, binding: dict) -> dict:
     """What a ranked Evaluate's manifest records of its ranking."""
     evidence = binding["best_rank"]
     return {
-        "rank": evidence["rank"], "key": evidence["key"],
+        "rank": evidence["rank"],
         "candidates": [
             {
-                "request_id": candidate.reference.request_id,
+                "request_id": candidate.request_id,
                 "receipt_sha256": TerminalTrainSubject.model_validate(claim["terminal"]).receipt.sha256,
                 "score": claim["score"],
             }
@@ -346,7 +346,7 @@ def exact_evaluation_subject(
         if "best_rank" in binding:
             raise ValueError("Fixed Evaluate subject received Best evidence.")
         return subject
-    return subject.candidates[best_bound_rank(subject, binding, store=store)].reference
+    return subject.candidates[best_bound_rank(subject, binding, store=store)]
 
 
 def state_key(owner: str, symbol: str) -> str:

@@ -869,7 +869,7 @@ def _bound_members(
             selected, selected_params, best = subject, params, None
             if isinstance(subject, BestRank):
                 chosen = subject.candidates[best_bound_rank(subject, binding, store=store)]
-                selected, selected_params = chosen.reference, params.for_best_candidate(chosen.key)
+                selected, selected_params = chosen, params.for_best_candidate(chosen.request_id)
                 best = best_rank_metadata(subject, binding)
             if not isinstance(selected, ProductRef) or not isinstance(selected.select, LastMember):
                 raise ValueError("Store terminal subject requires an authored last checkpoint")

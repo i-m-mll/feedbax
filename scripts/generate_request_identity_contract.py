@@ -27,6 +27,7 @@ _RETIREMENTS = frozenset({
     "p4-keyed-validation-trials",
     "report-printed-names",
     "train-checkpoint-rule",
+    "best-candidate-reference",
 })
 
 

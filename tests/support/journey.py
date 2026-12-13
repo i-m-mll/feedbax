@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager as ContextManager, ExitStack, closing, contextmanager
+from copy import deepcopy
 from dataclasses import dataclass, field
 import json
 import os
@@ -43,15 +44,15 @@ TARGET = "/v1/task/output/target_pos"
 FORCE = "/v1/model/state/plant/effector~1force"
 CLOCK_VIEW = "trials"
 """The Analyze's figure drawn on the trial clock of the Evaluate behind the Analyze it reads."""
-STEPS = ("train", "train_b", "train_c", "conditions", "resp", "analyze", "synthesize", "synth_eval", "synth_read")
+STEPS = ("train", "train_b", "train_c", "conditions", "best", "resp", "analyze", "synthesize", "synth_eval", "synth_read")
 
 
 def journey_definition(*, kept: bool) -> dict:
     """The chain of the owner's test bank: two Trains and a third, two updates long, that starts from the first's
     checkpoint; an Evaluate of the first Train and one row of the second over a mass axis that keeps only the target
     unless ``kept``; an Analyze swept over that Evaluate's subjects; an Analyze that reads it, with a figure, one on the
-    trial clock, and a Report of the first. Beside it, a Synthesize whose Evaluate keeps nothing unless ``kept``, and an
-    Analyze that reads that Evaluate."""
+    trial clock, and a Report of the first. Beside it, an Evaluate of the second Train's run with the lowest loss; a
+    Synthesize whose Evaluate keeps nothing unless ``kept``, and an Analyze that reads that Evaluate."""
     definition = two_model_definition(MASSES)
     documents, steps = definition["documents"], definition["steps"]
     del steps["conditions_b"]
@@ -64,6 +65,10 @@ def journey_definition(*, kept: bool) -> dict:
             {"path": "training_config.n_batches", "value": 2},
         ]}],
         "inputs": {"checkpoint": {"step": "train", "checkpoint": "last"}},
+    }
+    steps["best"] = {
+        "label": "Best", "kind": "evaluate", "base": {"inline": deepcopy(steps["conditions"]["base"]["inline"])},
+        "inputs": {"subject": {"step": "train_b", "checkpoint": "last", "where": {"rule": "lowest 1 train_loss"}}},
     }
     analysis = documents["velocity-analysis"]["payload"]
     align = analysis["operations"].pop("align")

@@ -226,51 +226,29 @@ class ContentRef(ReferenceValue):
     tree: bool = Field(default=False, strict=True)
 
 
-class BestCandidate(ReferenceValue):
-    key: Name
-    variant: Name
-    row: Name
-    reference: ProductRef
-
-    @model_validator(mode="after")
-    def _terminal_train(self):
-        if (
-            not self.reference.request_id.startswith("train:")
-            or self.reference.role != "checkpoint"
-            or not isinstance(self.reference.select, LastMember)
-        ):
-            raise ValueError("Best candidates require terminal Train checkpoints")
-        return self
-
-
-def best_rank_key(rank: int, group: Mapping[str, str]) -> str:
-    """``rank-k``, under its group's axis values when grouped (``seed=one/rank-1``)."""
-    name = f"rank-{rank}"
-    return f"{axis_values_id(group)}/{name}" if group else name
-
-
 class BestRank(ReferenceValue):
-    """Select one rank over ordered candidates when their Train results settle."""
+    """Select one rank over ordered candidates, each a Train's terminal checkpoint, when their results settle. A
+    candidate is its reference: one Train request may be listed twice, and an exact tie goes to the earlier."""
 
     kind: Literal["best_rank"] = "best_rank"
     metric: Name
     order: Literal["min", "max"]
     count: int = Field(gt=0, strict=True)
     rank: int = Field(gt=0, strict=True)
-    candidates: tuple[BestCandidate, ...]
-    group: dict[Name, Name] = Field(default_factory=dict, exclude_if=lambda group: not group)
+    candidates: tuple[ProductRef, ...]
 
     @model_validator(mode="after")
     def _slots(self):
         if not self.rank <= self.count <= len(self.candidates):
             raise ValueError("Best rank exceeds the candidate count")
-        if len({item.key for item in self.candidates}) != len(self.candidates):
-            raise ValueError("Best candidates must have distinct keys")
+        if any(
+            not candidate.request_id.startswith("train:")
+            or candidate.role != "checkpoint"
+            or not isinstance(candidate.select, LastMember)
+            for candidate in self.candidates
+        ):
+            raise ValueError("Best candidates require terminal Train checkpoints")
         return self
-
-    @property
-    def key(self) -> str:
-        return best_rank_key(self.rank, self.group)
 
     def winner(self, scores: Sequence[float]) -> int:
         if len(scores) != len(self.candidates) or any(not isfinite(score) for score in scores):
