@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Container, Iterator, Mapping
+from dataclasses import dataclass
 from enum import Enum
 from typing import Annotated, Literal, Protocol, TypeGuard, assert_never
 
@@ -674,6 +675,28 @@ def select_success_product(reference: ProductRef, receipt: Success) -> ReceiptPr
             raise ValueError(
                 f"Unsupported product selector {selector.kind!r} for {reference.role!r}"
             )
+
+
+@dataclass(frozen=True)
+class LastCheckpoint:
+    """A Train result's last checkpoint, as its receipt states it: the occurrence a continuation resumes from, and its
+    Model."""
+
+    occurrence: ContinuationOccurrence
+    model: ReceiptProduct
+
+    @property
+    def update(self) -> int:
+        return self.occurrence.clock.completed_updates
+
+
+def last_checkpoint(receipt: Success) -> LastCheckpoint | None:
+    """The last checkpoint ``receipt`` states; None when it states none."""
+    if receipt.continuation is None:
+        return None
+    return LastCheckpoint(receipt.continuation, select_success_product(
+        ProductRef(request_id=receipt.request.id, role="checkpoint", select=LastMember()), receipt,
+    ))
 
 
 def select_success_products(

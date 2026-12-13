@@ -1,6 +1,6 @@
 """Start a Train from its predecessor's last checkpoint, as the predecessor's receipt names it in the Store."""
 
-from feedbax.contracts.effective_success import Success, TerminalTrainSubject
+from feedbax.contracts.effective_success import Success, TerminalTrainSubject, last_checkpoint
 from feedbax.contracts.request_refs import ProductRef, RequestId
 from feedbax.contracts.artifact_custody import ContentBinding
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
@@ -30,14 +30,14 @@ def last_checkpoint_content(
     transaction, or as the entry of the attempt that published it holds it."""
     from feedbax.persistence.outputs import train_publications
 
-    occurrence = success.continuation
-    if occurrence is None:
+    last = last_checkpoint(success)
+    if last is None:
         raise ValueError("/inputs/checkpoint: the predecessor's receipt names no last checkpoint.")
-    transaction = occurrence.provenance.transaction_id
+    transaction = last.occurrence.provenance.transaction_id
     named = read_named_checkpoint_content(view.store, transaction)
     if named is not None:
         return named
-    published = train_publications(view, request, None, receipt=success).updates.get(occurrence.clock.completed_updates)
+    published = train_publications(view, request, None, receipt=success).updates.get(last.update)
     if published is None or published.recovery.pointer.transaction_id != transaction:
         raise ValueError("/inputs/checkpoint: the Store holds no content for the predecessor's last checkpoint.")
     return published.recovery.pointer, published.recovery.content
@@ -50,13 +50,13 @@ def verify_train_start(
     pin = terminal_train_subject_at(store, start.receipt, producer)
     success, spec = read_terminal_train_subject(store, pin, producer)
     manifest = verify_method_checkpoint_content(store, start.pointer, start.content)
-    occurrence = success.continuation
-    assert occurrence is not None
-    provenance = occurrence.provenance
+    last = last_checkpoint(success)
+    assert last is not None
+    provenance = last.occurrence.provenance
     if (
         (start.pointer.run_id, start.pointer.transaction_id, start.pointer.manifest_sha256)
         != (provenance.run_id, provenance.transaction_id, provenance.manifest_sha256)
-        or start.pointer.completed_updates != occurrence.clock.completed_updates
+        or start.pointer.completed_updates != last.update
         or model_product(manifest) != pin.model
     ):
         raise ValueError("/inputs/checkpoint: the stored checkpoint differs from its Train receipt.")

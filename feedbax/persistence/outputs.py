@@ -22,7 +22,7 @@ from feedbax.contracts.effective_success import (
     CHECKPOINT_SERIES_MEDIA_TYPE, BoundMember, CheckpointModelSourceEvidence, CheckpointPublicationSource,
     CheckpointSeriesValue, EvaluationClosure, EvaluationGap, EvaluationSubjectValue,
     HeldTrainSubject, Product, ReceiptProduct, RequestObject, Selection, Success,
-    TerminalTrainSubject, custody_chain, success_content_ref,
+    TerminalTrainSubject, custody_chain, last_checkpoint, success_content_ref,
 )
 from feedbax.contracts.dataset import OutputNotKept
 from feedbax.contracts.outputs import SUMMARY, Custody, Produces, custody, declared_output
@@ -345,11 +345,8 @@ def _updates(
 
     assert isinstance(read.items, Updates)
     published = train_publications(store, read.producer, newest, receipt=receipt)
-    terminal = (
-        (receipt.continuation.clock.completed_updates, receipt.products["checkpoint"][-1])
-        if receipt is not None and receipt.continuation is not None else None
-    )
-    saved = sorted({*published.updates, *((terminal[0],) if terminal is not None else ())})
+    terminal = last_checkpoint(receipt) if receipt is not None else None
+    saved = sorted({*published.updates, *((terminal.update,) if terminal is not None else ())})
     results: list[Resolved] = []
     for update in read.items.updates:
         if (found := published.updates.get(update)) is not None:
@@ -363,8 +360,8 @@ def _updates(
                 product.name, product.content, product.descriptor, InStore(),
                 CheckpointModelSourceEvidence(producer=found.request, publication=source), update,
             ))
-        elif terminal is not None and terminal[0] == update and ref is not None:
-            product = terminal[1]
+        elif terminal is not None and terminal.update == update and ref is not None:
+            product = terminal.model
             results.append(Bound(
                 product.name, product.recorded, product.descriptor, InStore(),
                 Selection(receipt=ref, member=product.name), update,
@@ -654,11 +651,12 @@ def gap_closure(
     published = train_publications(store, producer, newest, receipt=receipt)
     try:
         if receipt_ref is not None and receipt is not None:
-            terminal = receipt.continuation
-            if terminal is None:
+            stated = last_checkpoint(receipt)
+            if stated is None:
                 return None
+            terminal = stated.occurrence
             terminal_train_subject_at(store.store, receipt_ref, producer)
-            found = published.updates.get(terminal.clock.completed_updates)
+            found = published.updates.get(stated.update)
             if found is None:
                 return None
             _, source = _publication(store.store, found)
@@ -674,7 +672,7 @@ def gap_closure(
             if hashlib.sha256(raw).hexdigest() != recorded:
                 return OutputUnreadable(producer=producer, output="receipt")
             manifest = store.store.store_object(raw)
-            verify_train_terminal(store.store, manifest, source, terminal.clock.completed_updates)
+            verify_train_terminal(store.store, manifest, source, stated.update)
             return EvaluationClosure(kind="completion", checkpoint=source, receipt=manifest)
         last = published.last
         if (host is not None and producer in host.jobs) or last is None or max(gaps) > (
