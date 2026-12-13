@@ -11,6 +11,7 @@ import pytest
 from feedbax.analysis.operations import DatasetOutput, operation
 from feedbax.builtins.linear_synthesis import LqgSettings, lqg
 from feedbax.builtins.synthesis import ConstantParametersSettings, constant_parameters
+from feedbax.contracts.job_inputs import delivered
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.base import StrictModel
@@ -282,7 +283,8 @@ def test_a_synthesize_step_reads_an_upstream_analyze_dataset_its_method_declares
                 declaration=light_jobs.AdmittedDeclaration.of(provider),
                 produces=dict.fromkeys(products, True),
             ).model_dump(mode="json"),
-            request_id, request_id, origins, products, provider=asdict(provider.source),
+            request_id, request_id, delivered({"kind": "light", "model": None, "origins": origins}), products,
+            provider=asdict(provider.source),
         )
         return products, published
 

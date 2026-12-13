@@ -516,7 +516,7 @@ def verify_evaluation_receipt(
         verify_initial_rollout(store, manifest, refs, params)
         return result
     if is_synthesized_model_product(subject):
-        verify_synthesized_rollout(store, manifest, subject, SynthesizedSubjectBinding.model_validate(binding["model_subject"]), params)
+        verify_synthesized_rollout(store, manifest, subject, SynthesizedSubjectBinding.model_validate(binding["synthesized"]), params)
         return result
     if "terminal" in binding:
         from feedbax.persistence.evaluation_subject import read_terminal_train_subject, terminal_train_provenance

@@ -101,7 +101,7 @@ def _publish(
     if is_synthesized_model_product(subject):
         from feedbax.contracts.job_inputs import SynthesizedSubjectBinding
 
-        source = SynthesizedSubjectBinding.model_validate(binding["model_subject"])
+        source = SynthesizedSubjectBinding.model_validate(binding["synthesized"])
         require_evaluation_coverage(computation, ((None, 1, _trial_count(store, manifest)),))
         _, bindings = view.bind(request, origins={subject.request_id: source.receipt})
         return view.publish_bound(
@@ -120,8 +120,6 @@ def _publish(
     if "terminal" in binding:
         chosen = exact_evaluation_subject(subject, binding, store=store)
         pin = TerminalTrainSubject.model_validate(binding["terminal"])
-        if launch.canonical_request.terminal not in (None, pin):
-            raise ValueError("Evaluate Store subject differs from its exact admitted pin")
         train, _ = read_terminal_train_subject(store, pin, chosen.request_id)
         ranked_candidates = tuple(
             BestCandidateEvidence(receipt=TerminalTrainSubject.model_validate(claim["terminal"]).receipt)
@@ -135,8 +133,6 @@ def _publish(
         trees.append(success_content_ref(pin.model.content))
     elif "held" in binding:
         pin = HeldTrainSubject.model_validate(binding["held"])
-        if launch.canonical_request.held not in (None, pin):
-            raise ValueError("Evaluate held subject differs from its exact admitted pin")
         producer = pin.producer
         closure = pin.closure
         held = tuple(source.pointer.completed_updates for source in pin.checkpoints)

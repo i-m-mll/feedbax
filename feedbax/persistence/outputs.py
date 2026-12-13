@@ -342,14 +342,6 @@ def read_result(view: SuccessView, ref: ContentObjectRef, host: HostFacts | None
     return ResultReading(view, ref, receipt, host)
 
 
-def named_item(
-    store: SuccessView, ref: ContentObjectRef, receipt: Success, role: Name, name: Name,
-) -> tuple[ContentObjectRef, ReceiptProduct] | None:
-    """Item ``name`` of output ``role`` of the result at ``ref`` with the receipt that states it (`read_result`)."""
-    item = read_result(store, ref).item(role, name)
-    return None if item is None else (item.holder, item.product)
-
-
 def _named(role: Name, name: Name, reading: ResultReading) -> Resolved:
     producer = reading.receipt.request.id
     if (item := reading.item(role, name)) is None:

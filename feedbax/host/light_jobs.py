@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
@@ -21,7 +21,6 @@ from feedbax.contracts.effective_success import (
     BoundMember,
     EvaluationClosure,
     ExcludedProduct,
-    LightOrigins,
     NotKeptProduct,
     Products,
     ReceiptProduct,
@@ -30,6 +29,7 @@ from feedbax.contracts.effective_success import (
     success_content_ref,
 )
 from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET
+from feedbax.contracts.job_inputs import JobInputs, Members, Pinned
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, FigureDocument, PlotlyFigureProduct
 from feedbax.contracts.model_input import (
     OBJECTIVE_INPUT_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE, DocumentInput, model_port_reference,
@@ -114,30 +114,18 @@ class LightDelivery(StrictModel):
         return value
 
 
-class LightCompletionBindings(StrictModel):
-    bindings: tuple[dict, ...]
-    origins: LightOrigins
-
-
-def bound_checkpoints(
-    delivery: LightDelivery, bindings: Sequence[Mapping[str, object]],
-) -> tuple[tuple[BoundMember, ...], EvaluationClosure | None]:
-    """The exact checkpoint input's members and closure: admission's, or else those the Host bound to the input's
-    waiting edge."""
-    if not bindings:
-        return delivery.checkpoints, delivery.closure
-    if delivery.checkpoints or len(bindings) != 1:
-        raise ValueError("Analyze requires one exact checkpoint binding")
-    (binding,) = bindings
-    closure = binding["closure"]
-    return (
-        tuple(BoundMember.model_validate(item) for item in binding["checkpoints"]),
-        EvaluationClosure.model_validate(closure) if closure is not None else None,
-    )
+def checkpoint_input(inputs: JobInputs) -> tuple[tuple[BoundMember, ...], EvaluationClosure | None]:
+    """A light job's exact checkpoint input, from its delivered inputs: its members and their closure, or none."""
+    match inputs.model:
+        case None:
+            return (), None
+        case Pinned(_, Members(members, closure)):
+            return members, closure
+        case _:
+            raise ValueError("A light job's model input is its exact checkpoint input.")
 
 
 _PRODUCTS = TypeAdapter(Products)
-_ORIGINS = TypeAdapter(LightOrigins)
 _PROVIDER = TypeAdapter(DistributionSource)
 
 
@@ -519,17 +507,16 @@ def publish_light_success(
     payload: Mapping[str, object],
     job_id: str,
     request_id: str,
-    origins: Mapping[str, object],
+    inputs: JobInputs,
     products: object,
     *,
-    checkpoint_bindings: tuple[dict, ...] = (),
     provider: object = None,
     target: AttemptTarget = LOCAL_TARGET,
     execution_evidence: ContentObjectRef | None = None,
     scratch: Path | None = None,
     held: ImmutableArtifactBlobProvider | None = None,
 ) -> list[str | int]:
-    """Bind the same exact inputs independently and commit the Host-accepted attempt.
+    """Bind the delivered ``inputs`` independently and commit the Host-accepted attempt.
 
     A product not kept is verified in the delivery's `scratch`; `held` holds the not-kept outputs the job reads."""
     from feedbax.host.model_checkpoint_input import bind_managed_inputs
@@ -539,7 +526,6 @@ def publish_light_success(
         raise ValueError("Light delivery differs from the Host request ID")
     store = ImmutableArtifactBlobProvider(delivery.manifest_root)
     result = _PRODUCTS.validate_python(products)
-    exact_origins = _ORIGINS.validate_python(origins)
     with store._exclusive_lock():
         view = SuccessView(store)
         request = view.read_request(delivery.request)
@@ -560,9 +546,9 @@ def publish_light_success(
             for product in ordered
         ):
             raise ValueError("The products' custody differs from what the delivery produces.")
-        checkpoints, closure = bound_checkpoints(delivery, checkpoint_bindings)
+        checkpoints, closure = checkpoint_input(inputs)
         _, bindings, excluded = bind_managed_inputs(
-            view, delivery.request, origins=exact_origins, checkpoints=checkpoints, closure=closure,
+            view, delivery.request, origins=inputs.origins, checkpoints=checkpoints, closure=closure,
             items=delivery.items,
         )
         if view.attempt_ref(job_id) is None:

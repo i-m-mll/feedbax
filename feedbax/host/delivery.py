@@ -33,7 +33,8 @@ class Delivery:
     """The delivery's log, to which descriptors 1 and 2 append."""
     frame: Path
     """Where a Train writes its latest frame, replacing the one before."""
-    completion_bindings: Pinned | None = None
+    bound_inputs: Pinned | None = None
+    """The job's inputs as the Host bound them (`feedbax.contracts.job_inputs.delivery`)."""
     live_evaluate: Pinned | None = None
     held: Path | None = None
     """The Host's held outputs, which a light job reads where its input is not kept."""
@@ -49,7 +50,7 @@ class Delivery:
         return cls(
             job_id=message["job_id"], input=Path(paths["input"]), event_log=Path(paths["event_log"]),
             stop_file=Path(paths["stop_file"]), scratch=Path(paths["scratch"]), log=Path(paths["log"]),
-            frame=Path(paths["frame"]), completion_bindings=pinned("completion_bindings"),
+            frame=Path(paths["frame"]), bound_inputs=pinned("bound_inputs"),
             live_evaluate=pinned("live_evaluate"), held=Path(paths["held"]) if "held" in paths else None,
         )
 
@@ -66,7 +67,7 @@ class Delivery:
             event_log=Path(environ["FEEDBAX_HOST_EVENT_LOG"]), stop_file=Path(environ["FEEDBAX_HOST_STOP_FILE"]),
             scratch=Path(environ["FEEDBAX_HOST_SCRATCH"]), log=Path(environ["FEEDBAX_HOST_LOG"]),
             frame=Path(environ["FEEDBAX_HOST_FRAME"]),
-            completion_bindings=pinned("COMPLETION_BINDINGS"),
+            bound_inputs=pinned("BOUND_INPUTS"),
             live_evaluate=pinned("LIVE_EVALUATE"),
             held=Path(environ["FEEDBAX_HOST_HELD"]) if "FEEDBAX_HOST_HELD" in environ else None,
         )
@@ -84,7 +85,7 @@ class Delivery:
         }
         if self.held is not None:
             environment["FEEDBAX_HOST_HELD"] = str(self.held)
-        for name, pinned in (("COMPLETION_BINDINGS", self.completion_bindings), ("LIVE_EVALUATE", self.live_evaluate)):
+        for name, pinned in (("BOUND_INPUTS", self.bound_inputs), ("LIVE_EVALUATE", self.live_evaluate)):
             if pinned is not None:
                 environment[f"FEEDBAX_HOST_{name}"] = str(pinned.path)
                 environment[f"FEEDBAX_HOST_{name}_SHA256"] = pinned.sha256
