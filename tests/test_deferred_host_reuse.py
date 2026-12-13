@@ -177,6 +177,8 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
                 store.db.execute(
                     "UPDATE jobs SET data=json_set(data, '$.collected_evaluate', json('true')) WHERE id=?", (old_plot.id,),
                 )
+                store.db.execute("DROP TABLE conversions")
+                store.db.execute("ALTER TABLE jobs DROP COLUMN before_conversion")
                 store.db.execute("DROP INDEX jobs_by_collected_resume")
                 store.db.execute("DROP INDEX jobs_by_store_state")
                 store.db.execute("ALTER TABLE session_stream DROP COLUMN root")

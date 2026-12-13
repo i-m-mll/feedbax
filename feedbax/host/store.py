@@ -121,7 +121,8 @@ CREATE TABLE jobs (
     binding_sha256 TEXT,
     resumable INTEGER GENERATED ALWAYS AS (
         state IN ('stopped', 'failed', 'interrupted') AND (checkpoint IS NOT NULL OR (state = 'stopped' AND delivery = 0))
-    ) VIRTUAL
+    ) VIRTUAL,
+    before_conversion INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX jobs_by_end ON jobs(ended_at_ms);
 CREATE INDEX jobs_by_state ON jobs(state, slot, seq);
@@ -188,6 +189,7 @@ CREATE TABLE address_requests (
     PRIMARY KEY (project, root, address)
 ) WITHOUT ROWID;
 CREATE TABLE records (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE conversions (store_id TEXT PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE policy (
     slot TEXT PRIMARY KEY,
     capacity INTEGER NOT NULL CHECK (capacity > 0)
@@ -2167,6 +2169,7 @@ class Store:
             view["continued"] = bool(row["continued"])
             view["resumable"] = bool(row["resumable"])
             view["unpublished"] = bool(row["unpublished"])
+            view["before_conversion"] = bool(row["before_conversion"])
             if include_launch:
                 view["launch"] = json.loads(row["launch"])
             view["edges"] = [
@@ -2259,7 +2262,13 @@ class Store:
         retained = {}
         if include_producers:
             trains = {request for request in requests if request.startswith("train:")}
-            trains.update(job["request"] for job in rows if job["request"].startswith("train:"))
+            earlier = {job for (job,) in self.db.execute(
+                "SELECT id FROM jobs WHERE before_conversion AND id IN (SELECT value FROM json_each(?))",
+                (dump([job["id"] for job in rows]),),
+            )}
+            trains.update(
+                job["request"] for job in rows if job["request"].startswith("train:") and job["id"] not in earlier
+            )
             for request in trains:
                 published = selection.publications(request)
                 job = selection.host_facts(request).jobs.get(request)
@@ -2380,7 +2389,7 @@ class Store:
                 f"""SELECT request FROM jobs WHERE id IN (SELECT value FROM json_each(?))
                    UNION SELECT request FROM jobs
                    WHERE json_extract(data, '$.run_key') IN (SELECT value FROM json_each(?))
-                     AND (project=? OR (store_id=? AND state IN {LIVE}))""",
+                     AND (project=? OR (store_id=? AND state IN {LIVE})) AND NOT before_conversion""",
                 (dump(sorted(addressed or ())), dump(addresses), filters["project"], filters.get("live_store_id")),
             ))
         if standing_root is None:
@@ -2468,8 +2477,9 @@ class Store:
         """Read which authored rows were given each exact attempt, including attached aliases and reused results."""
         result: dict[str, list[str]] = {}
         for job, address in self.db.execute(
-            """SELECT job, address FROM attempt_addresses
-               WHERE project=? AND root=? AND address IN (SELECT value FROM json_each(?))""",
+            """SELECT job, address FROM attempt_addresses JOIN jobs ON jobs.id=attempt_addresses.job
+               WHERE attempt_addresses.project=? AND root=? AND address IN (SELECT value FROM json_each(?))
+                 AND NOT jobs.before_conversion""",
             (project, root, dump(addresses)),
         ):
             result.setdefault(job, []).append(address)

@@ -30,7 +30,7 @@ from feedbax.contracts.refusal import (
     RuntimeOwnedElsewhere, RuntimeStopping, VenueBusy, VenueExpired, VenueFenceUnreadable, VenueUninitialized,
 )
 from feedbax.host.errors import defect_reply, refused_reply
-from feedbax.host import frames, jax_cache, live_evaluate, logs, memory
+from feedbax.host import conversions, frames, jax_cache, live_evaluate, logs, memory
 from feedbax.persistence.checkpoint_selection import CheckpointSelection
 from feedbax.persistence.outputs import launch_checkpoint
 from feedbax.persistence.completion import CompletionFileError, refused_error
@@ -70,6 +70,22 @@ _SESSION_READS = {
     "address_requests", "record_get", "record_get_many", "checkpoint_for_export", "continuation", "job_frame",
     "job_log",
 }
+
+
+def _named_roots(op: str, message: dict) -> set[str]:
+    """The Stores a call reads or writes, by path."""
+    roots = {message.get(name) for name in (
+        "standing_root", "checkpoint_progress_root", "checkpoint_objective_root", "manifest_root",
+    )}
+    roots.update(message[name][0] for name in ("checkpoint_admission", "attempt_addresses") if message.get(name))
+    if op == "admit":
+        for item in message.get("items") or ():
+            job = item.get("job") if isinstance(item, dict) else None
+            launch = job.get("launch") if isinstance(job, dict) else None
+            payload = launch.get("payload") if isinstance(launch, dict) else None
+            if isinstance(payload, dict):
+                roots.add(payload.get("manifest_root"))
+    return {root for root in roots if isinstance(root, str)}
 
 
 @dataclass(slots=True)
@@ -271,6 +287,10 @@ class Host:
         try:
             if ended := store.settle_place(self.root):
                 _log.warning("Host database was made at another place: ended %d jobs that might still run there.", ended)
+            # The record of each converted Store's conversion the Host has settled, by the Store's key.
+            self.conversions = conversions.settled(store.db)
+            for root in conversions.unfinished_roots(store.db):
+                self._settle(store.db, root)
             self._settle_custody(store)
             if self.session is not None:
                 self._bind_session_stream(store, self.session.state.session_id)
@@ -950,6 +970,8 @@ class Host:
                 self._host_line(row, error)
 
     def _tick(self, *, recovering: bool = False) -> None:
+        for root in conversions.unfinished_roots(self.store.db, ("queued",)):
+            self._settle(self.store.db, root)
         for stopped in self.store.db.execute(
             """SELECT DISTINCT j.* FROM jobs j JOIN live_evaluations d ON j.id=d.evaluation
                JOIN jobs p ON p.id=d.producer WHERE j.stop_mode IS NOT NULL
@@ -1211,6 +1233,8 @@ class Host:
             )
             if op not in _SESSION_READS and op != "claim_session_close" and not policy_read:
                 fence.require_open()
+        for root in _named_roots(op, message):
+            await self._settle_conversion(root)
         if op in WRITES:
             return await self._write(op, _WRITERS[op](self, message, fence))
         if op == "job_frame":
@@ -1236,6 +1260,23 @@ class Host:
                 return await self._shutdown(**message)
             case _:
                 raise MalformedCall(f"Unknown host operation: {op}")
+
+    async def _settle_conversion(self, root: str) -> None:
+        """Settle the conversion of the Store at ``root`` before a call reads or writes it, when its record is not the
+        one the Host settled."""
+        found = await asyncio.to_thread(conversions.recorded_conversion, root)
+        if found is None or self.conversions.get(found[0]) == found[1]:
+            return
+        await self._write("settle_conversion", lambda: self._settle(self.store.db, root))
+
+    def _settle(self, db: sqlite3.Connection, root: str) -> None:
+        """Settle the conversion of the Store at ``root``, on the writer thread."""
+        ended = conversions.settle_conversion(db, root)
+        if ended is None:
+            return
+        self.conversions = conversions.settled(db)
+        if ended:
+            _log.info("Host database: ended %d jobs from before the conversion of the Store at %s.", ended, root)
 
     def _admit(self, message: dict, **context) -> dict:
         if self.exiting or any(
