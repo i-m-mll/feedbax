@@ -834,32 +834,30 @@ class JobService(PlanJobReader):
         light = _planned_light_runs(reviewed.plan, selected.values(), follow_upstream=expanded is None)
         light = {key: node for key, node in light.items() if _run_of(key) not in refused}
         light_rows = {key.run for key in light if isinstance(key, ElementKey)}
+        if demanded:
+            if evaluate and not train:
+                raise JobConflict("/inputs/subject/checkpoint: a demand of updates belongs to Train.")
+            demanded = finite_coordinates(demanded)
+        retargeted = expanded is not None and (tuple(targets) != tuple(run_keys) or bool(expanded.confirmed))
         command = _saved_plan_command(
             "canonical_train" if train or not evaluate else "canonical_evaluate",
             reviewed.revision, reviewed.semantic_root, str(reviewed.store_path), {
                 name: before[key].request_id if key in before else None
                 for name, key in selected.items() if key not in light_rows and key not in light
             } | {plan_attempt_key(key): node.request_id for key, node in light.items()},
-            until,
+            until=until,
+            again=[plan_attempt_key(key) for key in again],
+            viewed={plan_attempt_key(key): names for key, names in viewed.items()},
+            automatic=automatic,
+            targets=[plan_attempt_key(key) for key in targets] if retargeted else None,
+            confirmed=[plan_attempt_key(key) for key in expanded.confirmed] if retargeted else (),
+            named=(
+                [plan_attempt_key(key) for key in expanded.named]
+                if expanded is not None and set(expanded.named) != set(targets) else None
+            ),
+            selected_runs=list(selected) if light else (),
+            demanded=demanded,
         )
-        if again:
-            command["again"] = sorted(plan_attempt_key(key) for key in again)
-        if viewed:
-            command["viewed"] = {plan_attempt_key(key): sorted(names) for key, names in viewed.items()}
-        if automatic:
-            command["automatic"] = True
-        if expanded is not None and (tuple(targets) != tuple(run_keys) or expanded.confirmed):
-            command["targets"] = [plan_attempt_key(key) for key in targets]
-            command["confirmed"] = sorted(plan_attempt_key(key) for key in expanded.confirmed)
-        if expanded is not None and set(expanded.named) != set(targets):
-            command["named"] = sorted(plan_attempt_key(key) for key in expanded.named)
-        if light:
-            command["selected_runs"] = list(selected)
-        if demanded:
-            if evaluate and not train:
-                raise JobConflict("/inputs/subject/checkpoint: a demand of updates belongs to Train.")
-            demanded = finite_coordinates(demanded)
-            command["demanded"] = list(demanded)
         previous = self._retry(token, project=project, continues=None, command=command, placement=placement)
         phases.mark("earlier submission")
         if previous:
@@ -2146,31 +2144,6 @@ class JobService(PlanJobReader):
                 self.host.prohibit_start()
             return result
 
-    @staticmethod
-    def recover_saved_submission(
-        host: HostClient, *, token: str, project: str, revision: str, semantic_root: str,
-        store: str, run_keys: Sequence[RunKey], request_ids: Sequence[str], placement: AttemptTarget,
-        continues: str | None = None, until: int | None = None,
-    ) -> StudioJobSubmission | None:
-        """Read the receipt for this exact saved Train/Evaluate admission token, or for the Resume of ``continues``,
-        each Train attempt stopping at ``until``."""
-        rows = host.submissions(token=token)
-        if not rows:
-            return None
-        (record,) = rows
-        if continues is not None:
-            return JobService._submission_for_action(
-                dict(record), project=project, continues=continues, command=_resume_command(until), placement=placement,
-            )
-        command = _saved_plan_command(
-            "canonical_train" if any(item.startswith("train:") for item in request_ids) else "canonical_evaluate",
-            revision, semantic_root, store,
-            {plan_attempt_key(key): request for key, request in zip(run_keys, request_ids, strict=True)}, until,
-        )
-        return JobService._submission_for_action(
-            dict(record), project=project, continues=None, command=command, placement=placement,
-        )
-
     def activity_snapshot(self, *, project: str | None = None) -> ActivitySnapshot:
         """Read every Studio row, keeping each invalid record as its own failure."""
         snapshot = self.host.jobs_snapshot(project=project)
@@ -2678,12 +2651,29 @@ def plan_attempt_key(key: RunKey | ElementKey) -> str:
 
 
 def _saved_plan_command(
-    kind: str, revision: str, semantic_root: str, store: str, requests: Mapping[str, str | None],
-    until: int | None = None,
+    kind: str, revision: str, semantic_root: str, store: str, requests: Mapping[str, str | None], *,
+    until: int | None = None, again: Collection[str] = (), viewed: Mapping[str, Collection[str]] = MappingProxyType({}),
+    automatic: bool = False, targets: Sequence[str] | None = None, confirmed: Collection[str] = (),
+    named: Collection[str] | None = None, selected_runs: Sequence[str] = (), demanded: Sequence[int] = (),
 ) -> dict[str, Any]:
-    """The recorded command of a saved-plan admission of ``requests``, each Train attempt stopping at ``until``."""
-    return {"kind": kind, "reviewed_revision": revision, "semantic_root": semantic_root,
-            "store": store, "requests": dict(requests)} | ({"until": until} if until is not None else {})
+    """The recorded command of a saved-plan admission of ``requests``, each Train attempt stopping at ``until``.
+
+    ``again``, ``viewed``, ``automatic``, ``targets`` with ``confirmed``, ``named``, ``selected_runs`` and
+    ``demanded`` are recorded when given, and absent otherwise.
+    """
+    members: dict[str, Any] = {
+        "until": until,
+        "again": sorted(again) or None,
+        "viewed": {key: sorted(names) for key, names in viewed.items()} or None,
+        "automatic": automatic or None,
+        "targets": list(targets) if targets is not None else None,
+        "confirmed": sorted(confirmed) if targets is not None else None,
+        "named": sorted(named) if named is not None else None,
+        "selected_runs": list(selected_runs) or None,
+        "demanded": list(demanded) or None,
+    }
+    return {"kind": kind, "reviewed_revision": revision, "semantic_root": semantic_root, "store": store,
+            "requests": dict(requests)} | {name: value for name, value in members.items() if value is not None}
 
 
 def _resume_command(until: int | None) -> dict[str, Any] | None:

@@ -94,8 +94,8 @@ class _VenueInProcess(LocalVenueProvider):
 
 
 class _AdmissionReplyLost(VenueJobs):
-    def admit(self, *args, **kwargs):
-        super().admit(*args, **kwargs)
+    def start(self, *args, **kwargs):
+        super().start(*args, **kwargs)
         raise ConnectionError("admission reply lost")
 
 
