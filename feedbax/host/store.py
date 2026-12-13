@@ -904,18 +904,9 @@ class Store:
     def _publish_evaluate_result(self, row: sqlite3.Row, outcome: dict) -> dict:
         from feedbax.host.evaluate_success import publish_evaluate_success
 
-        payload = json.loads(row["launch"])["payload"]
-        terminal = payload["canonical_request"].get("terminal")
-        if payload["canonical_request"].get("initial_model") is not None:
-            binding = {}
-        elif payload["canonical_request"].get("model") is not None:
-            binding = {"model_subject": self.synthesized_subject(row, payload).model_dump(mode="json")}
-        elif (held := payload["canonical_request"].get("held")) is not None:
-            binding = {"held": held}
-        elif terminal is not None:
-            binding = {"terminal": terminal}
-        else:
-            (binding,) = self.completion_bindings(row["id"])
+        launch = json.loads(row["launch"])
+        payload = launch["payload"]
+        (binding,) = self.input_bindings(row, launch) or ({},)
         ref = publish_evaluate_success(
             attempt=row["id"], request_id=row["request"], project=row["project"],
             payload=payload, receipt=outcome["receipt"], binding=binding,
@@ -1140,10 +1131,13 @@ class Store:
         return None
 
     def synthesized_subject(self, row: sqlite3.Row, payload: dict):
+        """The Synthesize result an Evaluate of a synthesized Model reads: its pinned receipt, or its parent's."""
         from feedbax.contracts.model_origin import ModelProductKey
         from feedbax.persistence.canonical_evaluate import SynthesizedSubjectBinding
 
         try:
+            if (pin := payload["canonical_request"].get("synthesized")) is not None:
+                return SynthesizedSubjectBinding.model_validate(pin)
             subject = ProductRef.model_validate(payload["canonical_request"]["model"])
             if not is_synthesized_model_product(subject):
                 raise ValueError("Evaluate requires an exact Synthesize model product.")
@@ -1348,13 +1342,17 @@ class Store:
                         try:
                             launch = BoundEvaluationJobInput.model_validate(payload)
                             subject = ProductRef.model_validate(synthesized)
+                            pin = launch.canonical_request.synthesized
                             if (
-                                job["continues"] is not None or len(job["edges"]) != 1
-                                or job["edges"][0].get("authenticated_completion") or job["edges"][0]["publication"] is not None
+                                job["continues"] is not None
                                 or job["launch"]["warm_entrypoint"] != EVALUATE_ENTRYPOINT
                                 or not is_synthesized_model_product(subject)
+                                or (job["edges"] if pin is not None else (
+                                    len(job["edges"]) != 1 or job["edges"][0].get("authenticated_completion")
+                                    or job["edges"][0]["publication"] is not None
+                                ))
                             ):
-                                raise ValueError("Evaluate requires one exact Synthesize model edge.")
+                                raise ValueError("Evaluate requires one exact Synthesize model edge or its pinned receipt.")
                             root = str(launch.manifest_root)
                             view = self._success_view(root)
                             _, _, decoded = decode_rollout_request(
@@ -1362,8 +1360,12 @@ class Store:
                             )
                             if decoded != subject:
                                 raise ValueError("Synthesize subject differs from the canonical Evaluate request.")
-                            parent = job["edges"][0]["job_id"]
-                            self._light_parents(job["project"], root, frozenset({subject.request_id}), (aliases.get(parent, parent),))
+                            if pin is not None:
+                                if view.read_receipt(pin.receipt).request.id != subject.request_id:
+                                    raise ValueError("The pinned Synthesize receipt names a different request.")
+                            else:
+                                parent = job["edges"][0]["job_id"]
+                                self._light_parents(job["project"], root, frozenset({subject.request_id}), (aliases.get(parent, parent),))
                         except (OSError, TypeError, ValueError, KeyError) as error:
                             results.append({
                                 "run_key": run_key, "job_id": None, "disposition": "rejected",
@@ -3313,19 +3315,38 @@ class Store:
             )
         ]
 
+    def input_bindings(self, row: sqlite3.Row, launch: dict) -> list[dict]:
+        """The bindings of a job's authenticated inputs. An Evaluate has one, of its subject: the pin its launch states
+        (``model_subject``, ``held`` or ``terminal``), else the binding of its completion edge; none for an initial or
+        imported Model. Any other job has the bindings of its satisfied completion edges."""
+        payload = launch["payload"]
+        request = payload.get("canonical_request") or {}
+        if not row["request"].startswith("evaluate:") or not request:
+            return self.completion_bindings(row["id"])
+        if request.get("initial_model") is not None:
+            return []
+        if request.get("model") is not None:
+            return [{"model_subject": self.synthesized_subject(row, payload).model_dump(mode="json")}]
+        if (held := request.get("held")) is not None:
+            return [{"held": held}]
+        if (terminal := request.get("terminal")) is not None:
+            return [{"terminal": terminal}]
+        bindings = self.completion_bindings(row["id"])
+        if len(bindings) != 1:
+            raise CompletionFileError("An Evaluate has no single bound subject.")
+        return bindings
+
     def verify_completion_bindings(self, row: sqlite3.Row, launch: dict, bindings: list[dict]) -> None:
+        """Authenticate ``bindings``, the job's `input_bindings`, against the Store."""
         from feedbax.persistence.train_metrics import passes_final_metric_condition
 
         payload = launch["payload"]
         request = payload.get("canonical_request") or {}
-        pinned = (
-            {"terminal": request["terminal"]} if request.get("terminal") is not None
-            else {"held": request["held"]} if request.get("held") is not None and row["request"].startswith("evaluate:")
-            else None
-        )
-        if (bindings or pinned is not None) and (root := payload.get("manifest_root")) is not None:
+        if bindings and (root := payload.get("manifest_root")) is not None:
             self._require_completion_store(row, root)
-        for binding in bindings if pinned is None else (pinned,):
+        for binding in bindings:
+            if "model_subject" in binding:
+                continue
             checkpoint = request.get("checkpoint")
             if isinstance(checkpoint, dict) and checkpoint.get("kind") == "conditional":
                 view = self._success_view(payload["manifest_root"])

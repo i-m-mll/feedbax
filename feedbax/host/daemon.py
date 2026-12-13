@@ -652,12 +652,12 @@ class Host:
                 origins = self.store.light_origins(row)
                 if self.store.exclude_empty_light(row, origins):
                     return
-            elif row["request"].startswith("evaluate:") and (launch["payload"].get("canonical_request") or {}).get("model") is not None:
-                model_subject = self.store.synthesized_subject(row, launch["payload"])
             elif row["request"].startswith("train:"):
                 origins = self.store.train_dataset_origins(row, launch["payload"])
             ended = self.store.ended_without(row, origins) if origins is not None else None
-            self.store.verify_completion_bindings(row, launch, bindings)
+            subject = self.store.input_bindings(row, launch)
+            self.store.verify_completion_bindings(row, launch, subject)
+            model_subject = next((binding["model_subject"] for binding in subject if "model_subject" in binding), None)
         except CompletionFileError as error:
             with self.store.db:
                 self.store.finished(
@@ -710,7 +710,7 @@ class Host:
             if origins is not None:
                 delivery_bindings["origins"] = origins
             if model_subject is not None:
-                delivery_bindings["model_subject"] = model_subject.model_dump(mode="json")
+                delivery_bindings["model_subject"] = model_subject
             completion_bindings_sha256 = hashlib.sha256(encode(delivery_bindings)).hexdigest()
             write_json(paths["completion_bindings"], delivery_bindings)
         live_evaluate_sha256 = None

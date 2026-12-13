@@ -1167,16 +1167,18 @@ class JobService(PlanJobReader):
             for name, (producer, request) in synthesized.items():
                 candidate_name = plan_attempt_key(producer) if producer is not None else None
                 source = items.get(candidate_name) if candidate_name is not None else None
-                anchor = self._product_anchor(project, view, request, source)
+                anchor = self._product_anchor(project, view, request, source, include_success=False)
                 candidate = items[name]
                 assert isinstance(candidate, _Candidate)
-                if anchor is None:
-                    items[name] = _rejected(name, "cannot_run /inputs/subject: run the selected Synthesize first.")
-                    runs.pop(name)
-                else:
-                    items[name] = replace(candidate, edges=(Edge(anchor),))
+                if anchor is not None:
+                    items[name] = replace(candidate, edges=(Edge(anchor),), synthesized=producer)
                     if source is not None:
                         synthesis_predecessors.add(candidate_name)
+                elif source is None and producer is not None and (receipt := _committed_receipt(view, request)) is not None:
+                    items[name] = replace(candidate, retained={request: receipt}, synthesized=producer)
+                else:
+                    items[name] = _rejected(name, "cannot_run /inputs/subject: run the selected Synthesize first.")
+                    runs.pop(name)
             if synthesis_predecessors:
                 order.sort(key=lambda name: name not in synthesis_predecessors)
             if expanded is not None:
@@ -1400,7 +1402,9 @@ class JobService(PlanJobReader):
     ) -> Job:
         """The job of an Evaluate row that starts; raises `_CannotStart`."""
         from feedbax.contracts.rollout import CannotRun
-        from feedbax.persistence.canonical_evaluate import BoundEvaluationJobInput, EvaluationRequestBinding
+        from feedbax.persistence.canonical_evaluate import (
+            BoundEvaluationJobInput, EvaluationRequestBinding, SynthesizedSubjectBinding,
+        )
 
         raw = plan.requests[run.request_id]
         try:
@@ -1424,6 +1428,10 @@ class JobService(PlanJobReader):
                 initial_model=subject if isinstance(subject, ContentRef) else None,
                 terminal=candidate.terminal,
                 held=candidate.held,
+                synthesized=SynthesizedSubjectBinding(
+                    receipt=candidate.retained[subject.request_id],
+                    key=ModelProductKey(variant=key.variant, step=key.step, row=key.row),
+                ) if (key := candidate.synthesized) is not None and subject.request_id in candidate.retained else None,
             ),
         )
         launch = replace(self._evaluation_worker, payload=payload.model_dump(mode="json", by_alias=True))
@@ -1881,7 +1889,7 @@ class JobService(PlanJobReader):
                     for edge in candidate.edges if not edge.authenticated_completion
                     if (result := reused.get(edge.job_id)) is not None
                 }
-                if reused_parents and (_is_light_request(candidate.request) or candidate.request.startswith("train:")):
+                if reused_parents:
                     pinned = {result.receipt.request.id: result.ref for result in reused_parents.values()}
                     candidate = replace(
                         candidate,
@@ -1889,8 +1897,9 @@ class JobService(PlanJobReader):
                             edge for edge in candidate.edges if edge.authenticated_completion or edge.job_id not in reused
                         ),
                         **(
-                            {"retained": {**candidate.retained, **pinned}} if _is_light_request(candidate.request)
-                            else {"dataset_receipts": {**candidate.dataset_receipts, **pinned}}
+                            {"dataset_receipts": {**candidate.dataset_receipts, **pinned}}
+                            if candidate.request.startswith("train:")
+                            else {"retained": {**candidate.retained, **pinned}}
                         ),
                     )
                 if (wanted := deferred.get(candidate.id)) is not None and (held_edge := next((
@@ -1955,15 +1964,9 @@ class JobService(PlanJobReader):
                     candidate = replace(
                         candidate, start=start, edges=tuple(edge for edge in candidate.edges if edge is not start_edge),
                     )
-                foreign = any(
-                    not edge.authenticated_completion and edge.job_id in reused
-                    and reused[edge.job_id].receipt.attempt not in attempts
-                    for edge in candidate.edges
-                )
                 candidate = replace(candidate, edges=tuple(
-                    replace(edge, job_id=checkpoint_roots.get(edge.job_id, edge.job_id)
-                            if edge.authenticated_completion
-                            else reused[edge.job_id].receipt.attempt if edge.job_id in reused else edge.job_id)
+                    replace(edge, job_id=checkpoint_roots.get(edge.job_id, edge.job_id)) if edge.authenticated_completion
+                    else edge
                     for edge in candidate.edges
                 ))
                 selected = candidate.request in directly_selected
@@ -2033,10 +2036,6 @@ class JobService(PlanJobReader):
                     ))
                     runs[candidate.run_key]["reused_job_id"] = retained
                     runs[candidate.run_key]["reused_receipt"] = reusable.ref.model_dump(mode="json")
-                elif foreign:
-                    decided.append(_rejected(
-                        candidate.run_key, "cannot_run /inputs: its input was made by an earlier Host; run that step again.",
-                    ))
                 elif (unread := _unresolved_input(candidate, view, scratch)) is not None:
                     decided.append(_rejected(candidate.run_key, unread.model_dump(mode="json")))
                 else:
@@ -3116,8 +3115,12 @@ class _Candidate:
     edges: tuple[Edge, ...] = ()
     excluded: Mapping[RequestId, ExcludedProduct] = field(default_factory=dict)
     retained: Mapping[RequestId, ContentObjectRef] = field(default_factory=dict)
+    """The Store receipt of each result outside its submission that a light run or an Evaluate of a synthesized Model
+    reads and that is not a live or reserved job on the Host; such a result has no edge."""
     reads: tuple[Read, ...] = ()
     """The items a light run reads of each result outside its submission, ``retained``, whose items it names."""
+    synthesized: RunKey | None = None
+    """The Synthesize row whose Model an Evaluate reads, the key its pinned receipt names."""
     held: HeldTrainSubject | None = None
     checkpoints: tuple[BoundMember, ...] = ()
     """A light run's exact checkpoint input, bound at admission."""

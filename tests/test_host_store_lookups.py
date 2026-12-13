@@ -138,3 +138,31 @@ def test_bindings_and_the_held_release_follow_the_jobs_that_may_run_not_the_rest
     assert counted(may_run=3, terminal=10_000, others=0) == base
     assert counted(may_run=3, terminal=0, others=1_000) == base
     assert counted(may_run=30, terminal=0, others=0)[0] > base[0]
+
+
+def test_a_queued_evaluate_holds_its_pinned_synthesize_receipt(tmp_path):
+    """Caught: an Evaluate that names its Synthesize by a pinned receipt, with no edge, leaves that receipt free to be
+    retired or collected while it waits."""
+    from feedbax.contracts.artifact_custody import ContentObjectRef
+    from feedbax.contracts.model_origin import ModelProductKey
+    from feedbax.contracts.request_refs import ProductRef
+    from feedbax.host.bindings import bindings
+    from feedbax.persistence.canonical_evaluate import EvaluationRequestBinding, SynthesizedSubjectBinding
+
+    receipt = ContentObjectRef.model_validate([f"{5:064x}", 9])
+    bound = EvaluationRequestBinding(
+        request=ContentObjectRef.model_validate([f"{6:064x}", 4]),
+        model=ProductRef(request_id=f"synthesize:{7:064x}", role="model"),
+        synthesized=SynthesizedSubjectBinding(
+            receipt=receipt, key=ModelProductKey(variant="default", step="synthesize", row="default"),
+        ),
+    )
+    host = Store(tmp_path / "host")
+    with host.db:
+        host.db.execute(
+            "INSERT INTO jobs(id, project, request, launch, slot, data, state, store_id)"
+            " VALUES ('evaluate', 'p', ?, ?, 'compute', '{}', 'queued', 's')",
+            (f"evaluate:{8:064x}", json.dumps({"payload": {"canonical_request": bound.model_dump(mode="json")}})),
+        )
+    (job,) = bindings(host.db, "s")
+    assert receipt in job.receipts

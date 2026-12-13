@@ -158,8 +158,8 @@ class CurrentCheckpoints:
 
 def compare_pinned_checkpoint(root: Path, receipt: Success, binding: dict) -> InputDifference | None:
     """Compare scientific values from an already authenticated Host selection."""
-    if "terminal" in binding and "best_rank" not in binding:
-        return None  # Ordinary product comparison uses the pinned terminal receipt.
+    if ("terminal" in binding and "best_rank" not in binding) or "model_subject" in binding:
+        return None  # Ordinary product comparison uses the pinned receipt.
     store = ImmutableArtifactBlobProvider(root)
     for role, members in receipt.inputs.items():
         for bound in members:
