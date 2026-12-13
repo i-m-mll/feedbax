@@ -18,8 +18,7 @@ from feedbax.contracts.semantic_values import model_state_address, retained_mode
 from feedbax.contracts.studio_place import path_parts
 from feedbax.contracts.trial_clock import TrialClockChoice, TrialMeanOptions
 from feedbax.contracts.trial_record import TaskTimelineCue, TrialRecord, TrialStateTrack, TrialTerm
-from feedbax.execution.evaluation_fields import discrete_trial_variables
-from feedbax.execution.trial_clock import TrialClockRecord
+from feedbax.execution.trial_clock import TrialClockRecord, discrete_trial_variables
 from feedbax.execution.trial_places import BoundTermPlaces, TrialPlacePlan, finite_points, project_term_places
 from feedbax.execution.trial_record import SetChoices, intervention_windows, trial_set_entries, trial_weight_values
 
