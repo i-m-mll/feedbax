@@ -205,6 +205,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.outputs import read_result
 from feedbax.persistence.store_damage import Unreadable, inspect_without_recording
+from feedbax.persistence.trash import unreadable
 from feedbax.result_accounts import UNREAD, BoundBest, EvaluationDetail, ResultView, store_followed
 from feedbax.persistence.canonical_evaluate import (
     EvaluationResult, decode_evaluation_request, decode_rollout_request, read_evaluation_objective,
@@ -2583,7 +2584,8 @@ class ProjectPlanService:
     def figure_mean(self, project: str, body: StudioSavedFigureMeanRequest) -> SavedLightProduct:
         """The figure of job ``body.job_id`` drawn as each condition's mean, as `StudioFigureMean`. It renews the hold on
         the outputs of every request it reads, which the window renews while it shows it; an output the Store does not
-        keep and the Host no longer holds is refused as `output_not_kept`."""
+        keep and the Host no longer holds is refused as `output_not_kept`, a Store file that cannot be read as
+        `store_unreadable` or `object_in_trash`, and a Mean the trials cannot take as `cannot_run`."""
         from feedbax.host.light_worker import dataset_producers, render_saved_figure
 
         saved = self._saved_light_receipt(project, body.revision, body.job_id, PLOTLY_FIGURE_ROLE)
@@ -2601,11 +2603,11 @@ class ProjectPlanService:
                 b'{"figure":' + content + b',"holds":' + json.dumps(holds).encode() + b"}", "application/json",
             )
         except CannotRun as error:
-            raise ProjectFolderInvalid(str(error)) from error
+            raise Refused(CannotRunRequest(detail=error.reason)) from error
         except Unreadable as error:
             raise Refused(error.refusal) from error
-        except (OSError, TypeError, ValueError, KeyError) as error:
-            raise JobConflict(f"The saved figure could not be drawn on this clock. {diagnostic_detail(error)}") from error
+        except OSError as error:
+            raise Refused(unreadable(error)) from error
 
     def check_run_rule(self, project_id: str, body: StudioRunRuleRequest) -> StudioRunRuleCheck:
         """What ``body.rule`` chooses among the producer's planned rows, as the plan would choose them."""

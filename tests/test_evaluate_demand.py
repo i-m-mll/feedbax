@@ -375,12 +375,8 @@ def test_a_figures_mean_over_outputs_not_kept_answers_not_kept_until_recompute_r
         assert evaluate in drawn.json()["holds"] and drawn.json()["figure"]["data"]
 
 
-def test_a_figure_on_the_trial_clock_draws_under_mean_with_no_output_of_its_evaluate_made_for_the_clock(
-    own_host, tmp_path, monkeypatch,
-):
-    """Caught: the trial clock (the epoch fields and the discrete Task variables of each trial) is not in ``summary``,
-    so an Evaluate that keeps only the position a figure on the clock draws makes the clock as outputs of their own,
-    or the figure cannot be drawn under Mean once its job has ended."""
+def _on_clock_definition() -> dict:
+    """The held-outputs project whose Evaluate keeps only the position a figure on the trial clock draws."""
     definition = _definition(True)
     definition["steps"]["baseline"] |= {"keep": False, "keep_outputs": {POSITION: True}}
     definition["documents"]["velocity-analysis"]["payload"]["views"] = {"path": {
@@ -392,6 +388,16 @@ def test_a_figure_on_the_trial_clock_draws_under_mean_with_no_output_of_its_eval
             }}},
         },
     }}
+    return definition
+
+
+def test_a_figure_on_the_trial_clock_draws_under_mean_with_no_output_of_its_evaluate_made_for_the_clock(
+    own_host, tmp_path, monkeypatch,
+):
+    """Caught: the trial clock (the epoch fields and the discrete Task variables of each trial) is not in ``summary``,
+    so an Evaluate that keeps only the position a figure on the clock draws makes the clock as outputs of their own,
+    or the figure cannot be drawn under Mean once its job has ended."""
+    definition = _on_clock_definition()
     with _session(tmp_path, own_host, monkeypatch, "clock", definition=definition) as session:
         jobs = session.submit("on-clock")
         _, receipt = _receipt(session, _evaluate(jobs))
@@ -416,17 +422,7 @@ def test_a_figures_mean_over_an_old_form_summary_whose_clock_outputs_are_neither
     from feedbax.host import light_worker
     from feedbax.persistence import evaluation_trial_records
 
-    definition = _definition(True)
-    definition["steps"]["baseline"] |= {"keep": False, "keep_outputs": {POSITION: True}}
-    definition["documents"]["velocity-analysis"]["payload"]["views"] = {"path": {
-        "label": "Path", "inputs": {"states": {"input": "states"}}, "figure": {
-            "data": ["states"], "layout": {"path": {"row": 1, "col": 1}},
-            "layers": {"path": {"role": "states", "panel": "path", "mark": "line", "group": ["condition", "trial"], "encode": {
-                "x": "state_time",
-                "y": {"variable": POSITION, "select": {"xy": {"index": 0}}},
-            }}},
-        },
-    }}
+    definition = _on_clock_definition()
 
     def old_form(summary):
         clockless = summary.model_copy(update={
@@ -452,3 +448,40 @@ def test_a_figures_mean_over_an_old_form_summary_whose_clock_outputs_are_neither
         (not_kept,) = refused.json()["refusals"]
         assert (not_kept["code"], not_kept["producer"]) == ("output_not_kept", evaluate), not_kept
         assert {output.removeprefix("states/") for output in not_kept["outputs"]} <= set(EPOCH_FIELDS), not_kept
+
+
+def test_a_figures_mean_that_cannot_be_taken_or_read_answers_a_declared_refusal(own_host, tmp_path, monkeypatch):
+    """Caught: a Mean that names an epoch the trials did not record, or a Store file the read cannot open, reaches the
+    window as a conflict carrying the exception's text instead of `cannot_run`, `object_in_trash` or `store_unreadable`."""
+    from pathlib import Path
+
+    from feedbax.persistence.trash import InTrash
+    from feedbax.web.services import project_plan
+
+    with _session(tmp_path, own_host, monkeypatch, "mean-refusals", definition=_on_clock_definition()) as session:
+        (figure,) = (job for request, job in session.submit("on-clock").items() if request.startswith("render:"))
+        api = f"/api/projects/{session.project}"
+
+        def mean(align: str):
+            return session.client.post(f"{api}/figures/mean", json={
+                "revision": session.client.get(api).json()["revision"], "job_id": figure["id"], "mean": {"align": align},
+            })
+
+        def refusal(response, status: int) -> str:
+            assert response.status_code == status, response.text
+            (refused,) = response.json()["refusals"]
+            return refused["code"]
+
+        assert refusal(mean("not-an-epoch"), 422) == "cannot_run"
+
+        def trashed(*_):
+            raise InTrash("record", Path("object"))
+
+        monkeypatch.setattr(project_plan, "read_effective_request", trashed)
+        assert refusal(mean("move"), 422) == "object_in_trash"
+
+        def missing(*_):
+            raise FileNotFoundError("object")
+
+        monkeypatch.setattr(project_plan, "read_effective_request", missing)
+        assert refusal(mean("move"), 503) == "store_unreadable"
