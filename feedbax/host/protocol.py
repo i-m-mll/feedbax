@@ -30,7 +30,7 @@ HANG_SECONDS = 60
 # running there; a client waits for the answer to one of these for as long as the Host answers and is writing.
 WRITES = frozenset({
     "session_epoch", "adopt_session", "recover_session_close", "claim_session_close", "acknowledge_collection",
-    "retire_runtime", "admit", "admit_with_completion", "warm", "policy", "memory", "stop", "mark_satisfied",
+    "retire_runtime", "admit", "warm", "policy", "memory", "stop", "mark_satisfied",
     "record_put", "hold_output", "keep_success",
 })
 LIGHT_ENTRYPOINT = "feedbax.host.light_worker:main"

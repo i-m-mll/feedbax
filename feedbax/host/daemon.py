@@ -1379,13 +1379,9 @@ _WRITERS: dict[str, _Writer] = {
     ),
     "retire_runtime": lambda host, message, fence: partial(host._retire_runtime, **message),
     "warm": lambda host, message, fence: partial(host.warm, **message),
-    **{
-        op: lambda host, message, fence, op=op: partial(
-            host._admit, message, allow_completion=op == "admit_with_completion",
-            session_id=fence.state.session_id if fence is not None else None,
-        )
-        for op in ("admit", "admit_with_completion")
-    },
+    "admit": lambda host, message, fence: partial(
+        host._admit, message, session_id=fence.state.session_id if fence is not None else None,
+    ),
     **{
         op: lambda host, message, fence, op=op: partial(host._store_write, op, message)
         for op in (

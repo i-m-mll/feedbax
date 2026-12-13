@@ -1024,7 +1024,7 @@ class Store:
             ))
         return inputs_of(job["request"], job["launch"], rows)
 
-    def _authenticate_pins(self, inputs: JobInputs, payload: dict, *, allow_completion: bool) -> "Success | None":
+    def _authenticate_pins(self, inputs: JobInputs, payload: dict) -> "Success | None":
         """Authenticate each pin by what it selects, and each exclusion, against the job's Store; returns the
         predecessor whose terminal checkpoint a pinned Train start is."""
         from feedbax.persistence.checkpoint_publication import read_retained_checkpoint
@@ -1032,8 +1032,6 @@ class Store:
         from feedbax.persistence.metric_exclusion import exclusion_objects
         from feedbax.persistence.train_start import verify_train_start
 
-        if inputs.pins and not allow_completion:
-            raise ValueError("A pinned input requires an admission that authenticates it.")
         started = None
         if not any(isinstance(item, Pinned | Excluded) for item in inputs.all()):
             return started
@@ -1428,8 +1426,7 @@ class Store:
             raise MalformedCall("Managed light jobs require singleton launches and terminal edges.")
 
     def admit(
-        self, token: str, items: list[dict], record: dict, *, allow_completion: bool = False,
-        session_id: str | None = None,
+        self, token: str, items: list[dict], record: dict, *, session_id: str | None = None,
     ) -> dict:
         require_text(token, "submission token")
         record = dict(record)
@@ -1461,7 +1458,7 @@ class Store:
             live_drivers: set[str] = set()
             item = None
             try:
-                self._recheck_reuses(items, record, allow_completion=allow_completion)
+                self._recheck_reuses(items, record)
                 for item in items:
                     job = item["job"]
                     run_key = require_text(item["run_key"], "run key")
@@ -1519,9 +1516,7 @@ class Store:
                         raise MalformedCall("Canonical launch identity differs from its job.")
                     for edge in job["edges"]:
                         completion = edge.get("authenticated_completion", False)
-                        if type(completion) is not bool or (
-                            completion and (edge["publication"] is not None or not allow_completion)
-                        ):
+                        if type(completion) is not bool or (completion and edge["publication"] is not None):
                             raise MalformedCall("Invalid authenticated completion edge.")
                     try:
                         reader = launch_checkpoint(job["request"], payload)
@@ -1544,7 +1539,7 @@ class Store:
                         job["data"]["checkpoint_source"] = source
                     try:
                         inputs = self._admitted_inputs(job, aliases)
-                        started = self._authenticate_pins(inputs, payload, allow_completion=allow_completion)
+                        started = self._authenticate_pins(inputs, payload)
                         condition = self._admitted_model(
                             job, inputs, checkpoint=checkpoint, selected=selected, evaluate=evaluate, started=started,
                         )
@@ -1730,7 +1725,7 @@ class Store:
         self.append(row, "queued", {}, now)
         return row
 
-    def _recheck_reuses(self, items: list[dict], record: dict, *, allow_completion: bool) -> None:
+    def _recheck_reuses(self, items: list[dict], record: dict) -> None:
         """Refuse an admission whose reused results changed after the backend's snapshot.
 
         Each reused item is checked against one read of the Store's success index. Its Host state (its request
@@ -1740,8 +1735,6 @@ class Store:
         reader of the result checks it again.
         """
         reused = [item for item in items if item["job"] is None and item["disposition"] == "reused"]
-        if any(item.get("terminal_reuse") is not None for item in reused) and not allow_completion:
-            raise MalformedCall("Terminal Evaluate reuse requires authenticated admission.")
         checked = [item for item in reused if item.get("checked_through") is not None]
         if not checked:
             return
