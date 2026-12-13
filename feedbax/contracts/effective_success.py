@@ -512,8 +512,10 @@ class Succession(Enum):
 
 
 def predecessor_data(ref: ContentObjectRef | None) -> dict[str, JsonValue]:
-    """The job data that names ``ref`` as the result its attempt supersedes when its Store has none of its request:
-    the receipt, in another Store, of a delegated row's current result (`Delegation.predecessors`)."""
+    """The job data that names ``ref`` as the result its attempt was admitted over: its request's result then, in its
+    own Store, or for a delegated row the receipt of its current result in the delegating Store
+    (`Delegation.predecessors`). The attempt's success supersedes ``ref`` when its Store has none of its request, and
+    a Resume of it is refused once another result stands (`JobService.continuable`)."""
     return {} if ref is None else {"predecessor": ref.model_dump(mode="json")}
 
 

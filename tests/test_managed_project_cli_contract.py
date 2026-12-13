@@ -595,6 +595,57 @@ def test_resume_of_a_stopped_train_whose_request_has_a_result_here_is_refused_at
     assert not re.search(r"[0-9a-f]{12}", refusal.text())
 
 
+
+def test_run_again_until_an_update_after_a_result_resumes_to_the_end(inline_host, tmp_path, backend_at):
+    """Caught: a Run Again stopped by Run Until after its request had a result could not be resumed, since the result
+    it was admitted over refused the Resume; or its resumed continuation could not be resumed in turn."""
+    from tests.support.host import ended
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    save_project(declaration.parent, managed_train_project(batches=15), name="managed")
+    state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+
+    def submitted(*args):
+        code, out, err = command(state, *args, "--json")
+        assert code == 0, (out, err)
+        return ended(inline_host, StudioJobSubmission.model_validate_json(out).items[0].job_id)
+
+    assert submitted("run", declaration, "train")["state"] == "succeeded"
+    assert submitted("run", declaration, "train", "--again", "--until", "5")["state"] == "stopped"
+    for until, state_after in ((("--until", "10"), "stopped"), ((), "succeeded")):
+        code, out, err = command(state, "resume", declaration, "train", *until)
+        assert code == 0, (out, err)
+        last = ended(inline_host, out.split()[-1])
+        assert last["state"] == state_after, last["outcome"]
+    assert last["checkpoint"]["completed_updates"] == 15
+
+
+def test_resume_of_a_stopped_train_whose_own_continuation_succeeded_is_refused(inline_host, tmp_path, backend_at):
+    """Caught: a stopped attempt whose Resume had already made the request's result could be resumed again."""
+    from feedbax.bin.project_commands import CommandBackend
+    from feedbax.contracts.refusal import Refused, RunHasResult
+    from feedbax.jobs import resumed_run
+    from tests.support.host import ended
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    save_project(declaration.parent, managed_train_project(batches=15), name="managed")
+    state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+    code, out, _ = command(state, "run", declaration, "train", "--until", "5", "--json")
+    assert code == 0
+    stopped = StudioJobSubmission.model_validate_json(out).items[0].job_id
+    assert ended(inline_host, stopped)["state"] == "stopped"
+    code, out, err = command(state, "resume", declaration, "train")
+    assert code == 0, (out, err)
+    assert ended(inline_host, out.split()[-1])["state"] == "succeeded"
+
+    view = CommandBackend(state, Path.cwd(), {}).read_project(declaration)
+    (key,) = [run.key for run in view.settled.plan.runs if run.kind == "train"]
+    with pytest.raises(Refused) as refused:
+        state.job_service.resume(resumed_run(view.settled, key), stopped, "again", guards=())
+    assert [type(refusal) for refusal in refused.value.refusals] == [RunHasResult]
+
 def _listed_outputs(state, project, *addresses):
     from feedbax.contracts.result_keeping import StudioResultOutputList
 

@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
+from feedbax.contracts.effective_success import predecessor_data
 from feedbax.contracts.jobs import JobStatus
 from feedbax.contracts.project_resolution import RunKey
 import feedbax.orchestration.session as session_module
@@ -200,23 +201,27 @@ def test_an_idle_project_asks_nothing_and_showing_the_machines_follows_once(tmp_
     assert not owner.followers and remote.followed_version is None
 
 
-def test_a_held_record_ends_when_dismissed_or_when_its_request_has_a_result_at_the_next_read(tmp_path):
+def test_a_held_record_ends_when_dismissed_or_when_a_later_result_of_its_request_stands_at_the_next_read(tmp_path):
     """Caught: a dismissed attempt, or a failed one whose request then had a result in the Store, made here or
-    collected, still read as held, so Resume was offered for it and the project's held records grew without end."""
+    collected, still read as held, so Resume was offered for it and the project's held records grew without end; or
+    an attempt admitted over the result that still stands, a Run Again, was no longer held for a Resume."""
     store = tmp_path / "store"
     history = _records(tmp_path, store, asked=2, others=0, closed=0).history
-    assert [held.attempt["id"] for held in recorded_held(tmp_path, PROJECT, store)] == ["asked-0", "asked-1"]
-    history.dismiss("asked-0")
-    assert [held.attempt["id"] for held in recorded_held(tmp_path, PROJECT, store)] == ["asked-1"]
-    history.end_resulted(PROJECT, store)
-    assert [held.attempt["id"] for held in recorded_held(tmp_path, PROJECT, store)] == ["asked-1"]
     result = ImmutableArtifactBlobProvider(store)
-    assert result.compare_and_swap_ref(
-        run_ref_name(REQUEST), expected=None, replacement=run_value(result.store_object(b"a result made here")),
+    made = result.store_object(b"a result made here")
+    over = interrupted("over")
+    history.record_custody(
+        uuid4(), over | {"project": PROJECT, "data": over["data"] | predecessor_data(made)}, store=store, sha256="0" * 64,
     )
-    assert [held.attempt["id"] for held in recorded_held(tmp_path, PROJECT, store)] == ["asked-1"]
+    assert [held.attempt["id"] for held in recorded_held(tmp_path, PROJECT, store)] == ["asked-0", "asked-1", "over"]
+    history.dismiss("asked-0")
+    assert [held.attempt["id"] for held in recorded_held(tmp_path, PROJECT, store)] == ["asked-1", "over"]
     history.end_resulted(PROJECT, store)
-    assert recorded_held(tmp_path, PROJECT, store) == ()
+    assert [held.attempt["id"] for held in recorded_held(tmp_path, PROJECT, store)] == ["asked-1", "over"]
+    assert result.compare_and_swap_ref(run_ref_name(REQUEST), expected=None, replacement=run_value(made))
+    assert [held.attempt["id"] for held in recorded_held(tmp_path, PROJECT, store)] == ["asked-1", "over"]
+    history.end_resulted(PROJECT, store)
+    assert [held.attempt["id"] for held in recorded_held(tmp_path, PROJECT, store)] == ["over"]
 
 
 def test_a_failed_openings_row_ends_when_dismissed_or_approved_again(tmp_path):

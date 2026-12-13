@@ -9,6 +9,7 @@ from threading import Condition
 import time
 from uuid import UUID
 
+from feedbax.contracts.effective_success import attempt_predecessor
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.host import logs as host_logs
 from feedbax.host.protocol import Event, JsonObject
@@ -116,11 +117,13 @@ class VenueHistory:
         return bool(live) or bool(added)
 
     def end_resulted(self, project: str, store: Path) -> None:
-        """End the held records of ``project`` for ``store`` whose request has a result there, made here or collected:
-        a Resume continues no request that has one. One ref read for each held record of that project."""
+        """End the held records of ``project`` for ``store`` whose request has a result there, made here or collected,
+        other than the one its attempt was admitted over: a Resume continues no attempt a later result followed
+        (`JobService.continuable`). One ref read for each held record of that project."""
         with self.driver.connection() as db:
             held = db.execute(
-                f"""SELECT session, attempt, json_extract(observed, '$.request') FROM session_custody
+                f"""SELECT session, attempt, json_extract(observed, '$.request'),
+                           json_extract(observed, '$.data') FROM session_custody
                     WHERE json_extract(observed, '$.project')=? AND store=? AND ended=0
                     AND json_extract(observed, '$.state') NOT IN ({_placeholders(_LIVE)}, 'succeeded')""",
                 (project, str(store), *_LIVE),
@@ -128,7 +131,11 @@ class VenueHistory:
         if not held:
             return
         results = CommittedResults(ImmutableArtifactBlobProvider(store))
-        resulted = [(session, attempt) for session, attempt, request in held if results.authored_ref(request) is not None]
+        resulted = [
+            (session, attempt) for session, attempt, request, data in held
+            if (current := results.authored_ref(request)) is not None
+            and current != attempt_predecessor(strict_json_loads(data) if data is not None else {})
+        ]
         with self.driver.connection() as db:
             db.executemany("UPDATE session_custody SET ended=1 WHERE session=? AND attempt=?", resulted)
 
