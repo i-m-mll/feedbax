@@ -522,6 +522,47 @@ impl Control {
         }
     }
 
+    /// The lines of the ticket stream for `request`, without those that repeat a state while the Service works.
+    fn ticket_lines(
+        &self,
+        request: &Value,
+    ) -> Result<impl Iterator<Item = serde_json::Result<Value>> + Send + 'static> {
+        let response = self
+            .stream
+            .post(format!("{CONTROL}/ticket"))
+            .json(request)
+            .send()?
+            .error_for_status()?;
+        Ok(
+            serde_json::Deserializer::from_reader(BufReader::new(response))
+                .into_iter::<Value>()
+                .filter(|line| !matches!(line, Ok(line) if line.get("seconds").is_some())),
+        )
+    }
+
+    /// `health` once the Service has started the home backend for a Start window, asked for by the ordinary ticket
+    /// request; or, when the backend could not start, the refusal's line with its fault as `status` (`backend_failed`
+    /// names the backend's `log`).
+    fn await_home(&self, health: Value) -> Result<Value> {
+        for line in self.ticket_lines(&json!({}))? {
+            let mut line = line?;
+            match line["state"].as_str() {
+                Some("ready") => return Ok(health),
+                Some("refused") => {
+                    let state = line
+                        .as_object_mut()
+                        .ok_or("A ticket state is not an object")?;
+                    state.remove("state");
+                    let fault = state.remove("fault").unwrap_or(Value::Null);
+                    state.insert("status".into(), fault);
+                    return Ok(line);
+                }
+                _ => {}
+            }
+        }
+        Err("The Studio service ended the home backend's ticket without one".into())
+    }
+
     /// The first of: ready, stopping, another release, or a start that failed (`Absent` after `Starting`); or the
     /// last reading at `guard`, which only an installer gives.
     fn await_started(&self, guard: Option<Duration>) -> Result<ServiceState> {
@@ -733,19 +774,10 @@ impl Connected<'_> {
         &self,
         request: &Value,
     ) -> Result<impl Iterator<Item = serde_json::Result<State<T>>> + Send + 'static> {
-        let response = self
+        Ok(self
             .control
-            .stream
-            .post(format!("{CONTROL}/ticket"))
-            .json(request)
-            .send()?
-            .error_for_status()?;
-        Ok(
-            serde_json::Deserializer::from_reader(BufReader::new(response))
-                .into_iter::<Value>()
-                .filter(|line| !matches!(line, Ok(line) if line.get("seconds").is_some()))
-                .map(|line| line.and_then(serde_json::from_value)),
-        )
+            .ticket_lines(request)?
+            .map(|line| line.and_then(serde_json::from_value)))
     }
 
     /// The ticket of a page that belongs to no project, once the backend that serves it is ready.
@@ -981,9 +1013,13 @@ pub fn cli(args: &[String]) -> Result<()> {
         ("registration", []) => json!({"status": release.registration_status()}),
         ("paths", []) => release.call("paths", &[], None)?,
         ("health", []) => Control::new(&release, &release.paths()?)?.state()?.report(),
-        ("health", ["--wait", guard]) => Control::new(&release, &release.paths()?)?
-            .await_started(Some(Duration::try_from_secs_f64(guard.parse()?)?))?
-            .report(),
+        ("health", ["--wait", guard]) => {
+            let control = Control::new(&release, &release.paths()?)?;
+            match control.await_started(Some(Duration::try_from_secs_f64(guard.parse()?)?))? {
+                ServiceState::Ready(health) => control.await_home(health)?,
+                state => state.report(),
+            }
+        }
         ("stop", [disposition @ ("defer" | "checkpoint" | "force"), "--wait", wait]) => {
             let deadline = Instant::now() + Duration::try_from_secs_f64(wait.parse()?)?;
             let paths = release.paths()?;
@@ -1289,6 +1325,29 @@ mod tests {
         let connected = service.installed.connect().unwrap();
         let ticket = connected.page_ticket(&json!({"activity": true})).unwrap();
         assert_eq!(ticket.generation, "g");
+    }
+
+    #[test]
+    fn an_installers_wait_reports_a_home_backend_that_could_not_start() {
+        let service = Service::start();
+        let health = json!({"status": "ready"});
+        service.states.send(r#"{"state":"starting"}"#).unwrap();
+        service.states.send(READY).unwrap();
+        assert_eq!(
+            service.control().await_home(health.clone()).unwrap(),
+            health
+        );
+
+        let service = Service::start();
+        service.states.send(r#"{"state":"starting"}"#).unwrap();
+        service
+            .states
+            .send(r#"{"state":"refused","fault":"backend_failed","log":"/logs/home.log"}"#)
+            .unwrap();
+        assert_eq!(
+            service.control().await_home(health).unwrap(),
+            json!({"status": "backend_failed", "log": "/logs/home.log"})
+        );
     }
 
     #[test]

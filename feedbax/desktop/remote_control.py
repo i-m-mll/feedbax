@@ -26,7 +26,7 @@ from feedbax.contracts.jobs import (
     RunPodConnectMethod, RunPodEmailCode, RunPodEmailCodeSent, RunPodKeyMethod, RunPodMachine, RunPodMachineAdded,
     RunPodMachineOffers, RunPodNoAccount,
 )
-from feedbax.desktop.control import CONTROL_ROUTE, _LocalConnection
+from feedbax.desktop.control import REMOTE_RUNS_ROUTE as ROUTE, _LocalConnection
 from feedbax.contracts.refusal import AnyRefusal, Refused
 from feedbax.host.logs import LogPart
 from feedbax.host.protocol import JsonObject
@@ -37,7 +37,6 @@ from feedbax.orchestration.session_jobs import Delegation
 from feedbax.web.families import family_refused
 from feedbax.web.services.remote_runs import RemoteRunsOwner
 
-ROUTE = CONTROL_ROUTE + "/remote-runs"
 _Fault = Literal["refused"]
 
 

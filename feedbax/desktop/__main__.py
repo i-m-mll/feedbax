@@ -217,6 +217,21 @@ def _runtime(service: ServiceRuntime) -> dict[str, object]:
     return runtime
 
 
+def _register_remote_runs(app, backends: Backends) -> None:
+    """Forward every call of the app's remote runs, from a project backend or a `feedbax runpod` command, to the home
+    backend that owns them."""
+    from fastapi import Request, Response
+    from starlette.concurrency import run_in_threadpool
+
+    from feedbax.desktop.control import REMOTE_RUNS_ROUTE
+
+    @app.api_route(REMOTE_RUNS_ROUTE + "/{action:path}", methods=["GET", "POST"], include_in_schema=False)
+    async def remote_runs(action: str, request: Request):
+        target = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        status, content = await run_in_threadpool(backends.remote_runs, request.method, target, await request.body())
+        return Response(content, status_code=status, media_type="application/json")
+
+
 async def _serve(service: ServiceRuntime, paths: AppPaths) -> None:
     """Serve the control socket until stopped; at a home other than the installed one, also until `_Unused` ends it.
     The Service builds no application: every window is a backend's, the home backend's when it has no environment."""
@@ -280,6 +295,7 @@ async def _serve(service: ServiceRuntime, paths: AppPaths) -> None:
     )
     if release is not None:
         register_activity(app, release.digest, host)
+        _register_remote_runs(app, backends)
     retiring = Retirement(host, service, backends.live_sessions)
     _register_stop(app, server, windows, retiring)
 
@@ -295,7 +311,7 @@ async def _serve(service: ServiceRuntime, paths: AppPaths) -> None:
             control_socket.bind(str(control_socket_path))
             control_socket_path.chmod(0o600)
             if release is not None:
-                await asyncio.to_thread(backends.start_home)
+                await asyncio.to_thread(backends.keep_remote_runs)
             await _serve_until_stopped(
                 server, retiring, [control_socket], stop_requested, windows=windows, retire=service.owns_runtime,
             )

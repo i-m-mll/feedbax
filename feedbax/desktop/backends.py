@@ -28,13 +28,14 @@ from feedbax.contracts.refusal import (
     BackendExited, BackendFailed, BackendUnavailable, Refused, RunningServiceDiffers, ServiceStopping, WindowMustReconnect,
     declared_refusals,
 )
-from feedbax.desktop.control import Endpoint, bind_studio, call_control, call_ticket
+from feedbax.desktop.control import Endpoint, bind_studio, call_control, call_ticket, forward
 from feedbax.desktop.release import AppPaths, ServiceRuntime
 from feedbax.host import HostClient, require_matching_host
 from feedbax.host.python import python_argv
 from feedbax.host.source import host_source
 from feedbax.process_state import IDLE_SECONDS
 from feedbax.host.source import HostSource
+from feedbax.orchestration.session import recorded_live_sessions
 from feedbax.project_environment import (
     ENVIRONMENT_VARIABLE, EnvironmentFailure, EnvironmentFault, StudioFeedbax, UvProject, environment_root,
     project_environment,
@@ -90,8 +91,8 @@ class BackendRecord(StrictModel):
     last_seen: Path
     folders: tuple[OpenedFolder, ...]
     remote_runs: Path | None = None
-    """The home backend's control socket, where the app's one owner of remote runs answers; None for the home backend
-    itself and when the app has no machines."""
+    """The Service's control socket, which forwards a call of the app's remote runs to the home backend that owns them;
+    None for the home backend itself and when the app has no machines."""
     release: Path | None = None
     """For the home backend of an installed Studio, the release's Contents: it checks the release's runtime at its start
     and owns the app's remote runs."""
@@ -245,8 +246,9 @@ class Backends:
     a scripted window is open on an environment's backend. ``feedbax`` is the Feedbax the Service loaded, which every
     environment imports.
 
-    Where the app has remote runs (an installed release), the home backend owns them: it starts before any other
-    backend, and is used while any other backend runs."""
+    Where the app has remote runs (an installed release), the home backend owns them: the Service starts it when a
+    remote session is live and forwards to it every call of the remote runs, starting it if none runs. It holds itself
+    while a session is live, and otherwise ends by the same rule as any backend."""
 
     def __init__(
         self, paths: AppPaths, runtime: ServiceRuntime, *,
@@ -260,6 +262,9 @@ class Backends:
         self._runtime = runtime
         self.feedbax = StudioFeedbax(host_source(), runtime.feedbax_project)
         self._supervisor = BackendSupervisor[_Backend]()
+        self._forwarding = 0
+        """Calls of the remote runs being forwarded to the home backend, which keep it from ending."""
+        self._forwarding_lock = Lock()
         # Every backend ends with the Service that started it, so an earlier Service's backends have no files.
         for earlier in (paths.cache / "tmp").glob("b[0-9]*"):
             shutil.rmtree(earlier)
@@ -364,27 +369,37 @@ class Backends:
         return ready
 
     def _serve(self, root: Path | None, interpreter: Path, starting: Callable[[], None]) -> _Backend | None:
-        """The backend of ``root``, started if none runs; None once the Service stops. A project backend of an app with
-        remote runs is started after the home backend, under its gate, so that the home backend is running and cannot
-        end until the project backend is kept."""
-        if root is None or not self._owns_remote_runs:
-            return self._supervisor.serve(root, lambda: self._start(root, interpreter, starting, remote_runs=None))
-        with self._gated(None, _Phases(None)):
-            home = self._supervisor.serve(None, self._start_home)
-            if home is None:
-                return None
-            return self._supervisor.serve(
-                root, lambda: self._start(root, interpreter, starting, remote_runs=home.control),
-            )
+        """The backend of ``root``, started if none runs; None once the Service stops."""
+        remote_runs = self._paths.service_socket if root is not None and self._owns_remote_runs else None
+        return self._supervisor.serve(root, lambda: self._start(root, interpreter, starting, remote_runs=remote_runs))
 
     def _start_home(self) -> _Backend:
         return self._start(None, self._runtime.python, lambda: None, remote_runs=None)
 
-    def start_home(self) -> None:
-        """Start the home backend if none runs, as an installed Studio does at its start so that its remote runs are
-        kept while no window is open."""
+    def keep_remote_runs(self) -> None:
+        """Start the home backend if the app's remote runs have a session to keep up: one approved, opening, open or
+        closing, as the venue's controller recorded it. A session is not closed while one of its attempts is
+        uncollected."""
+        if self._owns_remote_runs and recorded_live_sessions(self._paths.runpod_controller):
+            with self._gated(None, _Phases(None)):
+                self._supervisor.serve(None, self._start_home)
+
+    def remote_runs(self, method: str, target: str, body: bytes) -> tuple[int, bytes]:
+        """The home backend's answer to a call of the app's remote runs, started if none runs. While the call lasts the
+        home backend does not end."""
         with self._gated(None, _Phases(None)):
-            self._supervisor.serve(None, self._start_home)
+            home = self._supervisor.serve(None, self._start_home)
+            if home is None:
+                raise Refused(ServiceStopping())
+            with self._forwarding_lock:
+                self._forwarding += 1
+        try:
+            return forward(home.control, method, target, body)
+        except (ConnectionError, FileNotFoundError) as error:
+            raise Refused(BackendUnavailable()) from error
+        finally:
+            with self._forwarding_lock:
+                self._forwarding -= 1
 
     def live_sessions(self) -> list[str]:
         """The app's live remote sessions, which its home backend owns; none when that backend does not run."""
@@ -472,14 +487,13 @@ class Backends:
             ).start()
             return backend
 
-    def _kept_for(self, root: Path | None, backend: _Backend) -> bool:
-        """Whether ``backend`` is used by something only the Service knows: a scripted window open on it, or, for the
-        home backend of an app with remote runs, any other backend."""
+    def _kept_for(self, root: Path | None) -> bool:
+        """Whether the backend of ``root`` is used by something only the Service knows: a scripted window open on it,
+        or, for the home backend, a call of the remote runs being forwarded to it."""
         if self._holds_window(root):
             return True
-        return root is None and self._owns_remote_runs and any(
-            other is not backend for other in self._supervisor.active()
-        )
+        with self._forwarding_lock:
+            return root is None and self._forwarding > 0
 
     def _end_when_unused(self, root: Path | None, backend: _Backend) -> None:
         """Ask ``backend`` whether it is unused each time it could be, and close it when it has ended. The question is
@@ -492,7 +506,7 @@ class Backends:
             if not gate.acquire(blocking=False):
                 continue
             try:
-                if self._kept_for(root, backend):
+                if self._kept_for(root):
                     continue
                 try:
                     answer = call_control(backend.control, "end-unused", body={}, timeout=None)

@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Annotated, Literal, Protocol
+from typing import Annotated, Literal, NamedTuple, Protocol
 from uuid import UUID
 
 from pydantic import ConfigDict, Field, SecretStr
@@ -255,6 +255,39 @@ def session_records(root: Path) -> tuple[SessionRecord, ...]:
         return tuple(strict_model_validate_json(SessionRecord, state) for (state,) in db.execute(
             "SELECT state FROM sessions ORDER BY rowid",
         ))
+
+
+UNSETTLED_OPENINGS = """FROM session_openings a
+    JOIN session_delegations d ON d.session=a.session AND d.token=a.session
+    WHERE a.failure IS NULL AND (d.submission IS NULL OR a.close_reason IS NOT NULL) ORDER BY a.rowid"""
+"""Approved openings that have not yet delivered their runs, or are closing after they could not."""
+
+
+class LiveSession(NamedTuple):
+    request: SessionRequest
+    phase: Literal["approved", "opening", "open", "closing"]
+    """``approved``: an approved opening with no session record yet."""
+
+
+def recorded_live_sessions(root: Path) -> tuple[LiveSession, ...]:
+    """The sessions recorded at the controller ``root`` that are approved and not yet opened, opening, open or
+    closing, read without writing or taking ownership of them, whichever process recorded them."""
+    database = root / "sessions.sqlite3"
+    if not database.exists():
+        return ()
+    live: dict[UUID, LiveSession] = {}
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
+        tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "sessions" in tables:
+            for (state,) in db.execute("SELECT state FROM sessions ORDER BY rowid"):
+                record = strict_model_validate_json(SessionRecord, state)
+                if record.phase != "closed":
+                    live[record.launch.request.id] = LiveSession(record.launch.request, record.phase)
+        if {"session_openings", "session_delegations"} <= tables:
+            for (request,) in db.execute(f"SELECT json_extract(a.approval,'$.request') {UNSETTLED_OPENINGS}"):
+                approved = strict_model_validate_json(SessionRequest, request)
+                live.setdefault(approved.id, LiveSession(approved, "approved"))
+    return tuple(live.values())
 
 
 class SessionDriver:
