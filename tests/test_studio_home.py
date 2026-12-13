@@ -22,6 +22,7 @@ from feedbax.desktop.service import StudioNotRunning, service_at
 from feedbax.home import HOME_VARIABLE
 from feedbax.host import HostClient
 from tests.support.hang import HANG_SECONDS
+from tests.support.home_service import end_service
 from tests.support.host import wait_until
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.saved_project import save_project
@@ -203,8 +204,8 @@ def test_a_command_that_finds_studio_installing_waits_for_the_new_service(tmp_pa
 
 def test_a_missing_installed_service_is_reported_and_nothing_is_started(tmp_path, monkeypatch):
     owner = _owner_home(tmp_path, monkeypatch)
-    with pytest.raises(StudioNotRunning, match="Studio is not running at"), service_at(addressed_home(None)):
-        pass
+    with pytest.raises(StudioNotRunning, match="Studio is not running at"):
+        service_at(addressed_home(None))
     assert not (owner / ".feedbax").exists()
 
 
@@ -241,8 +242,10 @@ def test_a_host_a_backend_starts_ends_when_the_backend_is_killed(tmp_path):
     wait_until(lambda: not HostClient(root, interpreter=None)._host_lock_held())
 
 
-@pytest.mark.real_process("`feedbax run` must start a real Host in a named home that keeps running after it exits.")
-def test_run_starts_a_host_in_a_named_home_that_outlives_it(tmp_path):
+@pytest.mark.real_process(
+    "`feedbax run` must start a real Service and a real Host in a named home that keep running after it exits."
+)
+def test_run_starts_a_service_and_a_host_in_a_named_home_that_outlive_it(tmp_path):
     home = tmp_path / "home"
     declaration = _write_project(tmp_path / "project")
     env = {key: value for key, value in os.environ.items() if key != HOME_VARIABLE}
@@ -254,10 +257,11 @@ def test_run_starts_a_host_in_a_named_home_that_outlives_it(tmp_path):
     root = paths.host
     try:
         assert result.returncode == 0, result.stderr
-        with pytest.raises(OSError):
-            call_control(paths.service_socket, "health", timeout=HANG_SECONDS)
+        assert call_control(paths.service_socket, "health", timeout=HANG_SECONDS)["status"] == "ready"
+        end_service(paths)
         host = HostClient(root, interpreter=None)
-        assert host.jobs(), "the Host that outlived the command holds its jobs"
+        assert host.jobs(), "the Host that outlived the command and the Service holds its jobs"
     finally:
+        end_service(paths)
         if _answering(root):
             HostClient(root, interpreter=None).shutdown("force")

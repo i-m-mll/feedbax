@@ -15,6 +15,7 @@ from feedbax.desktop.service import service_at
 from feedbax.host import HostClient
 from tests.support.environment_project import environment_project
 from tests.support.hang import HANG_SECONDS
+from tests.support.home_service import end_service
 from tests.support.host import wait_until
 
 
@@ -49,31 +50,32 @@ def test_a_backends_exit_ends_only_that_backend_and_the_next_ticket_starts_anoth
     with TemporaryDirectory(prefix="fbx-", dir="/tmp") as root:
         home = addressed_home(Path(root))
         paths = home.paths
-        with service_at(home) as service:
-            try:
-                def ticket(folder: Path) -> dict:
-                    return call_ticket(service.control, {"project_folder": str(folder)}, timeout=HANG_SECONDS)
+        service = service_at(home)
+        try:
+            def ticket(folder: Path) -> dict:
+                return call_ticket(service.control, {"project_folder": str(folder)}, timeout=HANG_SECONDS)
 
-                def backend(origin: str) -> psutil.Process:
-                    record = paths.control / f"b{origin.rsplit(':', 1)[1]}.json"
-                    (process,) = (
-                        child for child in psutil.Process(service.health["pid"]).children()
-                        if str(record) in child.cmdline()
-                    )
-                    return process
+            def backend(origin: str) -> psutil.Process:
+                record = paths.control / f"b{origin.rsplit(':', 1)[1]}.json"
+                (process,) = (
+                    child for child in psutil.Process(service.health["pid"]).children()
+                    if str(record) in child.cmdline()
+                )
+                return process
 
-                kept, ended = ticket(kept_folder), ticket(ended_folder)
-                kept_backend, ended_backend = backend(kept["origin"]), backend(ended["origin"])
-                restore = end(ended_backend.pid, ended_repository)
-                service_process = psutil.Process(service.health["pid"])
-                wait_until(lambda: ended_backend.pid not in {child.pid for child in service_process.children()})
+            kept, ended = ticket(kept_folder), ticket(ended_folder)
+            kept_backend, ended_backend = backend(kept["origin"]), backend(ended["origin"])
+            restore = end(ended_backend.pid, ended_repository)
+            service_process = psutil.Process(service.health["pid"])
+            wait_until(lambda: ended_backend.pid not in {child.pid for child in service_process.children()})
 
-                assert call(paths, "health", timeout=HANG_SECONDS)["pid"] == service.health["pid"]
-                assert kept_backend.is_running()
-                assert ticket(kept_folder)["origin"] == kept["origin"]
-                restore()
-                again = ticket(ended_folder)
-                assert backend(again["origin"]).pid != ended_backend.pid
-                assert backend(kept["origin"]).pid == kept_backend.pid
-            finally:
-                HostClient(paths.host, interpreter=None).shutdown()
+            assert call(paths, "health", timeout=HANG_SECONDS)["pid"] == service.health["pid"]
+            assert kept_backend.is_running()
+            assert ticket(kept_folder)["origin"] == kept["origin"]
+            restore()
+            again = ticket(ended_folder)
+            assert backend(again["origin"]).pid != ended_backend.pid
+            assert backend(kept["origin"]).pid == kept_backend.pid
+        finally:
+            end_service(paths)
+            HostClient(paths.host, interpreter=None).shutdown()

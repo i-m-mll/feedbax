@@ -13,6 +13,7 @@ from feedbax.desktop.control import call_ticket
 from feedbax.desktop.release import addressed_home
 from feedbax.desktop.service import service_at
 from tests.support.hang import HANG_SECONDS
+from tests.support.home_service import end_service
 from tests.support.desktop_project_open import write_train
 
 
@@ -51,15 +52,20 @@ def test_a_window_on_a_remounted_volume_restores_with_its_id(tmp_path):
         with _mounted(image, mountpoint):
             device = mountpoint.stat().st_dev
             write_train(mountpoint / "project")
-            with service_at(home) as service:
+            try:
                 opened = call_ticket(
-                    service.control, {"project_folder": str(mountpoint.resolve() / "project")}, timeout=HANG_SECONDS,
+                    service_at(home).control, {"project_folder": str(mountpoint.resolve() / "project")},
+                    timeout=HANG_SECONDS,
                 )
+            finally:
+                end_service(home.paths)
         # The occupant takes the freed device number, so the kernel gives the volume another, as a boot can.
         with _mounted(occupant, tmp_path / "occupant"), _mounted(image, mountpoint):
             assert mountpoint.stat().st_dev != device
-            with service_at(home) as service:
-                restored = call_ticket(service.control, {
+            try:
+                restored = call_ticket(service_at(home).control, {
                     "project_folder": opened["folder"]["path"], "folder_inode": opened["folder"]["inode"],
                 }, timeout=HANG_SECONDS)
+            finally:
+                end_service(home.paths)
     assert restored["project"] == opened["project"] and restored["folder"] == opened["folder"]

@@ -190,7 +190,8 @@ def _call(control: Path, action: str, body: dict, *, timeout: float) -> dict:
 class Backends:
     """One backend per uv project and one Host for the Studio home. A backend that exits, or that no window, command
     or job has used for ``idle_seconds``, ends alone, and the next ticket for its environment starts another.
-    ``holds_window`` says whether a scripted window is open on an environment's backend."""
+    ``holds_window`` says whether a scripted window is open on an environment's backend. ``feedbax`` is the Feedbax
+    the Service loaded, which every environment imports."""
 
     def __init__(
         self, paths: AppPaths, runtime: ServiceRuntime, *, remote_runs: Path | None = None,
@@ -198,17 +199,21 @@ class Backends:
     ) -> None:
         self._paths = paths
         self._remote_runs = remote_runs
-        self._idle_seconds = idle_seconds
+        self.idle_seconds = idle_seconds
         self._holds_window = holds_window
         self._uv = str(runtime.uv)
         self._frontend = runtime.frontend
         self._runtime = runtime
-        self._feedbax = StudioFeedbax(host_source(), runtime.feedbax_project)
+        self.feedbax = StudioFeedbax(host_source(), runtime.feedbax_project)
         self._supervisor = BackendSupervisor[_Backend]()
         self._log = _error_log()
         # Every backend ends with the Service that started it, so an earlier Service's backends have no files.
         for earlier in (paths.cache / "tmp").glob("b[0-9]*"):
             shutil.rmtree(earlier)
+
+    def running(self) -> bool:
+        """Whether any backend runs."""
+        return bool(self._supervisor.active())
 
     def location(self, project: str) -> ProjectFolderLocation | None:
         for backend in self._supervisor.active():
@@ -235,7 +240,7 @@ class Backends:
         try:
             with timed("the environment check"):
                 environment = project_environment(
-                    location.path, uv=self._uv, feedbax=self._feedbax, store=self._paths.cache / "bytecode",
+                    location.path, uv=self._uv, feedbax=self.feedbax, store=self._paths.cache / "bytecode",
                     preparing=preparing,
                 )
             if isinstance(environment, EnvironmentFailure):
@@ -252,7 +257,7 @@ class Backends:
             with ThreadPoolExecutor(max_workers=1, thread_name_prefix="studio-host") as checks:
                 matching = checks.submit(timed.call, "the Host check", require_matching_host, HostClient(
                     self._paths.host, interpreter=self._runtime.host_interpreter(environment.interpreter),
-                ), self._feedbax.source)
+                ), self.feedbax.source)
                 try:
                     with timed("the backend's start"):
                         backend = self._supervisor.serve(root, lambda: self._start(root, environment, starting))
@@ -300,7 +305,7 @@ class Backends:
                 port=endpoint.port, generation=endpoint.generation, session=secrets.token_urlsafe(32),
                 frontend=self._frontend, preferences=self._paths.settings / "studio.json",
                 last_seen=self._paths.last_seen, folders=(), remote_runs=self._remote_runs,
-                idle_seconds=self._idle_seconds,
+                idle_seconds=self.idle_seconds,
             )
             record.write(record_path)
             # The backend's temporary files end with its process: each process starts with the folder empty, and the
@@ -348,9 +353,9 @@ class Backends:
         """Ask ``backend`` whether it is unused each time it could be, and close it when it has ended. The question is
         asked under the environment's gate, so that no ticket is being issued while it is decided, and not while a
         scripted window is open on the backend."""
-        wait = self._idle_seconds
+        wait = self.idle_seconds
         while not backend.ended.wait(wait):
-            wait = self._idle_seconds
+            wait = self.idle_seconds
             gate = self._supervisor.gate(root)
             if not gate.acquire(blocking=False):
                 continue
@@ -366,7 +371,7 @@ class Backends:
                     wait = answer["idle_in"]
                     continue
                 if self._supervisor.discard(root, backend):
-                    _LOG.info("Ending the backend of %s, which nothing has used for %g s.", root, self._idle_seconds)
+                    _LOG.info("Ending the backend of %s, which nothing has used for %g s.", root, self.idle_seconds)
                     backend.close()
                 return
             finally:

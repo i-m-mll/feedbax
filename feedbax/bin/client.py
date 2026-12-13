@@ -48,21 +48,21 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
         """The command's exit code once it has printed what the command wrote, or why the backend did not give one,
         or the protocol the Service speaks when it is not this command's."""
         states.clear()
-        with service_at(addressed, on_busy=lambda: notice("Studio is busy; waiting.")) as service:
-            protocol = service.health["protocol"]
-            if protocol != SERVICE_PROTOCOL:
-                return _Protocol(protocol)
-            with open_window(
-                service.control, {"project_path": where}, client=f"feedbax {name}", timeout=_TICKET_SECONDS,
-                on_state=relay,
-            ) as window, window.client.stream(
-                "POST", COMMAND_ROUTE,
-                json={"argv": [name, *argv], "cwd": str(cwd), "environment": client_environment()},
-                timeout=httpx.Timeout(60, read=None),
-            ) as response:
-                if response.status_code != 200:
-                    return f"the project's backend answered HTTP {response.status_code}: {response.read().decode()}"
-                return _relayed(response.iter_lines())
+        service = service_at(addressed, on_busy=lambda: notice("Studio is busy; waiting."))
+        protocol = service.health["protocol"]
+        if protocol != SERVICE_PROTOCOL:
+            return _Protocol(protocol)
+        with open_window(
+            service.control, {"project_path": where}, client=f"feedbax {name}", timeout=_TICKET_SECONDS,
+            on_state=relay,
+        ) as window, window.client.stream(
+            "POST", COMMAND_ROUTE,
+            json={"argv": [name, *argv], "cwd": str(cwd), "environment": client_environment()},
+            timeout=httpx.Timeout(60, read=None),
+        ) as response:
+            if response.status_code != 200:
+                return f"the project's backend answered HTTP {response.status_code}: {response.read().decode()}"
+            return _relayed(response.iter_lines())
 
     def settled() -> int | str | _Protocol:
         """What `send` returns, reading the Service's state again when the Service it reached stopped before giving
