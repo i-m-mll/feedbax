@@ -244,6 +244,9 @@ class Host:
         self.connections: set[asyncio.StreamWriter] = set()
         # The open connections that hold the Host: each has made a request not marked `background`.
         self.using: set[asyncio.StreamWriter] = set()
+        # False once an idle exit has closed the address: the Host then answers only the requests it accepted, and its
+        # waits for events and log growth answer at once.
+        self.accepting = True
         self.closing = False
         self.profiles: dict[str, dict] = {}
         self.release_owner = os.environ.get("FEEDBAX_DESKTOP_RELEASE_ROOT")
@@ -1056,13 +1059,14 @@ class Host:
         self._tick(recovering=recovering)
         return self._working()
 
-    async def _schedule(self) -> None:
+    async def _schedule(self) -> bool:
+        """Run the scheduler until the Host ends, and whether it ended by the idle rule."""
         recovering = True
         while not self.shutdown_acknowledged:
             self.wake.clear()
             if (abandonment := self._abandonment()) is not None:
                 _log.info("%s; exiting.", abandonment)
-                return
+                return False
             try:
                 working = await self._write("tick", self._step, recovering)
             except sqlite3.OperationalError as error:
@@ -1074,11 +1078,12 @@ class Host:
             recovering = False
             if self._idle(working):
                 _log.info("No job or client for %g s; exiting.", self.use.period)
-                return
+                return True
             try:
                 await asyncio.wait_for(self.wake.wait(), timeout=POLL_SECONDS)
             except TimeoutError:
                 pass
+        return False
 
     async def _advance(self, head: int) -> None:
         """Wake the event waits once the writer has committed events past those already announced."""
@@ -1104,12 +1109,14 @@ class Host:
         while True:
             seen = self.log_sizes.get(job_id)
             page = await self._on(self.readers, lambda: logs.read(directory, start, limit))
-            if start is None or page["end"] > start or self.loop.time() >= deadline:
+            if start is None or page["end"] > start or not self.accepting or self.loop.time() >= deadline:
                 return page
             async with self.logs_changed:
                 try:
                     await asyncio.wait_for(
-                        self.logs_changed.wait_for(lambda seen=seen: self.log_sizes.get(job_id) != seen),
+                        self.logs_changed.wait_for(
+                            lambda seen=seen: self.log_sizes.get(job_id) != seen or not self.accepting,
+                        ),
                         max(0, deadline - self.loop.time()),
                     )
                 except TimeoutError:
@@ -1121,13 +1128,14 @@ class Host:
         deadline = self.loop.time() + wait
         while True:
             page = await self._read(lambda store: store.events(after, projects, limit))
-            if "read_again" in page or page["events"] or self.loop.time() >= deadline:
+            if "read_again" in page or page["events"] or not self.accepting or self.loop.time() >= deadline:
                 return page
             seen = page["head"]["position"]
             async with self.changed:
                 try:
                     await asyncio.wait_for(
-                        self.changed.wait_for(lambda seen=seen: self.head > seen), max(0, deadline - self.loop.time()),
+                        self.changed.wait_for(lambda seen=seen: self.head > seen or not self.accepting),
+                        max(0, deadline - self.loop.time()),
                     )
                 except TimeoutError:
                     return await self._read(lambda store: store.events(after, projects, limit))
@@ -1242,10 +1250,13 @@ class Host:
         self._notify()
         return result
 
-    def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-        # Registered at the accept itself: a shutdown that begins before the handler first runs still finds it.
+    def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        # Registered at the accept itself: a shutdown or an idle exit that begins before the handler first runs still
+        # finds it.
         self.connections.add(writer)
-        return self.serve(reader, writer)
+        request = self.loop.create_task(self.serve(reader, writer))
+        self.requests.add(request)
+        request.add_done_callback(self.requests.discard)
 
     async def _answer(self, raw: bytes, writer: asyncio.StreamWriter, timing: _Timing) -> dict:
         """The reply to one request line: its value, or the error that ended it, which the Host logs unless the request
@@ -1275,9 +1286,6 @@ class Host:
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         exiting = False
-        request = asyncio.current_task()
-        assert request is not None
-        self.requests.add(request)
         try:
             if self.closing:
                 return
@@ -1313,7 +1321,6 @@ class Host:
             except (OSError, TimeoutError):
                 writer.transport.abort()
             finally:
-                self.requests.discard(request)
                 self.connections.discard(writer)
                 if writer in self.using:
                     self.using.discard(writer)
@@ -1329,7 +1336,8 @@ class Host:
         try:
             async with server:
                 try:
-                    await self._schedule()
+                    if await self._schedule():
+                        await self._answer_accepted(server)
                 finally:
                     # The server's exit waits for every open connection to close. End them instead of
                     # serving them out: cancel the requests still waiting, such as event long polls, and
@@ -1358,6 +1366,19 @@ class Host:
                 finally:
                     self.writer.shutdown()
                     self.lock.close()
+
+    async def _answer_accepted(self, server: asyncio.Server) -> None:
+        """End an idle Host's endpoint before its lock: remove the address, so that a client arriving now finds no
+        Host and starts one, stop listening, and answer every request already accepted. A connection still waiting to
+        be accepted is closed unanswered."""
+        self.address.unlink(missing_ok=True)
+        server.close()
+        self.accepting = False
+        for condition in (self.changed, self.logs_changed):
+            async with condition:
+                condition.notify_all()
+        while self.requests:
+            await asyncio.gather(*self.requests, return_exceptions=True)
 
     def _end_workers(self, abandoned: bool) -> None:
         """On the writer thread, as the Host ends: end the idle workers, and every worker if the Host is abandoned."""
