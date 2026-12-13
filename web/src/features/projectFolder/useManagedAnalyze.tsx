@@ -829,7 +829,7 @@ export function useManagedAnalyze({
       {shownStatus.status === 'failed' && shownStatus.reason
         && <span className="block text-shell-muted">{shownStatus.reason}</span>}
     </p>}
-    {operation && selected && <KeepRow command={keepElement(selected)} keeps={keeps(selected)}
+    {operation && selected && <KeepRow field="keep" command={keepElement(selected)} keeps={keeps(selected)}
       size={selectedPlan?.result ? resultSize(selectedPlan.result) : undefined} />}
     {mapped && selected && <ElementRequests requests={selectedElement.requests} selected={chosenMember}
       onSelect={(member) => setChosenRequest(member === undefined ? undefined : { scope, element: selected, member })} />}

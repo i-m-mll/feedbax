@@ -65,7 +65,7 @@ import {
   type LoadedModelReference, type StudioSavedTrainKey, type StepReference, type SubsetTerms,
   type StudioCheckpointRuleRequest, type JsonValue, type SweepExceptionTerms, type StudioPlanReviewSource, type StudioProjectWindowMapException, type ModelAddress, type PatchValue,
   type StudioClassField, type StudioProjectSnapshot, type StudioProjectFilePatch, type InputBinding, type Step, type StudioPlannedOutput,
-  stepKinds,
+  type KeptOutput, stepKinds,
 } from '@/generated/studioContracts';
 import { useConnection } from '@/api/connection';
 import { useStudioJobActions, useStudioJobs } from '@/hooks/useStudioJobs';
@@ -105,6 +105,7 @@ import { axisProblems, bestRankGroups, drawnPlanView, drawnStepPlan, planVariant
 import { placeField, placeMember, placeView, removeGraphVariation, type Reveal } from './projectWindowProblems';
 import { settledWindowSelection, useProjectWindowSelection } from './projectWindowSelection';
 import { planWithRefusal, problemKey, type GestureFailures, type Refusal } from './refusals';
+import { keptOutputName, SpaceRefusal } from './SpaceRefusal';
 import { SubjectTask, TrialsEditor, type StepField } from './StudioEvaluateAuthoring';
 import { SelectionRule } from './SelectionRule';
 import { authoredSubset, baseRuleProblem, bindingEdit, connection, disconnection, exceptionRuleProblem, selectionProblems, inputAxisEdits, withSubsetTerms } from './selectionEdits';
@@ -1185,13 +1186,18 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     return (reason: string): Refusal | undefined => stepId ? { kind: 'field', step: stepId, field, reason } : undefined;
   };
 
-  /** A rejected run's refusal at its step goes on that step, once; any other reason, on its run. */
+  /**
+   * A rejected run's refusal at its step goes on that step, once, or to its Problems when it names outputs that could be
+   * not kept; any other reason, on its run.
+   */
   function applySubmission(result: StudioJobSubmission) {
     const rejected = result.items.flatMap(({ disposition, run_key, reason }) =>
       disposition === 'rejected' && reason ? [[run_key, reason] as const] : []);
     const stepRefusal = rejected.map(([, reason]) => reason).find((reason) =>
       typeof reason !== 'string' && reason.at?.step != null && reason.at.row == null);
-    if (stepRefusal && typeof stepRefusal !== 'string') {
+    if (stepRefusal && typeof stepRefusal !== 'string' && stepRefusal.code === 'no_space' && stepRefusal.outputs?.length) {
+      setRefusal({ kind: 'space', variant: stepRefusal.at!.variant ?? variant!, step: stepRefusal.at!.step!, refusal: stepRefusal });
+    } else if (stepRefusal && typeof stepRefusal !== 'string') {
       setRefusal({ kind: 'step', step: stepRefusal.at!.step!, reason: refusalMessage([stepRefusal]) });
     } else if (rejected.length) {
       setRefusal({ kind: 'runs', reasons: Object.fromEntries(rejected.map(([run, reason]) =>
@@ -1286,14 +1292,28 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const unread = plans.resultsError instanceof ApiRequestError && plans.resultsError.refusals.length
     ? plans.resultsError.refusals : [resultsUnread];
   const problems = plans.resultsError ? [...planned, ...unread] : planned;
-  const problemSteps = new Set(problems.flatMap(({ at }) =>
-    at?.step && (at.variant == null || at.variant === variant) ? [at.step] : []));
+  const spaceRefusal = refusal?.kind === 'space' && refusal.variant === variant ? refusal : undefined;
+  const problemSteps = new Set([...problems.flatMap(({ at }) =>
+    at?.step && (at.variant == null || at.variant === variant) ? [at.step] : []), ...spaceRefusal ? [spaceRefusal.step] : []]);
   const shownProblems = problemScope ? scopedProblems(problems, 'package' in problemScope
     ? (problem) => problemPackage(problem) === problemScope.package
     : (problem) => problem.at?.step === problemScope.step &&
       (problem.at.variant == null || problem.at.variant === problemScope.variant) &&
       (!problemScope.element || holdsMember(problemScope.element, problem))) : problems;
-  const problemCount = problemEntries(problems).length;
+  const problemCount = problemEntries(problems).length + (spaceRefusal ? 1 : 0);
+  const spaceShown = spaceRefusal && (!problemScope || ('step' in problemScope && problemScope.step === spaceRefusal.step))
+    ? spaceRefusal : undefined;
+  /** Show Keep: the Keep of an output a space refusal names, with the keyboard on it. */
+  const showKeepCommand = (output: KeptOutput) => bindStudioCommand('showKeep', () => {
+    const { at } = output;
+    const node = at.part?.part === 'analysis' ? at.part : undefined;
+    selection.select(selectStep(latestState.current, at.step!), at.variant);
+    const document = node && stepDocument(saved.project.steps?.[at.step!]?.base);
+    if (node && document) selectElement(elements, { document, element: { kind: 'named', id: node.element } });
+    setWindowState((window) => showProjectWindowView({ ...window, inspectorOpen: true }, node ? 'analysis' : 'runs', focusSlot));
+    setFieldFocus({ key: crypto.randomUUID(), step: at.step!, target: node ? 'keep' : `keep:${output.output}` });
+    setPanel(null);
+  }, { subject: `${keptOutputName(output)} · ${stepLabel(output.at.step!)}`, instance: JSON.stringify([output.at, output.output]) });
   function openProjectProblems(opener: HTMLElement | null = null) {
     setPanel({ kind: 'problems', scope: null, opener });
   }
@@ -2295,7 +2315,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     return [...steps].map(stepLabel);
   }
   /** The outputs of Evaluate step `target`, as Plan expects them, when it is the selected step. */
-  const plannedOutputs = (target: PlanStepView) => target.id === step?.id ? selectedOutputs : [];
+  const plannedOutputs = (target: PlanStepView) => target.id === step?.id ? selectedOutputs ?? [] : [];
   /** The commands on a step: its context menu, and the palette's for the selected step. */
   const stepCommands: StepMenu = (target, rename = {
     start: () => setRenamingStep({ stepId: target.id, surface: mapSurface }), surface: mapSurface,
@@ -2477,6 +2497,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     step && selectedRuns(step, state.selection).length > 0 && sets.duplicateRun(step),
     ...analyze.commands,
     ...report.commands,
+    ...(spaceRefusal?.refusal.outputs ?? []).map(showKeepCommand),
     ...step ? cardMenuCommands(step.id) : [],
     windowState.mode !== 'map' && focusView === 'runs' && pivotCommand(focusSlot),
     bindStudioCommand('undo', () => { void moveHistory('undo'); }, {
@@ -2626,6 +2647,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               openProjectProblems(opener);
             }
           }}>
+          {spaceShown && <SpaceRefusal refusal={spaceShown.refusal} stepName={stepLabel} show={showKeepCommand} />}
           <ProblemList entries={problemEntries(shownProblems)} refusal={refusal?.kind === 'problem' ? refusal : undefined} canReveal={(problem) => !!addressedStep(problem.at)}
             onChoose={revealProblem} showVariant={variants.length > 1 && !problemPanel?.scope} stepName={stepLabel}
             documentName={(problem, id) => problemDocumentName(plans.names, namedDocuments, problem, variant, id)}
@@ -2650,6 +2672,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           if (view === 'analysis' || view === 'figures') {
             const detail = analyze[view];
             return { ...detail, body: withProblem(detail.body),
+              inspector: detail.inspector && <FocusedFields className="contents"
+                request={slot === focusSlot && fieldFocus?.step === step?.id && fieldFocus?.target === 'keep' ? fieldFocus : undefined}
+                onFocused={() => setFieldFocus(undefined)}>{detail.inspector}</FocusedFields>,
               picker: view === 'analysis' && authored?.kind === 'analyze'
                 ? pickDocument('analysis', documentBase, documentScopes.analysis) : undefined,
             };
@@ -2885,6 +2910,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                       onSave={(rule) => onCurrentPlan('editEvaluation')('trials', studioName('trials'),
                         { op: 'replace', path: '/base/inline/params/trial_set', value: rule })} />}
                     {authored?.kind === 'evaluate' && ownFields}
+                    {authored?.kind === 'evaluate' && selectedOutputs === undefined && <StudioRegion state={{ kind: 'loading' }} />}
                     {authored?.kind === 'evaluate' && plannedOutputs(step).length > 0 && <OutputList outputs={plannedOutputs(step)}
                       readers={(output) => outputReaders(step, output)} commands={(output) => outputCommands(step, output)} />}
                   </FocusedFields>}
