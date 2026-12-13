@@ -35,11 +35,17 @@ class Service:
         self.live_work = False
         self.controls: dict[str, Path] = {}
         """A control directory other than the installation's that a release's launcher reports, by commit."""
+        self.runpod = control.parent / "runpod-controller"
+        """The home's RunPod controller, whose recorded sessions the release reads with no backend running."""
 
     def __call__(self, app, action, *args, lock=None, limit=None):
         if action == "paths":
             control = self.controls.get(_manifest(self.installer, app)["source_commit"], self.control)
             return {"control": str(control), "logs": str(self.logs)}
+        if action == "live-sessions":
+            from feedbax.orchestration.session import recorded_live_sessions
+
+            return {"sessions": [str(session.request.id) for session in recorded_live_sessions(self.runpod)]}
         assert app == self.destination
         assert self._installing(), f"`service {action}` ran while no installer held installing.lock"
         commit = _manifest(self.installer, app)["source_commit"]
@@ -481,6 +487,23 @@ def test_an_install_deferred_by_live_work_stages_nothing(installation, tmp_path)
     service.live_work = False
     assert installer.install(releases / "second", "defer")["status"] == "installed"
     assert installer.verify(app)["source_commit"] == "second"
+
+
+@pytest.mark.parametrize("jobs", ["defer", "checkpoint", "force"])
+def test_an_install_or_uninstall_waits_for_a_recorded_remote_session_whatever_its_jobs_say(installation, tmp_path, jobs):
+    """Caught: a release replaced, or removed, under a remote session the home records, because the stop was asked to
+    checkpoint or force this Mac's jobs or no home backend was running to answer for the session."""
+    from tests.support.desktop_idle_remote import Controller
+
+    installer, app, control, unrelated, registrations, service, _ = installation
+    releases = tmp_path / "releases"
+    installer.install(_release(installer, releases, "first"), "defer")
+    session = Controller(service.runpod).record("open")
+    refused = {"status": "deferred", "disposition": jobs, "jobs": {"remote": [str(session)]}}
+    assert installer.install(_release(installer, releases, "second"), jobs).items() >= refused.items()
+    assert installer.uninstall(app, jobs) == refused
+    assert installer.verify(app)["source_commit"] == "first" and service.summary == READY
+    assert sorted(path.name for path in app.parent.iterdir()) == [installer.APP_NAME]
 
 
 def test_a_release_with_another_designated_requirement_is_refused_before_the_stop(installation, tmp_path):
