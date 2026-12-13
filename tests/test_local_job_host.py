@@ -400,6 +400,15 @@ def test_admit_rechecks_success_after_service_snapshot(local_host):
     wait_until(lambda: job_row(local_host, followup.id, "succeeded"))
 
 
+@pytest.mark.real_process("Only a real Host process can outlive the lock it released; shutdown must wait for its exit.")
+def test_shutdown_returns_once_the_host_process_has_exited(private_hosts):
+    client = HostClient(private_hosts / "host", interpreter=Path(sys.executable))
+    pid = client.ping()["pid"]
+    assert client.shutdown("force")["status"] == "exited"
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
 @pytest.mark.real_process("A Host process sent SIGTERM exits at once, ending a worker still importing and a client's long poll.")
 def test_sigterm_ends_the_host_without_waiting_for_a_warm_or_a_long_poll(tmp_path, private_hosts):
     (tmp_path / "slow_import.py").write_text(HELD_UNTIL_STOPPED + "def main(*args, **kwargs):\n    return 0\n")
