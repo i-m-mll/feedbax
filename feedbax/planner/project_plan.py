@@ -61,7 +61,7 @@ from feedbax.contracts.project import (
     DifferenceNotApplied, Differences, Document, DocumentReference, InlineBase, LoadedModelDocument, Payload, Project, RootDocument, Step,
     StepBase, StepKind,
     apply_differences, base_chain, diff, json_pointer_parts, member_name, nearest_shared_base, step_keep,
-    step_kept_outputs, step_set_fields,
+    step_kept_outputs, step_lineage_reads, step_set_fields,
     step_text, value_at,
 )
 from feedbax.contracts.run_rule import RuleRefusal, bind_metric_conditions, not_swept, swept_values
@@ -1806,14 +1806,7 @@ class _AuthoredInputs:
         return self.stamp("document", name)
 
     def step_chain(self, name: str) -> tuple[tuple[str, str | None], ...]:
-        chain = {}
-        while name not in chain:
-            chain[name] = self.stamp("step", name)
-            step = self.project.steps.get(name)
-            if step is None or not isinstance(step.base, StepBase):
-                break
-            name = step.base.step
-        return tuple(chain.items())
+        return tuple((member, self.stamp("step", member)) for member in step_lineage_reads(self.project.steps, name))
 
 
 @dataclass(frozen=True)
@@ -3660,14 +3653,7 @@ def _variant_reads(project: Project, row: ExpandedRow) -> Iterator[tuple[Authore
             yield "document", name
             yield from (("document", base) for base in base_chain(project.documents, name))
         elif family == "steps":
-            seen = set()
-            while name not in seen:
-                seen.add(name)
-                yield "step", name
-                step = project.steps.get(name)
-                if step is None or not isinstance(step.base, StepBase):
-                    break
-                name = step.base.step
+            yield from (("step", member) for member in step_lineage_reads(project.steps, name))
 
 
 EVERY = "*"

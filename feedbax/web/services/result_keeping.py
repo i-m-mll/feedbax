@@ -25,8 +25,8 @@ from feedbax.contracts.figure_document import FigureDocument
 from feedbax.contracts.jobs import StudioJobSubmission, StudioSubmissionActor
 from feedbax.contracts.outputs import EVALUATE_STATES, SUMMARY, Custody, custody, marked_entry
 from feedbax.contracts.project import (
-    DocumentReference, Project, ProjectValueEdit, RemoveProjectValue, SetProjectValue, Step, StepBase, member_name, restated_keep,
-    step_keep, step_kept_outputs,
+    DocumentReference, Project, ProjectValueEdit, RemoveProjectValue, SetProjectValue, Step, member_name, restated_keep,
+    step_keep, step_kept_outputs, step_lineage,
 )
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.refusal import NotAnOperation, Place, ReadByHeavyStep, Refusal, Refused, ReleaseRefused, UnknownResult
@@ -227,15 +227,10 @@ class _Node:
 
 def analysis_document(project: Project, step: str) -> str | None:
     """The Analysis document an Analyze step reads: its own, else that of the step it is based on."""
-    seen = set()
-    while step in project.steps and step not in seen:
-        seen.add(step)
-        base = project.steps[step].base
-        if isinstance(base, DocumentReference):
-            return None if base.unresolved or base.pointer else base.document
-        if not isinstance(base, StepBase) or base.unresolved:
-            return None
-        step = base.step
+    lineage = step_lineage(project.steps, step)
+    base = project.steps[lineage[-1]].base if lineage else None
+    if isinstance(base, DocumentReference):
+        return None if base.unresolved or base.pointer else base.document
     return None
 
 
