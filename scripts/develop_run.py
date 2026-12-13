@@ -37,6 +37,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Literal, Protocol
 
@@ -52,7 +53,8 @@ from scripts.full_suite import (
     build_fingerprint,
     configure_native_threads,
     has_green_memo,
-    owned_suite_temporary_root,
+    lease_environment,
+    lease_root,
     pytest_command,
     shared_cache_root,
     write_green_memo,
@@ -302,27 +304,27 @@ class Checkout:
     def pytest(self, python: Path, group: Group, roots: Sequence[str], wanted: Iterable[str] | None) -> tuple[int, set[str]]:
         """Run `group` over `roots` (only the `wanted` node IDs, when given); its exit code and failed node IDs."""
         configure_native_threads()
-        with owned_suite_temporary_root() as temporary_root:
-            report = temporary_root / "failed.json"
-            env = {
-                **os.environ,
-                "TMPDIR": str(temporary_root),
-                "PYTHONPATH": os.pathsep.join(filter(None, [str(PLUGIN_DIR), os.environ.get("PYTHONPATH")])),
-                "FEEDBAX_DEVELOP_RUN_REPORT": str(report),
-            }
-            if wanted is not None:
-                wanted_path = temporary_root / "wanted.json"
-                wanted_path.write_text(json.dumps(sorted(wanted)), encoding="utf-8")
-                env["FEEDBAX_DEVELOP_RUN_WANTED"] = str(wanted_path)
-            command = [
-                str(python),
-                *pytest_command(["--continue-on-collection-errors", "-p", PLUGIN], collection_roots=roots, group=group)[1:],
-            ]
-            with self.log.open("a", encoding="utf-8") as log:
-                log.write(f"\n$ {' '.join(command)}\n")
-                log.flush()
-                returncode = subprocess.run(command, cwd=self.path, env=env, stdout=log, stderr=subprocess.STDOUT, check=False).returncode
-            failed = set(json.loads(report.read_text(encoding="utf-8"))) if report.exists() else set()
+        root = lease_root()
+        scratch = Path(tempfile.mkdtemp(prefix="pytest-", dir=root))
+        report = scratch / "failed.json"
+        env = {
+            **lease_environment(root, scratch),
+            "PYTHONPATH": os.pathsep.join(filter(None, [str(PLUGIN_DIR), os.environ.get("PYTHONPATH")])),
+            "FEEDBAX_DEVELOP_RUN_REPORT": str(report),
+        }
+        if wanted is not None:
+            wanted_path = scratch / "wanted.json"
+            wanted_path.write_text(json.dumps(sorted(wanted)), encoding="utf-8")
+            env["FEEDBAX_DEVELOP_RUN_WANTED"] = str(wanted_path)
+        command = [
+            str(python),
+            *pytest_command(["--continue-on-collection-errors", "-p", PLUGIN], collection_roots=roots, group=group)[1:],
+        ]
+        with self.log.open("a", encoding="utf-8") as log:
+            log.write(f"\n$ {' '.join(command)}\n")
+            log.flush()
+            returncode = subprocess.run(command, cwd=self.path, env=env, stdout=log, stderr=subprocess.STDOUT, check=False).returncode
+        failed = set(json.loads(report.read_text(encoding="utf-8"))) if report.exists() else set()
         return returncode, failed
 
     def failing(self, sha: str, failures: Iterable[Failure]) -> set[Failure]:
