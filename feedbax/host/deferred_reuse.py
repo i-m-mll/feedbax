@@ -310,9 +310,7 @@ class DeferredAdmissions:
         else:
             raw = {}
         origins = TypeAdapter(LightOrigins).validate_python(raw)
-        if (subject := (launch["payload"].get("canonical_request") or {}).get("model")) is not None:
-            origins[subject["request_id"]] = self.store.synthesized_subject(row, launch["payload"]).receipt
-        bindings = self.store.completion_bindings(row["id"])
+        bindings = self.store.input_bindings(row, launch)
         self.store.verify_completion_bindings(row, launch, bindings)
         for binding in bindings:
             if "best_rank" in binding:
@@ -324,6 +322,11 @@ class DeferredAdmissions:
                 pin = TerminalTrainSubject.model_validate(binding["terminal"])
                 predecessor = launch["payload"]["canonical_request"]["checkpoint"]["request_id"]
                 origins[predecessor] = pin.receipt
+            elif "model_subject" in binding:
+                from feedbax.persistence.canonical_evaluate import SynthesizedSubjectBinding
+
+                subject = SynthesizedSubjectBinding.model_validate(binding["model_subject"])
+                origins[launch["payload"]["canonical_request"]["model"]["request_id"]] = subject.receipt
         return origins, bindings
 
     @staticmethod
