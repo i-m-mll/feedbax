@@ -103,6 +103,7 @@ def test_adoption_fences_the_old_controller_and_its_close_survives_a_restart(tmp
             old = scoped(root, SessionAccess(SESSION, 0, INITIAL))
             unscoped = scoped(root)
             old_ping = old.ping()
+            expect_code("session_fenced", unscoped.ping)
             expect_code("session_fenced", admin.record_put, "direct", {})
             expect_code("session_fenced", unscoped.session_epoch, SESSION, OPERATOR, INITIAL)
             expect_code("session_not_closing", unscoped.recover_session_close, SESSION, OPERATOR, ADOPTION)

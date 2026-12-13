@@ -16,7 +16,7 @@ from feedbax.host import cache
 from feedbax.contracts.execution_target import HostRuntime
 from feedbax.contracts.refusal import (
     HostClientClosed, HostDidNotStart, HostDisconnected, HostSourceDiffers, HostUnanswered,
-    MessageTooLarge, OutcomeUnknown, Refused,
+    MessageTooLarge, OutcomeUnknown, Refused, RuntimeStopping,
 )
 from feedbax.host import logs
 from feedbax.host.errors import failure
@@ -165,6 +165,14 @@ class StdioAttachment:
         ):
             raise EOFError("Host attachment returned an invalid error reply.")
         return cast(JsonObject, reply)
+
+
+def _stopping(reply: JsonObject) -> bool:
+    """Whether `reply` refuses its request because the Host is stopping."""
+    if "error" not in reply:
+        return False
+    failed = failure(cast(JsonObject, reply["error"]))
+    return isinstance(failed, Refused) and isinstance(failed.refusals[0], RuntimeStopping)
 
 
 def _receive(sock: socket.socket, wait: Wait) -> JsonObject:
@@ -372,35 +380,43 @@ class HostClient:
         self, op: str, *, timeout: float | None = None, start_host: bool = True, background: bool = False,
         **request: Json,
     ) -> Json:
-        """Send `op` and return its answer, waiting `timeout` seconds (by default `HANG_SECONDS`), or for a write
-        as long as the Host is writing. A `background` read does not count as use of the Host, so it does not keep an
-        idle Host from exiting.
-
-        A Host closes a request unanswered only as it ends, as when an idle Host closes its address with a connection
-        not yet accepted. A read it closed is asked again, once, of the Host that follows it, once it has ended. A write
-        is never sent twice: it is refused as unanswered.
-        """
+        """Send `op` and return its answer (`send`), waiting `timeout` seconds (by default `HANG_SECONDS`), or for a
+        write as long as the Host is writing. A `background` read does not count as use of the Host, so it does not keep
+        an idle Host from exiting."""
         if background:
             request["background"] = True
-        message = self._message(op, request)
-        timeout = HANG_SECONDS if timeout is None else timeout
-        wait = self.wait(op, timeout)
-        try:
-            try:
-                reply = self._exchange(message, timeout=timeout, wait=wait, start_host=start_host)
-            except Unanswered as unanswered:
-                if not self._ask_again(op, unanswered):
-                    raise
-                reply = self._exchange(message, timeout=timeout, wait=wait, start_host=start_host)
-        except (OSError, EOFError) as error:
-            raise Refused(HostDisconnected()) from error
+        reply = self.send(op, self._message(op, request), timeout=HANG_SECONDS if timeout is None else timeout,
+                          start_host=start_host)
         if "error" in reply:
             raise failure(cast(JsonObject, reply["error"]))
         return reply["value"]
 
+    def send(self, op: str, message: bytes, *, timeout: float, start_host: bool) -> JsonObject:
+        """The reply to `message`, an encoded call of `op`, a value or an error.
+
+        A Host closes a request unanswered only as it ends, as when an idle Host closes its address with a connection
+        not yet accepted. A read it closed is asked again, once, of the Host that follows it, once it has ended. A write
+        is never sent twice: it is refused as unanswered. A request refused because the Host is stopping committed
+        nothing, so it is sent once more, once that Host has ended, to the Host that follows it. An attachment's venue
+        applies these rules to its own Host.
+        """
+        try:
+            try:
+                reply = self._exchange(message, timeout=timeout, wait=self.wait(op, timeout), start_host=start_host)
+            except Unanswered as unanswered:
+                if not self._ask_again(op, unanswered):
+                    raise
+                reply = self._exchange(message, timeout=timeout, wait=self.wait(op, timeout), start_host=start_host)
+            if self._attachment is None and _stopping(reply):
+                self._existing()
+                reply = self._exchange(message, timeout=timeout, wait=self.wait(op, timeout), start_host=start_host)
+        except (OSError, EOFError) as error:
+            raise Refused(HostDisconnected()) from error
+        return reply
+
     def _ask_again(self, op: str, unanswered: Unanswered) -> bool:
         """Whether `op`, which `unanswered` ended, is asked again: a read that the Host closed rather than one this
-        client stopped waiting for, once that Host has ended. An attachment's venue decides for its own Host."""
+        client stopped waiting for, once that Host has ended."""
         if op in WRITES or op == "shutdown" or self._attachment is not None:
             return False
         if isinstance(unanswered.__cause__, TimeoutError):

@@ -13,7 +13,7 @@ from feedbax.contracts.refusal import HostDisconnected, Refused, VenueUninitiali
 from feedbax.host.client import HostClient
 from feedbax.host.errors import defect_reply, refused_reply
 from feedbax.host.io import encode
-from feedbax.host.protocol import MAX_RPC_BYTES, JsonObject, MalformedCall
+from feedbax.host.protocol import MAX_RPC_BYTES, JsonObject, MalformedCall, SessionAccess
 from feedbax.host.session import SessionFence, initialize_session
 
 
@@ -29,9 +29,21 @@ async def run(root: Path, *, required_expiry_ms: int | None = None, lock: int | 
         await Host(root, required_expiry_ms=required_expiry_ms, lock=lock).run()
 
 
+def _caller(message: JsonObject) -> SessionAccess | None:
+    """The session `message` carries, or None when it carries none the Host could accept."""
+    session = message.get("session")
+    if not isinstance(session, dict):
+        return None
+    try:
+        return SessionAccess(**session)
+    except TypeError:
+        return None
+
+
 def attach(root: Path, *, start_host: bool) -> None:
-    """Relay ordinary Host RPCs. Closing stdin only disconnects the relay."""
-    host = HostClient(root, interpreter=Path(sys.executable) if start_host else None)
+    """Relay ordinary Host RPCs, each by a client that acts with its caller's session. Closing stdin only disconnects
+    the relay."""
+    interpreter = Path(sys.executable) if start_host else None
     while frame := sys.stdin.buffer.readline(MAX_RPC_BYTES + 1):
         reply: JsonObject
         try:
@@ -40,9 +52,11 @@ def attach(root: Path, *, start_host: bool) -> None:
             if SessionFence.load(root) is None:
                 raise Refused(VenueUninitialized())
             message = json.loads(frame)
-            op = message.get("op") if isinstance(message, dict) else None
-            wait = host.wait(op if isinstance(op, str) else "", 65)
-            reply = host._exchange(frame, timeout=65, wait=wait, start_host=start_host)
+            if not isinstance(message, dict):
+                raise MalformedCall("Expected a Host request object.")
+            op = message.get("op")
+            host = HostClient(root, interpreter=interpreter, session=_caller(message))
+            reply = host.send(op if isinstance(op, str) else "", frame, timeout=65, start_host=start_host)
         except Refused as refused:
             reply = refused_reply(refused)
         except MalformedCall as error:
