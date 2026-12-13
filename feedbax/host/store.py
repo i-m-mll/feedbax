@@ -45,7 +45,7 @@ from feedbax.contracts.job_inputs import (
 )
 from feedbax.host.deferred_reuse import DeferredAdmissions
 from feedbax.host.bindings import (
-    DISMISSED_PREFIX, bindings, forget_reads, inputs as job_inputs, job_inputs as inputs_of, may_run, readers, record_reads,
+    DISMISSED_PREFIX, bindings, forget_reads, forget_superseded, inputs as job_inputs, job_inputs as inputs_of, readers, record_reads,
 )
 from feedbax.host.held_outputs import HELD_DIRECTORY, HeldOutputs, held_state
 from feedbax.persistence.artifact_custody import content_object_relative_path
@@ -694,8 +694,9 @@ class Store:
         if outcome["outcome"] != "succeeded" and self._is_managed_launch(row, TRAINING_ENTRYPOINT):
             self._hold_train_entry(row)
         self.append(row, "reused" if reused else "terminal", {"outcome": outcome["outcome"]}, now)
-        if outcome["outcome"] in {"succeeded", "reused"}:
+        if outcome["outcome"] in {"succeeded", "reused", "blocked", "not_chosen"}:
             forget_reads(self.db, row["id"])
+        if outcome["outcome"] in {"succeeded", "reused"}:
             self.db.execute(
                 "UPDATE edges SET satisfied=1 WHERE parent=? AND publication='' AND NOT authenticated_completion",
                 (row["id"],),
@@ -1730,6 +1731,7 @@ class Store:
                 self.append(self.get(job_id), "dependency_bound", binding)
             for job in inserted:
                 record_reads(self.db, job["id"], job["request"], job["launch"])
+                forget_superseded(self.db, job["store_id"], job["request"])
             for job in inserted:
                 self._block_if_dependency_ended(job["id"])
             response = {"id": uuid4().hex, "token": token, "record": record, "items": results}
@@ -2373,8 +2375,7 @@ class Store:
         """The jobs of ``requests``, and the jobs that may still run and read one of them."""
         return sorted(job for (job,) in self.db.execute(
             f"""SELECT id FROM jobs WHERE request IN (SELECT value FROM json_each(?1))
-               UNION SELECT reader.id FROM json_each(?1) asked JOIN {readers('asked.value')}
-                   WHERE {may_run('reader')}""",
+               UNION SELECT reader.id FROM json_each(?1) asked JOIN {readers('asked.value')}""",
             (dump(sorted(requests)),),
         ))
 
@@ -2652,6 +2653,8 @@ class Store:
     def record_put(self, key: str, value: dict) -> None:
         with self.db:
             self._write_record(key, value)
+            if key.startswith(DISMISSED_PREFIX):
+                forget_reads(self.db, key.removeprefix(DISMISSED_PREFIX))
         if key.startswith(DISMISSED_PREFIX):
             self.held.changed = True
 
