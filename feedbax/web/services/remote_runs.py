@@ -371,8 +371,12 @@ def _positions(state: RemoteRunsState) -> dict[tuple[UUID, str], int]:
 
 
 def remote_live(state: RemoteRunsState) -> bool:
-    """Whether ``state`` has a session whose rows can still change: approved, opening, open or closing."""
-    return bool(state.openings or state.queued) or any(machine.phase != "closed" for machine in state.machines)
+    """Whether ``state`` has a session whose rows can still change: approved, opening, open or closing. A failed
+    opening's rows change no more."""
+    return (
+        any(row.status != JobStatus.FAILED for opening in state.openings for row in opening.rows)
+        or any(machine.phase != "closed" for machine in state.machines)
+    )
 
 
 def changed_requests(

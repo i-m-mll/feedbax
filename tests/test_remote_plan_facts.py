@@ -211,12 +211,15 @@ def test_a_plan_check_reads_the_records_through_their_indexes_by_project(tmp_pat
 
 def test_a_plan_check_with_a_live_session_asks_once_and_follows_until_none_is(tmp_path, monkeypatch):
     """Caught: a live session's rows read stale facts, every plan check asked the home backend again, or the
-    following outlived the session."""
-    from feedbax.contracts.jobs import RemoteOpening
+    following outlived the session, as when its opening failed."""
+    from feedbax.contracts.jobs import JobStatus, RemoteOpening, RemoteOpeningRow
     from feedbax.web.services import remote_runs as module
 
+    def opening(status: JobStatus) -> RemoteOpening:
+        return RemoteOpening.model_construct(rows=[RemoteOpeningRow.model_construct(status=status)])
+
     owner = _Owner((tmp_path,))
-    owner.document = owner.document.model_copy(update={"openings": [RemoteOpening.model_construct()]})
+    owner.document = owner.document.model_copy(update={"openings": [opening(JobStatus.STARTING)]})
     remote = ProjectRemoteRuns(owner)
     reviewed = SimpleNamespace(project_id=PROJECT, store_path=tmp_path / "store", plan=SimpleNamespace(runs=()))
     monkeypatch.setattr(module, "recorded_live_sessions", lambda root: (object(),))
@@ -225,7 +228,7 @@ def test_a_plan_check_with_a_live_session_asks_once_and_follows_until_none_is(tm
     wait_until(lambda: remote.followed_version == 0 or None)
     remote.plan_facts(reviewed)
     assert owner.asked == 2, "one state, then one follow, and nothing for the second check"
-    owner.document = owner.document.model_copy(update={"openings": []})
+    owner.document = owner.document.model_copy(update={"openings": [opening(JobStatus.FAILED)]})
     owner.move()
     wait_until(lambda: not owner.followers or None)
     assert remote.followed_version is None
