@@ -21,7 +21,7 @@ from feedbax.contracts.effective_success import LightOrigins
 from feedbax.contracts.execution_target import attempt_target
 from feedbax.contracts.job_inputs import Edge, Pinned, subject_binding
 from feedbax.persistence.checkpoint_selection import CheckpointSelection
-from feedbax.persistence.outputs import launch_checkpoint, read_result
+from feedbax.persistence.outputs import HostFacts, launch_checkpoint, read_result, unmade
 from feedbax.host.bindings import readers
 from feedbax.host.live_evaluate import PLACEMENT_EVENT
 from feedbax.contracts.refusal import Refused, RetainedAttemptElsewhere
@@ -77,10 +77,11 @@ class DeferredAdmissions:
             source = self.store.get(pending.attempt)
             if not self._same_request(row, source) or source["state"] != "succeeded":
                 raise ValueError("Deferred reuse must name a successful attempt of the same request.")
-            if not job["edges"] and not read_result(
-                self.store._success_view(job["launch"]["payload"]["manifest_root"]), pending.receipt,
-            ).not_kept():
-                raise ValueError("Deferred reuse requires exact producer edges or a result the Store does not keep.")
+            payload = job["launch"]["payload"]
+            if not job["edges"] and unmade(
+                payload.get("produces") or {}, read_result(self.store._success_view(payload["manifest_root"]), pending.receipt),
+            ) is None:
+                raise ValueError("Deferred reuse requires exact producer edges or a result that may lack what it makes.")
         except (*_UNAVAILABLE, OverflowError) as error:
             raise Refused(unreadable(error)) from error
         self.db.execute(
@@ -202,12 +203,13 @@ class DeferredAdmissions:
                     self._settle_on_demand(row, SuccessView(store))
 
     def _released(self, row: sqlite3.Row, published: PublishedSuccess, view: SuccessView) -> bool:
-        """Whether the reserved result has an output the Store does not keep and the Host does not hold: no hold of
-        the attempt that made it."""
-        attempts = {item.attempt for item in read_result(view, published.ref).items() if item.state != "kept"}
-        return any(self.db.execute(
-            "SELECT 1 FROM held_outputs WHERE store_id=? AND request=? AND job=?", (row["store_id"], row["request"], attempt),
-        ).fetchone() is None for attempt in attempts)
+        """Whether the reserved result lacks an output the reservation's run makes, which are what its step keeps and
+        what its readers name: one the Store does not keep and the Host does not hold, or one it does not state."""
+        produces = json.loads(row["launch"])["payload"].get("produces") or {}
+        held = HostFacts(scratch=frozenset(digest for (digest,) in self.db.execute(
+            "SELECT sha256 FROM held_outputs WHERE store_id=? AND request=?", (row["store_id"], row["request"]),
+        )))
+        return unmade(produces, read_result(view, published.ref, held)) is not None
 
     def _settle_on_demand(self, row: sqlite3.Row, view: SuccessView) -> None:
         """Run the confirmed reservation `row` if a job that reads it will execute, under its own policy, as a stale

@@ -368,6 +368,13 @@ def again_synthesize(journey: Journey) -> None:
     journey.run("synthesize", again=True)
 
 
+def run_held_evaluate(journey: Journey) -> None:
+    """Add the Evaluate of the stopped Train's held checkpoint and run it alone: with no reader, it keeps nothing of
+    its fields."""
+    journey.edit(_held_evaluate)
+    journey.run("held")
+
+
 def add_held_evaluate_waiting(journey: Journey) -> None:
     """Add the Evaluate of the stopped Train's held checkpoint and submit it alone, its jobs waiting to start: they pin
     the held checkpoints, since the Train is not run."""
@@ -419,6 +426,7 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "add reader of the held checkpoint": add_held_reader,
     "add synthesized train": add_synthesized_train,
     "again synthesize": again_synthesize,
+    "run Evaluate of the held checkpoint": run_held_evaluate,
     "add Evaluate of the held checkpoint, waiting": add_held_evaluate_waiting,
     "again resp, waiting": lambda journey: journey.submit_waiting("resp", again=True),
     "retire train": retire_train,

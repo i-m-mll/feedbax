@@ -28,6 +28,7 @@ from feedbax.contracts.effective_success import (
     UncommittedReceipt,
     exact_model_checkpoint_input,
     kept_form,
+    states_made,
     read_committed_success,
     read_effective_request,
     read_success_object,
@@ -312,17 +313,18 @@ class SuccessView:
     def _named_members(
         self, key: str, reference: ProductRef, origin: ContentObjectRef, items: tuple[str, ...],
     ) -> tuple[BoundMember, ...]:
-        """The items ``items`` names of ``reference``'s output, each from the receipt that states it (`read_result`):
-        ``origin``'s attempt's, or an earlier attempt's of the same request on the same inputs."""
+        """The items ``items`` names of ``reference``'s output, from the newest receipt of ``origin``'s attempt, which
+        states its whole result (`read_result`)."""
         from feedbax.persistence.outputs import read_result
 
         bound = []
-        for item in read_result(self, origin).named(reference.role, items):
+        reading = read_result(self, origin)
+        for item in reading.named(reference.role, items):
             with opening(reference.request_id, f"{reference.role}/{item.product.name}"):
                 verify_success_content(self.store, item.product)
             bound.append(BoundMember(
                 key=key, content=item.product.recorded, descriptor=item.product.descriptor,
-                selection=Selection(receipt=item.holder, member=item.product.name),
+                selection=Selection(receipt=reading.ref, member=item.product.name),
                 kept=isinstance(item.product, Product),
             ))
         return tuple(bound)
@@ -665,12 +667,14 @@ class SuccessView:
         provider: DistributionSource | None = None,
         target: AttemptTarget = LOCAL_TARGET,
         execution_evidence: ContentObjectRef | None = None, excluded: ExcludedInputs | None = None,
+        adds: bool = False,
     ) -> PublishedSuccess:
-        """Commit an accepted attempt using its pinned bindings, including on replay."""
+        """Commit an accepted attempt using its pinned bindings, including on replay. An attempt that ``adds`` to its
+        request's result restates each output of it that it did not make."""
         return self._publish(
             request, attempt, products, bindings=bindings, continuation=continuation, recovery=recovery,
             evaluation_manifest=evaluation_manifest, provider=provider, target=target,
-            execution_evidence=execution_evidence, excluded=excluded,
+            execution_evidence=execution_evidence, excluded=excluded, adds=adds,
         )
 
     def keep(self, ref: ContentObjectRef, names: Container[str]) -> PublishedSuccess:
@@ -708,7 +712,10 @@ class SuccessView:
         provider: DistributionSource | None = None,
         target: AttemptTarget = LOCAL_TARGET,
         execution_evidence: ContentObjectRef | None = None, excluded: ExcludedInputs | None = None,
+        adds: bool = False,
     ) -> PublishedSuccess:
+        """Commit ``attempt``'s receipt, which states its whole result: what it made and, when it ``adds`` to the
+        request's current result, each output of that result it did not make, restated as that receipt lists it."""
         from feedbax.persistence.evidence import read_staged_evidence, release_staged, verify_execution_replay
 
         exclusions = excluded or {}
@@ -719,10 +726,12 @@ class SuccessView:
                     raise ValueError("This attempt already published a success")
                 published = self.read_owned_success(existing)
                 if (
-                    published.receipt.request, published.receipt.products, published.receipt.inputs,
+                    published.receipt.request, published.receipt.inputs,
                     published.receipt.continuation, published.receipt.recovery, published.receipt.evaluation_manifest,
                     published.receipt.provider, published.receipt.target, published.receipt.excluded,
-                ) != (request, products, bindings, continuation, recovery, evaluation_manifest, provider, target, exclusions):
+                ) != (request, bindings, continuation, recovery, evaluation_manifest, provider, target, exclusions) or not (
+                    states_made(published.receipt, products, self.held_receipt)
+                ):
                     raise ValueError("Published attempt has different request, bindings, or products")
                 verify_execution_replay(published.receipt, execution_evidence)
                 self.ensure_published_run_ref(existing, published.receipt)
@@ -751,6 +760,8 @@ class SuccessView:
                 else:
                     if prior.request.id != request.id:
                         raise ValueError("Superseded receipt belongs to a different authored request")
+                    if adds and prior.effective == effective:
+                        products = _restated(products, prior.products)
             receipt = Success(
                 request=request,
                 attempt=attempt,
@@ -794,3 +805,14 @@ class SuccessView:
         ):
             raise PublicationConflict(f"Attempt {attempt} moved during publication")
         self._committed.forget()
+
+
+def _restated(made: Products, result: Products) -> Products:
+    """``made`` with each output of ``result`` it does not name, as ``result`` lists it, after its own of each role."""
+    return {
+        role: (*made.get(role, ()), *(
+            product for product in result.get(role, ())
+            if product.name not in {own.name for own in made.get(role, ())}
+        ))
+        for role in (*made, *(role for role in result if role not in made))
+    }

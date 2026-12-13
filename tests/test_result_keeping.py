@@ -541,8 +541,11 @@ def test_keep_result_on_one_held_evaluate_output_stores_it_alone(
         session.submit("first", steps=("baseline",))
         later = _evaluate_job(session.submit("readers"))
         view = SuccessView(session.store)
-        (_, *held) = view.read_receipt(view.attempt_ref(later["id"])).products["states"]
-        assert len(held) >= 2 and all(isinstance(product, NotKeptProduct) for product in held)
+        held = [
+            product for product in view.read_receipt(view.attempt_ref(later["id"])).products["states"]
+            if isinstance(product, NotKeptProduct)
+        ]
+        assert len(held) >= 2
         chosen, *others = held
 
         state, project = session.client.app.state, tmp_path / session.project

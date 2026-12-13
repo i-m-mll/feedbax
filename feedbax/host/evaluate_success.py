@@ -95,7 +95,7 @@ def _publish(
         return view.publish_bound(
             request, attempt=attempt, products={"states": products}, bindings=bindings,
             evaluation_manifest=manifest_object, target=target,
-            execution_evidence=execution_evidence,
+            execution_evidence=execution_evidence, adds=launch.adds,
         ).ref
 
     if is_synthesized_model_product(subject):
@@ -107,7 +107,7 @@ def _publish(
         return view.publish_bound(
             request, attempt=attempt, products={"states": products}, bindings=bindings,
             evaluation_manifest=manifest_object, target=target,
-            execution_evidence=execution_evidence,
+            execution_evidence=execution_evidence, adds=launch.adds,
         ).ref
 
     closure = None
@@ -193,7 +193,7 @@ def _publish(
     return view.publish_bound(
         request, attempt=attempt, products={"states": products}, bindings=bounds,
         evaluation_manifest=manifest_object, target=target,
-        execution_evidence=execution_evidence,
+        execution_evidence=execution_evidence, adds=launch.adds,
     ).ref
 
 

@@ -189,12 +189,13 @@ def _recorded_figure_trials(
         """Output ``name`` of ``producer``'s result whose attempts the figure bound items of, as the reading of the
         newest that made it states it; refused as `output_not_kept` when none made it."""
         for holder in holders:
-            if (item := read_result(success, holder).item("states", name)) is not None:
+            reading = read_result(success, holder)
+            if (item := reading.item("states", name)) is not None:
                 if item.state == "kept":
                     return stack.enter_context(open_stored_dataset(success.store, dataset_member(item.product)))
                 if held is None:
                     raise ValueError(f"Output {name!r} is not kept, and this read has no held outputs to read it from.")
-                selection = Selection(receipt=item.holder, member=name)
+                selection = Selection(receipt=reading.ref, member=name)
                 return _open_held(success.store, held, selection, dataset_member(item.product), stack)
         raise Refused(OutputNotKept(producer=producer, outputs=(f"states/{name}",)))
 

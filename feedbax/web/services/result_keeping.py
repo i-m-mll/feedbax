@@ -21,7 +21,6 @@ from typing import Literal
 from pydantic import JsonValue
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.effective_success import ReceiptProduct
 from feedbax.contracts.figure_document import FigureDocument
 from feedbax.contracts.jobs import StudioJobSubmission, StudioSubmissionActor
 from feedbax.contracts.outputs import EVALUATE_STATES, SUMMARY, Custody, custody, marked_entry
@@ -560,20 +559,16 @@ class ResultKeeping:
         return tuple(request for request, outputs in chosen.items() if self._keep_held_outputs(store, request, outputs))
 
     def _keep_held_outputs(self, store: ImmutableArtifactBlobProvider, request: str, chosen: Chosen) -> bool:
-        """Copy the ``chosen`` outputs of ``request``'s current result that its attempts made not kept, and that the
-        Host still holds, into the Store, verified; then publish, for each attempt that made one, its newest receipt
-        with them kept, named as its job's success, which ends the hold placed for the copy. Whether one was kept. The
-        held objects fall to the release rule, so a reader that bound a not-kept receipt goes on reading them."""
+        """Copy the ``chosen`` outputs of ``request``'s current result that it does not keep, and that the Host still
+        holds, into the Store, verified; then publish its newest receipt with them kept, named as its job's success,
+        which ends the hold placed for the copy. Whether one was kept. The held objects fall to the release rule, so a
+        reader that bound a not-kept receipt goes on reading them."""
         view = SuccessView(store)
         ref = view.authored_ref(request)
         if ref is None:
             return False
-        made: dict[str, dict[tuple[str, str], ReceiptProduct]] = {}
-        newest: dict[str, ContentObjectRef] = {}
-        for item in read_result(view, ref).items():
-            if item.state != "kept" and chosen(item.product.name):
-                newest[item.attempt] = item.holder
-                made.setdefault(item.attempt, {})[item.role, item.product.name] = item.product
+        reading = read_result(view, ref)
+        made = [item for item in reading.items() if item.state != "kept" and chosen(item.product.name)]
         if not made:
             return False
         try:
@@ -582,24 +577,22 @@ class ResultKeeping:
             if host_absent(error):
                 return False
             raise
-        kept = False
-        for attempt, products in made.items():
-            names = set()
-            for (role, name), product in products.items():
-                content = product.recorded
-                if not store.object_path(ContentObjectRef((content.sha256, content.size))).exists():
-                    if (path := held.get(role, {}).get(name)) is None:
-                        continue
-                    try:
-                        store.store_file(Path(path), sha256=content.sha256, size_bytes=content.size)
-                    except FileNotFoundError:
-                        continue
-                names.add(name)
-            if names:
-                published = view.keep(newest[attempt], names)
-                self.jobs.host.keep_success(attempt, published.ref.model_dump(mode="json"))
-                kept = True
-        return kept
+        names = set()
+        for item in made:
+            content = item.product.recorded
+            if not store.object_path(ContentObjectRef((content.sha256, content.size))).exists():
+                if (path := held.get(item.role, {}).get(item.product.name)) is None:
+                    continue
+                try:
+                    store.store_file(Path(path), sha256=content.sha256, size_bytes=content.size)
+                except FileNotFoundError:
+                    continue
+            names.add(item.product.name)
+        if not names:
+            return False
+        published = view.keep(reading.ref, names)
+        self.jobs.host.keep_success(reading.receipt.attempt, published.ref.model_dump(mode="json"))
+        return True
 
     def hold(self, project_id: str, requests: Iterable[str], *, start_host: bool = False) -> None:
         """Place or renew a viewer's hold on the outputs of ``requests``. With no Host running, nothing is held and

@@ -3,9 +3,8 @@
 Liveness is computed from the roots and the record (`receipt_summaries`) and stored nowhere. The roots are: the run
 ref of every request the saved project states, every ref outside the attempt and run families (a side run, a Train's
 entry and checkpoints, a staged ref, a retirement record, a packet), what the project's documents name, and what each
-job that may still run names (`JobBinding`). A root that names a receipt holds the result it is the newest attempt
-of, as readers and status read it (`result_attempts`): that attempt, and each earlier attempt on the same inputs from
-which status still lists an output. A committed attempt that no root reaches is a past result: since the
+job that may still run names (`JobBinding`). A root that names a receipt holds the result that receipt's attempt states
+whole, as readers and status read it. A committed attempt that no root reaches is a past result: since the
 successor that superseded it was accepted, or since the backend first saw its request unstated, the earlier of the two.
 A past result's request is what its receipt says, also when its parts fail the current format and it is summarised by
 scanning. A past result is due once the keep period has passed; a Train's never is, nor is one whose receipt states no
@@ -56,7 +55,6 @@ from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.feeds import Cursor
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, _read_store_document
 from feedbax.persistence.committed import ATTEMPT_REFS, CommittedResults
-from feedbax.persistence.outputs import result_chain
 from feedbax.persistence.store_refs import store_files
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.receipt_content import success_content_objects
@@ -224,25 +222,14 @@ class Holds:
         self.roots = roots
         self.after = after
         self._receipts: dict[str, frozenset[str]] = {}
-        self._attempts: dict[str, frozenset[str]] = {}
         self._requests: dict[str, BindingHolds] = {}
         self._entries: dict[str, str] | None = None
 
     def receipt(self, ref: ContentObjectRef) -> frozenset[str]:
-        """What a root naming the receipt at ``ref`` holds: the result it is the newest attempt of, as readers read it.
-        That is, for each of `result_attempts`, the receipt and what its custody holds, its attempt's products in their
-        newest form, and what its producers' receipts hold."""
+        """What a root naming the receipt at ``ref`` holds: the result it states, as readers read it. That is the
+        receipt and what its custody holds, its attempt's products in their newest form, and what its producers'
+        receipts hold."""
         if (found := self._receipts.get(ref.sha256)) is not None:
-            return found
-        found = self._receipts[ref.sha256] = frozenset().union(
-            *(self._attempt(attempt) for attempt in result_attempts(self.roots, ref)),
-        )
-        return found
-
-    def _attempt(self, ref: ContentObjectRef) -> frozenset[str]:
-        """What the receipt at ``ref`` holds of its own attempt: the receipt and what its custody holds, its attempt's
-        products in their newest form, and what its producers' receipts hold."""
-        if (found := self._attempts.get(ref.sha256)) is not None:
             return found
         summary = self.roots.summary(ref)
         held = {ref.sha256, *(item.sha256 for item in (*summary.own, *summary.inputs))}
@@ -257,7 +244,7 @@ class Holds:
                 held.update(item.sha256 for _, item in self.roots.summary(newest).products)
             for producer in summary.producers:
                 held |= self.receipt(producer)
-        found = self._attempts[ref.sha256] = frozenset(held)
+        found = self._receipts[ref.sha256] = frozenset(held)
         return found
 
     def ref(self, name: str) -> frozenset[str]:
@@ -598,29 +585,6 @@ def list_objects(store: ImmutableArtifactBlobProvider) -> Listing:
             else:
                 listing.gaps.append(Gap(f"artifacts/sha256/{prefix.name}/{name}", "not an object", "unreferenced"))
     return listing
-
-
-def result_attempts(roots: Roots, ref: ContentObjectRef) -> tuple[ContentObjectRef, ...]:
-    """The receipt at ``ref`` and the newest receipt of each earlier attempt of its result that readers still read an
-    output from, newest first, as the record summarises them: through the oldest attempt that lists an output no later
-    one lists, with each attempt between, through which readers reach it. A scanned summary ends the walk, since
-    readers cannot read its receipt."""
-    found: list[ContentObjectRef] = []
-    seen: set[tuple[str, str]] = set()
-    supplied = 1
-
-    def newest(attempt: str) -> tuple[ContentObjectRef, ReceiptSummary] | None:
-        return None if (at := roots.results.attempt_ref(attempt)) is None else (at, roots.summary(at))
-
-    for holder, summary in result_chain(ref, roots.summary(ref), _summary_reader(roots), newest):
-        if summary.scanned:
-            found = found or [holder]
-            break
-        found.append(holder)
-        if not summary.outputs <= seen:
-            seen |= summary.outputs
-            supplied = len(found)
-    return tuple(found[:supplied])
 
 
 def _summary_reader(roots: Roots) -> Callable[[ContentObjectRef], ReceiptSummary | None]:

@@ -3578,11 +3578,13 @@ def test_the_list_of_results_marked_not_kept_compiles_no_step_a_backend_has_comp
 
 def _cold_run_decodes(
     root: Path, steps: int, asked: list[str], again: int, monkeypatch, host, *, edited: bool = False,
+    added: tuple[str, ...] = (),
 ) -> dict[str, Counter[str]]:
     """What a `feedbax run` of the current rows ``asked`` decodes from the Store in a backend that has read nothing,
-    by kind of object and digest, after each of ``asked`` was run ``again`` more times, and when ``edited``, after its
-    request was changed and run, so that its address holds a previous result of another request. The inline Host's
-    reads are its process's, not the backend's."""
+    by kind of object and digest, after each of ``asked`` was run ``again`` more times, when ``edited``, after its
+    request was changed and run, so that its address holds a previous result of another request, and after one later
+    attempt for each of the outputs ``added``, which its step then keeps, each made by an attempt that adds it to the
+    result. The inline Host's reads are its process's, not the backend's."""
     from feedbax import result_accounts
     from feedbax.contracts import effective_success
     from feedbax.bin.project_commands import run_project_command
@@ -3615,6 +3617,18 @@ def _cold_run_decodes(
                 saved["base"]["inline"]["params"]["seed"] += 100
                 path.write_text(json.dumps(saved))
             run(*asked)
+        if added:
+            for step in asked:
+                path = root / NAME / "steps" / f"{step}.json"
+                path.write_text(json.dumps(json.loads(path.read_text()) | {"keep": False}))
+            run(*asked, "--again")
+            for output in added:
+                for step in asked:
+                    path = root / NAME / "steps" / f"{step}.json"
+                    saved = json.loads(path.read_text())
+                    saved.setdefault("keep_outputs", {})[output] = True
+                    path.write_text(json.dumps(saved))
+                run(*asked)
         jobs = client.app.state.job_service
         jobs.kept_validity, jobs._host_evidence = KeptValidity(), KeptHostEvidence()
         result_accounts._store_accounts.cache_clear()
@@ -3648,7 +3662,8 @@ def test_a_cold_run_of_current_evaluates_reads_each_asked_receipt_once_whatever_
     result an address holds for an earlier request, whose request is not in the plan, though a status needs only that
     it exists.
 
-    Varies the rows asked, the rest of the project, the earlier attempts of the asked rows and their earlier requests."""
+    Varies the rows asked, the rest of the project, the earlier attempts of the asked rows, by Run Again and by attempts
+    that add outputs to the result, and their earlier requests."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     variants = {
         "one asked": (SMALL, ["evaluate-0"], 0),
@@ -3656,12 +3671,14 @@ def test_a_cold_run_of_current_evaluates_reads_each_asked_receipt_once_whatever_
         "rest of the project": (LARGE, ["evaluate-0"], 0),
         "earlier attempts": (SMALL, ["evaluate-0"], 2),
         "earlier request": (SMALL, ["evaluate-0"], 1),
+        "attempts that add outputs": (SMALL, ["evaluate-0"], 0),
     }
     counts = {}
     for name, (steps, asked, again) in variants.items():
         decoded = _cold_run_decodes(
             tmp_path / name.replace(" ", "-"), steps, asked, again, monkeypatch, inline_host,
             edited=name == "earlier request",
+            added=("/v1/task/output/target_vel", "/v1/task/output/goal") if name == "attempts that add outputs" else (),
         )
         assert not decoded["request"] and not decoded["binding"], (name, decoded)
         assert all(
@@ -3672,6 +3689,7 @@ def test_a_cold_run_of_current_evaluates_reads_each_asked_receipt_once_whatever_
     assert one["receipt"] == 1, counts
     assert counts["two asked"]["receipt"] == 2, counts
     assert counts["rest of the project"] == counts["earlier attempts"] == counts["earlier request"] == one, counts
+    assert counts["attempts that add outputs"] == one, counts
 
 
 def _cold_train_run(root: Path, asked: list[int], monkeypatch) -> dict[str, Any]:
