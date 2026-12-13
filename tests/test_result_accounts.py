@@ -117,7 +117,7 @@ class _SavedReports:
         receipt = JobReceipt(manifest_id=result.receipt.attempt, manifest_sha256=result.ref.sha256)
         return {
             "id": result.receipt.attempt, "request": result.receipt.request.id, "state": "succeeded",
-            "project": "reports", "continues": None, "edges": [], "progress": None, "phase": None,
+            "project": "reports", "continues": None, "unpublished": False, "edges": [], "progress": None, "phase": None,
             "data": {"manifest_root": str(self.store.root)},
             "outcome": {
                 "receipt": receipt.model_dump(mode="json"), "store_success": result.ref.model_dump(mode="json"),
