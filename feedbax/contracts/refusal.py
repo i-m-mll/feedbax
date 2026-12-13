@@ -846,6 +846,10 @@ class NoFailedOpening(
     run: ModelProductKey
 
 
+class RunHasResult(Refusal, code="run_has_result", text="{run} already has a result. A result is not resumed."):
+    run: ModelProductKey
+
+
 class CannotResume(Refusal, code="cannot_resume", text="{run}: {detail}"):
     run: ModelProductKey
     detail: ServerText

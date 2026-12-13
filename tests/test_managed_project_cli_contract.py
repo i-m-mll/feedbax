@@ -1,6 +1,7 @@
 """Require every managed command to honor the shared CLI output contract."""
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -568,7 +569,8 @@ def test_resume_of_a_stopped_train_whose_request_has_a_result_here_is_refused_at
     """Caught: between a success of a request and the next read that ends the stopped attempt's held record, a Resume
     of that attempt was admitted and ran the request again."""
     from feedbax.bin.project_commands import CommandBackend
-    from feedbax.jobs import JobConflict, resumed_run
+    from feedbax.contracts.refusal import Place, Refused, RunHasResult
+    from feedbax.jobs import resumed_run
     from tests.support.host import ended
 
     projects = tmp_path / "projects"
@@ -585,8 +587,12 @@ def test_resume_of_a_stopped_train_whose_request_has_a_result_here_is_refused_at
 
     view = CommandBackend(state, Path.cwd(), {}).read_project(declaration)
     (key,) = [run.key for run in view.settled.plan.runs if run.kind == "train"]
-    with pytest.raises(JobConflict, match="already has a result in the Store"):
+    with pytest.raises(Refused) as refused:
         state.job_service.resume(resumed_run(view.settled, key), stopped, "late", guards=())
+    (refusal,) = refused.value.refusals
+    assert isinstance(refusal, RunHasResult) and refusal.run.step == "train"
+    assert refusal.text() == f"{Place(variant=key.variant, step=key.step, row=key.row).key()} already has a result. A result is not resumed."
+    assert not re.search(r"[0-9a-f]{12}", refusal.text())
 
 
 def _listed_outputs(state, project, *addresses):

@@ -53,7 +53,7 @@ from feedbax.contracts.jobs import (
 from feedbax.contracts.model_origin import ModelProductKey
 from feedbax.contracts.studio_place import StudioAnalysisPlace
 from feedbax.contracts.refusal import (
-    AdmissionChanged, JobMissing, KeptOutput, NoSpace, ObjectInTrash, Place, Refused, RunsUnconfirmed,
+    AdmissionChanged, JobMissing, KeptOutput, NoSpace, ObjectInTrash, Place, Refused, RunHasResult, RunsUnconfirmed,
 )
 from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT, LiveEvaluationObservation
 from feedbax.project_environment import WorkerRuntime
@@ -2035,7 +2035,7 @@ class JobService(PlanJobReader):
         previous = self._retry(token, continues=job_id, command=command, placement=placement)
         if previous is not None:
             return previous
-        row, request, checkpoint, start = self.continuable(run.project, run.store, job_id)
+        row, request, checkpoint, start = self.continuable(run.project, run.store, job_id, run.key)
         # A machine's job resumes there, in the Store that machine reads.
         root = Path(row["data"]["manifest_root"]) if row is not None else run.store
         store = ImmutableArtifactBlobProvider(root)
@@ -2082,11 +2082,11 @@ class JobService(PlanJobReader):
         )
         return self._submission_for_action(result, project=run.project, continues=job_id, command=command)
 
-    def continuable(self, project: str, store: Path, job_id: str) -> ContinuableAttempt:
+    def continuable(self, project: str, store: Path, job_id: str, run: ModelProductKey) -> ContinuableAttempt:
         """Train attempt ``job_id`` as a Resume continues it: this Host's job of ``project``, or else the entry
         ``store`` names for an attempt with no job here, collected from a machine or run under another Host home.
-        Refuses an attempt that is no Train, that has nothing to resume from, whose request has a result in ``store``, or
-        that a Resume already continues."""
+        Refuses an attempt that is no Train, that has nothing to resume from, whose request has a result in ``store``
+        (``run`` is the row it continues), or that a Resume already continues."""
         from feedbax.persistence.effective_success import SuccessView
         from feedbax.persistence.train_job import read_named_train_job
 
@@ -2106,8 +2106,8 @@ class JobService(PlanJobReader):
             if SuccessView(held).attempt_ref(job_id) is not None:
                 raise JobConflict("This run has no checkpoint to resume.")
             attempt = ContinuableAttempt(None, entry.request.id, None, entry.recovery.pointer.completed_updates)
-        if (result := SuccessView(ImmutableArtifactBlobProvider(store)).authored_ref(attempt.request)) is not None:
-            raise JobConflict(f"This run already has a result in the Store, receipt {result.sha256[:12]}; a result is not resumed.")
+        if SuccessView(ImmutableArtifactBlobProvider(store)).authored_ref(attempt.request) is not None:
+            raise Refused(RunHasResult(run=run))
         if self.host.continuation(job_id) is not None:
             raise JobConflict("This run already has a continuation.")
         return attempt
@@ -2502,6 +2502,7 @@ class ResumedRun(StrictModel):
     """The saved row a Resume continues an attempt as: its project and Store, and what its job records of the row."""
 
     project: str
+    key: ModelProductKey
     request: RequestId
     store: Path
     project_root: Path
@@ -2528,8 +2529,8 @@ def resumed_run(
         raise _not_resumable(run.kind)
     data = _plan_run_data(address or plan_attempt_key(run.key), reviewed.plan, run)
     return ResumedRun(
-        project=reviewed.project_id, request=run.request_id, store=reviewed.store_path,
-        project_root=reviewed.project_root,
+        project=reviewed.project_id, key=ModelProductKey(variant=key.variant, step=key.step, row=key.row),
+        request=run.request_id, store=reviewed.store_path, project_root=reviewed.project_root,
         data=data | {"revision": revision or reviewed.revision} | ({"side_run": side_run} if side_run else {}),
     )
 
