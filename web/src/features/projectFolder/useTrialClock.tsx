@@ -200,7 +200,8 @@ export function useTrialClock({
   const offer: TrialOffer = {
     nominal: !!task && period != null, samples: task && period != null && stored && !view.reads_model ? view.batch_size ?? 0 : 0, recorded: drawnResult?.result.trials ?? 0,
   };
-  const pick = shownPick(clock, offer);
+  // How many trials a saved result recorded is its detail, read after the result itself; until it is, what to pick is unknown.
+  const pick = drawnResult && drawnResult.result.trials === undefined ? undefined : shownPick(clock, offer);
   const replay = useSavedEvaluationScene(projectId, revision, evaluation, trials,
     pick?.trials === 'recorded' ? pick.showing : undefined, { by: clock.mean.by && [...clock.mean.by], align: clock.mean.align }, playhead, clock.replicate);
   const meanOptions = replay.meanOptions && view && {
