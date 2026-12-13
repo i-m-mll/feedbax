@@ -187,10 +187,15 @@ def _content(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, tree: 
 
 
 def _without_jobs(value: object) -> object:
+    """``value`` without job ids. A figure names, per input, each attempt of each run it read; a run whose outputs
+    came from two attempts is named twice, so a list of named attempts becomes the runs it names, once each."""
     if isinstance(value, dict):
         return {key: _without_jobs(item) for key, item in value.items() if key != "job_id"}
     if isinstance(value, list):
-        return [_without_jobs(item) for item in value]
+        items = [_without_jobs(item) for item in value]
+        if value and all(isinstance(item, dict) and "job_id" in item for item in value):
+            return list({json.dumps(item, sort_keys=True): item for item in items}.values())
+        return items
     return value
 
 
