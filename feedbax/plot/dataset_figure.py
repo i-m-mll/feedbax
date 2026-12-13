@@ -52,7 +52,7 @@ from feedbax.contracts.figure_document import (
 )
 from feedbax.contracts.member_stack import MEMBER
 from feedbax.contracts.rollout import CannotRun
-from feedbax.contracts.studio_figure import FigureRun, FigureTaskNames, FigureTraceMeta
+from feedbax.contracts.studio_figure import FigureTaskNames, FigureTraceMeta
 from feedbax.contracts.trial_clock import TrialMeanOptions, TrialMeanSelection
 from feedbax.dataset import Dataset
 from feedbax.execution.trial_clock import (
@@ -623,7 +623,6 @@ def render(
     names: Mapping[str, Mapping[str, str]] | None = None,
     mean: TrialMeanSelection | None = None,
     recorded_trials: Mapping[str, Sequence[FigureRecordedDataset]] | None = None,
-    runs: Mapping[str, tuple[FigureRun, ...]] = MappingProxyType({}),
     task_names: Mapping[str, FigureTaskNames] = MappingProxyType({}),
     binding_labels: Mapping[str, Mapping[str, str]] | None = None,
 ) -> go.Figure:
@@ -763,7 +762,7 @@ def render(
     _label_means(mean_legends)
     canvas = assemble_figure_grid(
         canvas, figure.layout, figure.view, traces, inferred_labels,
-        references=references, panel_times=panel_times | mean_panel_times, runs=runs,
+        references=references, panel_times=panel_times | mean_panel_times,
     )
     for panel in figure.layout:
         subplot = canvas.get_subplot(panel.row, panel.col)

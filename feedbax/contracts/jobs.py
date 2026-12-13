@@ -392,6 +392,8 @@ class StudioSavedLightResult(StrictModel):
     receipt: JobReceipt
     products: dict[str, str]
     """Product URLs by role. An Analyze operation's URL reads the product's DatasetDescriptor."""
+    drawn_from: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """For a figure, the attempts that made the data it was drawn from, read from its inputs' receipts."""
     origin: ModelOrigin | None = Field(default=None, exclude_if=lambda value: value is None)
     validity: ReceiptValidity | None = Field(default=None, exclude_if=lambda value: value is None)
     provenance: AttemptProvenance | None = Field(default=None, exclude_if=lambda value: value is None)

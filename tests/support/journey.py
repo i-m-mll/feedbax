@@ -7,7 +7,6 @@ from contextlib import AbstractContextManager as ContextManager, ExitStack, clos
 from dataclasses import dataclass, field
 import json
 import os
-import re
 from pathlib import Path
 import shutil
 import sqlite3
@@ -162,50 +161,15 @@ def made(store: ImmutableArtifactBlobProvider) -> dict[OutputKey, list[Made]]:
 
 
 def same_values(output: Made, reference: Made) -> bool:
-    """Whether ``output`` holds what ``reference`` holds: the same bytes, or the same values once what records how
-    it was made is set aside. A Train's metrics are compared by each variable and each coordinate its variables use,
-    whatever segments a resume left them in; a figure names the jobs it was drawn from, so a figure or a Report
-    holding one is compared without those names."""
+    """Whether ``output`` holds what ``reference`` holds: the same bytes. A Train's metrics are compared by each
+    variable and each coordinate its variables use, whatever segments a resume left them in."""
     if output.product.recorded.sha256 == reference.product.recorded.sha256:
         return True
-    if not (output.kept and reference.store.holds(reference.ref)) or dataset_media(output):
+    if not (output.kept and reference.store.holds(reference.ref)):
         return False
     if output.product.recorded.media_type == reference.product.recorded.media_type == TRAIN_METRIC_HISTORY_MEDIA_TYPE:
         return _same_datasets(output, reference, lambda made: open_metric_dataset(made.store, made.product.recorded))
-    return _content(output.store, output.ref, output.product.recorded.tree) == _content(
-        reference.store, reference.ref, reference.product.recorded.tree,
-    )
-
-
-_DIGEST = re.compile(rb"[0-9a-f]{64}")
-
-
-def _content(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, tree: bool) -> object:
-    """An output's content without the jobs a figure names, and, in a tree, without the digests that name its files."""
-    data = store.object_path(ref).read_bytes()
-    if tree:
-        listing = json.loads(data)
-        return sorted(
-            (_DIGEST.sub(b"-", item["relative_path"].encode()), _content(store, ContentObjectRef(tuple(item["object"])), False))
-            for item in listing["files"]
-        )
-    try:
-        return _without_jobs(json.loads(data))
-    except ValueError:
-        return _DIGEST.sub(b"-", data)
-
-
-def _without_jobs(value: object) -> object:
-    """``value`` without job ids. A figure names, per input, each attempt of each run it read; a run whose outputs
-    came from two attempts is named twice, so a list of named attempts becomes the runs it names, once each."""
-    if isinstance(value, dict):
-        return {key: _without_jobs(item) for key, item in value.items() if key != "job_id"}
-    if isinstance(value, list):
-        items = [_without_jobs(item) for item in value]
-        if value and all(isinstance(item, dict) and "job_id" in item for item in value):
-            return list({json.dumps(item, sort_keys=True): item for item in items}.values())
-        return items
-    return value
+    return False
 
 
 def _same_datasets(output: Made, reference: Made, open_dataset: Callable[[Made], ContextManager[Dataset]]) -> bool:

@@ -93,9 +93,9 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host
                 job = ended(inline_host, job_id)
                 assert job["state"] == "succeeded", job["outcome"]
 
-        def run(name, rows):
+        def run(name, rows, *, again=False):
             submitted = json_object(client.post(f"{url}/train-runs", json={
-                "revision": revision, "token": token(name), "run_keys": rows,
+                "revision": revision, "token": token(name), "run_keys": rows, "again": again,
             }), 202)
             wait_for_jobs(item["job_id"] for item in submitted["items"])
 
@@ -115,8 +115,8 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host
         assert exported_figure(original_report)["layout"]["yaxis"]["title"]["text"] == "Requested target (m)"
 
         store = ImmutableArtifactBlobProvider(tmp_path / project / "results")
-        source, = before["layout"]["meta"]["runs"]["states"]
-        rollout_success = SuccessView(store).read_attempt(source["job_id"]).receipt
+        source, = original["result"]["drawn_from"]
+        rollout_success = SuccessView(store).read_attempt(source).receipt
         result = JobService(inline_host, application_registries()).read_evaluation_result(
             store=store.root, job_id=rollout_success.attempt,
         )
@@ -215,7 +215,7 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host
         read_evaluation, read_descriptor = result_accounts.read_evaluation_detail, result_accounts._states_descriptor
 
         def with_legacy_states(store, success):
-            if success.attempt != source["job_id"]:
+            if success.attempt != source:
                 return read_evaluation(store, success)
             with monkeypatch.context() as patch:
                 patch.setattr(result_accounts, "_states_descriptor", lambda store, states: read_descriptor(store, legacy))
@@ -235,8 +235,19 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host
         run("rerun-unreadable-rollout", [rollout])
         (new_evaluation,) = window()["evaluations"]
         assert new_evaluation["status"] == "succeeded"
-        assert new_evaluation["result"]["job_id"] != source["job_id"]
+        assert new_evaluation["result"]["job_id"] != source
         assert new_evaluation["request_id"] == unreadable["request_id"]
+
+        # A figure drawn again from inputs made again with the same bytes has the same bytes; the attempts it was drawn
+        # from are stated beside it.
+        drawn = element()
+        run("redraw-plot", [plot], again=True)
+        redrawn = element()
+        assert redrawn["result"]["job_id"] != drawn["result"]["job_id"]
+        assert redrawn["result"]["drawn_from"] == [new_evaluation["result"]["job_id"]]
+        assert client.get(redrawn["result"]["products"]["figure"]).content == client.get(
+            drawn["result"]["products"]["figure"]
+        ).content
 
 
 def test_relabelling_one_member_renames_its_stacked_field_without_changing_results(inline_host, tmp_path, monkeypatch):

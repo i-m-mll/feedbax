@@ -61,7 +61,7 @@ import {
 import { pinnableViews, stepModelSource, usePinnedSubject } from './pinnedSlot';
 import {
   AnalysisDocumentSchema, StepReferenceSchema, StudioProjectRenameSchema, type PresentationDocument, type PresentationPosition, type ProjectValueEdit,
-  type FigureLayoutMeta, type StudioActivityJob, type StudioJobSubmission, type StudioMachineQuote, type StudioProjectOpened, type Refusal as StudioProblem,
+  type StudioActivityJob, type StudioJobSubmission, type StudioMachineQuote, type StudioProjectOpened, type Refusal as StudioProblem,
   type LoadedModelReference, type StudioSavedTrainKey, type StepReference, type SubsetTerms,
   type StudioCheckpointRuleRequest, type JsonValue, type SweepExceptionTerms, type StudioPlanReviewSource, type StudioProjectWindowMapException, type ModelAddress, type PatchValue,
   type StudioClassField, type StudioProjectSnapshot, type StudioProjectFilePatch, type InputBinding, type Step, type StudioPlannedOutput,
@@ -79,7 +79,7 @@ import type { SceneMarking, SceneRelate } from '@/components/scene/SceneRegion';
 import { reasonOf } from '@/components/values/fieldModel';
 import { useManagedProjectDetails, useRecordedTerms, useStoredModel, type NamedDocumentScope } from './managedProjectDetails';
 import { useTrialClock } from './useTrialClock';
-import { declaredEvaluation, FigureClockContext } from './figureClock';
+import { declaredEvaluation, FigureClockContext, type DrawnFrom } from './figureClock';
 import { drawnVariables } from './task/trialSample';
 import { usePlayheadStore } from '@/components/timeline/trialClock';
 import { planHolds, viewOffer } from './viewContent';
@@ -924,9 +924,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const trial = useTrialAuthoring(editor, saved.project_id, saved.revision, drawnRun,
     namedRun !== pendingRun && trialStep && namedRow?.resolved !== false,
     trialEditable ? heldRun : undefined, trialChangeScope, runRemoval.confirm, askStore);
-  /** The runs the shown figure declares its data was read from, whose recorded trials the clock offers for an Analyze. */
-  const [figureRuns, declareFigureRuns] = useState<FigureLayoutMeta['runs']>();
-  const figureEvaluation = step?.kind === 'analyze' ? declaredEvaluation(shown, figureRuns) : undefined;
+  /** The jobs the shown figure was drawn from, whose recorded trials the clock offers for an Analyze. */
+  const [figureDrawnFrom, declareFigureDrawnFrom] = useState<DrawnFrom>();
+  const figureEvaluation = step?.kind === 'analyze' ? declaredEvaluation(shown, figureDrawnFrom) : undefined;
   const figureRun = clockSubject ? undefined : figureEvaluation?.key;
   const figureTrial = useTrialAuthoring(editor, saved.project_id, saved.revision, figureRun, plans.current && !!figureRun,
     undefined, trialChangeScope, runRemoval.confirm, askStore);
@@ -2501,7 +2501,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
 
   return (
     <RunRemovalContext.Provider value={runRemoval.confirm}><AskStoreContext.Provider value={askStore}>
-    <FigureClockContext.Provider value={{ clock: trialClock.figure, declare: declareFigureRuns }}>
+    <FigureClockContext.Provider value={{ clock: trialClock.figure, declare: declareFigureDrawnFrom }}>
       <ProjectWindow
         projectSettings={projectSettings}
         state={windowState} onStateChange={setWindowState} projectName={configuration.project}
