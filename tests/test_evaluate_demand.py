@@ -485,3 +485,42 @@ def test_a_figures_mean_that_cannot_be_taken_or_read_answers_a_declared_refusal(
 
         monkeypatch.setattr(project_plan, "read_effective_request", missing)
         assert refusal(mean("move"), 503) == "store_unreadable"
+
+
+
+def test_a_figure_pooling_two_evaluates_of_different_epochs_asked_for_a_mean_answers_the_unmatched_clock(
+    own_host, tmp_path, monkeypatch,
+):
+    """Caught: a figure of a Summarize over the runs of two Evaluates whose Tasks have different epochs, which has no
+    one recorded clock for a plotted trial, fails under Mean as a defect or with a bare sentence instead of
+    `mean_clock_unmatched` naming the trial."""
+    from copy import deepcopy
+
+    definition = _on_clock_definition()
+    other = deepcopy(definition["documents"]["task"])
+    other["payload"]["epochs"] = {
+        "hold": {"label": "hold", "end": {"kind": "length", "length": "2 st"}}, "move": {"label": "move", "end": {"kind": "rest"}},
+    }
+    definition["documents"]["task-b"] = other
+    twin = deepcopy(definition["steps"]["baseline"]) | {"label": "Twin"}
+    twin["inputs"]["task"] = {"kind": "task", "source": {"document": "task-b"}}
+    definition["steps"]["twin"] = twin
+    definition["steps"]["analyze"]["inputs"]["states"] = [{"step": "baseline"}, {"step": "twin"}]
+    analysis = definition["documents"]["velocity-analysis"]["payload"]
+    analysis["operations"]["pool"] = {
+        "label": "Pool", "operation": "feedbax.summarize", "inputs": {"dataset": {"input": "states"}},
+        "params": {"variable": POSITION, "over": ["source"], "ddof": 1},
+    }
+    path = analysis["views"]["path"]
+    path["inputs"] = {"states": {"element": "pool", "product": "summary"}}
+    path["figure"]["layers"]["path"]["encode"]["y"] = {"variable": "mean", "select": {"xy": {"index": 0}}}
+    with _session(tmp_path, own_host, monkeypatch, "pooled-clocks", definition=definition) as session:
+        jobs = session.submit("pooled", steps=("baseline", "twin", "analyze"))
+        (figure,) = (job for request, job in jobs.items() if request.startswith("render:"))
+        assert figure["state"] == "succeeded", figure
+        api = f"/api/projects/{session.project}"
+        refused = session.client.post(f"{api}/figures/mean", json={
+            "revision": session.client.get(api).json()["revision"], "job_id": figure["id"], "mean": {"align": "move"},
+        })
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["refusals"] == [{"code": "mean_clock_unmatched", "trial": "left"}], refused.text

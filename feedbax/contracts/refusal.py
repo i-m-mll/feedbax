@@ -994,14 +994,6 @@ class MeanClockUnmatched(
     trial: Name
 
 
-class MeanEpochOutsideSamples(
-    Refusal, code="mean_epoch_outside_samples", text="Mean cannot align trial {trial}: an epoch recorded for it lies outside its samples.",
-):
-    """A trial whose recorded epoch boundaries fall outside the samples of its states, so no alignment is defined."""
-
-    trial: Name
-
-
 class OutputUnreadable(Refusal, code="output_unreadable", text="The saved {output} cannot be read."):
     producer: Key
     output: Name
