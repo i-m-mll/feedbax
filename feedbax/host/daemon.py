@@ -27,7 +27,7 @@ from feedbax.contracts import job_inputs
 from feedbax.contracts.execution_target import HostRuntime
 from feedbax.contracts.refusal import (
     AcceleratorUnavailable, CheckoutRemoved, CollectionDiffers, MessageTooLarge, ProtocolVersionDiffers, Refused, RootHeld, RunRecordDiskFull,
-    RuntimeOwnedElsewhere, RuntimeStopping, VenueBusy, VenueExpired, VenueFenceUnreadable, VenueUninitialized,
+    RuntimeOwnedElsewhere, RuntimeStopping, VenueBusy, VenueExpired, VenueFenceUnreadable, VenueUninitialized, defect_ref,
 )
 from feedbax.host.errors import defect_reply, refused_reply
 from feedbax.host import frames, jax_cache, live_evaluate, logs, memory
@@ -930,6 +930,11 @@ class Host:
             self.store.finished(current, outcome)
 
     def _observe(self, row: sqlite3.Row, paths: dict[str, Path], *, recovering: bool) -> None:
+        """Follow one active job. A delivery folder that is absent holds no worker's acceptance, so it is made again
+        and the job read as a delivery no worker took."""
+        if not paths["directory"].is_dir():
+            paths["directory"].parent.mkdir(exist_ok=True)
+            paths["directory"].mkdir(exist_ok=True)
         with self.store.db:
             if self._read_job_events(row, paths):
                 return
@@ -971,7 +976,18 @@ class Host:
                 threading.Thread(target=jax_cache.at(self.cache).collect, name="jax-cache", daemon=True).start()
         active = self.store.active()
         for row in active:
-            self._observe(row, self._paths(row), recovering=recovering)
+            try:
+                self._observe(row, self._paths(row), recovering=recovering)
+            except sqlite3.Error:
+                raise
+            except Exception as error:
+                if self._abandonment() is not None:
+                    raise
+                ref = defect_ref(error, f"observing job {row['id']}")
+                with self.store.db:
+                    self.store.finished(
+                        self.store.get(row["id"]), failure("host_defect", f"The Host failed following this job ({ref}).")
+                    )
         self._answer_claims()
         live = {row["id"] for row in self.store.active()}
         for row in active:

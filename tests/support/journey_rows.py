@@ -491,6 +491,21 @@ def run_held_evaluate(journey: Journey) -> None:
     journey.run("held")
 
 
+def restart_host_without_deliveries(journey: Journey) -> None:
+    """Restart the Host with the delivery folders of its assigned jobs removed while it is down, as a power loss after
+    an assignment, or a copy of the home taken during one, leaves them."""
+    from feedbax.host import logs
+    from tests.support.host import wait_until
+    from tests.support.inline_host import serving_at
+
+    assigned = wait_until(lambda: [job["id"] for job in journey.jobs() if job["state"] == "assigned"] or None)
+    assert assigned is not None
+    host = serving_at(journey.host.root)
+    assert host is not None
+    deliveries = journey.host.root / logs.DELIVERIES
+    host.restart(lambda: [shutil.rmtree(deliveries / job) for job in assigned])
+
+
 def add_held_evaluate_waiting(journey: Journey) -> None:
     """Add the Evaluate of the stopped Train's held checkpoint and submit it alone, its jobs waiting to start: they pin
     the held checkpoints, since the Train is not run."""
@@ -677,6 +692,7 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "collect": collect,
     "retire": retire,
     "restart Host": Journey.restart,
+    "restart Host without deliveries": restart_host_without_deliveries,
     "new Host home": Journey.new_home,
     "format 1 Store": lambda journey: _rewritten(journey, format_one),
     "format 3 Store": lambda journey: _rewritten(journey, format_three),

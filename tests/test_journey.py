@@ -13,12 +13,13 @@ import faulthandler
 import json
 import os
 from pathlib import Path
+import shutil
 from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
 
-from feedbax.host import HostClient
+from feedbax.host import HostClient, logs
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.store_format import STORE_FORMAT, store_format
@@ -105,6 +106,7 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     ((FRESH,), "add synthesized train"),
     (("again synthesize",), "run"),
     (("again resp, waiting",), "release"),
+    (("again resp, waiting",), "restart Host without deliveries"),
     ((FRESH, "run until", "add Evaluate of the held checkpoint, waiting", "collect"), "retire train"),
     (("again row", "edit resp"), "run"),
     (("edit code", "run"), "add reader"),
@@ -246,7 +248,7 @@ def _live(journey: Journey) -> tuple[dict[str, str]] | None:
 
 def test_a_copy_of_the_home_runs_nothing(journey, reference, tmp_path):
     """[issue:e7a6742]: the owner copies a home whose Host has a job with a worker and a queued job to another path,
-    and starts the copy's Host while the original's runs. Caught: the copy starts or signals a worker, leaves a job
+    without the jobs' delivery folders, and starts the copy's Host while the original's runs. Caught: the copy starts or signals a worker, leaves a job
     that might run (into the original's Store, which its record names), or answers a cursor of the original's Host;
     or the original's jobs do not run to their end."""
     project = project_id(journey.folder)
@@ -258,6 +260,8 @@ def test_a_copy_of_the_home_runs_nothing(journey, reference, tmp_path):
         assert waited is not None
         (live,) = waited
         copy_folder(journey.host.root, copy_root)
+        for job in live:
+            shutil.rmtree(copy_root / logs.DELIVERIES / job, ignore_errors=True)
         cursor = journey.host.events(None)["cursor"]
         with inline_host_at(copy_root, executor=lambda: watched) as copy:
             copied = {job["id"]: job for job in job_rows(copy)}
