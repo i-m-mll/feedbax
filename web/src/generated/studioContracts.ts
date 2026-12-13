@@ -6753,6 +6753,7 @@ export type StudioSetViewEntry = {
 };
 
 export type StudioSetViewModel = {
+  "document"?: string | null;
   "label"?: string | null;
   "entries": Array<StudioSetViewEntry>;
 };
@@ -19475,6 +19476,7 @@ export const StudioSetViewEntrySchema: z.ZodType<StudioSetViewEntry> = z.lazy(()
 
 export const StudioSetViewModelSchema: z.ZodType<StudioSetViewModel> = z.lazy(() =>
   z.object({
+    "document": z.union([z.string(), z.null()]).optional(),
     "label": z.union([z.string(), z.null()]).optional(),
     "entries": z.array(StudioSetViewEntrySchema),
   }).strict()

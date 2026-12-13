@@ -42,7 +42,7 @@ import { stepRead } from '../stepReads';
 import { Initializes } from '../task/TaskVariables';
 import { fits, sameType, startOf, typeName } from '../task/trialTask';
 import type { EntryScope, SetShown } from './setShown';
-import { projectSets, setSteps, stepSetUses, type SetUse } from './setReads';
+import { entryOnModels, problemsByModel, projectSets, setSteps, stepSetUses, type SetUse } from './setReads';
 
 type EntryCommand<K extends SetCommand['kind']> = Omit<Extract<SetCommand, { kind: K }>, 'step' | 'set' | 'entry' | 'kind'>;
 /** A refusal's reason, or nothing once the edit is stored or kept. */
@@ -575,7 +575,9 @@ function AddName({ name: id, subject, add }: { name: StudioNameId; subject?: str
  * named values, and its variables. An index added by name and not yet given a rule or a value is held here until it
  * is, as Frame 10 draws it.
  */
-function EntryInspector({ model, entry }: { model: SetViewModel; entry: StudioSetViewEntry }) {
+function EntryInspector({ model, drawn }: { model: SetViewModel; drawn: ReturnType<typeof entryOnModels> }) {
+  const [{ entry }] = drawn;
+  const problems = problemsByModel(drawn);
   const edits = setEdits(model);
   const applies = model.sets.applies;
   const [pending, setPending] = useState<readonly string[]>([]);
@@ -598,7 +600,11 @@ function EntryInspector({ model, entry }: { model: SetViewModel; entry: StudioSe
   </InlineEdit>}
   type={<span className="flex items-center gap-1"><StudioName id="entry" /><FamilyCount count={entry.member_count} /></span>}>
     {refusal && <p role="alert">{refusal}</p>}
-    {entry.problems?.map((problem) => <p key={problem} role="alert">{problem}</p>)}
+    {problems.every.map((problem) => <p key={problem} role="alert">{problem}</p>)}
+    {problems.models.map(({ label, problems }) => <section key={label} className="space-y-1">
+      <h2 className="font-medium">{label}</h2>
+      {problems.map((problem) => <p key={problem} role="alert">{problem}</p>)}
+    </section>)}
     {family && <ValueField model={{
       ...rawField({ id: `${entry.key}:member-names`, ...studioLabel('memberNames'), type: { kind: 'string' }, value: entry.member_names ?? '',
         change: applies ? (template) => write(studioName('memberNames'), 'set_entry_member_names',
@@ -712,8 +718,8 @@ function VariableTask({ model, entry, variable: key }: { model: SetViewModel; en
 function SetViewInspector({ model }: { model: SetViewModel }) {
   const read = useSetProjection(model);
   const scope = model.marks.scope;
-  const entry = scope && read.data?.models[0]?.entries.find(({ key }) => key === scope.entry);
-  return entry ? <EntryInspector key={entry.key} model={model} entry={entry} /> : <SetInspector model={model} />;
+  const drawn = scope ? entryOnModels(read.data?.models ?? [], scope.entry) : [];
+  return drawn.length > 0 ? <EntryInspector key={scope!.entry} model={model} drawn={drawn} /> : <SetInspector model={model} />;
 }
 
 /** The Set view of the step: its header, the entries table, the drawer's Sets and the Inspector. */

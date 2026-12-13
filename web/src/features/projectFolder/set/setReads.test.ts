@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import { selectStep, selectSweepGroup, emptyPipelineSelection } from '@/features/pipeline/selection';
-import { entryValues, runRows } from './setReads';
+import type { StudioSetViewModel } from '@/generated/studioContracts';
+import { entryOnModel, entryOnModels, entryValues, problemsByModel, runRows } from './setReads';
 
 /** A bank with a plain entry whose key starts with a family's, and two families, one keyed inside the other. */
 const entries = { nominal: {}, kick: { over: {} }, 'kick-x': {}, 'kick-y': { over: {} } };
@@ -40,5 +41,26 @@ describe('the rows a run selection marks in a Set used across runs', () => {
       const selected = selectSweepGroup('check', [{ sweepId: 'bank', valueIds: entryValues(step, 'bank', entries, entry) }]).selection;
       expect(runRows(step, selected, 'bank', entries).scope).toEqual({ entry });
     }
+  });
+});
+
+/** A Set drawn on a step that reads a Model and a document based on it: the entry's Problems differ by Model. */
+const drawn: readonly StudioSetViewModel[] = [
+  { document: 'reach', label: 'Reach model', entries: [{ key: 'tuned', label: 'Tuned', problems: ['The family is empty.', 'No such part.'], changes: [] }] },
+  { document: 'based', label: 'Based model', entries: [{ key: 'tuned', label: 'Tuned', problems: ['The family is empty.'], changes: [{ name: 'Gain', mark: 'changed' }] }] },
+] as unknown as StudioSetViewModel[];
+
+describe('a Set entry on each Model a step reads', () => {
+  it('gives the entry as each Model has it, and the one on the shown Model for the Model view', () => {
+    expect(entryOnModels(drawn, 'tuned').map(({ label }) => label)).toEqual(['Reach model', 'Based model']);
+    expect(entryOnModel(drawn, 'tuned', 'based')?.changes).toHaveLength(1);
+    expect(entryOnModel(drawn, 'tuned', 'reach')?.changes).toHaveLength(0);
+    expect(entryOnModel(drawn.slice(1), 'tuned', 'reach')?.changes).toHaveLength(1);
+  });
+
+  it('states a Problem every Model gives once and another under the Model it is about', () => {
+    expect(problemsByModel(entryOnModels(drawn, 'tuned'))).toEqual({
+      every: ['The family is empty.'], models: [{ label: 'Reach model', problems: ['No such part.'] }],
+    });
   });
 });

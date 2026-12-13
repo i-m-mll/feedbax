@@ -440,8 +440,10 @@ class StudioSetViewEntry(StrictModel):
 
 
 class StudioSetViewModel(StrictModel):
-    """The Set's entries drawn on one Model the step's runs read; ``label`` names the Model when the runs read several."""
+    """The Set's entries drawn on one Model the step's runs read: ``document`` is the Model's document, ``label`` names
+    it when the runs read several."""
 
+    document: str | None = None
     label: str | None = None
     entries: list[StudioSetViewEntry]
 
