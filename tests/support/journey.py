@@ -43,6 +43,43 @@ TARGET = "/v1/task/output/target_pos"
 FORCE = "/v1/model/state/plant/effector~1force"
 CLOCK_VIEW = "trials"
 """The Analyze's figure drawn on the trial clock of the Evaluate behind the Analyze it reads."""
+CODE_PACKAGE = "journey_code"
+"""The plugin that holds the project's own code (`tests.support.journey_code`)."""
+_CODE = Path(__file__).with_name("journey_code.py").read_text()
+_code_site: list[Path] = []
+"""The folder the project's code is installed in, once `install_code` has run in this process."""
+
+
+def install_code(monkeypatch, site: Path) -> None:
+    """Install the project's own code in ``site`` for this process and the processes it starts."""
+    from tests.support.probe_plugin import install_plugin
+
+    install_plugin(monkeypatch, site, CODE_PACKAGE, _CODE)
+    _code_site[:] = [site]
+
+
+def write_code(*, edited: bool) -> None:
+    """Make the file the project's code reads the original or the edited one. A changed source is a notice, not
+    evidence that a result is out of date; a changed file the code reads is that evidence."""
+    (site,) = _code_site
+    edition = site / CODE_PACKAGE / "edition.txt"
+    text = "edited\n" if edited else "original\n"
+    if not edition.exists() or edition.read_text() != text:
+        edition.write_text(text)
+
+
+@contextmanager
+def code_edition(*, edited: bool) -> Iterator[None]:
+    """The project's code as ``edited`` says for a block, then as it was."""
+    (site,) = _code_site
+    before = (site / CODE_PACKAGE / "edition.txt").read_text() == "edited\n"
+    write_code(edited=edited)
+    try:
+        yield
+    finally:
+        write_code(edited=before)
+
+
 STEPS = ("train", "train_b", "train_c", "conditions", "best", "resp", "analyze", "synthesize", "synth_eval", "synth_read")
 
 
@@ -81,6 +118,10 @@ def journey_definition(*, kept: bool) -> dict:
         "sweep": {"axes": {"network": {"label": "Network", "input": "states"}}},
     }
     analysis["operations"]["summarize"]["inputs"]["dataset"] = {"input": "states"}
+    analysis["operations"]["probe"] = {
+        "label": "Probe", "operation": f"{CODE_PACKAGE}.probe", "params": {"variable": "parallel_velocity", "over": ["trial"], "ddof": 1},
+        "inputs": {"dataset": {"input": "states"}},
+    }
     analysis["views"][CLOCK_VIEW] = {"label": "Trials", "inputs": {"states": {"input": "states"}}, "figure": {
         "data": ["states"], "layout": {"trials": {"row": 1, "col": 1}},
         "layers": {"trials": {
@@ -268,6 +309,8 @@ class Journey:
     """The jobs the journey made fail on purpose, which `settle` does not require to succeed."""
     waiting: tuple[ExitStack, str] | None = None
     """The held deliveries and the project of a submission whose jobs wait to start (`submit_waiting`)."""
+    edited_code: bool = False
+    """Whether the project's own code is the edited one (`write_code`), which a Host it serves runs."""
 
     @property
     def projects(self) -> Path:
@@ -283,6 +326,7 @@ class Journey:
         copy_folder(self.folder, self.projects / name)
         return Journey(
             self.root, kept=self.kept, stack=self.stack, name=name, edits=list(self.edits), served=self.served,
+            edited_code=self.edited_code,
         )
 
     @property
@@ -396,6 +440,7 @@ class Journey:
         if self.host_scope is not None:
             self.host_scope.close()
         self.host_scope = self.stack.enter_context(ExitStack())
+        write_code(edited=self.edited_code)
         self.served = self.host_scope.enter_context(inline_host_at((self.root / name).resolve()))
         self.timed("host", started)
 
@@ -426,7 +471,7 @@ class Journey:
         host = self.served.root.relative_to(self.root.resolve()).as_posix()
         self.stop()
         return Saved(
-            self.root, project_id(self.folder), host, list(self.edits), self.homes, set(self.failed),
+            self.root, project_id(self.folder), host, list(self.edits), self.homes, set(self.failed), self.edited_code,
         )
 
 
@@ -441,12 +486,14 @@ class Saved:
     edits: list[Edit]
     homes: int
     failed: set[str]
+    edited_code: bool = False
 
     def begin(self, root: Path, stack: ExitStack) -> Journey:
         """A copy at ``root``, served by the copy of the Host that served the original."""
         relocate(self.root, root, self.project)
         journey = Journey(
             root, kept=False, stack=stack, edits=list(self.edits), homes=self.homes, failed=set(self.failed),
+            edited_code=self.edited_code,
         )
         journey.serve(self.host)
         assert self.host != "host" or journey.jobs(project_id(journey.folder)), "the Host knows the copy's jobs"
@@ -472,14 +519,15 @@ class Reference:
 
     def cover(self, edits: Sequence[Edit]) -> None:
         """Add what the project records as each of ``edits`` in turn leaves it."""
-        for count in range(1, len(edits) + 1):
-            if (done := tuple(edits[:count])) in self.seen:
-                continue
-            self.seen.add(done)
-            self.journey.edits = list(done)
-            self.journey.save()
-            self.journey.run()
-            self._read()
+        with code_edition(edited=self.journey.edited_code):
+            for count in range(1, len(edits) + 1):
+                if (done := tuple(edits[:count])) in self.seen:
+                    continue
+                self.seen.add(done)
+                self.journey.edits = list(done)
+                self.journey.save()
+                self.journey.run()
+                self._read()
 
 
 def job_rows(host: HostClient, project: str | None = None) -> list[dict[str, Any]]:

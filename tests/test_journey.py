@@ -104,6 +104,7 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     (("again resp, waiting",), "release"),
     ((FRESH, "run until", "add Evaluate of the held checkpoint, waiting", "collect"), "retire train"),
     (("again row", "edit resp"), "run"),
+    (("edit code", "run"), "add reader"),
     ((), "again until"),
     (("again row fails",), "status"),
 ]
