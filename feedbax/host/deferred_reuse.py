@@ -205,6 +205,8 @@ class DeferredAdmissions:
     def _released(self, row: sqlite3.Row, published: PublishedSuccess, view: SuccessView) -> bool:
         """Whether the reserved result lacks an output the reservation's run makes, which are what its step keeps and
         what its readers name: one the Store does not keep and the Host does not hold, or one it does not state."""
+        # The whole of `produces`, not the items the queued readers name: `job_reads` states which request a job
+        # reads, not which of its items, so the Host cannot ask the per-item question here ([issue:ac1bcff]).
         produces = json.loads(row["launch"])["payload"].get("produces") or {}
         held = HostFacts(scratch=frozenset(digest for (digest,) in self.db.execute(
             "SELECT sha256 FROM held_outputs WHERE store_id=? AND request=?", (row["store_id"], row["request"]),
