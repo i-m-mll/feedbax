@@ -839,11 +839,14 @@ class Store:
         return dict(origins) or None  # type: ignore[arg-type]
 
     def _train_start(self, row: sqlite3.Row) -> ContentObjectRef | None:
-        """The receipt of the predecessor whose last checkpoint a Train attempt started from, as its delivered inputs
-        name it; None for one that started from no Train."""
+        """The receipt of the producer a Train attempt started from, as its delivered inputs name it: the predecessor
+        Train whose last checkpoint it read, or the Synthesize whose Model it read; None for one that started from
+        neither."""
         match self._delivered_model(row, self.inputs(row)):
             case Pinned(_, Start(start)):
                 return start.receipt
+            case Pinned(_, Synthesized(receipt)):
+                return receipt
             case _:
                 return None
 

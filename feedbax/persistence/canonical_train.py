@@ -69,8 +69,8 @@ class CanonicalTrainRequestBinding(StrictModel):
             raise ValueError("Dataset items name a role the Train does not read.")
         if not self.dataset_receipts.keys() <= {reference.request_id for reference in self.datasets.values()}:
             raise ValueError("A pinned dataset receipt names a request the Train does not read.")
-        if (self.model is None) != (self.model_receipt is None):
-            raise ValueError("A synthesized start requires its exact retained receipt.")
+        if self.model_receipt is not None and self.model is None:
+            raise ValueError("A pinned Synthesize receipt requires its model input.")
         return self
 
 
@@ -324,15 +324,6 @@ def bind_canonical_train(
     build.once(("trial", id(trial), spec.method, _method_binding(spec)[2]), lambda: (
         trial, _resolve_trial(trial, registries, input_driver=method.input_driver(settings)),
     ))
-    model_receipt = None
-    if model is not None:
-        from feedbax.persistence.effective_success import SuccessView
-        from feedbax.persistence.model_input import read_synthesized_model
-
-        model_receipt = build.once(("model receipt", model.request_id), lambda: SuccessView(store).authored_ref(model.request_id))
-        if model_receipt is None:
-            raise ValueError("/inputs/checkpoint: run the selected Synthesize first.")
-        build.once(("synthesized", model_receipt.sha256, model.model_dump_json()), lambda: read_synthesized_model(store, model_receipt, model))
     if imported_model is not None:
         ref = document_input_object(imported_model)
         if ref.sha256 in build.documents:
@@ -348,7 +339,7 @@ def bind_canonical_train(
         documents=refs,
         checkpoint=checkpoint,
         imported_model=imported_model,
-        model=model, model_receipt=model_receipt, datasets=datasets,
+        model=model, datasets=datasets,
     )
 
 

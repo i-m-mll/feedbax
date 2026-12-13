@@ -549,6 +549,25 @@ def checkpoint_pin(
     )
 
 
+def result_pin(read: Read, results: tuple[Resolved, ...], store: SuccessView) -> ContentObjectRef | Pending | Refusal:
+    """What a consumer of a producer's result binds from ``resolve(read)``: the receipt that states the result; the job
+    to wait on while the producer has none; else the first refusal. A Synthesize's Model, a Train's dataset and the
+    results a light run reads bind this way. An item ``read`` names that the Store does not keep, or that the result
+    does not list, still binds the receipt: whether the run can read it is decided where it reads it."""
+    if (pending := next((result for result in results if isinstance(result, Pending)), None)) is not None:
+        return pending
+    ref = store.authored_ref(read.producer)
+    readable = (OutputNotKept, NoSuchOutput) if isinstance(read.items, Names) else (OutputNotKept,)
+    refused = next((
+        result for result in results
+        if isinstance(result, Refusal) and (ref is None or not isinstance(result, readable))
+    ), None)
+    if refused is not None:
+        return refused
+    assert ref is not None
+    return ref
+
+
 def _train_request(store: SuccessView, producer: RequestId, host: HostFacts | None) -> RequestObject:
     """The request object of the Train ``producer``: its receipt's, or that of the newest entry of its lineage."""
     if (ref := store.authored_ref(producer)) is not None:
