@@ -51,7 +51,10 @@ from feedbax.host.held_outputs import HELD_DIRECTORY, HeldOutputs, held_state
 from feedbax.persistence.artifact_custody import content_object_relative_path
 from feedbax.host import memory
 from feedbax.contracts.outputs import Custody, custody, makes_not_kept
-from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostCursor, MalformedCall
+from feedbax.host.protocol import (
+    EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES,
+    AdmissionItems, HostCursor, MalformedCall, StoreAt, StoreRoot,
+)
 from feedbax.host.records import TerminalReuse
 from feedbax.persistence.store_damage import Unreadable, inspect_without_recording, opening
 
@@ -121,7 +124,8 @@ CREATE TABLE jobs (
     binding_sha256 TEXT,
     resumable INTEGER GENERATED ALWAYS AS (
         state IN ('stopped', 'failed', 'interrupted') AND (checkpoint IS NOT NULL OR (state = 'stopped' AND delivery = 0))
-    ) VIRTUAL
+    ) VIRTUAL,
+    before_conversion INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX jobs_by_end ON jobs(ended_at_ms);
 CREATE INDEX jobs_by_state ON jobs(state, slot, seq);
@@ -188,6 +192,7 @@ CREATE TABLE address_requests (
     PRIMARY KEY (project, root, address)
 ) WITHOUT ROWID;
 CREATE TABLE records (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE conversions (store_id TEXT PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE policy (
     slot TEXT PRIMARY KEY,
     capacity INTEGER NOT NULL CHECK (capacity > 0)
@@ -1478,7 +1483,7 @@ class Store:
             raise MalformedCall("Managed light jobs require singleton launches and terminal edges.")
 
     def admit(
-        self, token: str, items: list[dict], record: dict, *, session_id: str | None = None,
+        self, token: str, items: AdmissionItems, record: dict, *, session_id: str | None = None,
     ) -> dict:
         require_text(token, "submission token")
         record = dict(record)
@@ -2167,6 +2172,7 @@ class Store:
             view["continued"] = bool(row["continued"])
             view["resumable"] = bool(row["resumable"])
             view["unpublished"] = bool(row["unpublished"])
+            view["before_conversion"] = bool(row["before_conversion"])
             if include_launch:
                 view["launch"] = json.loads(row["launch"])
             view["edges"] = [
@@ -2236,7 +2242,7 @@ class Store:
         return {"events": events, "more": more}
 
     @inspect_without_recording()
-    def output_facts(self, *, project: str, manifest_root: str, requests: list[str]) -> dict:
+    def output_facts(self, *, project: str, manifest_root: StoreRoot, requests: list[str]) -> dict:
         """What this Host says of each of ``requests`` in the Store at ``manifest_root``, in `HostFacts`' JSON form."""
         from feedbax.host.current_checkpoints import CurrentCheckpoints
         from feedbax.persistence.outputs import HostFacts
@@ -2259,7 +2265,13 @@ class Store:
         retained = {}
         if include_producers:
             trains = {request for request in requests if request.startswith("train:")}
-            trains.update(job["request"] for job in rows if job["request"].startswith("train:"))
+            earlier = {job for (job,) in self.db.execute(
+                "SELECT id FROM jobs WHERE before_conversion AND id IN (SELECT value FROM json_each(?))",
+                (dump([job["id"] for job in rows]),),
+            )}
+            trains.update(
+                job["request"] for job in rows if job["request"].startswith("train:") and job["id"] not in earlier
+            )
             for request in trains:
                 published = selection.publications(request)
                 job = selection.host_facts(request).jobs.get(request)
@@ -2298,13 +2310,13 @@ class Store:
         return differences, producers, held, retained
 
     def jobs_snapshot(
-        self, *, checkpoint_progress_root: str | None = None,
-        checkpoint_objective_root: str | None = None,
-        checkpoint_admission: tuple[str, list[str]] | None = None,
-        attempt_addresses: tuple[str, list[str]] | None = None,
+        self, *, checkpoint_progress_root: StoreRoot | None = None,
+        checkpoint_objective_root: StoreRoot | None = None,
+        checkpoint_admission: StoreAt | None = None,
+        attempt_addresses: StoreAt | None = None,
         held_store: str | None = None,
         requests: list[str] | None = None,
-        standing_root: str | None = None,
+        standing_root: StoreRoot | None = None,
         launch_states: list[str] | None = None,
         reading: list[str] | None = None,
         **filters,
@@ -2380,7 +2392,7 @@ class Store:
                 f"""SELECT request FROM jobs WHERE id IN (SELECT value FROM json_each(?))
                    UNION SELECT request FROM jobs
                    WHERE json_extract(data, '$.run_key') IN (SELECT value FROM json_each(?))
-                     AND (project=? OR (store_id=? AND state IN {LIVE}))""",
+                     AND (project=? OR (store_id=? AND state IN {LIVE})) AND NOT before_conversion""",
                 (dump(sorted(addressed or ())), dump(addresses), filters["project"], filters.get("live_store_id")),
             ))
         if standing_root is None:
@@ -2468,8 +2480,9 @@ class Store:
         """Read which authored rows were given each exact attempt, including attached aliases and reused results."""
         result: dict[str, list[str]] = {}
         for job, address in self.db.execute(
-            """SELECT job, address FROM attempt_addresses
-               WHERE project=? AND root=? AND address IN (SELECT value FROM json_each(?))""",
+            """SELECT job, address FROM attempt_addresses JOIN jobs ON jobs.id=attempt_addresses.job
+               WHERE attempt_addresses.project=? AND root=? AND address IN (SELECT value FROM json_each(?))
+                 AND NOT jobs.before_conversion""",
             (project, root, dump(addresses)),
         ):
             result.setdefault(job, []).append(address)
@@ -2585,7 +2598,7 @@ class Store:
             update for update, result in zip(updates, results, strict=True) if not isinstance(result, Bound)
         ))
 
-    def stopped_checkpoint(self, *, job_id: str, project: str, manifest_root: str) -> int | None:
+    def stopped_checkpoint(self, *, job_id: str, project: str, manifest_root: StoreRoot) -> int | None:
         """The update a stopped Train attempt saved last, when the resolver binds its request's checkpoint at that update
         to this attempt's publication."""
         from feedbax.contracts.effective_success import CheckpointModelSourceEvidence
@@ -2888,7 +2901,9 @@ class Store:
         ).fetchone()
         return row[0] if row is not None else None
 
-    def checkpoint_for_export(self, *, job_id: str, project: str, manifest_root: str, update: int) -> dict | None:
+    def checkpoint_for_export(
+        self, *, job_id: str, project: str, manifest_root: StoreRoot, update: int,
+    ) -> dict | None:
         """Authenticate a checkpoint on the named attempt's exact recovery lineage."""
         coordinates = finite_coordinates((update,))
         attempt = self.get(job_id)

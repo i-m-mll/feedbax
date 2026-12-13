@@ -867,9 +867,21 @@ def _step_16(db: sqlite3.Connection) -> None:
     run_script(db, _STEP_16)
 
 
+_STEP_17 = """
+ALTER TABLE jobs ADD COLUMN before_conversion INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE conversions (store_id TEXT PRIMARY KEY, record TEXT NOT NULL);
+"""
+
+
+def _step_17(db: sqlite3.Connection) -> None:
+    """Mark a row from before its Store's conversion of request ids, and keep the record the Host settled for each
+    Store (`feedbax.host.conversions`): empty, so the Host settles each converted Store again."""
+    run_script(db, _STEP_17)
+
+
 STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (
     _step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7, _step_8, _step_9, _step_10, _step_11, _step_12,
-    _step_13, _step_14, _step_15, _step_16,
+    _step_13, _step_14, _step_15, _step_16, _step_17,
 )
 """Step `n` carries a database from version `n - 1` to version `n`."""
 

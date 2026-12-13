@@ -9,7 +9,7 @@ from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.committed import CommittedResults, run_ref_name
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.persistence.request_restatement import RECORD_REF, Restated, restate_objects, restate_requests
+from feedbax.persistence.request_restatement import RECORD_REF, Conversion, Restated, restate_objects, restate_requests
 from feedbax.persistence.store_format import INDEX_REF, STORE_FORMAT
 from feedbax.persistence.train_job import _origins, attempt_publications, named_publication
 from feedbax.persistence.train_metrics import read_metric_prefix
@@ -19,14 +19,15 @@ def store_document(store: ImmutableArtifactBlobProvider, document: dict) -> None
     (store.root / "store.json").write_bytes(artifact_custody._encode_store_document(document))
 
 
-def format_four(store: ImmutableArtifactBlobProvider) -> None:
+def format_four(store: ImmutableArtifactBlobProvider) -> Conversion:
     """Rewrite ``store``, one format below the code's, as format 4 wrote it: every result under the request id of the
-    rule before format 5 (`_OldRule`)."""
+    rule before format 5 (`_OldRule`). Returns each current id and digest with the one format 4 states."""
     assert STORE_FORMAT == 5, "format_four writes the Store one format below the code's"
     with store._exclusive_lock():
-        restate_requests(store, _OldRule())
+        done = restate_requests(store, _OldRule())
         assert store.compare_and_swap_ref(RECORD_REF, expected=store.read_ref(RECORD_REF), replacement=None)
     store_document(store, {"format": 4, "id": store.read_stored_id()})
+    return done
 
 
 def format_three(store: ImmutableArtifactBlobProvider) -> None:

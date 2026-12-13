@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import fcntl
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -18,8 +19,9 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
+from typing import get_args
 
 from feedbax._secure_fs import directory_operation
 from feedbax.contracts.artifact_custody import ContentObjectRef
@@ -30,7 +32,7 @@ from feedbax.contracts.refusal import (
     RuntimeOwnedElsewhere, RuntimeStopping, VenueBusy, VenueExpired, VenueFenceUnreadable, VenueUninitialized, defect_ref,
 )
 from feedbax.host.errors import defect_reply, refused_reply
-from feedbax.host import frames, jax_cache, live_evaluate, logs, memory
+from feedbax.host import conversions, frames, jax_cache, live_evaluate, logs, memory
 from feedbax.persistence.checkpoint_selection import CheckpointSelection
 from feedbax.persistence.outputs import launch_checkpoint
 from feedbax.persistence.completion import CompletionFileError, refused_error
@@ -39,8 +41,8 @@ from feedbax.host.io import OWNER_ENV, encode, private_directory, socket_path, w
 from feedbax.host.executor import Executor, ProcessExecutor
 from feedbax.host.platform import FileChanges, ProcessExit, local_filesystem
 from feedbax.host.protocol import (
-    HANG_SECONDS, LIGHT_ENTRYPOINT, LIVE_STATES, MAX_RPC_BYTES, VERSION, WRITES, JsonObject, MalformedCall,
-    TERMINAL_STATES, SessionCloseClaim, SessionStatus,
+    HANG_SECONDS, LIGHT_ENTRYPOINT, LIVE_STATES, MAX_RPC_BYTES, STORE_KINDS, VERSION, WRITES, JsonObject, MalformedCall,
+    TERMINAL_STATES, SessionCloseClaim, SessionStatus, store_roots,
 )
 from feedbax.host.session import SessionFence
 from feedbax.host.source import host_source
@@ -70,6 +72,25 @@ _SESSION_READS = {
     "address_requests", "record_get", "record_get_many", "checkpoint_for_export", "continuation", "job_frame",
     "job_log",
 }
+
+
+@cache
+def _store_parameters(op: str) -> tuple[tuple[str, object], ...]:
+    """Each parameter of the Host's operation ``op`` that names Stores, with the type by which it names them."""
+    target = getattr(Store, op, None) if op in _READS or op in WRITES else None
+    if not callable(target):
+        return ()
+    found = []
+    for name, parameter in inspect.signature(target).parameters.items():
+        hint = parameter.annotation
+        if kinds := [kind for kind in (hint, *get_args(hint)) if kind in STORE_KINDS]:
+            found.append((name, kinds[0]))
+    return tuple(found)
+
+
+def _named_roots(op: str, message: dict) -> set[str]:
+    """The paths of the Stores a call's arguments name, by the types of its operation's parameters."""
+    return {root for name, kind in _store_parameters(op) for root in store_roots(kind, message.get(name))}
 
 
 @dataclass(slots=True)
@@ -271,6 +292,10 @@ class Host:
         try:
             if ended := store.settle_place(self.root):
                 _log.warning("Host database was made at another place: ended %d jobs that might still run there.", ended)
+            # The record of each converted Store's conversion the Host has settled, by the Store's key.
+            self.conversions = conversions.settled(store.db)
+            for root in conversions.unfinished_roots(store.db):
+                self._settle(store.db, root)
             self._settle_custody(store)
             if self.session is not None:
                 self._bind_session_stream(store, self.session.state.session_id)
@@ -955,6 +980,8 @@ class Host:
                 self._host_line(row, error)
 
     def _tick(self, *, recovering: bool = False) -> None:
+        for root in conversions.unfinished_roots(self.store.db, ("queued",)):
+            self._settle(self.store.db, root)
         for stopped in self.store.db.execute(
             """SELECT DISTINCT j.* FROM jobs j JOIN live_evaluations d ON j.id=d.evaluation
                JOIN jobs p ON p.id=d.producer WHERE j.stop_mode IS NOT NULL
@@ -1227,6 +1254,8 @@ class Host:
             )
             if op not in _SESSION_READS and op != "claim_session_close" and not policy_read:
                 fence.require_open()
+        for root in _named_roots(op, message):
+            await self._settle_conversion(root)
         if op in WRITES:
             return await self._write(op, _WRITERS[op](self, message, fence))
         if op == "job_frame":
@@ -1252,6 +1281,23 @@ class Host:
                 return await self._shutdown(**message)
             case _:
                 raise MalformedCall(f"Unknown host operation: {op}")
+
+    async def _settle_conversion(self, root: str) -> None:
+        """Settle the conversion of the Store at ``root`` before a call reads or writes it, when its record is not the
+        one the Host settled."""
+        found = await asyncio.to_thread(conversions.recorded_conversion, root)
+        if found is None or self.conversions.get(found[0]) == found[1]:
+            return
+        await self._write("settle_conversion", lambda: self._settle(self.store.db, root))
+
+    def _settle(self, db: sqlite3.Connection, root: str) -> None:
+        """Settle the conversion of the Store at ``root``, on the writer thread."""
+        ended = conversions.settle_conversion(db, root)
+        if ended is None:
+            return
+        self.conversions = conversions.settled(db)
+        if ended:
+            _log.info("Host database: ended %d jobs from before the conversion of the Store at %s.", ended, root)
 
     def _admit(self, message: dict, **context) -> dict:
         if self.exiting or any(

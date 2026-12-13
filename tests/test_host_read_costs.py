@@ -405,9 +405,13 @@ def _standing_read(tmp_path: Path, monkeypatch, *, asked: int, others: int, hist
 
     from datetime import UTC, datetime
 
+    import inspect
+
+    from feedbax.host import conversions
     from feedbax.host_evidence import _LAUNCH_READ
     from feedbax.persistence.committed import attempt_ref_name, attempt_value, run_ref_name, run_value
     from feedbax.persistence.effective_success import SuccessView
+    from feedbax.persistence.request_restatement import RECORD_REF, Conversion, _record as record_conversion
 
     name = f"{asked}-{others}-{history}"
     project, root = "probe", tmp_path / f"results-{name}"
@@ -431,6 +435,31 @@ def _standing_read(tmp_path: Path, monkeypatch, *, asked: int, others: int, hist
         receipts[ref.sha256] += 1
         return read_receipt(view, ref)
 
+    settling: Counter[str] = Counter()
+    init, read_store_id, read_named_ref, settle = (
+        ImmutableArtifactBlobProvider.__init__, ImmutableArtifactBlobProvider.read_store_id,
+        ImmutableArtifactBlobProvider.read_ref, conversions.settle_conversion,
+    )
+
+    def in_settling() -> bool:
+        return any(frame.function == "recorded_conversion" for frame in inspect.stack(0)[1:4])
+
+    def opened(provider, *args, **kwargs):
+        settling["opens"] += in_settling()
+        return init(provider, *args, **kwargs)
+
+    def identified(provider):
+        settling["id reads"] += in_settling()
+        return read_store_id(provider)
+
+    def read_ref(provider, name):
+        settling["record reads"] += name == RECORD_REF
+        return read_named_ref(provider, name)
+
+    def settled(*args):
+        settling["settles"] += 1
+        return settle(*args)
+
     with inline_host_at(tmp_path / f"host-{name}") as host:
         jobs = [job for made in attempts.values() for job in made]
         for attempt in range(history):
@@ -453,8 +482,14 @@ def _standing_read(tmp_path: Path, monkeypatch, *, asked: int, others: int, hist
             )
         for request, made in attempts.items():
             store.compare_and_swap_ref(run_ref_name(request), expected=None, replacement=run_value(ref[made[-1].id]))
+        record_conversion(store, Conversion())
+        host.output_facts(project=project, manifest_root=str(root), requests=[])
         with monkeypatch.context() as patch:
             patch.setattr(SuccessView, "read_receipt", counted)
+            patch.setattr(ImmutableArtifactBlobProvider, "__init__", opened)
+            patch.setattr(ImmutableArtifactBlobProvider, "read_store_id", identified)
+            patch.setattr(ImmutableArtifactBlobProvider, "read_ref", read_ref)
+            patch.setattr(conversions, "settle_conversion", settled)
             reply = host.jobs_snapshot(
                 project=project, include_launch=True, launch_states=_LAUNCH_READ, requests=requests[:asked],
                 standing_root=str(root), checkpoint_admission=(str(root), requests[:asked]),
@@ -465,6 +500,7 @@ def _standing_read(tmp_path: Path, monkeypatch, *, asked: int, others: int, hist
         *(attempts[request][-1].id for request in requests[:asked]), live.id, gate.id,
     }
     return {
+        **settling,
         "jobs": len(rows), "launches": sum("launch" in row for row in rows), "receipts": sum(receipts.values()),
         "bytes": len(json.dumps({**reply, "cursor": None, "jobs": [
             {key: value for key, value in row.items() if key not in _VOLATILE} for row in rows
@@ -476,8 +512,13 @@ def test_a_standing_read_returns_live_jobs_and_current_receipts_whatever_the_res
     tmp_path, monkeypatch,
 ):
     """Caught: a standing read returns, reads the receipt of, or sends the launch of every earlier attempt of a
-    request or the jobs of requests it did not ask for, so that its cost follows the project's history."""
+    request or the jobs of requests it did not ask for, so that its cost follows the project's history; or settling
+    the conversion of the Store it names, which the Host has settled, costs more than one open, one id read and one read
+    of the record's ref, or writes."""
     base = _standing_read(tmp_path, monkeypatch, asked=2, others=0, history=1)
+    assert {key: base.get(key, 0) for key in ("opens", "id reads", "record reads", "settles")} == {
+        "opens": 1, "id reads": 1, "record reads": 1, "settles": 0,
+    }, base
     assert _standing_read(tmp_path, monkeypatch, asked=3, others=0, history=1)["jobs"] == base["jobs"] + 1
     assert _standing_read(tmp_path, monkeypatch, asked=2, others=3, history=1) == base
     assert _standing_read(tmp_path, monkeypatch, asked=2, others=0, history=3) == base

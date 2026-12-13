@@ -10,6 +10,7 @@ import fcntl
 import hashlib
 import shutil
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -346,6 +347,73 @@ def _rewritten(journey: Journey, rewrite: Callable[[ImmutableArtifactBlobProvide
     artifact_custody._opened.discard(journey.store.root.resolve())
     journey.serve("host")
     assert held and _train_refs(journey.store) == held
+
+
+BEFORE = {"blocked-before-conversion": "blocked", "queued-before-conversion": "queued"}
+"""The rows `format 4 Store and Host` adds, by id, with their states."""
+
+
+def _format_four_with_host(journey: Journey) -> None:
+    """Rewrite the Store as format 4 wrote it and the Host's rows as the release that wrote it left them: each row
+    states its request's id and object as format 4 does. Two more rows are from before as well: a copy of an Evaluate
+    blocked when a prerequisite ended, and a copy of an Analyze queued with nothing to wait for, whose request the
+    Host's scheduler would decode. The Store converts when the Host next opens it."""
+    import sqlite3
+
+    journey.stop()
+    held = _train_refs(journey.store)
+    done = format_four(journey.store)
+    earlier = {new: old for new, old in (done.strings | done.ids).items() if new != old}
+    pattern = re.compile("|".join(map(re.escape, sorted(earlier, key=len, reverse=True))))
+    with sqlite3.connect(journey.root / "host" / "host.sqlite") as database:
+        columns = [name for (_, name, *_) in database.execute("PRAGMA table_info(jobs)") if name != "seq"]
+        texts = ("request", "launch", "data", "outcome", "checkpoint", "train_entry")
+        for row in database.execute(f"SELECT id, {', '.join(texts)} FROM jobs").fetchall():
+            database.execute(
+                f"UPDATE jobs SET {', '.join(f'{name}=?' for name in texts)} WHERE id=?",
+                (*(value and pattern.sub(lambda found: earlier[found[0]], value) for value in row[1:]), row[0]),
+            )
+        olds = set(earlier.values())
+        for job, kind in zip(BEFORE, ("evaluate", "analyze")):
+            source = next(
+                found for found, request in database.execute(
+                    "SELECT id, request FROM jobs WHERE state='succeeded' AND request LIKE ? ORDER BY seq", (f"{kind}:%",),
+                ) if request in olds
+            )
+            ended = BEFORE[job] == "blocked"
+            copied = {
+                "id": "?", "state": "?", "outcome": "?", "checkpoint": "NULL", "worker_pid": "NULL",
+                "worker_token": "NULL", "unsatisfied_edges": "0", "ended_at_ms": "ended_at_ms" if ended else "NULL",
+            }
+            database.execute(
+                f"INSERT INTO jobs ({', '.join(columns)}) SELECT {', '.join(copied.get(name, name) for name in columns)} "
+                "FROM jobs WHERE id=?",
+                (job, BEFORE[job], json.dumps({"outcome": "blocked", "error": {
+                    "code": "dependency_ended", "message": "A prerequisite ended before satisfying this job.",
+                }}) if ended else None, source),
+            )
+    artifact_custody._opened.discard(journey.store.root.resolve())
+    journey.serve("host")
+    assert held and _train_refs(journey.store) == held
+
+
+def status_converted(journey: Journey) -> None:
+    """Read the status and the jobs of a project whose Store converted while the Host held rows from before: every
+    command answers, the blocked and the queued row read as ended by an earlier release, and Resume continues the Train
+    Run Until stopped before the conversion. Caught: the Host decodes a request from before the conversion, in a read
+    or in its scheduler, or Resume continues the row in place of the attempt the conversion restated."""
+    from feedbax.contracts.refusal import AdmittedByEarlierRelease
+
+    code, out, err = journey.command("status", ".")
+    assert code == 0, (out, err)
+    with journey.api() as client:
+        listed = client.get("/api/jobs", params={"project": project_id(journey.folder)})
+    assert listed.status_code == 200 and not listed.json()["unreadable"], listed.text
+    assert BEFORE.keys() <= {job["job_id"] for job in listed.json()["jobs"]}, listed.json()["jobs"]
+    ended = {job["id"]: (job["state"], job["outcome"]["error"]["code"]) for job in journey.jobs() if job["id"] in BEFORE}
+    assert ended == dict.fromkeys(BEFORE, ("failed", AdmittedByEarlierRelease().code)), ended
+    journey.failed |= BEFORE.keys()
+    resume_converted(journey)
 
 
 SUMMARY = {"step": "analyze", "element": "summarize", "product": "summary"}
@@ -769,6 +837,7 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "format 1 Store": lambda journey: _rewritten(journey, format_one),
     "format 3 Store": lambda journey: _rewritten(journey, format_three),
     "format 4 Store": lambda journey: _rewritten(journey, format_four),
+    "format 4 Store and Host": _format_four_with_host,
     "old summary Store": lambda journey: _rewritten(journey, old_summaries),
     "add summary readers": add_summary_readers,
     "run converted": run_converted,
@@ -779,6 +848,7 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "status": status,
     "resume": resume,
     "resume converted": resume_converted,
+    "status converted": status_converted,
     "add reader of the held checkpoint": add_held_reader,
     "add reader of an intermediate update": add_held_reader,
     "add synthesized train": add_synthesized_train,
