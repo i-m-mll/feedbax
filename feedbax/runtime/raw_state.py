@@ -47,23 +47,19 @@ class RawStateLayout:
 
     def dataset_fields(
         self, trials: Sequence[Mapping[str, jax.Array]], *, axes: tuple[str, ...],
-    ) -> tuple[dict[str, Variable], dict[str, Variable]]:
+    ) -> dict[str, Variable]:
         """Stack each independent state part on the shared reset-inclusive axis."""
-        variables, coordinates = {}, {}
+        variables = {}
         for value in self.values:
             field = value.field
             samples = np.stack([np.asarray(trial[field.key]) for trial in trials])
             if not np.isfinite(samples).all():
                 raise FloatingPointError(f"Nonfinite state samples at {field.key}")
-            if extra := field.axes:
-                for axis, size in zip(extra, samples.shape[-len(extra):], strict=True):
-                    labels = ["x", "y"] if axis == "xy" else np.arange(size)
-                    coordinates[axis] = Variable(np.asarray(labels), (axis,))
             descriptor = field.descriptor(axes)
             variables[field.key] = Variable.from_field(
                 samples.reshape((1,) * (len(axes) - 1) + samples.shape), descriptor, descriptor.dims,
             )
-        return variables, coordinates
+        return variables
 
 
 def _leaf_reader(index: StateIndex, fields: KeyPath) -> Callable[[State, dict | None], jax.Array]:

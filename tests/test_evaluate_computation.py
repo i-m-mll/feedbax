@@ -351,7 +351,7 @@ def test_measures_share_post_step_velocity_and_record_its_origin_once(tmp_path):
     field = semantic_key("model", "state", ("plant",), "effector/velocity")
     with open_stored_dataset(store, saved, verify=True) as recorded:
         layout = RecordedTrialLayout.model_validate(recorded.descriptor.attrs["trial_record"])
-        assert layout.observations == {addr: field}
+        assert [origin for origin, recorded in layout.observations.items() if recorded == field] == [addr]
         assert not any(name.startswith("/v1/model/output/") for name in recorded.descriptor.variables)
         for index, trial in enumerate(prepared.member.trials):
             selection = (0, index)

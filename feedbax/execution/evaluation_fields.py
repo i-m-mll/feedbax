@@ -48,6 +48,12 @@ def rollout_places(
 _TOTAL_DIMS = frozenset({"condition", "checkpoint", "update", REPLICATE_DIM})
 """The dimensions of a run's totals: a value for each Model it evaluates, and nothing finer."""
 
+
+def _indexes(field: FieldDescriptor) -> bool:
+    """Whether a coordinate indexes a run's ``summary``: one of its trials or totals, or a dimension alone."""
+    return set(field.dims) <= _TOTAL_DIMS | {"trial"} or len(field.dims) == 1
+
+
 _ITEM_BYTES: Mapping[FieldDType, int] = MappingProxyType({"bool": 1, "int": 4, "float": 4, "complex": 8})
 """The bytes of one stored value of each dtype, at the rollout's 32-bit precision."""
 
@@ -123,6 +129,8 @@ class EvaluationFields:
     viewed: frozenset[str] = frozenset()
     """The outputs Scene and trial replay cannot draw without: the epoch boundaries, and the Model states that are
     positions or configurations."""
+    axis_values: Mapping[str, tuple[str | int, ...]] = MappingProxyType({})
+    """The values of each coordinate along an element axis: ``xy``'s names and each Model state component's index."""
 
     def produces(self, kept: Callable[[str], bool], marked: Mapping[str, bool]) -> dict[str, bool | None]:
         """The outputs a run makes, all kept, as its launch names them: each declared output ``kept`` accepts; and for
@@ -141,8 +149,9 @@ class EvaluationFields:
         return tuple(field for field, masks in self.companions.items() if key in masks) or (key,)
 
     def narrowed(self, kept: Callable[[str], bool]) -> EvaluationFields:
-        """These fields less the outputs ``kept`` refuses; ``summary`` is always recorded. A coordinate only a dropped
-        field used goes with it."""
+        """These fields less the outputs ``kept`` refuses. ``summary`` is always recorded whole, with every coordinate
+        that indexes it, so it is the same whatever a run keeps; another coordinate only a dropped field used goes with
+        that field."""
         dropped = {
             key for key in self.port.variables
             if not any(output == "summary" or kept(output) for output in self.outputs_of(key))
@@ -153,14 +162,14 @@ class EvaluationFields:
         used = {dim for field in variables.values() for dim in field.dims} | _TOTAL_DIMS | {"trial"}
         coordinates = {
             key: field for key, field in self.port.coordinates.items()
-            if key in self.clock or set(field.dims) <= used
+            if key in self.clock or _indexes(field) or set(field.dims) <= used
         }
         return EvaluationFields(
             self.port.model_copy(update={"variables": variables, "coordinates": coordinates}),
             MappingProxyType({key: field for key, field in self.stored_variables.items() if key not in dropped}),
             self.clock, self.source, self.size,
             MappingProxyType({key: masks for key, masks in self.companions.items() if key not in dropped}),
-            self.opaque, self.unrecorded | dropped, self.labels, self.viewed,
+            self.opaque, self.unrecorded | dropped, self.labels, self.viewed, self.axis_values,
         )
 
     def _groups(
@@ -171,10 +180,7 @@ class EvaluationFields:
         the masks stored with it, in the order of their keys. An output also holds each coordinate whose dimensions its
         fields use."""
         summary = tuple(name for name, field in variables.items() if set(field.dims) <= _TOTAL_DIMS)
-        index = {
-            name for name, field in coordinates.items()
-            if set(field.dims) <= _TOTAL_DIMS | {"trial"} or len(field.dims) == 1
-        }
+        index = {name for name, field in coordinates.items() if _indexes(field)}
         masks = {mask for group in self.companions.values() for mask in group}
 
         def held(names: tuple[str, ...], explicit: set[str] = set()) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -407,16 +413,22 @@ def declare_evaluation_fields(
     })
 
     clock = rollout_coordinates(update_axis)
+    components = {
+        axis: (number, size)
+        for state in model_states if state.key in variables
+        for number, (axis, size) in enumerate(zip(state.axes, state.shape, strict=True), 1) if axis != "xy"
+    }
     coordinates = clock | trial_coordinates | {
         axis: FieldDescriptor(dims=(axis,), dtype="int", label=f"Component {number}")
-        for state in model_states if state.key in variables
-        for number, axis in enumerate(state.axes, 1) if axis != "xy"
+        for axis, (number, _) in components.items()
     }
     coordinates["trial"] = clock["trial"].model_copy(update={"inline_values": trials})
+    axis_values: dict[str, tuple[str | int, ...]] = {axis: tuple(range(size)) for axis, (_, size) in components.items()}
     names = dict(value_labels or {})
     if any("xy" in field.dims for field in variables.values()):
         coordinates["xy"] = XY
         names["xy"] = XY_NAMES
+        axis_values["xy"] = tuple(XY_NAMES)
     port = DatasetPort(schema_ids=(schema,), variables=variables, coordinates=coordinates,
                        singleton_dimensions=("condition",))
     source = documented_task.id if documented_task is not None else type(task).__name__
@@ -426,4 +438,5 @@ def declare_evaluation_fields(
         viewed=frozenset((
             *EPOCH_FIELDS, *(state.key for state in model_states if state.position or state.configuration),
         )),
+        axis_values=MappingProxyType(axis_values),
     )
