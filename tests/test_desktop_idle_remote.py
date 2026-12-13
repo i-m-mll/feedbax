@@ -12,8 +12,11 @@ from fastapi.testclient import TestClient
 
 from feedbax.contracts.execution_target import KeepOpen, SessionTargetProfile
 from feedbax.contracts.jobs import RemoteQuoteRequest, StudioMachineQuoteRow, StudioSavedTrainKey
-from feedbax.desktop.__main__ import _register_stop
+from feedbax.desktop.__main__ import Runtime, _register_stop
+from feedbax.desktop.release import ServiceRuntime
+from feedbax.desktop.remote_control import register_remote_runs_control
 from feedbax.desktop.transport import ScriptedWindows
+from feedbax.host import HostClient
 from feedbax.orchestration.session import SessionAuthorization, SessionDriver
 from feedbax.web.app import create_app
 from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
@@ -82,13 +85,17 @@ def test_a_deferred_stop_waits_for_a_session_being_opened(private_host, tmp_path
     profile, venue = controller.venue()
     remote = StudioRemoteRuns((profile,), (venue,), attest=lambda *_: pytest.fail("nothing is approved"))
     (tmp_path / "projects").mkdir()
-    app = create_app(
-        projects_dir=tmp_path / "projects", desktop_release=Path(sys.executable).resolve().parent.parent,
-        remote_runs=remote,
-    )
+    app = create_app(projects_dir=tmp_path / "projects", remote_runs=remote)
+    register_remote_runs_control(app, remote, lambda: app.state.job_service)
     _, control, _ = desktop_clients(app)
     server = SimpleNamespace(should_exit=False)
-    _register_stop(app, server, ScriptedWindows())
+    service = ServiceRuntime(Path(sys.executable), Path("uv"), None, Path(sys.executable).resolve().parent.parent, None)
+
+    def live_sessions() -> list[str]:
+        """The home backend's answer, as the Service asks it."""
+        return control.get("/_desktop/remote-runs/live-sessions").json()["sessions"]
+
+    _register_stop(app, server, ScriptedWindows(), Runtime(HostClient(private_host.root, interpreter=None), service, live_sessions))
     host = private_host.ping()["pid"]
     with TestClient(app):
         remote.observe(app.state.job_service)

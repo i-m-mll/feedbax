@@ -12,7 +12,6 @@ from time import perf_counter
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass, field
-from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -25,9 +24,10 @@ from starlette.responses import HTMLResponse, Response, StreamingResponse
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.project_io import PROJECT_DECLARATION_SUFFIX, locate_text_project
+from feedbax.desktop.backends import HomeWindow, ProjectWindow
 from feedbax.desktop.control import CONTROL_ROUTE, TICKET_CODES, Endpoint, ticket_state
 from feedbax.process_state import Use
-from feedbax.project_location import ProjectFolderInvalid, ProjectFolderLocation
+from feedbax.project_location import ProjectFolderInvalid, ProjectFolderLocation, ProjectLocations
 from feedbax.contracts.refusal import (
     DesktopUnauthorised, NoScriptedWindows, ProjectFolderGone, ProjectInvalid, Refused, ServiceStopping,
     TicketNeedsOneChoice, WindowMustReconnect,
@@ -91,12 +91,18 @@ class _TicketRequest(StrictModel):
     client: ScriptedClient | None = None
 
 
+@dataclass(frozen=True)
+class _Routed:
+    root: Path | None
+    """The root of the environment whose backend serves a window; None for the home backend."""
+
+
 @dataclass(eq=False)
 class _ScriptedWindow:
     client: ScriptedClient
     project: str | None = None
-    environment: Path | None = None
-    """The root of the environment whose backend serves the window, once its ticket is routed to one."""
+    backend: _Routed | None = None
+    """The backend that serves the window, once its ticket is routed to one."""
 
 
 @dataclass(eq=False)
@@ -117,9 +123,9 @@ class ScriptedWindows:
             for window in self._open
         ]
 
-    def holds(self, environment: Path) -> bool:
-        """Whether a window open now is served by the backend of ``environment``."""
-        return any(window.environment == environment for window in tuple(self._open))
+    def holds(self, environment: Path | None) -> bool:
+        """Whether a window open now is served by the backend of ``environment``, or the home backend for None."""
+        return any(window.backend == _Routed(environment) for window in tuple(self._open))
 
     def end(self) -> None:
         """Close every held window, so that a stopping server need not wait for its clients."""
@@ -188,32 +194,34 @@ class _RepresentedProject(StrictModel):
     generation: str
 
 
-class _SpecialWindow(Enum):
-    START = "x-feedbax-start"
-    ACTIVITY = "x-feedbax-activity"
+_HEADERS = {HomeWindow.START: "x-feedbax-start", HomeWindow.ACTIVITY: "x-feedbax-activity"}
+"""The header an exchange answers a home window's ticket with."""
 
 
 @dataclass(frozen=True)
 class _Ticket:
     expires: float
-    destination: str | _SpecialWindow
+    destination: str | HomeWindow
 
 
 class DesktopTransport:
-    """``use`` counts each request in flight as a hold and each ticket issued as a use; once the transport has ended
-    as unused it refuses every request."""
+    """A backend's transport, serving windows at ``endpoint`` and the Service's calls on its control socket; or, with no
+    ``endpoint``, the Service's, which serves its control socket only. ``use`` counts each request in flight as a hold
+    and each ticket issued as a use; once the transport has ended as unused it refuses every request."""
 
-    def __init__(self, app, endpoint: Endpoint, *, session: str | None = None, use: Use | None = None) -> None:
+    def __init__(
+        self, app, endpoint: Endpoint | None, *, session: str | None = None, use: Use | None = None,
+    ) -> None:
         self.app = app
         self.endpoint = endpoint
-        self.host = f"127.0.0.1:{endpoint.port}"
+        self.host = f"127.0.0.1:{endpoint.port}" if endpoint is not None else None
         self.session = session if session is not None else secrets.token_urlsafe(32)
-        self.cookie = f"feedbax_studio_{endpoint.port}"
+        self.cookie = f"feedbax_studio_{endpoint.port}" if endpoint is not None else None
         self.tickets: dict[str, _Ticket] = {}
         self.use = use if use is not None else Use()
         self.ended = False
 
-    def issue_ticket(self, destination: str | _SpecialWindow) -> str:
+    def issue_ticket(self, destination: str | HomeWindow) -> str:
         now = time.monotonic()
         self.use.used()
         self.tickets = {token: ticket for token, ticket in self.tickets.items() if ticket.expires > now}
@@ -247,15 +255,15 @@ class DesktopTransport:
     def register_ticket_route(
         self, is_stopping: Callable[[], bool],
         *, rebind_arrangement: Callable[[str, ProjectFolderLocation], None] | None = None,
-        backends: Backends | None = None, windows: ScriptedWindows | None = None, source: HostSource | None = None,
+        backends: Backends | None = None, locations: ProjectLocations | None = None,
+        windows: ScriptedWindows | None = None, source: HostSource | None = None,
         outdated: Callable[[], bool] = lambda: False,
     ) -> None:
-        """Serve tickets on the control socket; with ``windows``, a ticket that names its client holds a window. A
-        backend gives the ``source`` it loaded at start, which its ready state reports. Each ticket first asks
-        ``outdated``, on a thread, whether this process's code has changed, and is refused as stopping when it has."""
-        endpoint = {"origin": self.endpoint.origin, "generation": self.endpoint.generation} | (
-            {"source": source} if source is not None else {}
-        )
+        """Serve tickets on the control socket. A backend issues its own and gives the ``source`` it loaded at start,
+        which its ready state reports. The Service, with ``backends`` and its ``locations``, issues none: it locates the
+        project and routes each ticket to a backend, the home backend for a window with no environment of its own. With
+        ``windows``, a ticket that names its client holds a window. Each ticket first asks ``outdated``, on a thread,
+        whether this process's code has changed, and is refused as stopping when it has."""
 
         async def admit(state: Callable[[], dict]) -> dict:
             """The ready ``state``, made only while no stop is deciding and the server is not stopping."""
@@ -268,41 +276,87 @@ class DesktopTransport:
                     raise Refused(ServiceStopping())
                 return state()
 
-        def ready(destination: str | _SpecialWindow) -> Callable[[], dict]:
+        def ready(destination: str | HomeWindow) -> Callable[[], dict]:
+            assert self.endpoint is not None
+            endpoint = {"origin": self.endpoint.origin, "generation": self.endpoint.generation} | (
+                {"source": source} if source is not None else {}
+            )
             return lambda: {"state": "ready", **endpoint, "ticket": self.issue_ticket(destination)}
+
+        def located() -> ProjectLocations:
+            return locations if locations is not None else self.app.state.project_folders.locations
+
+        async def locate(request: _TicketRequest) -> tuple[ProjectFolderLocation, str | None] | HomeWindow:
+            """The project folder the request names, with the name of the declaration it names, if any; or the home
+            window it asks for."""
+            if request.activity:
+                return HomeWindow.ACTIVITY
+            if request.project_folder is not None:
+                return await run_in_threadpool(
+                    located().folder, request.project_folder, request.folder_inode,
+                ), None
+            if request.project_file is not None:
+                return await run_in_threadpool(
+                    located().document, request.project_file, request.folder_inode,
+                ), request.project_file.name
+            if request.project_path is not None:
+                if not request.project_path.is_absolute():
+                    raise ProjectFolderInvalid("Name a project by an absolute path.")
+                root, declaration = await run_in_threadpool(locate_text_project, request.project_path)
+                return await run_in_threadpool(located().folder, root), declaration
+            if request.project_id is not None:
+                routed = backends.location(request.project_id) if backends is not None else None
+                if routed is None:
+                    return await run_in_threadpool(located().named, request.project_id), None
+                return await run_in_threadpool(located().folder, routed.path, routed.inode), None
+            return HomeWindow.START
+
+        async def route(
+            backends: Backends, destination: ProjectWindow | HomeWindow, window: _ScriptedWindow | None,
+        ) -> AsyncIterator[dict]:
+            """The states of the backend's ticket for ``destination``, then its ready state."""
+            loop = asyncio.get_running_loop()
+
+            def record_backend(root: Path | None) -> None:
+                if window is not None:
+                    window.backend = _Routed(root)
+
+            states: asyncio.Queue[str | dict | Exception] = asyncio.Queue()
+
+            async def open_backend() -> None:
+                try:
+                    routed = await run_in_threadpool(
+                        backends.ticket, destination,
+                        preparing=lambda: loop.call_soon_threadsafe(states.put_nowait, "preparing"),
+                        starting=lambda: loop.call_soon_threadsafe(states.put_nowait, "starting"),
+                        routed=record_backend,
+                    )
+                except Exception as error:
+                    states.put_nowait(error)
+                else:
+                    states.put_nowait(routed)
+
+            async with asyncio.TaskGroup() as group:
+                group.create_task(open_backend())
+                while isinstance(routed := await states.get(), str):
+                    yield {"state": routed}
+            if isinstance(routed, Exception):
+                raise routed
+            yield await admit(lambda: routed)
 
         async def open_project(request: _TicketRequest, window: _ScriptedWindow | None) -> AsyncIterator[dict]:
             if is_stopping() or await run_in_threadpool(outdated):
                 raise Refused(ServiceStopping())
-            if request.activity:
-                yield await admit(ready(_SpecialWindow.ACTIVITY))
-                return
-            locations = self.app.state.project_folders.locations
-            declaration = None
-            if request.project_folder is not None:
-                location = await run_in_threadpool(
-                    locations.folder, request.project_folder, request.folder_inode,
-                )
-            elif request.project_file is not None:
-                location = await run_in_threadpool(
-                    locations.document, request.project_file, request.folder_inode,
-                )
-                declaration = request.project_file.name
-            elif request.project_path is not None:
-                if not request.project_path.is_absolute():
-                    raise ProjectFolderInvalid("Name a project by an absolute path.")
-                root, declaration = await run_in_threadpool(locate_text_project, request.project_path)
-                location = await run_in_threadpool(locations.folder, root)
-            elif request.project_id is not None:
-                routed = backends.location(request.project_id) if backends is not None else None
-                if routed is None:
-                    location = await run_in_threadpool(locations.named, request.project_id)
+            target = await locate(request)
+            if isinstance(target, HomeWindow):
+                if backends is not None:
+                    async for state in route(backends, target, window):
+                        yield state
                 else:
-                    location = await run_in_threadpool(locations.folder, routed.path, routed.inode)
-            else:
-                yield await admit(ready(_SpecialWindow.START))
+                    yield await admit(ready(target))
                 return
 
+            location, declaration = target
             path = await run_in_threadpool(location.verify_declaration, expected=declaration)
             project_id = location.project_id
             identified = {
@@ -311,42 +365,15 @@ class DesktopTransport:
             }
             yield {"state": "opening", **identified}
             if backends is not None:
-                loop = asyncio.get_running_loop()
-
-                def record_environment(environment: Path) -> None:
-                    if window is not None:
-                        window.environment = environment
-
-                states: asyncio.Queue[str | dict | Exception | None] = asyncio.Queue()
-
-                async def open_backend() -> None:
-                    try:
-                        routed = await run_in_threadpool(
-                            backends.ticket, location, path.name,
-                            preparing=lambda: loop.call_soon_threadsafe(states.put_nowait, "preparing"),
-                            starting=lambda: loop.call_soon_threadsafe(states.put_nowait, "starting"),
-                            routed=record_environment,
-                        )
-                    except Exception as error:
-                        states.put_nowait(error)
-                    else:
-                        states.put_nowait(routed)
-
-                async with asyncio.TaskGroup() as group:
-                    group.create_task(open_backend())
-                    while isinstance(routed := await states.get(), str):
-                        yield {"state": routed}
-                if isinstance(routed, Exception):
-                    raise routed
-                if routed is not None:
-                    yield await admit(lambda: routed)
-                    return
+                async for state in route(backends, ProjectWindow(location, path.name), window):
+                    yield state
+                return
 
             yield {"state": "starting"}
             await run_in_threadpool(self.app.state.project_folders.open_native_selection, location, declaration=path.name)
             if is_stopping():
                 raise Refused(ServiceStopping())
-            if rebind_arrangement is not None and location.path.parent == locations.root:
+            if rebind_arrangement is not None and location.path.parent == located().root:
                 await run_in_threadpool(rebind_arrangement, project_id, location)
             yield await admit(lambda: ready(project_id)() | identified | {"declaration": str(path)})
 
@@ -389,14 +416,14 @@ class DesktopTransport:
         async def represented_project(request: _RepresentedProject):
             if is_stopping():
                 raise Refused(WindowMustReconnect())
-            if request.generation != self.endpoint.generation:
-                if backends is None:
-                    raise Refused(WindowMustReconnect())
+            if backends is not None:
                 return await run_in_threadpool(backends.represented, request.generation, request.model_dump(mode="json"))
+            assert self.endpoint is not None
+            if request.generation != self.endpoint.generation:
+                raise Refused(WindowMustReconnect())
             try:
                 path = await run_in_threadpool(
-                    self.app.state.project_folders.locations.represented_declaration,
-                    request.project_id, request.folder_inode,
+                    located().represented_declaration, request.project_id, request.folder_inode,
                 )
             except (OSError, ValueError, Refused):
                 return {"declaration": None}
@@ -459,7 +486,7 @@ class DesktopTransport:
         origin = connection.headers.get("origin")
         path = scope["path"]
         server = scope["server"]
-        is_browser = server == ("127.0.0.1", self.endpoint.port)
+        is_browser = self.endpoint is not None and server == ("127.0.0.1", self.endpoint.port)
         is_private = server is None or server[1] is None
         if is_private and host == "localhost" and origin is None:
             if scope["type"] == "http" and path.startswith(f"{CONTROL_ROUTE}/"):
@@ -468,6 +495,7 @@ class DesktopTransport:
         if not is_browser or host != self.host or origin not in (None, self.endpoint.origin):
             await self._deny(scope, receive, send)
             return
+        assert self.endpoint is not None
 
         if scope["type"] == "websocket":
             if origin == self.endpoint.origin and self._authenticated(connection):
@@ -493,8 +521,8 @@ class DesktopTransport:
                 await self._deny(scope, receive, send)
                 return
             response = Response(status_code=204, headers=_BROWSER_HEADERS)
-            if isinstance(ticket.destination, _SpecialWindow):
-                response.headers[ticket.destination.value] = "1"
+            if isinstance(ticket.destination, HomeWindow):
+                response.headers[_HEADERS[ticket.destination]] = "1"
             else:
                 response.headers["x-feedbax-project"] = ticket.destination
             response.set_cookie(self.cookie, self.session, httponly=True, samesite="strict")
@@ -521,6 +549,7 @@ class DesktopTransport:
         await response(scope, receive, send)
 
     def _authenticated(self, connection: HTTPConnection) -> bool:
+        assert self.cookie is not None
         cookie = connection.cookies.get(self.cookie, "")
         return cookie.isascii() and hmac.compare_digest(cookie, self.session)
 

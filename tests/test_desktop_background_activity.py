@@ -17,7 +17,8 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from feedbax.desktop.__main__ import _register_stop
+from feedbax.desktop.__main__ import Runtime, _register_stop
+from feedbax.desktop.release import ServiceRuntime
 from feedbax.desktop.transport import ScriptedWindows
 from feedbax.desktop.activity import register_activity
 from feedbax.host import HostClient
@@ -34,6 +35,11 @@ from tests.support.desktop_background_activity import _project
 from tests.support.application_registry import application_registries
 
 ACTIVITY = "/_desktop/activity"
+
+
+def _service(release: Path, python: Path = Path(sys.executable)) -> ServiceRuntime:
+    """A Service whose runtime is this interpreter, known to the Host by ``release``."""
+    return ServiceRuntime(python, Path("uv"), None, release, None)
 
 
 def _worker_token(host, job: str) -> str:
@@ -56,12 +62,12 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
     _project(projects / "reach", batches=160)
     _project(projects / "long", batches=3000)
     release = Path(sys.executable).resolve().parent.parent
-    app = create_app(projects_dir=projects, desktop_release=release)
+    app = create_app(projects_dir=projects)
     transport, control, browser = desktop_clients(app)
     register_activity(app, "fixture", HostClient(host.root, interpreter=None))
     control.headers["X-Feedbax-Release"] = "fixture"
     server = SimpleNamespace(should_exit=False)
-    _register_stop(app, server, ScriptedWindows())
+    _register_stop(app, server, ScriptedWindows(), Runtime(HostClient(host.root, interpreter=None), _service(release)))
     origin = {"Origin": transport.endpoint.origin}
     initial_host = host.ping()["pid"]
     foreign_hold = tmp_path / "foreign-release"
@@ -328,7 +334,7 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
     projects = tmp_path / "projects"
     _project(projects / "reach", batches=1000)
     folders = ProjectFolderService(projects, application_registries())
-    app = create_app(projects_dir=projects, desktop_release=release)
+    app = create_app(projects_dir=projects)
     host = HostClient(root, interpreter=Path(sys.executable))
     owner = host.ping()["pid"]
     plan = folders.read_plan("reach", revision=None)
@@ -352,7 +358,7 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
             assert model is not None
             model.provider.verify_object(model.replicas[0].arrays)
             before_cursor = host.events(None)["cursor"]
-            result = asyncio.run(app.state.desktop_jobs.stop("interrupt", timeout_seconds=8))
+            result = asyncio.run(Runtime(jobs.host, _service(release)).stop("interrupt", timeout_seconds=8))
             assert result["status"] == "ready_to_stop", result
             assert not host.address.exists()
             assert process_group_member_pids(before["worker_pid"]) == ((), None)
@@ -388,7 +394,6 @@ import asyncio
 import signal
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 from feedbax.desktop.__main__ import _serve_until_stopped
 from feedbax.desktop.transport import ScriptedWindows
 
@@ -424,8 +429,7 @@ class Runtime:
 async def run():
     stop = asyncio.Event()
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
-    app = SimpleNamespace(state=SimpleNamespace(desktop_jobs=Runtime()))
-    await _serve_until_stopped(Server(), app, [], stop, windows=ScriptedWindows())
+    await _serve_until_stopped(Server(), Runtime(), [], stop, windows=ScriptedWindows())
 
 asyncio.run(run())
 """, str(marker), str(completed)]) as process:
@@ -444,7 +448,6 @@ def test_retiring_an_idle_owned_host_reports_ready_to_stop_once_it_has_released_
     import fcntl
     import threading
     from feedbax import process_state
-    from feedbax.desktop.__main__ import _retire_host
     from feedbax.host import daemon
     from tests.support.inline_host import inline_host_at
 
@@ -482,9 +485,7 @@ def test_retiring_an_idle_owned_host_reports_ready_to_stop_once_it_has_released_
         return False
 
     with inline_host_at(tmp_path / "host") as client:
-        result = _retire_host(
-            SimpleNamespace(resource=lambda name: runtime, contents=release), SimpleNamespace(host=client.root), "defer", 30,
-        )
+        result = Runtime(HostClient(client.root, interpreter=None), _service(release, runtime)).retire("defer", 30)
         assert result == {"status": "ready_to_stop", "disposition": "defer"}
         assert read_while_held.is_set()
         assert not held(client.root / "host.lock")

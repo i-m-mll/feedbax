@@ -44,23 +44,19 @@ class Runtime:
         self.hold = hold
         self.deciding = threading.Event()
 
-    def snapshot(self) -> dict:
-        return {"accepting": True}
-
-    async def stop(self, disposition: str) -> dict:
+    async def stop(self, disposition: str, timeout_seconds: float = 30) -> dict:
         self.deciding.set()
         if self.hold is not None:
             assert await asyncio.to_thread(self.hold.wait, HANG_SECONDS)
-        return {"status": "ready_to_stop", "disposition": disposition, "jobs": self.snapshot()}
+        return {"status": "ready_to_stop", "disposition": disposition}
 
 
 def _service(runtime: Runtime, windows: ScriptedWindows) -> tuple[DesktopTransport, SimpleNamespace]:
     app = FastAPI()
-    app.state.desktop_jobs = runtime
     transport = DesktopTransport(app, Endpoint.create(41235))
     server = SimpleNamespace(should_exit=False)
     transport.register_ticket_route(lambda: server.should_exit, windows=windows)
-    _register_stop(app, server, windows)
+    _register_stop(app, server, windows, runtime)
     return transport, server
 
 
