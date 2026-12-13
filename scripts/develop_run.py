@@ -34,6 +34,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -61,6 +62,9 @@ from scripts.full_suite import (
 PLUGIN_DIR = Path(__file__).resolve().parent / "develop_run_plugin"
 PLUGIN = "develop_run_failures"
 WALK_LIMIT = 30
+KEPT_RUNS = 30
+"""Run folders kept, newest first: about two days of merges, enough to read the log of the run that filed a
+finding still open."""
 MERGE_SUBJECT = re.compile(r"^Merge (\S+): ")
 PYTEST_FINISHED = {0, 1, NO_TESTS_COLLECTED}
 STATE = Path.home() / ".cache" / "feedbax-develop-run"
@@ -456,8 +460,7 @@ def develop_run(
         os.environ.get("FEEDBAX_FULL_SUITE_MEMO_DIR", str(shared_cache_root(repo) / "full_suite_memo"))
     )
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    run_dir = state_dir / "runs" / f"{stamp}-{head_sha[:9]}"
-    run_dir.mkdir(parents=True, exist_ok=True)
+    run_dir = new_run_folder(state_dir / "runs", f"{stamp}-{head_sha[:9]}")
     checkout = Checkout(run, state_dir / "checkout", prepare, run_dir / "pytest.log")
     record = RunRecord(head=head_sha, outcome="green", started_at=stamp)
     findings = Findings.load(state_dir / "findings.json")
@@ -493,6 +496,15 @@ def develop_run(
     record.wall_seconds = round(time.perf_counter() - started, 1)
     (run_dir / "record.json").write_text(json.dumps(asdict(record), indent=2) + "\n", encoding="utf-8")
     return record
+
+
+def new_run_folder(runs: Path, name: str) -> Path:
+    """Make run folder `name`, whose names sort by start time, and remove all but the newest `KEPT_RUNS`."""
+    folder = runs / name
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in sorted(runs.iterdir(), reverse=True)[KEPT_RUNS:]:
+        shutil.rmtree(old)
+    return folder
 
 
 def _leave_passing(

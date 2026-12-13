@@ -134,7 +134,8 @@ def _clone(source: Path, checkout: Path, commit: str) -> None:
 def _install_old_flow(deploy, seal, folder: Path) -> None:
     """Build develop as fixture `deploy` with develop's own packaging, and install it from its archive.
 
-    A release built so is kept and reused: it stands for any release of the earlier schema.
+    A release built so is kept and reused: it stands for any release of the earlier schema. The checkout it was built
+    from is removed once it is built.
     """
     commit = subprocess.check_output(["git", "rev-parse", "refs/heads/develop"], cwd=ROOT, text=True).strip()
     checkout, release = folder / "checkout", folder / "release"
@@ -155,6 +156,7 @@ def _install_old_flow(deploy, seal, folder: Path) -> None:
              *inputs.arguments()],
             cwd=checkout, check=True, timeout=deploy.BUILD_LIMIT,
         )
+        deploy.discard(checkout)
     unpacked = folder / "unpacked"
     if unpacked.exists():
         deploy.discard(unpacked)
@@ -182,15 +184,15 @@ def _remove_fixture() -> None:
 def fixture(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "desktop"))
     deploy, seal = importlib.import_module("deploy"), importlib.import_module("seal")
-    state = deploy.state(FIXTURE)
-    repository = state.parent / f"{FIXTURE}-repository"
+    state = deploy.fixture_state(FIXTURE)
+    repository = deploy.fixture_state(f"{FIXTURE}-repository")
+    old = deploy.fixture_state(f"{FIXTURE}-old")
     _remove_fixture()
     for record in ("timings.jsonl", "ledger.jsonl", "notices.jsonl", "hooks.jsonl", "reconciled"):
         (state / record).unlink(missing_ok=True)
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    repository.parent.mkdir(parents=True, exist_ok=True)
     _clone(ROOT, repository, head)
-    _install_old_flow(deploy, seal, state.parent / f"{FIXTURE}-old")
+    _install_old_flow(deploy, seal, old)
     yield Fixture(deploy, seal, repository, seal.installation_path(seal.FIXTURE_PREFIX + FIXTURE))
     _remove_fixture()
 

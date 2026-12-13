@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -47,6 +48,9 @@ SIGNING_TEAM = "5N6K6Y3R5N"
 UV_PINS = "feedbax/desktop/venue_release.py"
 JOB_RECHECK_SECONDS = 60
 STALE_FIXTURE_SECONDS = 86400
+UNUSED_FIXTURE_STATE_SECONDS = 86400
+"""How long a fixture's state folder in the deploy's cache stays after its last use while no fixture of its name is
+installed."""
 BUILD_LIMIT = 5400
 """A build without a base and with a cold Cargo target; measured 200 s."""
 ENVIRONMENT_LIMIT = 600
@@ -63,6 +67,26 @@ def state(fixture: str | None = None) -> Path:
     return root if fixture is None else root / "fixtures" / fixture
 
 
+def fixture_state(name: str) -> Path:
+    """The state folder `name` in the deploy's fixture cache, created if missing and marked used now."""
+    folder = state(name)
+    folder.mkdir(parents=True, exist_ok=True)
+    os.utime(folder)
+    return folder
+
+
+def remove_unused_fixture_states() -> None:
+    """Remove each fixture state folder unused for `UNUSED_FIXTURE_STATE_SECONDS` whose fixture is not installed."""
+    folder = state() / "fixtures"
+    if not folder.is_dir():
+        return
+    installed = {fixture.name for fixture in installed_fixtures()}
+    now = time.time()
+    for entry in folder.iterdir():
+        if entry.name not in installed and now - entry.stat().st_mtime > UNUSED_FIXTURE_STATE_SECONDS:
+            discard(entry)
+
+
 @dataclass(frozen=True)
 class FileLedger:
     """A fixture deploy's ledger: one JSON line per filing in its state folder."""
@@ -75,9 +99,9 @@ class FileLedger:
 
 
 def job(fixture: str | None = None) -> post_merge.Job:
-    folder = state(fixture)
     if fixture is None:
-        return post_merge.Job(TITLE, folder, COMMAND)
+        return post_merge.Job(TITLE, state(), COMMAND)
+    folder = fixture_state(fixture)
     return post_merge.Job(
         f"{TITLE} to fixture {fixture}", folder, (*COMMAND, "--fixture", fixture), FileLedger(folder / "ledger.jsonl"),
         folder / "hooks.jsonl",
@@ -157,14 +181,20 @@ def _numerical_manifest(checkout: Path, cache: Path) -> Path:
 def _uv_binary(cache: Path, pins: dict[str, str], target: str, digest: str) -> Path:
     version = pins["UV_VERSION"]
     binary = cache / "uv" / version / target / "uv"
-    if binary.is_file() and sha256(binary) == digest:
-        return binary
+    if not (binary.is_file() and sha256(binary) == digest):
+        _download_uv(binary, pins["UV_URL"].format(version=version, target=target), version, target, digest)
+    for other in (cache / "uv").iterdir():
+        if other.name != version:
+            discard(other)
+    return binary
+
+
+def _download_uv(binary: Path, url: str, version: str, target: str, digest: str) -> None:
     binary.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=binary.parent) as directory:
         archive = Path(directory) / "uv.tar.gz"
         subprocess.run(
-            ["/usr/bin/curl", "--fail", "--location", "--silent", "--show-error", "--output", archive,
-             pins["UV_URL"].format(version=version, target=target)],
+            ["/usr/bin/curl", "--fail", "--location", "--silent", "--show-error", "--output", archive, url],
             check=True, timeout=600,
         )
         with tarfile.open(archive) as package:
@@ -173,7 +203,6 @@ def _uv_binary(cache: Path, pins: dict[str, str], target: str, digest: str) -> P
         if sha256(extracted) != digest:
             raise RuntimeError(f"the uv {version} release does not match the qualified {target} binary")
         extracted.replace(binary)
-    return binary
 
 
 @dataclass(frozen=True)
@@ -496,6 +525,7 @@ def main() -> None:
         return
     if args.fixture is None:
         _warn_stale_fixtures()
+        remove_unused_fixture_states()
     machine = Effects(deploy.state, args.fixture)
     outcome = post_merge.serve(
         deploy, post_merge.repository(here), _notifying(machine, lambda run: reconcile(run, machine)),
