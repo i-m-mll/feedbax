@@ -12,7 +12,7 @@ import pytest
 
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.effective_success import SuccessView
-from tests.support.journey import FORCE, Journey, Reference, project_id, relocate, run_reference
+from tests.support.journey import FORCE, Journey, authored, Reference, project_id, relocate, run_reference
 from tests.support.store_format import format_one
 
 ROW = "conditions@mass=nominal--model=default"
@@ -123,7 +123,7 @@ def open_figure(journey: Journey) -> None:
 
         def replay():
             view = SuccessView(journey.store)
-            job = view.read_receipt(view.authored_ref(request)).attempt
+            job = view.read_receipt(authored(view, request)).attempt
             return client.post(f"{api}/evaluate-replay", json={
                 "revision": revision, "key": key, "job_id": job, "show": {"kind": "trials"},
             })
@@ -165,7 +165,7 @@ def format_one_store(journey: Journey) -> None:
 def run_until(journey: Journey) -> None:
     """Run everything, stopping the continued Train at its first update with a checkpoint."""
     journey.run(until=1)
-    (train,) = [job for job in journey.host.jobs() if job["data"]["label"] == "Continued"]
+    (train,) = [job for job in journey.jobs() if job["data"]["label"] == "Continued"]
     assert train["state"] == "stopped" and train["checkpoint"]["completed_updates"] == 1, train
 
 
@@ -173,7 +173,7 @@ def again_until(journey: Journey) -> None:
     """Run the finished continued Train again to its first update, stopping it there with a checkpoint."""
     journey.run("train_c", again=True, until=1)
     train = max(
-        (job for job in journey.host.jobs() if job["data"]["label"] == "Continued"), key=lambda job: job["submitted_at_ms"],
+        (job for job in journey.jobs() if job["data"]["label"] == "Continued"), key=lambda job: job["submitted_at_ms"],
     )
     assert train["state"] == "stopped" and train["checkpoint"]["completed_updates"] == 1, (
         train["state"], train["checkpoint"] and train["checkpoint"]["completed_updates"],
@@ -182,10 +182,10 @@ def again_until(journey: Journey) -> None:
 
 def resume(journey: Journey) -> None:
     journey.succeeds("resume", ".", "train_c")
-    journey.settle(journey.host.jobs()[-1]["project"])
+    journey.settle(journey.jobs()[-1]["project"])
 
 
-OPERATIONS: dict[str, Callable[[Journey], None]] = {
+OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "run": lambda journey: journey.run(),
     "again row": lambda journey: journey.run(ROW, again=True),
     "again train": lambda journey: journey.run("train", again=True),
@@ -239,7 +239,8 @@ def reference(snapshots, tmp_path_factory) -> Iterator[Reference]:
         patch.setenv("JAX_PLATFORMS", "cpu")
         patch.setenv("JAX_ENABLE_X64", "0")
         root = tmp_path_factory.mktemp("reference") / "copy"
-        relocate(*snapshots["reference"][:1], root, snapshots["reference"][1])
+        source, project = snapshots["reference"]
+        relocate(source, root, project)
         yield Reference(root, stack)
 
 
@@ -265,7 +266,7 @@ def workspace(first_run, tmp_path, monkeypatch) -> Iterator[Callable[[bool], Jou
             else:
                 relocate(snapshot, work, project)
             journey.serve("host")
-            assert fresh or journey.host.jobs(project=project_id(journey.folder)), "the Host knows the copy's jobs"
+            assert fresh or journey.jobs(project_id(journey.folder)), "the Host knows the copy's jobs"
             return journey
 
         yield begin

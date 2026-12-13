@@ -62,7 +62,6 @@ class Machines:
             attest=lambda quote, request: _authorization(request, expires_at_ms=quote.expires_at_ms),
         )
         self.remote = ProjectRemoteRuns(self.owner)
-        assert journey.host is not None
         self.folders = ProjectFolderService(journey.projects, application_registries())
         self.local = JobService(journey.host, new_application_registry_bundle())
         self.plans = ProjectPlanService(self.folders, self.local, self.remote)
@@ -77,8 +76,8 @@ class Machines:
     def _venue_jobs(self, driver, session_id):
         directory = self.provider.directory(driver.record(session_id).venue)
         return SessionJobs(driver, session_id, VenueJobs(
-            self.transport, python=sys.executable, cwd=Path.cwd(), host_root=directory / "host",
-            projects_root=directory / "projects", stores_root=directory / "stores",
+            self.transport, python=sys.executable, cwd=str(Path.cwd()), host_root=str(directory / "host"),
+            projects_root=str(directory / "projects"), stores_root=str(directory / "stores"),
         ))
 
     def keys(self, *steps: str, row: str | None = None):
@@ -124,24 +123,30 @@ class Machines:
         """Observe until every job of ``session`` has ended on its machine and been collected here. Fails at the first
         collection pass that ends unresolved, which the owner's collector only logs, and retries without end."""
 
-        def collected():
+        def collected() -> list[str] | None:
             self.remote.advance_openings()
             self.remote.observe(self.local)
             assert not self.unresolved, ("collection unresolved", self.unresolved[0])
             state = self.owner.state()
+            if state is None:
+                return None
             machines = [machine for machine in state.machines if machine.session.id == session]
             if not machines or not machines[0].jobs:
                 return None
             jobs = [job.job_id for job in machines[0].jobs]
-            held = {item.attempt["id"] for item in state.held}
+            held = {str(item.attempt["id"]) for item in state.held}
             return jobs if set(jobs) <= held and not self.owner._collecting else None
 
         try:
-            return wait_until(collected)
+            jobs = wait_until(collected)
         except AssertionError as error:
             failure = str(error)
+        else:
+            assert jobs is not None
+            return jobs
         # The failure's frames hold these machines: what they read is let go here, as a passing test lets it go.
-        self.folders = self.plans = self.local = self.remote = self.owner = None
+        for name in ("folders", "plans", "local", "remote", "owner"):
+            delattr(self, name)
         raise AssertionError(failure)
 
 

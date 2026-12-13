@@ -6,10 +6,12 @@ that fixes the issue turns the row on."""
 from __future__ import annotations
 
 
+from typing import Any, cast
+
 import pytest
 
 from feedbax.persistence.effective_success import SuccessView
-from tests.support.journey import FORCE, Journey, check, project_id
+from tests.support.journey import FORCE, Journey, authored, check, project_id
 from tests.support.journey_rows import FRESH, OPERATIONS, PEEK, PEEK_AGAIN, READER, ROW, _unpeek
 
 pytest_plugins = ["tests.support.journey_rows"]
@@ -108,7 +110,7 @@ def _attempts(journey: Journey, request: str) -> dict[str, tuple[int, bool]]:
 def _bound(journey: Journey, reader: str, producer: str) -> set[str]:
     """The attempts of ``producer`` whose receipts the result of ``reader`` names as holding what it read."""
     view = SuccessView(journey.store)
-    receipt = view.read_receipt(view.authored_ref(reader))
+    receipt = view.read_receipt(authored(view, reader))
     return {
         view.read_receipt(member.selection.receipt).attempt
         for members in receipt.inputs.values() for member in members
@@ -157,7 +159,7 @@ def _activity(journey: Journey) -> tuple[set[tuple[str, str]], dict, set[str]]:
     snapshot = journey.host.jobs_snapshot(project=project_id(journey.folder), live_store_id=key, held_store=key)
     plan = journey.succeeds("store", "gc", ".", "--keep", "none")
     return (
-        {(job["id"], job["state"]) for job in snapshot["jobs"]},
+        {(str(job["id"]), str(job["state"])) for job in cast(list[dict[str, Any]], snapshot["jobs"])},
         {name: plan[name] for name in ("due", "waiting", "frees")},
         {binding.job for binding in journey.host.bindings(key)},
     )
