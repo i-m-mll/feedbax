@@ -87,6 +87,41 @@ def add_reader(journey: Journey) -> None:
     assert admitted <= {"conditions", "peek"}, admitted
 
 
+def _selected(definition: dict) -> None:
+    """Add `selected`, an Analyze that reads the heavy runs of the not-kept Evaluate by a `where` rule, restricts them
+    to their first condition with a select, and draws a field of the select's output that the select opens."""
+    documents = definition["documents"]
+    documents["selected-analysis"] = {"label": "Selected", "schema": documents["resp-analysis"]["schema"], "payload": {
+        "inputs": {"states": {"kind": "dataset"}},
+        "operations": {"first": {
+            "label": "First condition", "operation": "feedbax.select", "inputs": {"dataset": {"input": "states"}},
+            "params": {"dimension": "condition", "selection": {"kind": "position", "to": 1}},
+        }},
+        "views": {"totals": {"label": "Totals", "inputs": {"states": {"element": "first", "product": "dataset"}}, "figure": {
+            "data": ["states"], "layout": {"panel": {"row": 1, "col": 1}}, "layers": {"total": {
+                "role": "states", "panel": "panel", "mark": "points", "group": ["member", "checkpoint"],
+                "encode": {"x": "condition", "y": "objective/total"},
+            }},
+        }}},
+    }}
+    definition["steps"]["selected"] = {
+        "label": "Selected", "kind": "analyze", "base": {"document": "selected-analysis"},
+        "inputs": {"states": [{"step": "conditions", "where": {"rule": "mass=heavy"}}]},
+    }
+
+
+def add_select_figure(journey: Journey) -> None:
+    """Add a figure over a select of the not-kept Evaluate's runs chosen by a `where` rule, naming a field the select
+    opens: Run makes the select and the figure, and each job succeeds."""
+    journey.edit(_selected)
+    submission = journey.run()
+    admitted = {
+        json.JSONDecoder().raw_decode(item["run_key"])[0][1]
+        for item in submission["items"] if item["disposition"] == "admitted"
+    }
+    assert "selected" in admitted, admitted
+
+
 def stop_keeping_and_keep(journey: Journey) -> None:
     journey.succeeds("result", "stop-keeping", "resp/align")
     journey.succeeds("result", "keep", "resp/align")
@@ -220,6 +255,7 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "again resp": lambda journey: journey.run("resp", again=True),
     "edit figure": edit_figure,
     "add reader": add_reader,
+    "add select figure": add_select_figure,
     "stop keeping and keep": stop_keeping_and_keep,
     "keep field": keep_field,
     "release": release,
