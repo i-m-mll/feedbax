@@ -52,12 +52,23 @@ _code_site: list[Path] = []
 """The folder the project's code is installed in, once `install_code` has run in this process."""
 
 
-def install_code(monkeypatch, site: Path) -> None:
-    """Install the project's own code in ``site`` for this process and the processes it starts."""
+def install_code(site: Path) -> None:
+    """Write the project's own code in ``site``, which `code_installed` puts on the paths."""
+    import pytest
+
     from tests.support.probe_plugin import install_plugin
 
-    install_plugin(monkeypatch, site, CODE_PACKAGE, _CODE)
+    with pytest.MonkeyPatch.context() as written:
+        install_plugin(written, site, CODE_PACKAGE, _CODE)
     _code_site[:] = [site]
+
+
+def code_installed(monkeypatch) -> None:
+    """Put the project's own code on the paths of this process and the processes it starts, until ``monkeypatch``
+    undoes it: a process another test starts on this worker reads no distribution of the journey."""
+    (site,) = _code_site
+    monkeypatch.syspath_prepend(str(site))
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, (str(site), os.environ.get("PYTHONPATH")))))
 
 
 def write_code(*, edited: bool) -> None:
