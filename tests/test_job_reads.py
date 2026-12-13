@@ -1,5 +1,5 @@
 """The Host's record of what a job reads: admission writes `JobInputs.reads` into `job_reads` once, the held-output
-release, the order of ready jobs and the readers of a request read it, and a job's success deletes its rows."""
+release, the order of ready jobs and the readers of a request read it, and a job's rows end with the job."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from feedbax.contracts.job_inputs import Edge, encode
-from feedbax.host.bindings import record_reads
+from feedbax.host.bindings import forget_superseded, record_reads
 from feedbax.host.protocol import LIGHT_ENTRYPOINT
 from feedbax.host.store import Store
 from tests.support.job_inputs_table import OWN, ROWS, Row, evaluate_request, payload_of
@@ -56,3 +56,51 @@ def test_a_waiting_job_is_recorded_as_reading_each_producer_until_it_succeeds(tm
     with store.db:
         store.finished(store.get("reader"), {"outcome": "succeeded"})
     assert store.db.execute("SELECT count(*) FROM job_reads").fetchone()[0] == 0
+
+
+def _attempt(store: Store, job_id: str) -> None:
+    """Admit a queued attempt of the reader request, as admission records it."""
+    with store.db:
+        store.db.execute(
+            "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
+            (job_id, "p", "store", "reader-request", json.dumps({"warm_entrypoint": "x", "payload": {}}), "compute", "{}", "queued"),
+        )
+        store.db.execute("INSERT INTO job_reads(job, request) VALUES (?, 'producer-request')", (job_id,))
+        forget_superseded(store.db, "store", "reader-request")
+
+
+def _readers(store: Store) -> set[str]:
+    return {job for (job,) in store.db.execute("SELECT job FROM job_reads")}
+
+
+@pytest.mark.parametrize(
+    ("outcome", "kept"),
+    [("succeeded", False), ("blocked", False), ("not_chosen", False), ("failed", True), ("interrupted", True), ("stopped", True)],
+)
+def test_a_job_that_can_never_run_again_reads_nothing(tmp_path, outcome, kept):
+    """Caught: a blocked or unchosen reader still holding what it read, or a failed one letting it go before Dismiss."""
+    store = Store(tmp_path / "host.sqlite")
+    _attempt(store, "reader")
+    with store.db:
+        store.finished(store.get("reader"), {"outcome": outcome})
+    assert (_readers(store) == {"reader"}) is kept
+
+
+def test_a_later_attempt_or_a_dismissal_ends_the_reads_of_an_attempt_that_ended(tmp_path):
+    """Caught: every failed attempt of a reader still counted as one, or a live attempt's reads taken by the next."""
+    store = Store(tmp_path / "host.sqlite")
+    _attempt(store, "first")
+    with store.db:
+        store.finished(store.get("first"), {"outcome": "failed"})
+    _attempt(store, "second")
+    assert _readers(store) == {"second"}
+    with store.db:
+        store.finished(store.get("second"), {"outcome": "failed"})
+    assert _readers(store) == {"second"}
+    store.record_put("activity/seen/second", {})
+    assert _readers(store) == set()
+    _attempt(store, "third")
+    with store.db:
+        store.finished(store.get("third"), {"outcome": "failed"})
+    _attempt(store, "fourth")
+    assert _readers(store) == {"fourth"}

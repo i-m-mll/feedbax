@@ -10,6 +10,7 @@ import pytest
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.project import Project
 from feedbax.host import light_worker
+from feedbax.host.bindings import forget_superseded
 from feedbax.host.held_outputs import HeldOutputs
 from feedbax.host.store import Store
 from feedbax.persistence import artifact_custody
@@ -406,7 +407,8 @@ def _held(store: Store) -> set[tuple[str, str, str, str]]:
 
 
 def _reading(store: Store, job: str, request: str) -> None:
-    """Record that ``job`` reads ``request``, as admission does for a job that has not succeeded."""
+    """Record that ``job`` reads ``request``, as admission does for a job that has not succeeded; admission also ends
+    the reads of the attempts it supersedes (`forget_superseded`)."""
     store.db.execute("INSERT INTO job_reads(job, request) VALUES (?, ?)", (job, request))
 
 
@@ -430,6 +432,7 @@ def test_a_held_output_is_released_when_no_reader_needs_it(tmp_path, reader, lat
         )
         if state != "succeeded" and job_id != "producer":
             _reading(store, job_id, "analyze:p")
+        forget_superseded(store.db, "store", request)
 
     source = tmp_path / "scratch" / "object"
     source.parent.mkdir()
