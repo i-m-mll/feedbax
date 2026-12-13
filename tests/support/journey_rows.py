@@ -388,6 +388,9 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "retire train": retire_train,
 }
 
+WAITING = frozenset({"again resp, waiting", "add Evaluate of the held checkpoint, waiting"})
+"""The operations that leave jobs waiting to start until the row delivers them."""
+
 _CODE = (Path(feedbax.__file__).parent, Path(__file__).parent, Path(__file__).parents[2] / "uv.lock")
 
 
@@ -497,7 +500,13 @@ def workspace(states, tmp_path_factory, tmp_path, monkeypatch) -> Iterator[Calla
                 journey.save()
                 journey.serve("host")
                 return journey
-            return make(state).begin(tmp_path / "work", stack)
+            # Saving a state stops its Host, which would stop the jobs a waiting operation holds: the operations from
+            # the first of those on run on the row's own copy.
+            held = next((index for index, name in enumerate(state) if name in WAITING), len(state))
+            journey = make(state[:held]).begin(tmp_path / "work", stack)
+            for name in state[held:]:
+                OPERATIONS[name](journey)
+            return journey
 
         yield begin
 
