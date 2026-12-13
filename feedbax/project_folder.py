@@ -72,6 +72,7 @@ from feedbax.contracts.project_io import (
     TextProjectMember,
     TextProjectExternalInputs,
     authored_declaration_revision,
+    changed_project_files,
     parse_text_project_files,
     parse_text_project_member,
     project_declaration_name,
@@ -2740,7 +2741,10 @@ class ProjectFolder:
                 validated = Project.model_validate(project)
                 presentation = PresentationDocument.model_validate(shown)
                 _validate_model_presentation(presentation, validated)
-                changes = text_project_changes(text, validated, registries=self.regions)
+                changes = text_project_changes(
+                    text, validated, registries=self.regions,
+                    only=changed_project_files(text.project, validated, text.configuration, registries=self.regions),
+                )
             except ValueError as error:
                 raise ProjectFolderInvalid(diagnostic_detail(error)) from error
             pending = []
