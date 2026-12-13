@@ -17,6 +17,7 @@ import pytest
 
 import feedbax
 
+from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -413,27 +414,41 @@ def _format_four_with_host(journey: Journey) -> None:
 
 
 def _set_aside_reader(definition: dict) -> None:
-    """Add a Train that reads the stacked Analyze's summary."""
+    """Add a Train that reads the stacked Analyze's summary, and a figure of the loss of a Train that starts from
+    the first Train's checkpoint, whose request id the conversion changes."""
     steps = definition["steps"]
     train = deepcopy(steps["train"]) | {"label": "Trained on the released summary", "inputs": {"summary": SUMMARY}}
     train["base"]["inline"]["method"] = "journey_code.summary_read"
     steps["aside_train"] = train
+    steps["restarted"] = deepcopy(steps["train_c"]) | {"label": "Restarted once"}
+    steps["restarted"]["deltas"][0]["patches"][1]["value"] = 1
+    steps["loss_figure"] = {"label": "Loss", "kind": "analyze", "inputs": {"metrics": {"step": "restarted"}}, "base": {"inline": {
+        "inputs": {"metrics": {"kind": "dataset"}},
+        "views": {"loss": {"label": "Loss", "inputs": {"metrics": {"input": "metrics"}}, "figure": {
+            "data": ["metrics"], "layout": {"loss": {"row": 1, "col": 1}},
+            "layers": {"loss": {
+                "role": "metrics", "panel": "loss", "mark": "line", "encode": {"x": "update", "y": "train_loss"},
+            }},
+        }}},
+    }}}
 
 
 def add_set_aside_reader(journey: Journey) -> None:
-    """Run a new Train that reads the stacked Analyze's summary, whose header states its members' step labels."""
+    """Run a new Train that reads the stacked Analyze's summary, whose header states its members' step labels, and a
+    figure of a new Train that starts from the first's checkpoint."""
     journey.edit(_set_aside_reader)
-    journey.run("aside_train")
+    journey.run("aside_train", "loss_figure")
 
 
 def status_converted(journey: Journey) -> None:
     """Read the status and the jobs of a project whose Store converted while the Host held rows from before: every
     command answers, the blocked and the queued row read as ended by an earlier release, and Resume continues the Train
     Run Until stopped before the conversion. The conversion set aside a figure and a Train that reads a summary not
-    kept, and a collection names none of their objects, all of them older than its grace. Caught: the Host decodes a
+    kept, and a collection of everything older than its grace removes none of their objects, before Resume. Caught: the Host decodes a
     request from before the conversion, in a read or in its scheduler, or Resume continues the row in place of the
     attempt the conversion restated; a reader of results reaches a result set aside, by a ref or an attempt file; a
-    collection would remove an object of one."""
+    figure set aside takes the refs of the restated Train it reads with it; a collection removes an object of a result
+    set aside, or one that the restated Train's Resume reads, which a row from before the conversion bound."""
     import os
     import time
 
@@ -449,16 +464,25 @@ def status_converted(journey: Journey) -> None:
     ended = {job["id"]: (job["state"], job["outcome"]["error"]["code"]) for job in journey.jobs() if job["id"] in BEFORE}
     assert ended == dict.fromkeys(BEFORE, ("failed", AdmittedByEarlierRelease().code)), ended
     journey.failed |= BEFORE.keys()
-    resume_converted(journey)
+    conversion = read_conversion(journey.store)
     aside = journey.succeeds("store", "converted", ".")["set_aside"]
     assert {"train", "render"} <= {item["request"].partition(":")[0] for item in aside}, aside
-    held = {ref.sha256 for ref in read_conversion(journey.store).held}
+    figures = {job["request"]: job["data"].get("label") for job in journey.jobs() if job["request"].startswith("render:")}
+    assert any("Loss" in str(label) for request, label in figures.items() if request in conversion.left), figures
+    (train,) = {result["request_id"] for result in journey.succeeds("result", "outputs", "restarted")["results"]}
+    assert any(old != train for old, new in conversion.ids.items() if new == train), train
+    run = journey.store.read_ref(f"runs/train/{train}")
+    receipt = json.loads(journey.store.get_object(ContentObjectRef(tuple(run["roots"][0]["receipt"]))))
+    assert receipt["request"]["id"] == train and journey.store.read_ref(f"jobs/{receipt['attempt']}"), receipt["attempt"]
+    held = conversion.held
     past = time.time() - 2 * 86400
     for path in (journey.store.root / "artifacts" / "sha256").rglob("*"):
         os.utime(path, (past, past))
-    plan = journey.succeeds("store", "gc", ".")
+    plan = journey.succeeds("store", "gc", ".", "--keep", "none")
     assert held and plan["unreferenced"] and not [gap for gap in plan["gaps"] if gap["blocks"] != "nothing"], plan
-    assert held.isdisjoint(item["object"] for item in plan["unreferenced"]), plan["unreferenced"]
+    collect(journey)
+    assert all(journey.store.holds(ref) for ref in held), [ref.sha256 for ref in held if not journey.store.holds(ref)]
+    resume_converted(journey)
 
 
 SUMMARY = {"step": "analyze", "element": "summarize", "product": "summary"}

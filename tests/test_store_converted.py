@@ -17,4 +17,4 @@ def test_a_store_never_converted_says_so_and_lists_nothing(tmp_path):
         assert (code, out.strip()) == (0, "The Store has not been converted"), (err, out)
         code, out, err = command(state, "store", "converted", folders.root / "base", "--json")
         assert code == 0, err
-        assert json.loads(out) == {"converted": [], "left": []}
+        assert json.loads(out) == {"converted": [], "set_aside": []}

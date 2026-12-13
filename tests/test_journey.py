@@ -541,3 +541,23 @@ def test_a_conversion_stopped_part_way_finishes_when_the_store_is_next_opened(jo
     assert refs(ImmutableArtifactBlobProvider(root)) == whole
     journey.serve("host")
     check(journey, reference)
+
+
+def test_a_conversion_refuses_to_set_aside_a_ref_that_names_a_result_it_restates(journey):
+    """A format 4 Store holds a ref that names both the Report's result, which the conversion leaves, and a Train's,
+    which it restates. Caught: the conversion sets the ref aside, taking the restated Train out of readers' reach
+    with no record of it."""
+    from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
+    from feedbax.persistence.effective_success import SuccessView
+    from tests.support.store_format import format_four
+
+    journey.stop()
+    root = journey.store.root
+    format_four(journey.store)
+    view = SuccessView(journey.store)
+    receipts = {view.read_receipt(ref).request.id.partition(":")[0]: ref for ref in view.attempt_refs().values()}
+    mixed = StoreClosureRef(roots=(ReceiptRoot(receipt=receipts["report"]), ReceiptRoot(receipt=receipts["train"])))
+    assert journey.store.compare_and_swap_ref("packets/mixed", expected=None, replacement=mixed.model_dump(mode="json"))
+    artifact_custody._opened.discard(root)
+    with pytest.raises(Exception, match="ref packets/mixed, which no request it leaves owns"):
+        ImmutableArtifactBlobProvider(root)
