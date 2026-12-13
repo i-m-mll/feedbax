@@ -1194,6 +1194,13 @@ class AdmittedByEarlierRelease(
     """A run still queued when the Host was upgraded, whose launch is of a form this release does not start."""
 
 
+class AdmittedElsewhere(
+    Refusal, code="admitted_elsewhere", text="Studio at another home admitted this run, so it does not run here; run it again.",
+):
+    """A run that might still run when its Host's record was copied or moved to another place, where it ends without
+    running and without signalling the worker that ran it at its own."""
+
+
 # The Host's refusals: what its calls answer with, and what its client raises when the Host does not answer.
 
 

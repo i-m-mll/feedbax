@@ -225,7 +225,7 @@ def dataset_media(output: Made) -> bool:
 type Edit = Callable[[dict], None]
 
 
-def _copy(source: Path, target: Path) -> None:
+def copy_folder(source: Path, target: Path) -> None:
     """Copy ``source`` to ``target`` as new files, leaving out sockets, which a Host makes anew. A copied file takes the
     time it is written: one that kept its original's time could reuse a removed file's inode and look unchanged to a
     reader that remembers what it read at the same path."""
@@ -244,9 +244,11 @@ def project_id(folder: Path) -> str:
 
 def relocate(source: Path, target: Path, project: str) -> None:
     """Copy the journey ``source``, whose project's id is ``project``, to ``target``, as the same project on the same
-    Host: the Host's records name the project by its folder's id and its Store by its path and its key, which a copy
-    changes with its path and inode."""
-    _copy(source, target)
+    Host: the Host's records name the project by its folder's id, its Store by its path and its key, and the place the
+    record was made, all of which a copy changes with its path and inode. This stands for the owner's own home, made
+    once and reused for speed; an owner's copy of a home keeps the old place and is another Host's history
+    (`test_a_copy_of_the_home_runs_nothing`)."""
+    copy_folder(source, target)
     moved = project_id(target / "projects" / "journey")
     results = Path("projects", "journey", "results")
     stored = ImmutableArtifactBlobProvider(target / results).read_stored_id()
@@ -293,7 +295,7 @@ class Journey:
     def copy(self, name: str) -> "Journey":
         """A copy of the project folder, with its Store, as the owner copies it beside the original: another project,
         with the same edits, reaching the same Host."""
-        _copy(self.folder, self.projects / name)
+        copy_folder(self.folder, self.projects / name)
         return Journey(
             self.root, kept=self.kept, stack=self.stack, name=name, edits=list(self.edits), served=self.served,
         )

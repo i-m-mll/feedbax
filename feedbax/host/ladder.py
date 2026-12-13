@@ -17,7 +17,7 @@ import sqlite3
 import time
 
 from feedbax.contracts.refusal import (
-    AdmittedByEarlierRelease, Refused, RunRecordNewer, RunRecordUnconvertible, RunRecordUnconverted,
+    AdmittedByEarlierRelease, Refusal, Refused, RunRecordNewer, RunRecordUnconvertible, RunRecordUnconverted,
 )
 from feedbax.host import frames, logs
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT
@@ -605,10 +605,9 @@ def _step_7(db: sqlite3.Connection) -> None:
     _log.info("Host database: reduced %d events to notices and deleted %d event files.", reduced, deleted)
 
 
-def _end_for_earlier_release(db: sqlite3.Connection, ended: list[tuple[str, str]]) -> int:
-    """End each live job of `ended` with an outcome that says to run it again, then block the queued jobs that waited
-    on it, as the Host does when a job ends; the number blocked."""
-    refusal = AdmittedByEarlierRelease()
+def end_jobs(db: sqlite3.Connection, ended: list[tuple[str, str]], refusal: Refusal) -> int:
+    """End each live job of `ended`, failed with `refusal`, without signalling its worker; then block the queued jobs
+    that waited on it, as the Host does when a job ends; the number blocked."""
     outcome = _dump({"outcome": "failed", "error": {"code": refusal.code, "message": refusal.text()}})
     now = time.time()
     pending = []
@@ -655,7 +654,7 @@ def _step_8(db: sqlite3.Connection) -> None:
            AND json_type(launch, '$.payload.spec') IS NOT NULL""",
         (TRAINING_ENTRYPOINT,),
     ).fetchall()
-    blocked = _end_for_earlier_release(db, ended)
+    blocked = end_jobs(db, ended, AdmittedByEarlierRelease())
     _log.info(
         "Host database: ended %d Trains queued by an earlier release and %d jobs that waited on them.", len(ended), blocked,
     )
@@ -696,7 +695,7 @@ def _step_9(db: sqlite3.Connection) -> None:
                OR EXISTS (SELECT 1 FROM deferred_reuses r WHERE r.job=jobs.id AND NOT r.confirmed
                           AND r.attempt IN (SELECT id FROM mirrors)))"""
     ).fetchall()
-    blocked = _end_for_earlier_release(db, ended)
+    blocked = end_jobs(db, ended, AdmittedByEarlierRelease())
     db.execute("DELETE FROM edges WHERE parent IN (SELECT id FROM mirrors) OR job IN (SELECT id FROM mirrors)")
     db.execute(
         f"""DELETE FROM deferred_reuses WHERE attempt IN (SELECT id FROM mirrors)
@@ -760,7 +759,7 @@ def _step_12(db: sqlite3.Connection) -> None:
         "SELECT id, project FROM jobs WHERE state IN ('queued', 'assigned') AND json_extract(launch, '$.warm_entrypoint') IN (?, ?)",
         (EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT),
     ).fetchall()
-    blocked = _end_for_earlier_release(db, ended)
+    blocked = end_jobs(db, ended, AdmittedByEarlierRelease())
     _log.info(
         "Host database: emptied the held outputs, and ended %d Evaluate and light jobs queued by an earlier release "
         "and %d jobs that waited on them.", len(ended), blocked,
@@ -813,9 +812,15 @@ def _step_13(db: sqlite3.Connection) -> None:
     )
 
 
+def _step_14(db: sqlite3.Connection) -> None:
+    """Give the event stream the place of the Host that made it, empty: the next Host to open the database states its
+    own (`Store.settle_place`)."""
+    db.execute("ALTER TABLE session_stream ADD COLUMN root TEXT")
+
+
 STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (
     _step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7, _step_8, _step_9, _step_10, _step_11, _step_12,
-    _step_13,
+    _step_13, _step_14,
 )
 """Step `n` carries a database from version `n - 1` to version `n`."""
 
