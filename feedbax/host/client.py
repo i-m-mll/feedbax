@@ -41,8 +41,8 @@ from feedbax.host.protocol import (
     StopMode,
 )
 from feedbax.host.python import python_argv
-from feedbax.host.records import Admission, AdmissionItem, JobsSnapshot, TouchedRequests
 from feedbax.host.source import HostSource
+from feedbax.host.records import Admission, AdmissionItem, JobsSnapshot, TouchedRequests
 from feedbax.home import HOST_ROOT_VARIABLE, home_directory
 from feedbax.process_state import (
     WAIT_NOTICE_SECONDS, Absent, Answer, Failed, Kind, Launched, Mismatch, Ready, Start, Work, reach,
@@ -194,18 +194,14 @@ def _receive(sock: socket.socket, wait: Wait) -> JsonObject:
 
 def require_matching_host(host: "HostClient", expected: HostSource) -> None:
     """Refuse the Host at `host`'s root, starting it if `host` may, unless it loaded the Feedbax source `expected`."""
-
-    def source(identity: JsonObject) -> dict:
-        loaded = identity.get("source")
-        return loaded if isinstance(loaded, dict) else {}
-
-    match host.reach(lambda identity: source(identity).get("sha256") == expected["sha256"]):
-        case Mismatch(identity=identity):
-            loaded = source(identity)
-            raise Refused(HostSourceDiffers(
-                pid=identity["pid"], loaded=loaded.get("package", "unreported"),
-                loaded_sha256=loaded.get("sha256", "unreported"), package=expected["package"], sha256=expected["sha256"],
-            ))
+    identity = host.ping()
+    loaded = identity.get("source")
+    loaded = loaded if isinstance(loaded, dict) else {}
+    if loaded.get("sha256") != expected["sha256"]:
+        raise Refused(HostSourceDiffers(
+            pid=identity["pid"], loaded=loaded.get("package", "unreported"),
+            loaded_sha256=loaded.get("sha256", "unreported"), package=expected["package"], sha256=expected["sha256"],
+        ))
 
 
 @contextlib.contextmanager
@@ -277,11 +273,12 @@ class HostClient:
             try:
                 return self._connect(timeout)
             except (FileNotFoundError, ConnectionRefusedError):
-                if isinstance(self._reach(lambda identity: True, lambda: None), Absent):
+                if isinstance(self._reach(lambda: None), Absent):
                     raise
 
-    def kind(self, accepts: Callable[[JsonObject], bool] = lambda identity: True) -> Kind[JsonObject]:
-        """The Host at this root as a process kind: its identity is its answer to `ping`, which `accepts` judges."""
+    def kind(self) -> Kind[JsonObject]:
+        """The Host at this root as a process kind: its identity is its answer to a `ping` without a session, which at
+        a venue says only whether it is stopping."""
 
         def answer(on_wait: Callable[[], None]) -> Answer[JsonObject] | None:
             if (reply := self.answer(on_wait)) is None:
@@ -293,10 +290,10 @@ class HostClient:
             work = None if writing is None else Work(cast(str, writing["op"]), cast(float, writing["seconds"]))
             return Answer(identity, work, stopping=identity.get("stopping") is True)
 
-        return Kind("Host", self.root / "host.lock", answer, accepts)
+        return Kind("Host", self.root / "host.lock", answer, lambda identity: True)
 
     def answer(self, on_wait: Callable[[], None]) -> JsonObject | None:
-        """The Host's reply to `ping`, a value or an error, or None when nothing listens at the address or the Host
+        """The Host's reply to a `ping` without a session, a value or an error, or None when nothing listens at the address or the Host
         closed the request unanswered. A Host that has accepted the request is waited for, and `on_wait` runs once
         after `WAIT_NOTICE_SECONDS`."""
 
@@ -306,32 +303,24 @@ class HostClient:
 
         try:
             return self._exchange(
-                self._message("ping", {}), timeout=HANG_SECONDS, wait=Wait(WAIT_NOTICE_SECONDS, longer),
+                self._message("ping", {}, authenticated=False), timeout=HANG_SECONDS, wait=Wait(WAIT_NOTICE_SECONDS, longer),
                 start_host=False,
             )
         except (OSError, EOFError, Unanswered):
             return None
 
-    def reach(
-        self, accepts: Callable[[JsonObject], bool] = lambda identity: True, *, on_wait: Callable[[], None] = lambda: None,
-    ) -> Ready[JsonObject] | Mismatch[JsonObject]:
+    def _reach(self, on_wait: Callable[[], None]) -> Ready[JsonObject] | Absent:
         """The Host at this root once it answers (`feedbax.process_state.reach`), started by this client when none
-        runs and it may start one. Refused as disconnected when none runs and it may not, and as not started when the
-        Host it started exited unanswered."""
-        if isinstance(reached := self._reach(accepts, on_wait), Absent):
-            raise Refused(HostDisconnected())
-        return reached
-
-    def _reach(
-        self, accepts: Callable[[JsonObject], bool], on_wait: Callable[[], None],
-    ) -> Ready[JsonObject] | Mismatch[JsonObject] | Absent:
+        runs and it may start one. Refused as not started when the Host it started exited unanswered."""
         with self._start_lock:
             start: Start | None = self._start if self._start_allowed and self.interpreter is not None else None
         if start is not None:
             private_directory(self.root)
-        match reach(self.kind(accepts), start=start, on_wait=on_wait):
-            case Ready() | Mismatch() | Absent() as reached:
+        match reach(self.kind(), start=start, on_wait=on_wait):
+            case Ready() | Absent() as reached:
                 return reached
+            case Mismatch():
+                raise AssertionError("the Host kind accepts every identity")
             case Failed(status=status, log=log):
                 raise Refused(HostDidNotStart()) from ChildProcessError(
                     f"The Host exited with status {status} before it answered; see {log}."
@@ -424,8 +413,8 @@ class HostClient:
         self._existing()
         return True
 
-    def _message(self, op: str, request: dict[str, Json]) -> bytes:
-        if self._session is not None:
+    def _message(self, op: str, request: dict[str, Json], *, authenticated: bool = True) -> bytes:
+        if authenticated and self._session is not None:
             request["session"] = asdict(self._session)
         message = encode({"version": VERSION, "op": op, **request})
         if len(message) > MAX_RPC_BYTES:
@@ -749,10 +738,10 @@ class HostClient:
             raise Refused(HostUnanswered())
         return {"status": "exited", "jobs": result["jobs"]}
 
-    def _existing(self) -> Ready[JsonObject] | Mismatch[JsonObject] | Absent:
+    def _existing(self) -> Ready[JsonObject] | Absent:
         """The Host at this root once it answers, waiting while one is starting or stopping, without starting one."""
         reached = reach(self.kind(), start=None)
-        assert not isinstance(reached, Failed), "a reach that starts nothing cannot fail"
+        assert isinstance(reached, (Ready, Absent)), "a reach that starts nothing accepts every Host or finds none"
         return reached
 
     def _call_existing(self, op: str, **request: Json) -> JsonObject:

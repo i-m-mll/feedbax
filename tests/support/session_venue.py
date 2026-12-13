@@ -32,7 +32,7 @@ from feedbax.orchestration.venue_jobs import VenueJobs
 from feedbax.persistence.store_sync import SSHStoreConnection
 from feedbax.process_state import Launched
 from tests.support.hang import HANG_SECONDS
-from tests.support.reach import answering, reached
+from tests.support.reach import reached
 
 
 ENVIRONMENT = hashlib.sha256(f"{sys.executable}:{sys.version}".encode()).hexdigest()
@@ -165,7 +165,7 @@ class LocalVenueProvider:
             return Launched(process.poll, directory / "host.log")
 
         try:
-            reached(answering(root), start=start, log=directory / "host.log")
+            reached(HostClient(root, interpreter=None).kind(), start=start, log=directory / "host.log")
         except AssertionError as error:
             raise SessionError(f"Local venue Host did not start. See {directory / 'host.log'}.") from error
         realized = SessionRealization(

@@ -1200,6 +1200,8 @@ class Host:
                 "recover_session_close",
             }:
                 raise Refused(VenueUninitialized())
+        elif op == "ping" and access is None:
+            return {"stopping": self.exiting}
         elif op not in _UNAUTHENTICATED:
             fence.authenticate(access)
             if op == "session_status":
