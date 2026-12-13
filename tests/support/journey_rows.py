@@ -420,6 +420,38 @@ def retire_train(journey: Journey) -> None:
         journey.succeeds("store", "retire", ".", "--request", request, "--apply", plan["plan"] if "plan" in plan else plan["id"], "--reason", "journey")
 
 
+def _deep_reader(definition: dict) -> None:
+    """Add `train_d`, based on the continued Train, with an axis `start` that starts it from the first Train or from a
+    run of the second; `train_e`, based on `train_d`, which removes `start`; and `deep_eval`, an Evaluate of
+    `train_e`."""
+    steps = definition["steps"]
+    second = deepcopy(steps["conditions"]["inputs"]["subject"][1])
+    steps["train_d"] = {
+        "label": "Restarted", "kind": "train", "base": {"step": "train_c"},
+        "sweep": {"axes": {"start": {"label": "Start", "values": {
+            "first": {"patches": {"inputs.checkpoint": {"value": {"step": "train", "checkpoint": "last"}}}},
+            "second": {"patches": {"inputs.checkpoint": {"value": second}}},
+        }}}},
+    }
+    steps["train_e"] = {"label": "Deep", "kind": "train", "base": {"step": "train_d"}, "sweep": {"axes": {"start": None}}}
+    steps["deep_eval"] = {
+        "label": "Deep evaluated", "kind": "evaluate", "base": {"step": "conditions"},
+        "inputs": {"subject": {"step": "train_e", "checkpoint": "last"}},
+    }
+
+
+def run_deep_reader(journey: Journey) -> None:
+    """Add an Evaluate of a Train three bases deep whose last base removes an axis that starts it from the second
+    Train, and run the Evaluate alone: it is made, and the Run compiles the Evaluate and the two steps it reads, its
+    Train and the first Train, not the second."""
+    journey.edit(_deep_reader)
+    code, out, err = journey.command("run", ".", "deep_eval", "--start-long")
+    assert code == 0 and "and the 2 steps it reads" in err, (code, out, err)
+    journey.settle(project_id(journey.folder))
+    results = journey.succeeds("result", "outputs", "deep_eval")["results"]
+    assert results and all(result["outputs"] for result in results), results
+
+
 def resume(journey: Journey) -> None:
     journey.succeeds("resume", ".", "train_c")
     journey.settle(journey.jobs()[-1]["project"])
@@ -459,6 +491,7 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "add Evaluate of the held checkpoint, waiting": add_held_evaluate_waiting,
     "again resp, waiting": lambda journey: journey.submit_waiting("resp", again=True),
     "retire train": retire_train,
+    "run deep reader": run_deep_reader,
 }
 
 WAITING = frozenset({"again resp, waiting", "add Evaluate of the held checkpoint, waiting"})

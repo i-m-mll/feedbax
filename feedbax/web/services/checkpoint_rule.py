@@ -85,7 +85,7 @@ def _subject_index(plan: ProjectPlan, key: RunKey, subjects: list[StepReference]
 
 
 def _step_source(
-    project: Project, variant_project: Project, plan: ProjectPlan, key: RunKey, subject: InputBinding | None,
+    project: Project, plan: ProjectPlan, key: RunKey, subject: InputBinding | None, author: str | None,
 ) -> _CheckpointSource | None:
     parts = ("inputs", "subject")
     if document_subject(subject):
@@ -98,21 +98,19 @@ def _step_source(
     elif not isinstance(subject, StepReference):
         return None
     parts = (*parts, "checkpoint")
-    for name, step in _ancestors(variant_project, key.step):
-        if "subject" not in step.inputs:
-            continue
-        path = ("steps", name, *parts)
-        authored = authored_row(project.sweep, key.variant)
-        if authored is not None:
-            for length in range(len(path), 2, -1):
-                origin = authored.patch_origins.get(".".join(path[:length]))
-                if origin is not None and origin[0] == "row":
-                    return _CheckpointSource("variant", origin[1], path)
-        local = project.steps[name].inputs.get("subject")
-        if (isinstance(local, StepReference) and len(parts) == 3
-                or isinstance(local, list) and len(parts) == 4 and int(parts[2]) < len(local)):
-            return _CheckpointSource("step", name, parts)
-        break
+    if author is None:
+        return None
+    path = ("steps", author, *parts)
+    authored = authored_row(project.sweep, key.variant)
+    if authored is not None:
+        for length in range(len(path), 2, -1):
+            origin = authored.patch_origins.get(".".join(path[:length]))
+            if origin is not None and origin[0] == "row":
+                return _CheckpointSource("variant", origin[1], path)
+    local = project.steps[author].inputs.get("subject") if author in project.steps else None
+    if (isinstance(local, StepReference) and len(parts) == 3
+            or isinstance(local, list) and len(parts) == 4 and int(parts[2]) < len(local)):
+        return _CheckpointSource("step", author, parts)
     return None
 
 
@@ -130,7 +128,9 @@ def _checkpoint_sources(project: Project, plan: ProjectPlan) -> dict[RunKey, _Ch
         owner = expansion.patch_authors.get(SUBJECT_CHECKPOINT, key.step)
         source = None
         if origin is None:
-            source = _step_source(project, plan.variant_projects[key.variant], plan, key, template.inputs.get("subject"))
+            source = _step_source(
+                project, plan, key, template.inputs.get("subject"), template.input_authors.get("subject"),
+            )
         elif origin[0] == "sweep_value":
             _, axis, value = origin
             sweep = project.steps[owner].sweep
