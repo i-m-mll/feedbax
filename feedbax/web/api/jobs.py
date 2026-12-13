@@ -12,6 +12,7 @@ from fastapi import APIRouter, BackgroundTasks, Header, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import State
 
 from feedbax.contracts.base import sent_json
 from feedbax.feeds import Cursor, ReadAgain
@@ -637,15 +638,17 @@ def resume_job(project_id: ProjectName, job_id: str, body: StudioJobResumeReques
     return resumed
 
 
+def dismissed_job(state: State, job_id: str) -> StudioActivityJob:
+    """The finished job ``job_id``, marked seen, which lets go of the past results only it holds."""
+    remote = state.remote_runs
+    seen = remote.acknowledge(state.job_service, job_id) if remote is not None else state.job_service.acknowledge(job_id)
+    state.job_activity.put(seen)
+    return seen
+
+
 @router.post("/jobs/{job_id}/seen")
 def acknowledge_job(job_id: str, request: Request) -> StudioActivityJob:
-    remote = request.app.state.remote_runs
-    seen = (
-        remote.acknowledge(_jobs(request), job_id) if remote is not None
-        else _jobs(request).acknowledge(job_id)
-    )
-    _activity(request).put(seen)
-    return seen
+    return dismissed_job(request.app.state, job_id)
 
 
 @router.get("/sessions")
