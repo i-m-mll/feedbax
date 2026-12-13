@@ -659,6 +659,11 @@ class PlanJobReader:
         for request in asked:
             with view.status_of(request):
                 current_attempt(request)
+                if request.startswith("train:") and not attempts[request]:
+                    with reading:
+                        held = _held_plan_attempt(view, request)
+                    if held is not None:
+                        attempts[request].append(held)
         return PlanJobAttempts(
             MappingProxyType({request: tuple(rows) for request, rows in attempts.items()}),
             host_answered,
@@ -2063,8 +2068,8 @@ class JobService(PlanJobReader):
 
     def continuable(self, project: str, store: Path, job_id: str) -> ContinuableAttempt:
         """Train attempt ``job_id`` as a Resume continues it: this Host's job of ``project``, or else the entry
-        ``store`` names for an attempt collected from another Host. Refuses an attempt that is no Train, that has
-        nothing to resume from, or that a Resume already continues."""
+        ``store`` names for an attempt with no job here, collected from a machine or run under another Host home.
+        Refuses an attempt that is no Train, that has nothing to resume from, or that a Resume already continues."""
         from feedbax.persistence.effective_success import SuccessView
         from feedbax.persistence.train_job import read_named_train_job
 
@@ -3371,6 +3376,21 @@ def _evaluation_result(
         reading=lambda facts: read_result(view, standing.ref, facts),
         held=lambda: held(view.store, success.request.id),
     )
+
+
+def _held_plan_attempt(view: ResultView, request: RequestId) -> PlanJobAttempt | None:
+    """The attempt the Store holds as Train ``request``'s progress, for a request no attempt here has: one that ended
+    without success on another Host home or a machine, which a Resume continues from its newest publication."""
+    from feedbax.persistence.train_job import held_train_tip, read_publication
+
+    if (tip := held_train_tip(view.store, request)) is None:
+        return None
+    try:
+        attempt = read_publication(view.store, tip).attempt
+    except (OSError, ValueError) as error:
+        status, reason = unread_status(unread(error, "The run's held checkpoint is unreadable."))
+        return PlanJobAttempt(tip.sha256, status, None, None, reason, None, request_id=request, host_job=False)
+    return PlanJobAttempt(attempt, JobStatus.STOPPED, None, None, None, None, request_id=request, host_job=False)
 
 
 def _retained_plan_attempt(

@@ -101,7 +101,6 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
 ]
 
 EXPECTED_FAILURES: dict[tuple[tuple[str, ...], str], str] = {
-    ((FRESH, "run until", "new Host home"), "resume"): "ce1aca2: a Train stopped by Run Until is not resumed from a new home",
 }
 """Each row that fails on develop, with its issue."""
 

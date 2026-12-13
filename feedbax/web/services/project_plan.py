@@ -2943,7 +2943,12 @@ def read_settled_project_plan(
         for observed in remote_attempts:
             if observed.request_id not in requests:
                 continue
-            local = by_request.get(observed.request_id, ())
+            # The Store's held attempt of a Train is known here only by its publications; a machine's observation
+            # also says how it ended.
+            local = tuple(
+                attempt for attempt in by_request.get(observed.request_id, ())
+                if attempt.job_id != observed.job_id or attempt.host_job or attempt.successful_receipt is not None
+            )
             if any(attempt.job_id == observed.job_id for attempt in local):
                 continue
             at = next((index for index, attempt in enumerate(local) if attempt.continues == observed.job_id), len(local))

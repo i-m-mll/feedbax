@@ -691,6 +691,8 @@ class Store:
             release_job_staging(ImmutableArtifactBlobProvider(launch["payload"]["manifest_root"]), row["id"])
         if not reused:
             self.deferred.discard(row["id"])
+        if outcome["outcome"] != "succeeded" and self._is_managed_launch(row, TRAINING_ENTRYPOINT):
+            self._hold_train_entry(row)
         self.append(row, "reused" if reused else "terminal", {"outcome": outcome["outcome"]}, now)
         if outcome["outcome"] in {"succeeded", "reused"}:
             forget_reads(self.db, row["id"])
@@ -895,6 +897,21 @@ class Store:
             "UPDATE jobs SET train_entry=?, train_entry_error=NULL WHERE id=?",
             (dump(ref.model_dump(mode="json")), row["id"]),
         )
+
+    def _hold_train_entry(self, row: sqlite3.Row) -> None:
+        """Name the newest publication of a Train attempt that ended here without success as its request's held
+        progress, as a collected attempt's is, so that a Host without its row resumes it from the Store."""
+        from feedbax.persistence.train_job import hold_train_job, read_named_train_job
+
+        store = self._success_view(json.loads(row["launch"])["payload"]["manifest_root"]).store
+        try:
+            if (job := read_named_train_job(store, row["id"])) is not None:
+                hold_train_job(store, job)
+        except (OSError, ValueError) as error:
+            self.db.execute(
+                "UPDATE jobs SET train_entry_error=? WHERE id=?",
+                (dump({"code": "publication_failed", "message": str(error)}), row["id"]),
+            )
 
     def _first_train_entry(self, row: sqlite3.Row, payload: dict, view: "SuccessView") -> "TrainStart":
         """The attempt as its first publication names it, and the publication it resumed from: the newest of a
