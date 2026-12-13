@@ -298,6 +298,9 @@ def test_an_installed_home_backend_runs_while_remote_runs_need_it_and_otherwise_
     monkeypatch.setattr(backends, "forward", forward)
     runtime = ServiceRuntime(Path(sys.executable), tmp_path / "uv", None, tmp_path, _Release(tmp_path / "Contents"))
     service = Backends(stubbed.paths, runtime, idle_seconds=0.01)
+    checks: list[bool] = []
+    kept_for = service._kept_for
+    monkeypatch.setattr(service, "_kept_for", lambda root: checks.append(True) or kept_for(root))
     try:
         service.keep_remote_runs()
         assert stubbed.started == []
@@ -311,7 +314,8 @@ def test_an_installed_home_backend_runs_while_remote_runs_need_it_and_otherwise_
         call.start()
         assert forwarded.wait(HANG_SECONDS)
         assert stubbed.started[-1] == home
-        time.sleep(0.2)  # real clock: twenty idle periods pass while the backend has not accepted the call
+        seen = len(checks)
+        wait_until(lambda: len(checks) >= seen + 3 or not service.running())  # the end loop runs, unaccepted
         assert service._supervisor.kept(None) is not None
         released.set()
         call.join(HANG_SECONDS)

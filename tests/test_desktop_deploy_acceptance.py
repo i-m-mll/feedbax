@@ -28,7 +28,7 @@ def _until(read, seconds: float | None, what: str):
     """Return the first truthy value of `read`, read every `POLL_SECONDS` for at most `seconds`, or with None for as
     long as the suite's guard on the test allows."""
     began = time.monotonic()
-    while seconds is None or time.monotonic() - began < seconds:
+    while seconds is None or time.monotonic() - began < seconds:  # real clock: a deploy step's stated limit
         if value := read():
             return value
         time.sleep(POLL_SECONDS)  # real clock: the deploy is a detached process that reports only through its files

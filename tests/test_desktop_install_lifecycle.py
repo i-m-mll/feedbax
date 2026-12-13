@@ -613,9 +613,9 @@ def test_a_process_followed_by_its_lines_is_given_up_only_when_it_is_silent(inst
     alive = (
         "import json, time\n"
         "for n in range(20):\n"
-        "    print(json.dumps({'seconds': n}), flush=True); time.sleep(0.1)\n"
+        "    print(json.dumps({'seconds': n}), flush=True); time.sleep(0.1)\n"  # real clock: alive, past the bound
         "print(json.dumps({'status': 'ready_to_stop'}))\n"
     )
     assert installer.follow([sys.executable, "-c", alive]) == {"status": "ready_to_stop"}
     with pytest.raises(installer.Silent):
-        installer.follow([sys.executable, "-c", "import time; time.sleep(30)"])
+        installer.follow([sys.executable, "-c", "import time; time.sleep(30)"])  # real clock: silent past the bound
