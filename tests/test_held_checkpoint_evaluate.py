@@ -406,6 +406,7 @@ def _authorization(request, *, expires_at_ms):
 def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(private_host, tmp_path, monkeypatch):
 
     from feedbax.contracts.execution_target import LOCAL_TARGET_ID
+    from feedbax.orchestration.session import LIVE_ATTEMPT_STATES
     from feedbax.persistence.train_job import held_train_job_ref, read_train_job
     from feedbax.web.services.project_plan import run_refusals, run_selection
 
@@ -430,8 +431,9 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(privat
         owner.observe(local_jobs)
 
     def ended(job):
-        """How a collected attempt ended, as its machine last reported it."""
-        return custody_states(owner.controllers).get(job)
+        """How a collected attempt ended, as its machine last reported it; None while it is reported live."""
+        state = custody_states(owner.controllers).get(job)
+        return None if state in LIVE_ATTEMPT_STATES else state
 
     def held_at(name, job, update):
         store = ImmutableArtifactBlobProvider(plans[name].store_path)
