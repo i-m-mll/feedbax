@@ -13,9 +13,9 @@ The same file keeps, for a backend, the digest of each data file it hashed, by t
 restarted backend hashes no unchanged file (`feedbax.validity.occurrence.DigestTable`).
 A retirement record's ref is summarised with the attempts the retirement removed, so that the record that removed an
 attempt's result is a lookup (`removal`).
-A Train's publication is summarised once, by its digest, with its ``previous`` and what it adds; its attempt header once
-for all of its publications. A ref naming a publication keeps only that publication, and `chain` follows ``previous``
-through the summaries, so a new publication costs the record what it adds.
+A Train's publication is summarised once, by its digest, with the publication before it in its lineage and what it
+adds; its attempt header once for all of its publications. A ref naming a publication keeps only that publication, and
+`chain` follows the lineage through the summaries, so a new publication costs the record what it adds.
 """
 
 from __future__ import annotations
@@ -101,7 +101,7 @@ CREATE TABLE IF NOT EXISTS publications (
 CREATE INDEX IF NOT EXISTS publications_by_previous ON publications(previous);
 CREATE INDEX IF NOT EXISTS publications_by_manifest ON publications(manifest);
 CREATE TABLE IF NOT EXISTS train_attempts (
-    header TEXT PRIMARY KEY, attempt TEXT NOT NULL, request TEXT NOT NULL
+    header TEXT PRIMARY KEY, attempt TEXT NOT NULL, request TEXT NOT NULL, resumed TEXT, resumed_size INTEGER
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS publication_objects (
     node TEXT NOT NULL, object TEXT NOT NULL, size INTEGER NOT NULL, kind INTEGER NOT NULL, PRIMARY KEY (node, object)
@@ -541,14 +541,42 @@ class ReceiptSummaries:
         )
 
     def _summarise_chain(self, store: ImmutableArtifactBlobProvider, tip: ContentObjectRef) -> None:
-        """Summarise each publication of the chain from ``tip`` back to the first one the record has, each by its
-        digest with its ``previous``, and each attempt header once: what a chain adds is read once."""
+        """Summarise each publication of the lineage from ``tip`` back to the first one the record has, each by its
+        digest with the publication before it (in its attempt, or the one its attempt resumed from), and each attempt
+        header once: what a chain adds is read once."""
+        headers: dict[str, tuple[str, ContentObjectRef | None]] = {}
+        attempts: list[tuple] = []
+        rows: list[tuple[str, str, int, int]] = []
+
+        def header(ref: ContentObjectRef) -> tuple[str, ContentObjectRef | None]:
+            if (found := headers.get(ref.sha256)) is None:
+                known = self._query("SELECT attempt, resumed, resumed_size FROM train_attempts WHERE header=?", ref.sha256)
+                if known:
+                    ((attempt, resumed, resumed_size),) = known
+                    found = attempt, None if resumed is None else ContentObjectRef((resumed, resumed_size))
+                else:
+                    decoded = read_attempt_header(store, ref)
+                    own, bound = attempt_parts(ref, decoded)
+                    attempts.append((
+                        ref.sha256, decoded.attempt, decoded.request.id,
+                        *((None, None) if decoded.resumed is None else (decoded.resumed.sha256, decoded.resumed.size_bytes)),
+                    ))
+                    rows.extend((ref.sha256, item.sha256, item.size_bytes, _OBJECT) for item in own)
+                    rows.extend((ref.sha256, item.sha256, item.size_bytes, _RECEIPT) for item in bound)
+                    found = decoded.attempt, decoded.resumed
+                headers[ref.sha256] = found
+            return found
+
         pending = []
         ref: ContentObjectRef | None = tip
         while ref is not None and not self._query("SELECT 1 FROM publications WHERE publication=?", ref.sha256):
             publication = read_publication_object(store, ref)
-            pending.append((ref, publication))
-            ref = publication.previous
+            attempt, resumed = header(publication.attempt)
+            if publication.checkpoint.pointer.run_id != attempt:
+                raise ValueError("A Train publication names a checkpoint of another attempt")
+            previous = publication.previous or resumed
+            pending.append((ref, publication, previous))
+            ref = previous
         if not pending:
             return
         before = None
@@ -557,42 +585,24 @@ class ReceiptSummaries:
                 "SELECT prefix, prefix_size FROM publications WHERE publication=?", ref.sha256,
             )
             before = None if prefix is None else ContentObjectRef((prefix, prefix_size))
-        headers: dict[str, str] = {}
-        attempts: list[tuple[str, str, str]] = []
-        rows: list[tuple[str, str, int, int]] = []
         published: list[tuple] = []
-        for ref, publication in reversed(pending):
-            header = publication.attempt
-            if (attempt := headers.get(header.sha256)) is None:
-                known = self._query("SELECT attempt FROM train_attempts WHERE header=?", header.sha256)
-                if known:
-                    attempt = known[0][0]
-                else:
-                    decoded = read_attempt_header(store, header)
-                    attempt = decoded.attempt
-                    own, bound = attempt_parts(header, decoded)
-                    attempts.append((header.sha256, attempt, decoded.request.id))
-                    rows.extend((header.sha256, item.sha256, item.size_bytes, _OBJECT) for item in own)
-                    rows.extend((header.sha256, item.sha256, item.size_bytes, _RECEIPT) for item in bound)
-                headers[header.sha256] = attempt
+        for ref, publication, previous in reversed(pending):
             checkpoint = publication.checkpoint
-            if checkpoint.pointer.run_id != attempt:
-                raise ValueError("A Train publication names a checkpoint of another attempt")
             parts = publication_parts(store, ref, publication, before)
             rows.extend((ref.sha256, item.sha256, item.size_bytes, _OBJECT) for item in parts.objects)
             for tree in parts.trees:
                 self.tree(store, tree)
                 rows.append((ref.sha256, tree.descriptor.sha256, tree.descriptor.size_bytes, _TREE))
-            previous, prefix = publication.previous, checkpoint.metrics_prefix
+            prefix = checkpoint.metrics_prefix
             published.append((
                 ref.sha256, *((None, None) if previous is None else (previous.sha256, previous.size_bytes)),
-                header.sha256, checkpoint.pointer.manifest_sha256,
+                publication.attempt.sha256, checkpoint.pointer.manifest_sha256,
                 *((None, None) if prefix is None else (prefix.sha256, prefix.size_bytes)),
             ))
             before = prefix
         with self._lock, self._db:
             self._db.execute("BEGIN")
-            self._db.executemany("INSERT OR IGNORE INTO train_attempts VALUES (?, ?, ?)", attempts)
+            self._db.executemany("INSERT OR IGNORE INTO train_attempts VALUES (?, ?, ?, ?, ?)", attempts)
             self._db.executemany("INSERT OR IGNORE INTO publication_objects VALUES (?, ?, ?, ?)", rows)
             self._db.executemany("INSERT OR IGNORE INTO publications VALUES (?, ?, ?, ?, ?, ?, ?)", published)
 
