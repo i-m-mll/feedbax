@@ -13,7 +13,6 @@ from feedbax.builtins.linear_synthesis import LqgSettings, lqg
 from feedbax.builtins.synthesis import ConstantParametersSettings, constant_parameters
 from feedbax.contracts.job_inputs import delivered
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
-from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import DatasetProductRef, FieldDescriptor
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation
@@ -290,16 +289,16 @@ def test_a_synthesize_step_reads_an_upstream_analyze_dataset_its_method_declares
 
     def bound(request_id, producer, published):
         _, bindings = SuccessView(store).bind(stored(request_id)[1], origins={
-            producer: ContentObjectRef.model_validate(published),
+            producer: published.ref,
         })
         return bindings
 
     source = plan.row(RunKey("default", "source", "default")).request_id
     _, diagnostic = compute(source, {}, {})
     (element,) = (element for key, element in plan.elements.items() if key.run.step == "measure")
-    _, measured = compute(element.request_id, bound(element.request_id, source, diagnostic), {source: diagnostic})
+    _, measured = compute(element.request_id, bound(element.request_id, source, diagnostic), {source: diagnostic.ref.model_dump(mode="json")})
     products, _ = compute(
-        run.request_id, bound(run.request_id, element.request_id, measured), {element.request_id: measured},
+        run.request_id, bound(run.request_id, element.request_id, measured), {element.request_id: measured.ref.model_dump(mode="json")},
     )
     assert set(products) == {"model", "echo"}
     (echo,) = products["echo"]

@@ -16,7 +16,7 @@ from feedbax.contracts.rollout import STATES_SCHEMA
 from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.array_container import open_array_container
-from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
 from feedbax.persistence.evaluation_subject import (
     read_terminal_train_subject, subject_tree, verify_initial_evaluation_states,
 )
@@ -32,7 +32,7 @@ def publish_evaluate_success(
     *, attempt: str, request_id: str, project: str, payload: dict, receipt: dict, binding: dict,
     target: AttemptTarget = LOCAL_TARGET,
     execution_evidence: ContentObjectRef | None = None,
-) -> ContentObjectRef:
+) -> PublishedSuccess:
     launch = BoundEvaluationJobInput.model_validate(payload)
     if (launch.project_id, launch.request_id) != (project, request_id):
         raise ValueError("Evaluate launch differs from the accepted attempt")
@@ -47,7 +47,7 @@ def publish_evaluate_success(
 def _publish(
     store: ImmutableArtifactBlobProvider, launch: BoundEvaluationJobInput, worker_receipt: JobReceipt, *, attempt: str,
     request_id: str, binding: dict, target: AttemptTarget, execution_evidence: ContentObjectRef | None,
-) -> ContentObjectRef:
+) -> PublishedSuccess:
     """Commit the attempt's receipt, or return the one already committed; the caller holds the Store lock."""
     root = launch.manifest_root
     view = SuccessView(store)
@@ -80,7 +80,7 @@ def _publish(
             raise ValueError("Published Evaluate attempt differs from its accepted result")
         verify_execution_replay(saved, execution_evidence)
         view.ensure_published_run_ref(existing.ref, existing.receipt)
-        return existing.ref
+        return existing
     if execution_evidence is None:
         raise ValueError("Managed Evaluate success lacks its execution evidence")
     trace = read_execution_evidence(store, execution_evidence).trace
@@ -96,7 +96,7 @@ def _publish(
             request, attempt=attempt, products={"states": products}, bindings=bindings,
             evaluation_manifest=manifest_object, target=target,
             execution_evidence=execution_evidence, adds=launch.adds,
-        ).ref
+        )
 
     if is_synthesized_model_product(subject):
         from feedbax.contracts.job_inputs import SynthesizedSubjectBinding
@@ -108,7 +108,7 @@ def _publish(
             request, attempt=attempt, products={"states": products}, bindings=bindings,
             evaluation_manifest=manifest_object, target=target,
             execution_evidence=execution_evidence, adds=launch.adds,
-        ).ref
+        )
 
     closure = None
     terminal_receipt = None
@@ -194,7 +194,7 @@ def _publish(
         request, attempt=attempt, products={"states": products}, bindings=bounds,
         evaluation_manifest=manifest_object, target=target,
         execution_evidence=execution_evidence, adds=launch.adds,
-    ).ref
+    )
 
 
 def _trial_count(store: ImmutableArtifactBlobProvider, manifest) -> int:

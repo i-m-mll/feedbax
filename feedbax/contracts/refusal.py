@@ -654,9 +654,10 @@ class InputNotKept(Refusal, code="input_not_kept", text="{step} does not keep {o
 
 class NotReproducible(
     Refusal, code="not_reproducible",
-    text="Running {operation} again with the same code and environment made a different {output}.",
+    text="Made again from the same inputs with the same code and environment, {output} differs.",
 ):
-    operation: Name
+    """A run's result made an output again differently from the result it superseded."""
+
     output: Name
 
 

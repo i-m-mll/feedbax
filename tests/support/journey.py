@@ -533,6 +533,7 @@ def check(journey: Journey, reference: Reference) -> None:
     3. Nothing listed kept is held only by past results that a collection keeping none would remove.
     4. Check reports nothing.
     5. Every stored value equals the reference's.
+    6. No output made again differs from what the result it superseded recorded.
     """
     started = time.perf_counter()
     reference.cover(journey.edits)
@@ -570,4 +571,6 @@ def check(journey: Journey, reference: Reference) -> None:
     code, out, err = local_command("check", journey.folder, "--json")
     report = json.loads(out)
     assert code == 0 and not report["findings"], ("4: check reports nothing", code, report, err)
+    remade = {job["request"]: job["outcome"]["differs"] for job in journey.jobs() if "differs" in (job["outcome"] or {})}
+    assert not remade, ("6: an output made again differs", remade)
     journey.timed("checks", started)

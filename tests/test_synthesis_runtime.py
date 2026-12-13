@@ -400,10 +400,9 @@ def test_analyze_reads_a_declared_synthesis_dataset(tmp_path, monkeypatch):
     assert set(products) == {"model", "diagnostic"}
 
     render, render_object = request(element.request_id)
-    from feedbax.contracts.artifact_custody import ContentObjectRef
     from feedbax.contracts.strict_json import strict_json_loads
 
-    _, inputs = SuccessView(store).bind(render_object, origins={source_id: ContentObjectRef.model_validate(published)})
+    _, inputs = SuccessView(store).bind(render_object, origins={source_id: published.ref})
     output = strict_json_loads(light_worker.render_saved_figure(store, render, inputs))
     y = output["data"][0]["y"]
     np.testing.assert_equal(np.frombuffer(b64decode(y["bdata"]), dtype=y["dtype"]), [1.0, 3.0])

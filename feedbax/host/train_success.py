@@ -20,7 +20,7 @@ from feedbax.contracts.request_refs import ContentRef, ProductRef
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.persistence.completion import completion_checkpoint, completion_file
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
 from feedbax.persistence.receipt_content import success_content_objects
 from feedbax.persistence.train_job import TrainJob
 from feedbax.plugins.declarations import DistributionSource
@@ -34,7 +34,7 @@ def publish_train_success(
     target: AttemptTarget = LOCAL_TARGET,
     execution_evidence: ContentObjectRef | None = None,
     origins: Mapping[str, ContentObjectRef] | None = None,
-) -> list[str | int]:
+) -> PublishedSuccess:
     """Use only the accepted completion, the receipt ``start`` of the predecessor the attempt started from, and the
     dataset producers ``origins``."""
     completion = outcome["completion"]
@@ -77,7 +77,8 @@ def publish_train_success(
             view, request, start, binding, origins=origins,
         )
         if existing := view.attempt_ref(attempt):
-            committed = view.read_owned_success(existing).receipt
+            published = view.read_owned_success(existing)
+            committed = published.receipt
             if (
                 committed.attempt != attempt or committed.request != request or committed.target != target
                 or not states_made(committed, products, view.held_receipt) or committed.provider != provider
@@ -88,7 +89,7 @@ def publish_train_success(
             ):
                 raise ValueError("Published Train attempt differs from the accepted result")
             view.ensure_published_run_ref(existing, committed)
-            return existing.model_dump(mode="json")
+            return published
         files = {file["path"]: (file["sha256"], file["size_bytes"]) for file in completion["files"]}
         manifest_path = checkpoint_root / relative
         manifest = _check_model_slot(store_root, manifest_path, pointer, product)
@@ -120,7 +121,7 @@ def publish_train_success(
             continuation=continuation, recovery=recovery, provider=provider, target=target,
             execution_evidence=execution_evidence,
         )
-    return published.ref.model_dump(mode="json")
+    return published
 
 
 def _occurrence(pointer: dict) -> CheckpointOccurrenceRef:
