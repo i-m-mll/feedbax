@@ -241,7 +241,7 @@ async def _serve(service: ServiceRuntime, paths: AppPaths) -> None:
 
     from feedbax.desktop.activity import register_activity
     from feedbax.desktop.backends import Backends
-    from feedbax.desktop.transport import DesktopTransport, ScriptedWindows
+    from feedbax.desktop.transport import ControlRouter, ScriptedWindows
     from feedbax.process_state import Use
     from feedbax.project_location import ProjectLocations
     from feedbax.web.boundary import RefusalBoundary, request_failed_contract
@@ -254,7 +254,7 @@ async def _serve(service: ServiceRuntime, paths: AppPaths) -> None:
     app.add_middleware(RefusalBoundary)
     windows = ScriptedWindows()
     backends = Backends(paths, service, holds_window=windows.holds)
-    transport = DesktopTransport(app, None, use=Use(backends.idle_seconds))
+    transport = ControlRouter(app, use=Use(backends.idle_seconds))
 
     class Server(uvicorn.Server):
         def capture_signals(self):

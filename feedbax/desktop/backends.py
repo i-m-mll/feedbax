@@ -65,7 +65,7 @@ class ProjectWindow:
 type Window = HomeWindow | ProjectWindow
 
 
-def _ticket_body(window: Window) -> dict:
+def ticket_body(window: Window) -> dict:
     """What a backend's own ticket route is asked for ``window``."""
     match window:
         case ProjectWindow(location=location, declaration=declaration):
@@ -140,7 +140,7 @@ class _Backend:
                     updated = previous.model_copy(update={"folders": tuple(folders.values())})
                     updated.write(self.record_path)
                     self.record = updated
-        selected = _ticket_body(window)
+        selected = ticket_body(window)
         held: list[socket.socket] = []
 
         def connected(call: socket.socket) -> None:
