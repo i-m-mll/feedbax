@@ -14,7 +14,7 @@ from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.refusal import PreferencesTooLarge, Refused
 from feedbax.contracts.window_arrangement import WindowArrangement
 from feedbax._private_json import read_private_json, read_private_json_value, write_private_json
-from feedbax.project_folder import ProjectFolderLocation
+from feedbax.project_location import ProjectFolderLocation
 
 _MAX_BYTES = 128 * 1024
 _MAX_WINDOW_SESSION_BYTES = 1024 * 1024

@@ -237,7 +237,7 @@ def copy_folder(source: Path, target: Path) -> None:
 
 
 def project_id(folder: Path) -> str:
-    from feedbax.project_folder import ProjectFolderLocation
+    from feedbax.project_location import ProjectFolderLocation
 
     return ProjectFolderLocation.selected(folder).project_id
 

@@ -36,7 +36,8 @@ from feedbax.contracts.result_keeping import StudioKeptResults, StudioPlannedOut
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch, StudioProjectPatchBatch
 from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document
 from feedbax.contracts.stored_regions import StoredRegionResolver
-from feedbax.jobs import JobService, host_absent, run_label
+from feedbax.jobs import JobService, run_label
+from feedbax.job_status import host_absent
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.outputs import HostFacts, read_result

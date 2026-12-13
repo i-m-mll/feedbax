@@ -16,7 +16,7 @@ from feedbax.contracts.stored_members import scoped_set_member_id
 from feedbax.contracts.studio_sets import StudioMemberKey, StudioSetMembersRequest
 from feedbax.contracts.studio_trials import StudioMemberRange
 from feedbax.execution.trial_record import SetChoices, trial_set_entries
-from feedbax.web.services.project_folder import ProjectFolderInvalid
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.web.services.set_authoring import set_members
 from tests.support.set_view import BASE, PROJECT
 

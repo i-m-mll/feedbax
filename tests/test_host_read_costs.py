@@ -22,7 +22,8 @@ from feedbax.contracts.model_checkpoint import model_replica_array_path
 from feedbax.contracts.project import Project
 from feedbax.contracts.jobs import StudioActivityJob
 from feedbax.host import AdmissionItem, Edge, HostClient, ladder
-from feedbax.jobs import JobService, host_cursor, take_custody
+from feedbax.jobs import JobService, take_custody
+from feedbax.job_status import host_cursor
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.method_checkpoint import verify_method_checkpoint_content

@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.refusal import FolderBusy, FolderNotListed, FolderRefused, Refused
 from feedbax.contracts.studio_project import StudioOpenedFolder
-from feedbax.project_folder import ProjectFolderLocation
+from feedbax.project_location import ProjectFolderLocation
 from feedbax.web.api.projects import _NO_STORE, _project_response
 from feedbax.web.launcher import Refused as LauncherRefused, StudioLauncher
 
@@ -36,7 +36,7 @@ async def open_folder(request: Request, response: Response):
         return Response(status_code=204, headers=_NO_STORE)
     folders = request.app.state.project_folders
     def select() -> ProjectFolderLocation:
-        location = folders.select_native_folder(chosen.folder)
+        location = folders.locations.folder(chosen.folder)
         location.verify_declaration()
         return location
 

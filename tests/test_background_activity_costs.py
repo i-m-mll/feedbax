@@ -1,6 +1,6 @@
 """What the menu-bar item's Activity read costs the Host, and whether it keeps an idle Host alive.
 
-Studio's menu-bar item reads `JobService.background_activity` twice a second for as long as Studio runs. Its Host work
+Studio's menu-bar item reads `background_activity` twice a second for as long as Studio runs. Its Host work
 follows the live jobs and the events since its cursor, never the Host's finished jobs or earlier history, and its reads
 do not count as use of the Host.
 """
@@ -12,12 +12,12 @@ import time
 
 import pytest
 
-from tests.support.application_registry import new_application_registry_bundle
 from feedbax.contracts.refusal import Refused
 from feedbax.feeds import Cursor
 from feedbax.host import HostClient
 from feedbax.host.store import Store
-from feedbax.jobs import JobService, JobStatus
+from feedbax.contracts.jobs import JobStatus
+from feedbax.desktop.activity import background_activity
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import vm_steps
 
@@ -96,8 +96,7 @@ def _counted(root: Path, *, live: int, finished: int, history: int) -> tuple[int
     _add(database, "stopped", count=1, studio=False)
     (failed,) = _add(database, "failed", count=1)
     host = _CountedHost(database)
-    jobs = JobService(host, new_application_registry_bundle())  # type: ignore[arg-type]
-    cursor, active, terminal = jobs.background_activity(after)
+    cursor, active, terminal = background_activity(host, after)  # type: ignore[arg-type]
     assert sorted(active) == sorted(running)
     assert terminal == (failed, "probe", "Train", JobStatus.FAILED)
     assert cursor == _cursor(database)
@@ -129,7 +128,6 @@ def test_an_idle_host_exits_while_the_activity_read_polls_it(tmp_path, monkeypat
 
     monkeypatch.delenv(OWNER_ENV, raising=False)
     client = HostClient(tmp_path / "host", interpreter=None)
-    jobs = JobService(client, new_application_registry_bundle())
     idle = 0.5
 
     async def scenario() -> int:
@@ -141,7 +139,7 @@ def test_an_idle_host_exits_while_the_activity_read_polls_it(tmp_path, monkeypat
             nonlocal polls
             while not serving.done():
                 try:
-                    jobs.background_activity(None)
+                    background_activity(client, None)
                     polls += 1
                 except Refused:
                     if not serving.done():

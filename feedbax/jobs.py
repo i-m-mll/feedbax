@@ -20,14 +20,8 @@ from uuid import uuid4
 from pydantic import JsonValue
 
 from feedbax import phases
-from feedbax._secure_fs import (
-    SecurePathRigor,
-    directory_chain,
-    open_existing_file,
-    recheck_directory_chain,
-)
 from feedbax.checkpoint_coordinates import finite_coordinates
-from feedbax.contracts.artifact_custody import ArtifactBlobCustodyError, ContentObjectRef, StoreTransferProgress
+from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
 from feedbax.contracts import outputs
 from feedbax.contracts.base import StrictModel, diagnostic_detail
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
@@ -62,12 +56,6 @@ from feedbax.contracts.refusal import (
     AdmissionChanged, JobMissing, KeptOutput, NoSpace, ObjectInTrash, Place, Refused, RunsUnconfirmed,
 )
 from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT, LiveEvaluationObservation
-from feedbax.contracts.manifest import (
-    TrainingRunManifest,
-    canonical_manifest_path,
-    load_manifest_bytes,
-    training_run_manifest_id,
-)
 from feedbax.project_environment import WorkerRuntime
 from feedbax.planner.project_plan import (
     ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedRow, PlannedRun, ProjectPlan, RunKey, RunProblem,
@@ -94,17 +82,16 @@ from feedbax.feeds import Cursor, ReadAgain
 from feedbax.host import Admission, AdmissionItem, Edge, HostClient, Job, Launch
 from feedbax.host.live_evaluate import DELEGATION_EVENT
 from feedbax.host.plan_history import plan_run_key
-from feedbax.host.protocol import EVALUATE_ENTRYPOINT, JsonObject, LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, HostCursor, ReusePolicy, can_resume_attempt
+from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIVE_STATES, JsonObject, LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, ReusePolicy, can_resume_attempt
 from feedbax.host.records import DeferredReuse, HeldState, JobsEvidence, KeptEvidence, TerminalReuse
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.store_format import StoreFormatError
 from feedbax.persistence.evidence import EvidenceSegment
 from feedbax.contracts.refusal import NoSuchOutput, ProducerHasNoResult, Refusal, UpdateNotSaved
 from feedbax.contracts.dataset import OutputNotKept
 from feedbax.persistence.outputs import (
     HostFacts, Last, Names, Pending, Read, Updates, can_still_publish, checkpoint_members, checkpoint_pin, checkpoint_read,
-    launch_checkpoint, read_result, resolve, series_gaps,
+    read_result, resolve, series_gaps,
 )
 from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.result_accounts import (
@@ -114,6 +101,10 @@ from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.validity.admission import LONG_RECEIPT_DURATION, QUICK_RECEIPT_DURATION, validity_reason
 from feedbax.validity.kept import KeptValidity
 from feedbax.host_evidence import KeptHostEvidence
+from feedbax.job_status import (
+    host_absent, host_cursor, is_light_request, is_studio_job, job_phase, job_status, recorded_result, recorded_view,
+    result_intact, unread_status, verified_training_receipt, wire_cursor,
+)
 from feedbax.persistence.canonical_evaluate import ROLLOUT_JAX_BACKEND, ROLLOUT_JAX_ENABLE_X64
 from feedbax.persistence.canonical_train import (
     BoundStudioTrainingJobInput,
@@ -144,7 +135,7 @@ type StepGuards = Callable[[str, str], Sequence[Guard]]
 
 DEFAULT_AUTOMATIC_RUN: AutomaticRun = "no_train"
 
-_LIVE_STATES = frozenset({"queued", "assigned", "running", "stopping"})
+_LIVE_STATES = frozenset(LIVE_STATES)
 _HOST_ONLY_EVENTS = frozenset({"dependency_bound", "continued", "kept"})
 _CHECKPOINT_ACTIVITY_EVENTS = frozenset({LIVE_EVALUATE_POINT, DELEGATION_EVENT})
 _ACTIVITY_EVENTS = frozenset(
@@ -207,14 +198,6 @@ class ActivityPage:
     requests: frozenset[str]
     """The requests of every event the page read, shown or not: the names of the Host's change."""
     entries: tuple[ActivityEntry, ...]
-
-
-def host_cursor(cursor: HostCursor) -> Cursor:
-    return Cursor(cursor["instance"], cursor["position"])
-
-
-def wire_cursor(cursor: Cursor | None) -> HostCursor | None:
-    return None if cursor is None else {"instance": cursor.instance, "position": cursor.position}
 
 
 def stream_events(
@@ -453,11 +436,6 @@ class AutomaticRuns:
         )
 
 
-def host_absent(error: Refused) -> bool:
-    """Whether ``error`` refused a call because no Host was running to answer it."""
-    return isinstance(error.__cause__, (FileNotFoundError, ConnectionRefusedError))
-
-
 @dataclass(frozen=True)
 class StoreReads:
     """One request's view of a Store and of the project its results are checked against. An ``exact`` request stats
@@ -574,7 +552,7 @@ class PlanJobReader:
 
         def projected(job: dict[str, Any], reads_result: bool, decides: bool) -> PlanJobAttempt:
             request_id = job["request"]
-            light = _is_light_request(request_id)
+            light = is_light_request(request_id)
             evaluate = request_id.startswith("evaluate:")
             succeeded = job["state"] == "succeeded"
             checkpoint_source = _train_checkpoint_source(job)
@@ -587,7 +565,7 @@ class PlanJobReader:
                     if isinstance(found, (ResultRemoved, *UNREAD)):
                         failure = found
                     elif request_id.startswith("train:"):
-                        verified_train = _verified_training_receipt(job, view)
+                        verified_train = verified_training_receipt(job, view)
                         if verified_train is not None:
                             standing, (receipt, metric_names) = found, verified_train
                     else:
@@ -618,10 +596,10 @@ class PlanJobReader:
             )
             if not intact and not reads_result:
                 failure = view.removal(job["id"])
-            status, reason = _job_status(job, result=intact if failure is None else failure)
+            status, reason = job_status(job, result=intact if failure is None else failure)
             evaluated = standing is not None and receipt is not None and standing.success.evaluation_manifest is not None
             return PlanJobAttempt(
-                job["id"], status, _job_phase(job),
+                job["id"], status, job_phase(job),
                 _job_progress(job), reason, receipt, binding_sha256,
                 running_since_ms=_running_since_ms(job),
                 continues=job["continues"],
@@ -1242,7 +1220,7 @@ class JobService(PlanJobReader):
                 store_id is not None and job.get("store_id") == store_id and job["state"] in _LIVE_STATES
             ))
             and (job["state"] in _LIVE_STATES | {"not_chosen"} or (
-                include_success and job["state"] == "succeeded" and _result_intact(view, job) is True
+                include_success and job["state"] == "succeeded" and result_intact(view, job) is True
             ))
         )), None)
 
@@ -1829,7 +1807,7 @@ class JobService(PlanJobReader):
         # A light run's earlier attempts at its address, whose results estimate its size when its request changed.
         light_addresses = sorted({
             candidate.run_key for candidate in candidates
-            if isinstance(candidate, _Candidate) and _is_light_request(candidate.request)
+            if isinstance(candidate, _Candidate) and is_light_request(candidate.request)
         })
         own = {candidate.id for candidate in candidates if isinstance(candidate, _Candidate)}
         anchors = {
@@ -1857,7 +1835,7 @@ class JobService(PlanJobReader):
             history: dict[str, list[dict[str, Any]]] = {}
             attempts: dict[str, dict[str, Any]] = {}
             for row in rows:
-                if _is_studio_job(row) and (
+                if is_studio_job(row) and (
                     row["data"].get("manifest_root") == record["command"]["store"]
                     or (store_id is not None and row.get("store_id") == store_id and row["state"] in _LIVE_STATES)
                 ):
@@ -2191,7 +2169,7 @@ class JobService(PlanJobReader):
         self, rows: Sequence[dict[str, Any]], *, pending: set[str], collected: set[str],
     ) -> tuple[StudioActivityJob, ...]:
         """Use observed venue state until verified local custody is available."""
-        by_id = {row["id"]: row for row in rows if _is_studio_job(row)}
+        by_id = {row["id"]: row for row in rows if is_studio_job(row)}
         seen = self.host.record_get_many([_seen_key(job) for job in by_id])
         result = []
         for job, row in by_id.items():
@@ -2230,58 +2208,10 @@ class JobService(PlanJobReader):
         self.host.record_put(_seen_key(job.job_id), {"seen": True})
         return job.model_copy(update={"seen": True})
 
-    def background_activity(
-        self, after: Cursor | None,
-    ) -> tuple[Cursor | None, list[str], tuple[str, str, str, JobStatus] | None]:
-        """Read active attempts and new terminal Activity rows without starting the Host or counting as its use.
-
-        Reads the live jobs, the events after `after`, and the rows of the terminal events among them, so its work
-        follows those and not the Host's finished jobs or history. A cursor the Host cannot answer from is answered
-        with the current one and no row."""
-        try:
-            snapshot = self.host.jobs_snapshot(states=sorted(_LIVE_STATES), start_host=False, background=True)
-        except Refused as error:
-            if host_absent(error):
-                return after, [], None
-            raise
-        active = [row["id"] for row in snapshot["jobs"] if _is_studio_job(row)]
-        cursor = host_cursor(snapshot["cursor"])
-        if after is None or after == cursor:
-            return cursor, active, None
-        page = self.host.events(wire_cursor(after), start_host=False, background=True)
-        if "read_again" in page:
-            return cursor, active, None
-        events = [
-            event for event in page["events"] if event["cursor"] <= cursor.position and event["kind"] == "terminal"
-        ]
-        ended = {event["job_id"] for event in events}
-        terminal = {
-            row["id"]: row
-            for row in (
-                self.host.jobs_snapshot(job_ids=tuple(ended), start_host=False, background=True)["jobs"]
-                if ended else ()
-            )
-            if _is_studio_job(row) and row["state"] in {"succeeded", "failed"}
-        }
-        for event in events:
-            if (row := terminal.get(event["job_id"])) is None:
-                continue
-            status, _ = _job_status(
-                row, result=(
-                    row["state"] != "succeeded" or _recorded_result(_recorded_view(row), row, _result_intact)
-                ),
-            )
-            if status in {JobStatus.SUCCEEDED, JobStatus.FAILED}:
-                return (
-                    Cursor(cursor.instance, event["cursor"]), active,
-                    (row["id"], row["project"], row["data"]["label"], status),
-                )
-        return Cursor(cursor.instance, min(cursor.position, page["cursor"]["position"])), active, None
-
     def stop(self, job_ids: Sequence[str], mode: StopMode) -> list[StudioJobStopItem]:
         ids = tuple(dict.fromkeys(job_ids))
         eligible = tuple(
-            row["id"] for row in self.host.jobs_snapshot(job_ids=ids)["jobs"] if _is_studio_job(row)
+            row["id"] for row in self.host.jobs_snapshot(job_ids=ids)["jobs"] if is_studio_job(row)
         )
         outcomes = (
             {result["job_id"]: result for result in self.host.stop(eligible, mode)}
@@ -2382,7 +2312,7 @@ class JobService(PlanJobReader):
         from feedbax.persistence.train_job import read_named_train_job
 
         rows = cast(list[dict[str, Any]], self.host.jobs(job_id=job_id, include_launch=True))
-        row = rows[0] if rows and _is_studio_job(rows[0]) and rows[0]["project"] == project else None
+        row = rows[0] if rows and is_studio_job(rows[0]) and rows[0]["project"] == project else None
         if row is not None:
             if not row["request"].startswith("train:"):
                 raise _not_resumable(row["request"])
@@ -2425,7 +2355,7 @@ class JobService(PlanJobReader):
 
     def acknowledge(self, job_id: str) -> StudioActivityJob:
         rows = self.host.jobs(job_id=job_id)
-        if not rows or not _is_studio_job(rows[0]):
+        if not rows or not is_studio_job(rows[0]):
             raise job_missing(job_id)
         if rows[0]["state"] in _LIVE_STATES:
             raise JobConflict("Only a finished run can be acknowledged.")
@@ -2462,7 +2392,7 @@ class JobService(PlanJobReader):
     def run_events(self, job_id: str) -> list[StudioJobEvent]:
         """One Studio job's events in order, as its run shows them: without continuation markers."""
         rows = self.host.jobs(job_id=job_id)
-        if not rows or not _is_studio_job(rows[0]):
+        if not rows or not is_studio_job(rows[0]):
             raise job_missing(job_id)
         events: list[StudioJobEvent] = []
         after = 0
@@ -2488,7 +2418,7 @@ class JobService(PlanJobReader):
         if not visible:
             return [], {}
         ids = tuple(dict.fromkeys(event["job_id"] for event in visible))
-        rows = {row["id"]: row for row in self.host.jobs_snapshot(job_ids=ids)["jobs"] if _is_studio_job(row)}
+        rows = {row["id"]: row for row in self.host.jobs_snapshot(job_ids=ids)["jobs"] if is_studio_job(row)}
         projected = []
         for event in visible:
             row = rows.get(event["job_id"])
@@ -2619,7 +2549,7 @@ class JobService(PlanJobReader):
 
     def _activity_results(self, rows: list[dict[str, Any]]) -> dict[str, StudioActivityJob | InvalidJobRecord]:
         """Project each Studio row on its own, so one invalid record fails only itself."""
-        rows = [row for row in rows if _is_studio_job(row)]
+        rows = [row for row in rows if is_studio_job(row)]
         if not rows:
             return {}
         seen = self.host.record_get_many(
@@ -2642,7 +2572,7 @@ class JobService(PlanJobReader):
         def view(job: dict[str, Any]) -> ResultView | ResultNotKnown:
             root = job["data"]["manifest_root"]
             if root not in views:
-                views[root] = _recorded_view(job)
+                views[root] = recorded_view(job)
             return views[root]
 
         for row in rows:
@@ -2653,10 +2583,10 @@ class JobService(PlanJobReader):
                 source = retained.get(row["outcome"]["retained_attempt"]) if reused else row
                 receipt = source["outcome"]["receipt"] if reused and source is not None else None
                 if source is None:
-                    found = _recorded_result(view(row), row, _collected_result)
+                    found = recorded_result(view(row), row, _collected_result)
                     intact, receipt = (found, None) if isinstance(found, ResultNotKnown) else found
                 elif source["state"] == "succeeded":
-                    intact = _recorded_result(view(source), source, _result_intact)
+                    intact = recorded_result(view(source), source, result_intact)
                 else:
                     intact = not reused
                 result[row["id"]] = _project_activity(
@@ -2695,10 +2625,6 @@ def _saved_plan_command(
 def _resume_command(until: int | None) -> dict[str, Any] | None:
     """The recorded command of a Resume that stops at ``until``."""
     return {"until": until} if until is not None else None
-
-
-def _is_light_request(request: str) -> bool:
-    return request.partition(":")[0] in outputs.light_kinds()
 
 
 def _selected_requests(plan: ProjectPlan, selected: Collection[RunKey | ElementKey]) -> tuple[RequestId, ...]:
@@ -3028,7 +2954,7 @@ def _within_volumes(
                 case Custody.NOT_KEPT:
                     charge[1] += size
     held_now = held() if any(not_kept for _, not_kept in steps.values()) or any(
-        _is_light_request(candidate.request) for candidate in runs
+        is_light_request(candidate.request) for candidate in runs
     ) else _NOTHING_HELD
     space = _VolumeSpace()
     space.draw(host_root, held_now["bytes"])
@@ -3057,7 +2983,7 @@ def _within_volumes(
 
 def _charged(candidate: _Candidate) -> bool:
     """Whether the volume check charges a run: an Evaluate or a light run."""
-    return _is_evaluate(candidate) or _is_light_request(candidate.request)
+    return _is_evaluate(candidate) or is_light_request(candidate.request)
 
 
 def _is_evaluate(candidate: _Candidate) -> bool:
@@ -3082,7 +3008,7 @@ def _read_elsewhere(runs: Sequence[_Candidate], predicted: Mapping[str, Mapping[
     output of an Analyze node kept that a light run of another step reads."""
     by_id = {candidate.id: candidate for candidate in runs}
     read_by_other = {
-        edge.job_id for reader in runs if _is_light_request(reader.request) for edge in reader.edges
+        edge.job_id for reader in runs if is_light_request(reader.request) for edge in reader.edges
         if (producer := by_id.get(edge.job_id)) is not None and _step(producer) != _step(reader)
     }
     return tuple(
@@ -3263,10 +3189,6 @@ def can_resume_job(job: dict[str, Any]) -> bool:
         and job["request"].startswith("train:")
         and can_resume_attempt(job["state"], job.get("checkpoint"), job["delivery"])
     )
-
-
-def _is_studio_job(row: dict[str, Any]) -> bool:
-    return "run_key" in row["data"]
 
 
 def _is_studio_submission(submission: dict[str, Any]) -> bool:
@@ -3541,36 +3463,6 @@ def _retained_standing(view: ResultView, request: RequestId, attempt: str) -> Re
     return None if isinstance(standing, UNREAD) or standing.success.attempt != attempt else standing
 
 
-def _recorded_view(job: dict[str, Any]) -> ResultView | ResultNotKnown:
-    """A view of the Store a job's record names, opened as a recorded path: never converted, and recording no
-    damage."""
-    try:
-        return ResultView(Path(job["data"]["manifest_root"]), recorded=True)
-    except StoreFormatError:
-        return ResultNotKnown(_OTHER_FORMAT)
-    except (OSError, ArtifactBlobCustodyError):
-        return ResultNotKnown(_UNREADABLE_STORE)
-
-
-_OTHER_FORMAT = "The Store is in a format only its own project converts."
-_UNREADABLE_STORE = "The Store cannot be read."
-
-
-def _recorded_result[T](
-    view: ResultView | ResultNotKnown, job: dict[str, Any], read: Callable[[ResultView, dict], T],
-) -> T | ResultNotKnown:
-    """``read`` of ``job`` in a recorded Store's view, or why that Store's result is not known; another Store's rows
-    are not affected."""
-    if isinstance(view, ResultNotKnown):
-        return view
-    try:
-        return read(view, job)
-    except StoreFormatError:
-        return ResultNotKnown(_OTHER_FORMAT)
-    except OSError:
-        return ResultNotKnown(_UNREADABLE_STORE)
-
-
 def _collected_result(
     view: ResultView, job: dict[str, Any],
 ) -> tuple[bool | ResultRemoved | ObjectInTrash, dict | None]:
@@ -3581,18 +3473,6 @@ def _collected_result(
     if standing is None:
         return view.removal(attempt) or False, None
     return True, standing.receipt.model_dump(mode="json")
-
-
-def _result_intact(view: ResultView, job: dict[str, Any]) -> bool | ResultRemoved | ObjectInTrash:
-    """Whether a succeeded job's result is intact, or how a removal took it or an object of it."""
-    found = view.job_standing(job)
-    if isinstance(found, (ResultRemoved, ObjectInTrash)):
-        return found
-    if isinstance(found, str):
-        return False
-    return (
-        not job["request"].startswith("train:") or _verified_training_receipt(job, view) is not None
-    )
 
 
 def _evaluation_result(
@@ -3630,7 +3510,7 @@ def _retained_plan_attempt(
     from feedbax.persistence.effective_success import PublishedSuccess
 
     def unread_attempt(attempt: str, failure: Unread) -> PlanJobAttempt:
-        status, reason = _unread_status(failure)
+        status, reason = unread_status(failure)
         return PlanJobAttempt(
             attempt, status, None, None, reason, None, request_id=request, host_job=False,
             trash=failure if isinstance(failure, ObjectInTrash) else None,
@@ -3657,58 +3537,15 @@ def _retained_plan_attempt(
         success.attempt, JobStatus.SUCCEEDED, None, progress, None, standing.receipt,
         checkpoint_source=standing.checkpoint_source,
         output_size_bytes=standing.evaluated_size,
-        light_success=success if _is_light_request(request) else None,
+        light_success=success if is_light_request(request) else None,
         train_request=success.request if clock is not None else None,
         host_job=False,
         validity=validity, notice=ResultNotice(observer, view, published) if observer is not None else None,
         provenance=standing.provenance, request_id=request,
         target=success.target,
-        evidence=standing.evidence if _is_light_request(request) else None,
+        evidence=standing.evidence if is_light_request(request) else None,
         detail=ResultDetail(view, ref) if evaluated else None,
     )
-
-
-def _verified_training_receipt(
-    job: dict[str, Any], view: ResultView,
-) -> tuple[JobReceipt, tuple[str, ...]] | None:
-    """Authenticate the successful manifest named by this exact Host attempt, and name its numeric summary metrics."""
-    try:
-        receipt = JobReceipt.model_validate((job.get("outcome") or {}).get("receipt"))
-        job_id = job["id"]
-        if receipt.manifest_id != training_run_manifest_id(job_id):
-            return None
-        path = canonical_manifest_path("TrainingRunManifest", receipt.manifest_id, root=view.store.root)
-        return receipt, view.keep(
-            ("training manifest", job_id, receipt.manifest_sha256),
-            lambda: _read_training_metric_names(path, receipt, job_id),
-        )
-    except (OSError, ValueError):
-        return None
-
-
-def _read_training_metric_names(path: Path, receipt: JobReceipt, job_id: str) -> tuple[str, ...]:
-    with directory_chain(
-        path.parent, create=False, error_factory=ValueError, context="training receipt"
-    ) as directories:
-        descriptor, _ = open_existing_file(
-            path.name, dir_fd=directories[-1][1],
-            rigor=SecurePathRigor.REGULAR_FILE_IDENTITY,
-            error_factory=ValueError, context="training receipt",
-        )
-        with os.fdopen(descriptor, "rb") as stream:
-            raw = stream.read()
-        recheck_directory_chain(directories, error_factory=ValueError, context="training receipt")
-    if sha256(raw).hexdigest() != receipt.manifest_sha256 or not raw.lstrip().startswith(b"{"):
-        raise ValueError("The training manifest has changed.")
-    manifest = load_manifest_bytes(raw)
-    if (
-        not isinstance(manifest, TrainingRunManifest)
-        or (manifest.id, manifest.job_id, manifest.status) != (receipt.manifest_id, job_id, "completed")
-    ):
-        raise ValueError("The training manifest belongs to a different attempt.")
-    return tuple(sorted(
-        name for name, value in manifest.summary_metrics.items() if type(value) in (int, float)
-    ))
 
 
 def _train_checkpoint_source(job: dict[str, Any]) -> StudioTrainCheckpointSource | None:
@@ -3728,28 +3565,9 @@ def _job_progress(job: dict[str, Any]) -> JobProgress | None:
     return JobProgress.model_validate(fields) if fields else None
 
 
-_RAN_PHASES = frozenset({"running", "finalizing"})
-"""The phases of an attempt that has started its work; before them a running attempt is starting."""
-
-
-def _job_phase(job: dict[str, Any]) -> str | None:
-    return (job.get("phase") or {}).get("phase")
-
-
 def _running_since_ms(job: dict[str, Any]) -> int | None:
     phase = job.get("phase") or {}
     return phase.get("at_ms") if job["state"] in _LIVE_STATES and phase.get("phase") == "running" else None
-
-
-def _unread_status(failure: ResultRemoved | ResultNotKnown | Unread) -> tuple[JobStatus, str | None]:
-    """The status and reason of an attempt whose result cannot be read: removed, when a retirement removed it or the
-    trash holds an object of it, which a restore puts back; not known, when its Store was not read; else corrupt, for
-    ``failure``'s reason."""
-    if isinstance(failure, str):
-        return JobStatus.CORRUPT, failure
-    if isinstance(failure, ResultNotKnown):
-        return JobStatus.NOT_KNOWN, failure.reason
-    return JobStatus.REMOVED, None
 
 
 def _refuse_trash(error: Exception) -> str:
@@ -3758,43 +3576,6 @@ def _refuse_trash(error: Exception) -> str:
     if isinstance(failure := unread(error, str(error)), ObjectInTrash):
         raise Refused(failure) from None
     return failure
-
-
-def _job_status(
-    job: dict[str, Any], *, result: bool | ResultRemoved | ResultNotKnown | Unread,
-) -> tuple[JobStatus, str | None]:
-    """A job's status and reason; ``result`` says whether a succeeded job's result is intact, or how a retirement
-    removed it, which removal holds an object of it, or why it cannot be read."""
-    state = job["state"]
-    outcome = job.get("outcome") or {}
-    reason = outcome.get("reason") or (outcome.get("error") or {}).get("message")
-    kind = job["request"].partition(":")[0]
-    evaluate = kind == "evaluate"
-    if state == "succeeded" and result is not True:
-        label = {"train": "training", "evaluate": "evaluation"}.get(kind, kind)
-        return _unread_status(f"The {label} receipt is missing or has changed." if result is False else result)
-    if state == "assigned" or (state == "running" and _job_phase(job) not in _RAN_PHASES):
-        return JobStatus.STARTING, reason
-    if state == "queued":
-        if _is_light_request(job["request"]):
-            waiting = any(not edge["satisfied"] for edge in job["edges"])
-            return JobStatus.QUEUED, "Waiting for producer results." if waiting else "Waiting for a light worker slot."
-        if evaluate and any(
-            edge.get("authenticated_completion") and not edge["satisfied"] for edge in job["edges"]
-        ):
-            launch = job.get("launch") or {}
-            selector = ((launch.get("payload") or {}).get("canonical_request") or {}).get("checkpoint")
-            if selector and selector.get("kind") == "best_rank":
-                return JobStatus.QUEUED, "Waiting for all Best candidate Train results."
-            reader = launch_checkpoint(job["request"], launch.get("payload") or {})
-            if reader is not None and series_gaps(reader[1]):
-                read = checkpoint_read(reader[1])
-                assert read is not None and isinstance(read.items, Updates)
-                updates = ", ".join(map(str, read.items.updates))
-                return JobStatus.QUEUED, f"Waiting for Train checkpoint selection (requested updates {updates})."
-            return JobStatus.QUEUED, "Waiting for the Train checkpoint."
-        return JobStatus.QUEUED, "Waiting for an evaluation slot." if evaluate else "Waiting for a training slot."
-    return JobStatus(state), reason
 
 
 def active_plan_attempt(attempts: Sequence[PlanJobAttempt]) -> PlanJobAttempt | None:
@@ -3852,7 +3633,7 @@ def held_activity(attempt: Mapping[str, Any], store: Path) -> StudioActivityJob:
             entry = read_named_train_job(ImmutableArtifactBlobProvider(store), job["id"])
         except (OSError, ValueError) as error:
             failure = unread(error, "The run's collected checkpoint is unreadable.")
-            status, reason = _unread_status(failure)
+            status, reason = unread_status(failure)
             activity = _project_activity(job, result=True, seen=True, earlier_definition=False, actor=None)
             return activity.model_copy(update={
                 "status": status, "reason": reason, "can_resume": False, "allowed_actions": [],
@@ -3882,10 +3663,10 @@ def _project_activity(
         status, reason = JobStatus.SUCCEEDED, "Reused the retained result."
         outcome = {"outcome": "succeeded", "receipt": reused_receipt}
     elif state == "reused":
-        status, reason = _unread_status("The retained result is unavailable." if result is False else result)
+        status, reason = unread_status("The retained result is unavailable." if result is False else result)
         outcome = None
     else:
-        status, reason = _job_status(job, result=result)
+        status, reason = job_status(job, result=result)
     resumable = can_resume_job(job)
     if state == "stopping":
         actions = ["force"]
@@ -3900,7 +3681,7 @@ def _project_activity(
         kind=job["request"].partition(":")[0],
         continues=job.get("continues"),
         status=status,
-        phase=_job_phase(job),
+        phase=job_phase(job),
         reason=reason,
         can_resume=resumable,
         allowed_actions=actions,

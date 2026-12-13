@@ -30,7 +30,7 @@ from feedbax.host import HostClient
 from feedbax.host.python import BYTECODE_DIRECTORY, python_argv
 from feedbax.host.source import host_source
 from feedbax.project_environment import EnvironmentFailure, EnvironmentFault, UvProject, environment_root
-from feedbax.project_folder import ProjectFolderLocation
+from feedbax.project_location import ProjectFolderLocation
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.checked_runs import checked_train_runs
 from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, analysis_step, environment_project

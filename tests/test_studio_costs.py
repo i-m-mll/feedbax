@@ -2331,7 +2331,7 @@ def _demand_calls(root: Path, steps: int, revisions: int, step: str = "report-0"
         saved = folders.read(NAME).revision
         if revision < revisions:
             folders.read_plan(NAME, revision=saved)
-    location = folders._folder(NAME)
+    location = folders.locations.named(NAME)
     text = folders._read_authored_snapshot(location, revision=saved, declaration=None)
     with answering(), _python_calls() as calls:
         folders._compile(location, text, steps={("default", step)})
@@ -3154,7 +3154,8 @@ def test_a_backend_starts_without_reading_its_recorded_folders_and_reads_only_th
     """Caught: a backend's start reads the folders its record lists, compiles, or calls the Host before a request
     asks, or a request for one recorded project reads another."""
     from feedbax import project_folder
-    from feedbax.project_folder import CompileSessions, ProjectFolderLocation
+    from feedbax.project_folder import CompileSessions
+    from feedbax.project_location import ProjectFolderLocation
     from tests.support.compile_projects import branching
 
     recorded = []
