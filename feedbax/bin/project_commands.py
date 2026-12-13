@@ -506,6 +506,10 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
     json_argument(retired)
     project_argument(retired, option=True)
 
+    converted = commands.add_parser("converted", help="Show what the Store's conversion of request ids restated and left.")
+    json_argument(converted)
+    project_argument(converted)
+
     export = commands.add_parser("export", help="Export an exact committed receipt to a same-volume packet.")
     export.add_argument("attempt", metavar="ATTEMPT", help="Committed receipt attempt ID.")
     export.add_argument("--dest", dest="packet_dir", type=Path, required=True, help="Destination packet directory.")
