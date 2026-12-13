@@ -57,8 +57,12 @@ def _jobs(client):
 
 
 def terminal_without_rpc(database: Path, *, count: int = 2):
+    """The venue Host's job rows once ``count`` of them have an outcome, read from its database; None before. The
+    database exists before the Host has created its tables."""
     if not database.exists():
         return None
     with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone() is None:
+            return None
         rows = db.execute("SELECT id, state, outcome FROM jobs ORDER BY seq").fetchall()
     return rows if len(rows) == count and all(row[2] is not None for row in rows) else None

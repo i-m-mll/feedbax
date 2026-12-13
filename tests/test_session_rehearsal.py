@@ -274,7 +274,7 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
         provider._write_resource(other)
 
         rows = wait_until(lambda: terminal_without_rpc(venue / "host" / "host.sqlite"))
-        assert [row[1] for row in rows] == ["succeeded", "succeeded"], rows
+        assert [row[1] for row in rows] == ["succeeded", "succeeded"], str(rows)
         train_id, evaluation_id = (row[0] for row in rows)
         # Caught: a venue Host deleting a succeeded Train's progress rows, which the page reads until collection.
         with closing(sqlite3.connect(f"{(venue / 'host' / 'host.sqlite').as_uri()}?mode=ro", uri=True)) as venue_db:

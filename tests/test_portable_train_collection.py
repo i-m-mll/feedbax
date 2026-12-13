@@ -26,8 +26,11 @@ from feedbax.orchestration.targets import TargetRegistry
 from feedbax.orchestration.venue_jobs import VenueJobs
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.committed import CommittedResults
 from feedbax.persistence.evidence import read_result_evidence
+from feedbax.persistence.liveness import Days
 from feedbax.persistence.receipt_closure import ReceiptClosure
+from feedbax.persistence.retirement import apply_retirement, plan_retirement, select_attempts
 from feedbax.persistence.ssh_store import SSHStoreConnection
 from feedbax.persistence.train_job import (
     attempt_checkpoints, held_train_job_ref, held_train_tip, read_train_job,
@@ -152,6 +155,12 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
         # The run's scene is its last frame on the machine, kept here when it was observed.
         assert (remote.venue_frame(str(control_item.job_id)) or {}).get("completed_updates") == 64
         assert held_train_tip(destination, final.request.id) == final.ref
+        # The control's result is retired: a request with a result here is not resumed, and its held attempts end.
+        selection = select_attempts(destination, attempts=(str(control_item.job_id),), selectors=("control",))
+        planned = plan_retirement(destination, selection)
+        assert not planned.refusals, planned.refusals
+        apply_retirement(planned, planned.plan.id, reason="control", source="test", keep_removed=Days(0))
+        assert CommittedResults(destination).authored_ref(final.request.id) is None
 
         # Observation keeps one attachment to an open machine, and attaches again after a pass that failed.
         observe()
