@@ -268,6 +268,29 @@ def add_held_reader(journey: Journey) -> None:
     journey.run()
 
 
+def _synthesized_train(definition: dict) -> None:
+    """Add `synth_train`, a Train that starts from the Synthesize's Model."""
+    train = deepcopy(definition["steps"]["train"])
+    train["label"] = "Trained synthesized"
+    train["base"]["inline"]["trial_documents"] = {
+        "model": {"document": "point-mass"}, "task": {"document": "synth-task"},
+        "objective": {"document": "synth-objective"},
+    }
+    train["base"]["inline"]["checkpoint_initialization"] = "initialize_from"
+    train["inputs"] = {"checkpoint": {"step": "synthesize"}}
+    definition["steps"]["synth_train"] = train
+
+
+def add_synthesized_train(journey: Journey) -> None:
+    """Add a Train that starts from the Synthesize's Model, without running it."""
+    journey.edit(_synthesized_train)
+
+
+def again_synthesize(journey: Journey) -> None:
+    """Run the Synthesize again: its Evaluate and that Evaluate's reader read its new result."""
+    journey.run("synthesize", again=True)
+
+
 def resume(journey: Journey) -> None:
     journey.succeeds("resume", ".", "train_c")
     journey.settle(journey.jobs()[-1]["project"])
@@ -297,6 +320,8 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "status": status,
     "resume": resume,
     "add reader of the held checkpoint": add_held_reader,
+    "add synthesized train": add_synthesized_train,
+    "again synthesize": again_synthesize,
 }
 
 @pytest.fixture(scope="session")
