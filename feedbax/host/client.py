@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, cast
 from feedbax.host import cache
 from feedbax.contracts.execution_target import HostRuntime
 from feedbax.contracts.refusal import (
-    HostClientClosed, HostDidNotStart, HostDidNotStop, HostDisconnected, HostSourceDiffers, HostUnanswered,
+    HostClientClosed, HostDidNotStart, HostDisconnected, HostSourceDiffers, HostUnanswered,
     MessageTooLarge, OutcomeUnknown, Refused,
 )
 from feedbax.host import logs
@@ -45,7 +45,7 @@ from feedbax.host.records import Admission, AdmissionItem, JobsSnapshot, Touched
 from feedbax.host.source import HostSource
 from feedbax.home import HOST_ROOT_VARIABLE, home_directory
 from feedbax.process_state import (
-    WAIT_NOTICE_SECONDS, Absent, Answer, Failed, Kind, Launched, Mismatch, Ready, Start, Work, held, reach,
+    WAIT_NOTICE_SECONDS, Absent, Answer, Failed, Kind, Launched, Mismatch, Ready, Start, Work, reach,
 )
 
 if TYPE_CHECKING:
@@ -106,10 +106,11 @@ def _impatient(timeout: float) -> Wait:
     return Wait(timeout, lambda: False)
 
 
-class _WhileWriting:
-    """Whether a write's wait goes on: while the Host answers `ping` and reports a write, or for `timeout` seconds.
+class _WhileWorking:
+    """Whether a write's or a shutdown's wait goes on: while the Host answers `ping` and reports a write or that it
+    is stopping, or for `timeout` seconds.
 
-    `timeout` bounds how long the Host may be silent, not how long a write may take: each window and each `ping` is
+    `timeout` bounds how long the Host may be silent, not how long its work may take: each window and each `ping` is
     half of it, so a Host that stops answering ends the wait within `timeout` seconds, raising `HostSilent`.
     """
 
@@ -123,7 +124,7 @@ class _WhileWriting:
             reply = self._ping(self.window)
         except Refused as error:
             raise HostSilent() from error
-        return "writing" in reply or time.monotonic() < self._deadline
+        return "writing" in reply or reply.get("stopping") is True or time.monotonic() < self._deadline
 
 
 class StdioAttachment:
@@ -181,14 +182,6 @@ def _receive(sock: socket.socket, wait: Wait) -> JsonObject:
         received += chunk
     line, newline, _ = bytes(received).partition(b"\n")
     return decode_line(line + newline, MAX_RPC_BYTES)
-
-
-def _running(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
 
 
 def require_matching_host(host: "HostClient", expected: HostSource) -> None:
@@ -403,10 +396,11 @@ class HostClient:
         return message
 
     def wait(self, op: str, timeout: float) -> Wait:
-        """How a call of `op` waits: a write as long as this client's Host is writing, anything else `timeout`."""
-        if op not in WRITES:
+        """How a call of `op` waits: a write or a shutdown as long as this client's Host is working on it, anything else
+        `timeout`."""
+        if op not in WRITES and op != "shutdown":
             return _impatient(timeout)
-        longer = _WhileWriting(lambda window: self.ping(timeout=window, start_host=False), timeout)
+        longer = _WhileWorking(lambda window: self.ping(timeout=window, start_host=False), timeout)
         return Wait(longer.window, longer)
 
     def ping(self, *, timeout: float | None = None, start_host: bool = True) -> JsonObject:
@@ -686,58 +680,58 @@ class HostClient:
     def retire_runtime(self, runtime: str, release: str, mode: ShutdownMode) -> JsonObject:
         """Take one step toward retiring the installed runtime on the existing Host, without launching one.
 
-        Call it again until it returns `released`, or `absent` once no Host holds the root. `unanswered` is a Host
-        that is starting or exiting.
+        Call it again until it returns `released`, or `absent` once no Host runs at the root.
         """
         return self._call_existing("retire_runtime", runtime=runtime, release=release, mode=mode)
 
-    def shutdown(self, mode: ShutdownMode = "interrupt", *, timeout: float = HANG_SECONDS) -> JsonObject:
-        """End the Host at this root, with its jobs and workers, and wait until no Host holds the root.
+    def shutdown(self, mode: ShutdownMode = "interrupt") -> JsonObject:
+        """End the Host at this root, with its jobs and workers, and wait until no Host runs at the root.
 
         Live jobs end by `mode`: `interrupt` records them as interrupted by the service, `force` and `checkpoint`
         as stopped, `checkpoint` once each has saved a checkpoint. With `defer` and a live job nothing ends and
-        the result is `deferred`. Otherwise it is `exited`, or `absent` when no Host answered. A Host that was
-        already exiting, on a signal or because its owner exited, closes the request unanswered and ends no job;
-        the result is then `exited` with no jobs. This client starts no Host after it has ended one. A Host that
-        does not answer, or that outlives `timeout` seconds, is refused.
+        the result is `deferred`. Otherwise it is `exited`, or `absent` when no Host runs. A Host that was
+        already stopping, on a signal or because its owner exited, closes the request unanswered and ends no job;
+        the result is then `exited` with no jobs. This client starts no Host after it has ended one. The wait is on
+        the Host's state, without a limit; a Host that still runs, not stopping, after it closed the request
+        unanswered is refused as unanswered.
         """
-        deadline = time.monotonic() + timeout
-        result = self._call_existing("shutdown", timeout=timeout, mode=mode)
-        if result["status"] == "unanswered":
+        if self._attachment is not None:
+            return cast(JsonObject, self._call("shutdown", start_host=False, mode=mode))
+        if isinstance(self._existing(), Absent):
+            return {"status": "absent"}
+        try:
+            result = cast(JsonObject, self._call("shutdown", start_host=False, mode=mode))
+        except Refused as error:
+            if not isinstance(error.refusals[0], (HostDisconnected, HostUnanswered)):
+                raise
             result = {"status": "exited", "jobs": []}
         if result["status"] == "deferred":
             return result
         self.prohibit_start()
-        pid = cast(int | None, result.get("pid"))
-        while (pid is not None and _running(pid)) or held(self.root / "host.lock"):
-            if time.monotonic() >= deadline:
-                raise Refused(HostDidNotStop(seconds=timeout))
-            time.sleep(0.02)
-        return result if result["status"] == "absent" else {"status": "exited", "jobs": result["jobs"]}
+        if not isinstance(self._existing(), Absent):
+            raise Refused(HostUnanswered())
+        return {"status": "exited", "jobs": result["jobs"]}
 
-    def _call_existing(self, op: str, *, timeout: float = HANG_SECONDS, **request: Json) -> JsonObject:
-        """Call the Host at this root without starting one; a Host that gives no answer is judged by its lock.
+    def _existing(self) -> Ready[JsonObject] | Mismatch[JsonObject] | Absent:
+        """The Host at this root once it answers, waiting while one is starting or stopping, without starting one."""
+        reached = reach(self.kind(), start=None)
+        assert not isinstance(reached, Failed), "a reach that starts nothing cannot fail"
+        return reached
 
-        `absent` when the address refuses and no Host holds the root. `unanswered` when a Host is starting (it holds
-        the root and has not bound its address) or exiting (it has closed its address, or closed this request
-        unanswered); ask again.
-        """
+    def _call_existing(self, op: str, **request: Json) -> JsonObject:
+        """`op`'s answer from the Host at this root, which this client does not start: once a starting or stopping
+        Host has answered or ended. `absent` when no Host runs, or when the Host ends before it answers."""
+        if self._attachment is not None:
+            return cast(JsonObject, self._call(op, start_host=False, **request))
+        if isinstance(self._existing(), Absent):
+            return {"status": "absent"}
         try:
-            return cast(JsonObject, self._call(op, timeout=timeout, start_host=False, **request))
+            return cast(JsonObject, self._call(op, start_host=False, **request))
         except Refused as error:
-            cause = error.__cause__
-            if self._attachment is not None or not isinstance(
-                cause, (FileNotFoundError, ConnectionRefusedError, ConnectionResetError, EOFError)
+            if isinstance(error.refusals[0], (HostDisconnected, HostUnanswered)) and isinstance(
+                self._existing(), Absent,
             ):
-                raise
-            # An exiting Host removes its address, then releases its lock; a listener that is not one does neither.
-            # The lock is read first: once it is free, the address is already gone.
-            if held(self.root / "host.lock"):
-                return {"status": "unanswered"}
-            if isinstance(cause, (FileNotFoundError, ConnectionRefusedError)):
                 return {"status": "absent"}
-            if not self.address.exists():
-                return {"status": "unanswered"}
             raise
 
     def mark_satisfied(self, job_id: str, edge: Edge) -> None:

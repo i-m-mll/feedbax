@@ -1395,13 +1395,6 @@ class OutcomeUnknown(
     pass
 
 
-class HostDidNotStop(
-    Refusal, code="host_did_not_stop", text="Studio's run service did not stop within {seconds} seconds.",
-    kind="unavailable",
-):
-    seconds: int | float
-
-
 class HostSourceDiffers(
     Refusal, code="source_differs", text="The running run service uses other Feedbax source than Studio.",
     kind="conflict",

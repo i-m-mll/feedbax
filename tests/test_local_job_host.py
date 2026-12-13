@@ -433,12 +433,7 @@ def _started_with_a_live_job(client, tmp_path):
     return job, [worker, *pool]
 
 
-def test_shutdown_ends_the_host_with_its_live_jobs_and_workers(tmp_path, monkeypatch):
-    from feedbax.host import client as client_module
-
-    running = client_module._running
-    # The Host runs in this process, so the client sees it exit by its release of the root.
-    monkeypatch.setattr(client_module, "_running", lambda pid: pid != os.getpid() and running(pid))
+def test_shutdown_ends_the_host_with_its_live_jobs_and_workers(tmp_path):
     root = tmp_path / "host"
     with inline_host_at(root, executor=None) as client:
         job, workers = _started_with_a_live_job(client, tmp_path)
@@ -452,7 +447,8 @@ def test_shutdown_ends_the_host_with_its_live_jobs_and_workers(tmp_path, monkeyp
         assert job_row(successor, job.id)["outcome"]["error"]["code"] == "service_stopped"
 
 
-def test_a_host_that_holds_its_root_before_binding_its_address_is_not_absent(tmp_path, monkeypatch):
+def test_a_host_that_holds_its_root_before_binding_its_address_is_waited_for(tmp_path, monkeypatch):
+    """A retirement asked of a Host that holds its root and has not bound its address waits for its answer."""
     import math
     from feedbax.host.daemon import Host
     from tests.support.inline_host import InlineExecutor
@@ -465,67 +461,98 @@ def test_a_host_that_holds_its_root_before_binding_its_address_is_not_absent(tmp
     def retire() -> str:
         return client.retire_runtime(runtime, release, "defer")["status"]
 
-    async def scenario() -> tuple[str, str]:
+    async def scenario() -> str:
         host = Host(client.root, idle_exit_seconds=math.inf, executor=InlineExecutor())
-        unbound = await asyncio.to_thread(retire)
+        asked = asyncio.create_task(asyncio.to_thread(retire))
+        await asyncio.sleep(0.2)
+        assert not asked.done()
         serving = asyncio.create_task(host.run())
         try:
-            answered = await asyncio.to_thread(wait_until, lambda: (status := retire()) != "unanswered" and status)
+            return await asked
         finally:
             serving.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await serving
-        return unbound, answered
 
-    assert asyncio.run(scenario()) == ("unanswered", "released")
+    assert asyncio.run(scenario()) == "released"
     assert retire() == "absent"
 
 
-def test_shutdown_raises_for_a_host_that_does_not_answer(tmp_path):
-    import socket
+class _FakeHost:
+    """A Host at `root` that holds its lock and answers each request line by `reply(op)`: a value, or None to close the
+    request unanswered."""
 
-    client = HostClient(tmp_path / "root", interpreter=Path(sys.executable))
-    assert client.shutdown() == {"status": "absent"}
-    # A process listening at the Host's address that closes each connection unanswered.
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-        listener.bind(str(client.address))
-        try:
-            listener.listen()
-            with ThreadPoolExecutor(1) as pool:
-                pool.submit(lambda: listener.accept()[0].close())
-                with pytest.raises(Refused) as unanswered:
-                    HostClient(client.root, interpreter=Path(sys.executable)).shutdown()
-        finally:
-            client.address.unlink()
-    assert unanswered.value.refusals[0].code in ("host_disconnected", "host_unanswered")
+    def __init__(self, root: Path, reply):
+        import fcntl
+        import socket
+        from feedbax.host.io import socket_path
+
+        root.mkdir(mode=0o700, exist_ok=True)
+        self.lock = (root / "host.lock").open("a")
+        fcntl.flock(self.lock, fcntl.LOCK_EX)
+        self.address = socket_path(root.resolve())
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.listener.bind(str(self.address))
+        self.listener.listen()
+        self.reply = reply
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                connection, _ = self.listener.accept()
+            except OSError:
+                return
+            with connection, connection.makefile("rb") as request:
+                if (value := self.reply(json.loads(request.readline())["op"])) is not None:
+                    connection.sendall(json.dumps({"value": value}).encode() + b"\n")
+
+    def close_address(self) -> None:
+        self.address.unlink()
+        self.listener.close()
+
+    def release(self) -> None:
+        self.lock.close()
 
 
-def test_shutdown_of_a_host_already_exiting_waits_for_it_to_exit(tmp_path):
-    """A Host ended by a signal while a shutdown request is in flight, as when a test ends its own Host."""
-    import fcntl
-    import socket
-    import threading
+def test_shutdown_waits_on_a_stopping_host_until_it_releases_its_root(tmp_path):
+    """A Host that closes the shutdown request unanswered and then reports that it is stopping is waited for by its
+    state, with no limit, until it has released its root."""
+    stopping = threading.Event()
+    asked_stopping = threading.Event()
+
+    def reply(op: str):
+        if op == "shutdown":
+            stopping.set()
+            return None
+        if stopping.is_set():
+            asked_stopping.set()
+        return {"pid": 1, "stopping": stopping.is_set()}
 
     root = tmp_path / "root"
-    root.mkdir(mode=0o700)
+    host = _FakeHost(root, reply)
     client = HostClient(root, interpreter=Path(sys.executable))
-    released = threading.Event()
-    with (root / "host.lock").open("a") as lock, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        listener.bind(str(client.address))
-        try:
-            listener.listen()
-            with ThreadPoolExecutor(1) as pool:
-                ending = pool.submit(lambda: (client.shutdown(), released.is_set()))
-                connection, _ = listener.accept()
-                with connection, connection.makefile("rb") as request:
-                    assert json.loads(request.readline())["op"] == "shutdown"
-                client.address.unlink()
-                released.set()
-                fcntl.flock(lock, fcntl.LOCK_UN)
-                assert ending.result(timeout=HANG_SECONDS) == ({"status": "exited", "jobs": []}, True)
-        finally:
-            client.address.unlink(missing_ok=True)
+    with ThreadPoolExecutor(1) as pool:
+        ending = pool.submit(client.shutdown)
+        assert asked_stopping.wait(HANG_SECONDS)
+        host.close_address()
+        assert not ending.done()
+        host.release()
+        assert ending.result(timeout=HANG_SECONDS) == {"status": "exited", "jobs": []}
+    assert client.shutdown() == {"status": "absent"}
+
+
+def test_shutdown_refuses_a_host_that_runs_on_after_closing_the_request_unanswered(tmp_path):
+    root = tmp_path / "root"
+    host = _FakeHost(root, lambda op: None if op == "shutdown" else {"pid": 1})
+    try:
+        with pytest.raises(Refused) as unanswered:
+            HostClient(root, interpreter=Path(sys.executable)).shutdown()
+    finally:
+        host.close_address()
+        host.release()
+    assert unanswered.value.refusals[0].code == "host_unanswered"
 
 
 def test_a_host_exits_with_its_owner_and_ends_its_workers(tmp_path, monkeypatch):
