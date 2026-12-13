@@ -26,14 +26,16 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + S
 
 const SERVICE_PROTOCOL: u32 = 1;
 const CONTROL: &str = "http://localhost/_desktop";
-/// How long a ticket stream may say nothing: a limit on the Service's silence, not on its work, which it shows by
-/// repeating its current state every 15 s. `feedbax.desktop.control.TICKET_SILENCE_SECONDS` is the same.
+/// How long a ticket or stop stream may say nothing: a limit on the Service's silence, not on its work, which it shows
+/// by repeating its current state every 15 s. `feedbax.desktop.control.STREAM_SILENCE_SECONDS` is the same.
 #[cfg(not(test))]
-const TICKET_SILENCE: Duration = Duration::from_secs(60);
+const STREAM_SILENCE: Duration = Duration::from_secs(60);
 #[cfg(test)]
-const TICKET_SILENCE: Duration = Duration::from_millis(300);
-/// Quit's limit on the stop request: longer than the Service allows its jobs to settle before it answers.
-const STOP_REQUEST_TIMEOUT: Duration = Duration::from_secs(50);
+const STREAM_SILENCE: Duration = Duration::from_millis(300);
+/// launchd's bound, not ours: launchd kills the background job `ExitTimeOut` (45 s, `desktop/package.py`) after its
+/// SIGTERM, whatever runs. After the Service has interrupted its jobs, the job's last retirement of the Host gives up
+/// after these seconds of that, so that it reports what it could not release before launchd ends it.
+const LAUNCHD_RETIRE_SECONDS: &str = "7";
 /// A guard against a hang between registration and the helper taking `owner.lock`, which includes one Python start for the helper's paths.
 const REGISTRATION_GUARD: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(100);
@@ -336,7 +338,7 @@ impl Release {
         if paths.control.join("installation.json").exists() {
             return Ok(json!({"status": "recovery_required"}));
         }
-        Control::new(self, &paths)?.request_stop("checkpoint", STOP_REQUEST_TIMEOUT)
+        Control::new(self, &paths)?.request_stop("checkpoint")
     }
 
     pub fn activity_activation(&self, paths: &Paths) -> Result<File> {
@@ -358,7 +360,12 @@ impl Release {
         if result.is_err() && background_stop_requested() {
             match self.call(
                 "retire-host",
-                &["--disposition", "interrupt", "--wait", "7"],
+                &[
+                    "--disposition",
+                    "interrupt",
+                    "--wait",
+                    LAUNCHD_RETIRE_SECONDS,
+                ],
                 Some(&owner),
             ) {
                 Ok(outcome) if outcome["status"] == "ready_to_stop" => {}
@@ -455,7 +462,7 @@ impl ServiceState {
 struct Control {
     /// Waits for an answer the Service has accepted for as long as it takes.
     client: Client,
-    /// Reads ticket streams, giving one up after `TICKET_SILENCE` without a line.
+    /// Reads ticket and stop streams, giving one up after `STREAM_SILENCE` without a line.
     stream: Client,
     release: String,
     contents: PathBuf,
@@ -473,7 +480,7 @@ impl Control {
         };
         Ok(Self {
             client: client(None)?,
-            stream: client(Some(TICKET_SILENCE))?,
+            stream: client(Some(STREAM_SILENCE))?,
             release: paths.release.clone(),
             contents: release.contents.clone(),
             owner: paths.control.join("owner.lock"),
@@ -522,14 +529,15 @@ impl Control {
         }
     }
 
-    /// The lines of the ticket stream for `request`, without those that repeat a state while the Service works.
-    fn ticket_lines(
+    /// The lines of the stream the Service answers `route` with, without those that repeat a state while it works.
+    fn stream_lines(
         &self,
+        route: &str,
         request: &Value,
     ) -> Result<impl Iterator<Item = serde_json::Result<Value>> + Send + 'static> {
         let response = self
             .stream
-            .post(format!("{CONTROL}/ticket"))
+            .post(format!("{CONTROL}/{route}"))
             .json(request)
             .send()?
             .error_for_status()?;
@@ -544,7 +552,7 @@ impl Control {
     /// request; or, when the backend could not start, the refusal's line with its fault as `status` (`backend_failed`
     /// names the backend's `log`).
     fn await_home(&self, health: Value) -> Result<Value> {
-        for line in self.ticket_lines(&json!({}))? {
+        for line in self.stream_lines("ticket", &json!({}))? {
             let mut line = line?;
             match line["state"].as_str() {
                 Some("ready") => return Ok(health),
@@ -577,49 +585,34 @@ impl Control {
         })
     }
 
-    fn request_stop(&self, disposition: &str, timeout: Duration) -> Result<Value> {
-        Ok(self
-            .client
-            .post(format!("{CONTROL}/stop"))
-            .timeout(timeout)
-            .json(&json!({"disposition": disposition}))
-            .send()?
-            .error_for_status()?
-            .json()?)
+    /// The Service's answer to a stop, waited for while it settles its jobs for as long as it says so; only its
+    /// silence for `STREAM_SILENCE` ends the wait.
+    fn request_stop(&self, disposition: &str) -> Result<Value> {
+        self.stream_lines("stop", &json!({"disposition": disposition}))?
+            .next()
+            .ok_or("The Studio service ended its answer to the stop without a result")?
+            .map_err(|error| {
+                format!("The Studio service stopped answering while it settled its jobs: {error}")
+                    .into()
+            })
     }
 
-    /// Stops the Service from any state by `deadline`, which bounds every wait, the stop request and `retire`, which is given the time remaining.
+    /// Stops the Service from any state, waiting on its state: a start, the stop request and an exit are each waited
+    /// for while the Service shows them, and only the stop request's silence ends a wait.
     /// `ready_to_stop` means the socket is silent, `owner.lock` is free and `retire` released the Host.
-    fn stop(
-        &self,
-        disposition: &str,
-        deadline: Instant,
-        mut retire: impl FnMut(Duration) -> Result<Value>,
-    ) -> Result<Value> {
-        let late = |state: &str| -> Box<dyn std::error::Error + Send + Sync> {
-            format!("The Studio service was still {state} at the stop deadline").into()
-        };
+    fn stop(&self, disposition: &str, mut retire: impl FnMut() -> Result<Value>) -> Result<Value> {
         loop {
             let state = self.state()?;
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(late(state.status()));
-            }
             match state {
                 ServiceState::Ready(_) => {
-                    let reply = self.request_stop(disposition, remaining).map_err(|error| {
-                        match error.downcast_ref::<reqwest::Error>() {
-                            Some(timeout) if timeout.is_timeout() => late("settling its jobs"),
-                            _ => error,
-                        }
-                    })?;
+                    let reply = self.request_stop(disposition)?;
                     if reply["status"] != "ready_to_stop" {
                         return Ok(reply);
                     }
                 }
                 ServiceState::Mismatch(_) => return Ok(state.report()),
                 ServiceState::Absent => {
-                    let reply = retire(remaining)?;
+                    let reply = retire()?;
                     if reply["status"] != "owner_held" {
                         return Ok(reply);
                     }
@@ -628,18 +621,11 @@ impl Control {
                 ServiceState::Stopping(_) | ServiceState::Starting => {}
             }
             let exiting = !matches!(state, ServiceState::Starting);
-            let settled = |next: &ServiceState| match next {
+            self.await_state(None, |next| match next {
                 ServiceState::Absent => true,
                 ServiceState::Starting => false,
                 _ => !exiting,
-            };
-            let reached = self.await_state(Some(remaining), settled)?;
-            if !settled(&reached) {
-                return Err(late(match reached {
-                    ServiceState::Starting if exiting => "exiting",
-                    _ => reached.status(),
-                }));
-            }
+            })?;
         }
     }
 }
@@ -776,7 +762,7 @@ impl Connected<'_> {
     ) -> Result<impl Iterator<Item = serde_json::Result<State<T>>> + Send + 'static> {
         Ok(self
             .control
-            .ticket_lines(request)?
+            .stream_lines("ticket", request)?
             .map(|line| line.and_then(serde_json::from_value)))
     }
 
@@ -1020,19 +1006,12 @@ pub fn cli(args: &[String]) -> Result<()> {
                 state => state.report(),
             }
         }
-        ("stop", [disposition @ ("defer" | "checkpoint" | "force"), "--wait", wait]) => {
-            let deadline = Instant::now() + Duration::try_from_secs_f64(wait.parse()?)?;
+        ("stop", [disposition @ ("defer" | "checkpoint" | "force")]) => {
             let paths = release.paths()?;
             let _lock = mutation_lock(&paths, descriptor)?;
-            let stopped =
-                Control::new(&release, &paths)?.stop(disposition, deadline, |remaining| {
-                    let seconds = remaining.as_secs_f64().to_string();
-                    release.call(
-                        "retire-host",
-                        &["--disposition", disposition, "--wait", &seconds],
-                        None,
-                    )
-                })?;
+            let stopped = Control::new(&release, &paths)?.stop(disposition, || {
+                release.call("retire-host", &["--disposition", disposition], None)
+            })?;
             if stopped["status"] == "ready_to_stop" && descriptor.is_none() {
                 release.unregister()?;
             }
@@ -1060,7 +1039,6 @@ mod tests {
         sync::{atomic::AtomicU64, Arc},
     };
 
-    const STOP_WAIT: Duration = Duration::from_secs(30);
     const OPENING: &str = r#"{"state":"opening","project":{"id":"p","title":"Reach"},"folder":{"path":"/projects/reach","inode":2}}"#;
     const READY: &str = r#"{"state":"ready","origin":"http://127.0.0.1:41000","generation":"g","ticket":"token","project":{"id":"p","title":"Reach"},"folder":{"path":"/projects/reach","inode":2},"declaration":"/projects/reach/Reach.feedbax"}"#;
 
@@ -1075,6 +1053,9 @@ mod tests {
         lingers: bool,
         /// How long it takes to answer `health` once it has accepted the request.
         delay: Duration,
+        /// How long a stop settles its jobs before it answers, and whether it says so meanwhile.
+        settling: Duration,
+        repeats: bool,
     }
 
     /// A Service that answers each connection once, sending each ticket state when the test releases it.
@@ -1243,6 +1224,19 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .to_owned();
+            let (settling, repeats) = {
+                let shown = shown.lock().unwrap();
+                (shown.settling, shown.repeats)
+            };
+            let begun = Instant::now();
+            while begun.elapsed() < settling {
+                thread::sleep(STREAM_SILENCE / 3);
+                if repeats
+                    && writeln!(stream, r#"{{"seconds":{}}}"#, begun.elapsed().as_secs()).is_err()
+                {
+                    return;
+                }
+            }
             shown.lock().unwrap().answer = Some("stopping");
             let reply = json!({"status": "ready_to_stop", "disposition": disposition});
             stream.write_all(reply.to_string().as_bytes()).unwrap();
@@ -1287,8 +1281,8 @@ mod tests {
         let begun = Instant::now();
         let steps = thread::scope(|scope| {
             scope.spawn(|| {
-                while begun.elapsed() < TICKET_SILENCE * 4 {
-                    thread::sleep(TICKET_SILENCE / 3);
+                while begun.elapsed() < STREAM_SILENCE * 4 {
+                    thread::sleep(STREAM_SILENCE / 3);
                     service.states.send(repeat).unwrap();
                 }
                 service.states.send(READY).unwrap();
@@ -1383,12 +1377,10 @@ mod tests {
         let mut retired = 0;
         let stopped = thread::scope(|scope| {
             let stopping = scope.spawn(|| {
-                service
-                    .control()
-                    .stop("defer", Instant::now() + STOP_WAIT, |_| {
-                        retired += 1;
-                        Ok(json!({"status": "ready_to_stop", "disposition": "defer"}))
-                    })
+                service.control().stop("defer", || {
+                    retired += 1;
+                    Ok(json!({"status": "ready_to_stop", "disposition": "defer"}))
+                })
             });
             service.await_polls(3);
             service.show(Some("ready"), true);
@@ -1407,16 +1399,14 @@ mod tests {
         let mut retired = 0;
         let stopped = thread::scope(|scope| {
             let stopping = scope.spawn(|| {
-                service
-                    .control()
-                    .stop("defer", Instant::now() + STOP_WAIT, |_| {
-                        retired += 1;
-                        if retired == 1 {
-                            service.show(None, true);
-                            return Ok(json!({"status": "owner_held"}));
-                        }
-                        Ok(json!({"status": "ready_to_stop", "disposition": "defer"}))
-                    })
+                service.control().stop("defer", || {
+                    retired += 1;
+                    if retired == 1 {
+                        service.show(None, true);
+                        return Ok(json!({"status": "owner_held"}));
+                    }
+                    Ok(json!({"status": "ready_to_stop", "disposition": "defer"}))
+                })
             });
             service.await_polls(3);
             service.show(Some("ready"), true);
@@ -1431,31 +1421,12 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_fails_at_its_deadline_naming_the_state_it_waited_on() {
-        let service = Service::starting();
-        let wait = Duration::from_millis(300);
-        let begun = Instant::now();
-        let error = service
-            .control()
-            .stop("defer", begun + wait, |_| panic!("nothing to retire"))
-            .unwrap_err();
-        assert!(error.to_string().contains("starting"), "{error}");
-        assert!(begun.elapsed() >= wait && begun.elapsed() < wait * 4);
-    }
-
-    #[test]
-    fn one_deadline_spans_a_start_a_stop_and_an_exit() {
+    fn a_stop_waits_through_a_start_a_stop_and_an_exit() {
         let service = Service::starting();
         service.shown.lock().unwrap().lingers = true;
-        let deadline = Instant::now() + STOP_WAIT;
-        let mut budget = None;
         let stopped = thread::scope(|scope| {
             let stopping = scope.spawn(|| {
-                service.control().stop("defer", deadline, |remaining| {
-                    budget = Some((
-                        remaining,
-                        deadline.saturating_duration_since(Instant::now()),
-                    ));
+                service.control().stop("defer", || {
                     Ok(json!({"status": "ready_to_stop", "disposition": "defer"}))
                 })
             });
@@ -1478,8 +1449,33 @@ mod tests {
             service.shown.lock().unwrap().stopped.as_deref(),
             Some("defer")
         );
-        let (given, left) = budget.unwrap();
-        assert!(given >= left && given < STOP_WAIT - POLL * 8, "{given:?}");
+    }
+
+    #[test]
+    fn a_stop_that_settles_jobs_for_longer_than_any_limit_completes_and_a_silent_one_fails() {
+        let service = Service::start();
+        {
+            let mut shown = service.shown.lock().unwrap();
+            shown.settling = STREAM_SILENCE * 4;
+            shown.repeats = true;
+        }
+        let reply = service.control().request_stop("checkpoint").unwrap();
+        assert_eq!(reply["status"], "ready_to_stop");
+
+        let service = Service::start();
+        {
+            let mut shown = service.shown.lock().unwrap();
+            shown.settling = STREAM_SILENCE * 4;
+            shown.repeats = false;
+        }
+        let begun = Instant::now();
+        let error = service.control().request_stop("checkpoint").unwrap_err();
+        assert!(error.to_string().contains("stopped answering"), "{error}");
+        assert!(
+            begun.elapsed() < STREAM_SILENCE * 3,
+            "{:?}",
+            begun.elapsed()
+        );
     }
 
     fn opening() -> crate::opening::Opening {

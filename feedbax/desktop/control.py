@@ -23,11 +23,11 @@ from feedbax.desktop.release import AppPaths
 CONTROL_ROUTE = "/_desktop"
 REMOTE_RUNS_ROUTE = CONTROL_ROUTE + "/remote-runs"
 """The app's remote runs, which the home backend of an installed Studio owns and the Service forwards to it."""
-TICKET_REPEAT_SECONDS = 15
-"""How often the Service repeats a ticket stream's current state, with its seconds, while it works on the ticket."""
-TICKET_SILENCE_SECONDS = 60
-"""How long a ticket stream may say nothing before its client gives it up: a limit on silence, not on the work, which
-the Service's repeated state shows is going on. The Rust client's `TICKET_SILENCE` is the same."""
+STREAM_REPEAT_SECONDS = 15
+"""How often the Service repeats a stream's current state, with its seconds, while it works on a ticket or a stop."""
+STREAM_SILENCE_SECONDS = 60
+"""How long a ticket or stop stream may say nothing before its client gives it up: a limit on silence, not on the
+work, which the Service's repeated state shows is going on. The Rust client's `STREAM_SILENCE` is the same."""
 _PORT = "port.json"
 
 

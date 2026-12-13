@@ -19,7 +19,7 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
 
     from feedbax.desktop.connection import SessionRefused, open_window
     from feedbax.contracts.refusal import Refused, ServiceStopping
-    from feedbax.desktop.control import TICKET_SILENCE_SECONDS
+    from feedbax.desktop.control import STREAM_SILENCE_SECONDS
     from feedbax.desktop.release import addressed_home
     from feedbax.desktop.service import ServiceFailed, StudioNotRunning, await_install, service_at
 
@@ -48,7 +48,7 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
         states.clear()
         service = service_at(addressed, on_busy=lambda: notice("Studio is busy; waiting."))
         with open_window(
-            service.control, {"project_path": where}, client=f"feedbax {name}", timeout=TICKET_SILENCE_SECONDS,
+            service.control, {"project_path": where}, client=f"feedbax {name}", timeout=STREAM_SILENCE_SECONDS,
             on_state=relay,
         ) as window, window.client.stream(
             "POST", COMMAND_ROUTE,
@@ -90,7 +90,7 @@ def _refusal(answer: BaseException | str, states: list[str]):
     answered in its place."""
     from feedbax.contracts import refusal
     from feedbax.contracts.refusal import Refused
-    from feedbax.desktop.control import TICKET_SILENCE_SECONDS
+    from feedbax.desktop.control import STREAM_SILENCE_SECONDS
     from feedbax.desktop.service import ServiceFailed, StudioNotRunning
 
     match answer:
@@ -101,7 +101,7 @@ def _refusal(answer: BaseException | str, states: list[str]):
         case Refused():
             return answer.refusals[0]
         case TimeoutError() if states:
-            return refusal.TicketWaiting(state=states[-1], seconds=TICKET_SILENCE_SECONDS)
+            return refusal.TicketWaiting(state=states[-1], seconds=STREAM_SILENCE_SECONDS)
         case BaseException():
             return refusal.StudioUnreachable(detail=str(answer))
         case str():

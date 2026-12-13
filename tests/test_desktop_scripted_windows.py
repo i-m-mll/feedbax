@@ -44,7 +44,7 @@ class Runtime:
         self.hold = hold
         self.deciding = threading.Event()
 
-    async def stop(self, disposition: str, timeout_seconds: float = 30) -> dict:
+    async def stop(self, disposition: str) -> dict:
         self.deciding.set()
         if self.hold is not None:
             assert await asyncio.to_thread(self.hold.wait, HANG_SECONDS)
