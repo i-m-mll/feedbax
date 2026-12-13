@@ -58,7 +58,7 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
     release = Path(sys.executable).resolve().parent.parent
     app = create_app(projects_dir=projects, desktop_release=release)
     transport, control, browser = desktop_clients(app)
-    register_activity(app, "fixture")
+    register_activity(app, "fixture", HostClient(host.root, interpreter=None))
     control.headers["X-Feedbax-Release"] = "fixture"
     server = SimpleNamespace(should_exit=False)
     _register_stop(app, server, ScriptedWindows())
@@ -202,7 +202,7 @@ def test_background_observation_does_not_start_an_idle_host(tmp_path, monkeypatc
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(root))
     app = create_app(projects_dir=tmp_path / "projects")
     transport, control, _ = desktop_clients(app)
-    register_activity(app, "fixture")
+    register_activity(app, "fixture", HostClient(root, interpreter=None))
     control.headers["X-Feedbax-Release"] = "fixture"
     with TestClient(app):
         assert control.get(ACTIVITY).json() == {

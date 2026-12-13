@@ -239,10 +239,8 @@ async def _serve(service: ServiceRuntime, paths: AppPaths, studio_socket: socket
     )
     endpoint = Endpoint.create(studio_socket.getsockname()[1])
     remote_runs = load_remote_runs(paths, release) if release is not None else None
-    app = create_studio_app(
-        desktop_release=service.root, remote_runs=remote_runs, rules=rules,
-        host=HostClient(paths.host, interpreter=service.python),
-    )
+    host = HostClient(paths.host, interpreter=service.python)
+    app = create_studio_app(desktop_release=service.root, remote_runs=remote_runs, rules=rules, host=host)
     if remote_runs is not None:
         register_remote_runs_control(app, remote_runs, lambda: app.state.job_service)
     windows = ScriptedWindows()
@@ -295,7 +293,7 @@ async def _serve(service: ServiceRuntime, paths: AppPaths, studio_socket: socket
     register_last_seen(app, paths.last_seen)
     register_command_route(app)
     if release is not None:
-        register_activity(app, release.digest)
+        register_activity(app, release.digest, host)
 
     @app.get("/api/desktop/jobs")
     async def jobs():

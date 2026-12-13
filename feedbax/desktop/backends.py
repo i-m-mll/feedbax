@@ -36,7 +36,7 @@ from feedbax.project_environment import (
     ENVIRONMENT_VARIABLE, EnvironmentFailure, EnvironmentFault, StudioFeedbax, StudioRuntime, UvProject,
     environment_root, project_environment,
 )
-from feedbax.project_folder import ProjectFolderLocation
+from feedbax.project_location import ProjectFolderLocation
 
 
 _LOG = logging.getLogger("uvicorn.error")

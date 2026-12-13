@@ -13,7 +13,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, assert_never
 
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
 from feedbax.contracts.artifact_custody import ContentBinding, ContentObjectRef
 from feedbax.contracts.base import ParentRef, Provenance, StrictModel
@@ -66,16 +66,20 @@ class Whole:
 
 @dataclass(frozen=True)
 class Terminal:
-    """A Train's terminal Model, with the receipt that states it."""
+    """A Train's terminal Model, with the receipt that states it. ``ranking`` is the Host's evidence for the best of
+    several Trains: each candidate's terminal Model and score."""
 
     subject: TerminalTrainSubject
+    ranking: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
 class Held:
-    """Checkpoints of a Train lineage in the Store, with the closure that covers the updates it will not publish."""
+    """Checkpoints of a Train lineage in the Store, with the closure that covers the updates it will not publish.
+    ``live_points`` are the points a live Evaluate scored while the Train ran."""
 
     subject: HeldTrainSubject
+    live_points: tuple[Mapping[str, Any], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -189,27 +193,17 @@ class Holds:
         self.requests[request.object.sha256] = request
 
     def binding(self, binding: Mapping[str, Any]) -> None:
-        """What a subject binding names, as the Host bound it on an edge: a terminal Model (with a ranking's
-        candidates), a synthesized Model's receipt, held checkpoints, or checkpoint members with their closure."""
-        if (synthesized := binding.get("synthesized")) is not None:
-            self.receipt(ContentObjectRef.model_validate(synthesized["receipt"]))
-        if (terminal := binding.get("terminal")) is not None:
-            self.receipt(TerminalTrainSubject.model_validate(terminal).receipt)
-            for candidate in (binding.get("best_rank") or {}).get("candidates", ()):
-                self.receipt(TerminalTrainSubject.model_validate(candidate["terminal"]).receipt)
-        if (held := binding.get("held")) is not None:
-            self.held(HeldTrainSubject.model_validate(held))
-        for member in binding.get("checkpoints") or ():
-            self.member(BoundMember.model_validate(member))
-        if (closure := binding.get("closure")) is not None:
-            self.closure(EvaluationClosure.model_validate(closure))
+        """What a subject binding names, as the Host bound it on an edge (`model_selection`)."""
+        self.selection(model_selection(binding))
 
     def selection(self, selection: Selection) -> None:
         match selection:
             case Whole(receipt) | Synthesized(receipt):
                 self.receipt(receipt)
-            case Terminal(subject):
+            case Terminal(subject, ranking):
                 self.receipt(subject.receipt)
+                for candidate in (ranking or {}).get("candidates", ()):
+                    self.receipt(TerminalTrainSubject.model_validate(candidate["terminal"]).receipt)
             case Start(start):
                 self.receipt(start.receipt)
             case Held(subject):
@@ -409,7 +403,7 @@ def encode(kind: JobKind | None, inputs: JobInputs) -> InputFields:
         case Content(ref):
             fields["imported_model" if kind == "train" else "initial_model"] = _json(ref)
         case Pinned(_, selection):
-            fields |= _pinned_model(selection)
+            fields |= model_fields(selection)
         case Excluded():
             raise ValueError("A job's model is not an exclusion.")
         case _:
@@ -429,7 +423,8 @@ def encode(kind: JobKind | None, inputs: JobInputs) -> InputFields:
     return InputFields(fields, tuple(edges))
 
 
-def _pinned_model(selection: Selection) -> dict[str, Any]:
+def model_fields(selection: Selection) -> dict[str, Any]:
+    """The fields that state a model's pin: in a launch, in the Host's binding of an edge, and in a delivery."""
     match selection:
         case Start(start):
             return {"start": _json(start)}
@@ -438,10 +433,12 @@ def _pinned_model(selection: Selection) -> dict[str, Any]:
         case Synthesized(receipt, key):
             assert key is not None
             return {"synthesized": _json(SynthesizedSubjectBinding(receipt=receipt, key=key))}
-        case Terminal(subject):
-            return {"terminal": _json(subject)}
-        case Held(subject):
-            return {"held": _json(subject)}
+        case Terminal(subject, ranking):
+            return {"terminal": _json(subject)} | ({"best_rank": ranking} if ranking is not None else {})
+        case Held(subject, live_points):
+            return {"held": _json(subject)} | (
+                {"live_evaluation_points": list(live_points)} if live_points is not None else {}
+            )
         case Members(members, closure):
             return {"checkpoints": [_json(member) for member in members]} | (
                 {"closure": _json(closure)} if closure is not None else {}
@@ -450,6 +447,72 @@ def _pinned_model(selection: Selection) -> dict[str, Any]:
             raise ValueError("A job's model is not a whole result.")
         case _:
             assert_never(selection)
+
+
+def model_selection(fields: Mapping[str, Any]) -> Selection:
+    """The pin ``fields`` state: the inverse of `model_fields`."""
+    if (start := fields.get("start")) is not None:
+        return Start(StoreTrainStart.model_validate(start))
+    if (receipt := fields.get("model_receipt")) is not None:
+        return Synthesized(ContentObjectRef.model_validate(receipt))
+    if (synthesized := fields.get("synthesized")) is not None:
+        bound = SynthesizedSubjectBinding.model_validate(synthesized)
+        return Synthesized(bound.receipt, bound.key)
+    if (terminal := fields.get("terminal")) is not None:
+        return Terminal(TerminalTrainSubject.model_validate(terminal), fields.get("best_rank"))
+    if (held := fields.get("held")) is not None:
+        points = fields.get("live_evaluation_points")
+        return Held(HeldTrainSubject.model_validate(held), tuple(points) if points is not None else None)
+    if "checkpoints" in fields:
+        closure = fields.get("closure")
+        return Members(
+            tuple(BoundMember.model_validate(member) for member in fields["checkpoints"]),
+            EvaluationClosure.model_validate(closure) if closure is not None else None,
+        )
+    raise ValueError("The binding names no Model or checkpoints.")
+
+
+def subject_binding(inputs: JobInputs) -> dict[str, Any]:
+    """The fields of a job's pinned model, the form its readers verify; empty for a loaded Model or none."""
+    return model_fields(inputs.model.selection) if isinstance(inputs.model, Pinned) else {}
+
+
+_ORIGINS: TypeAdapter[dict[RequestId, Origin]] = TypeAdapter(dict[RequestId, ContentObjectRef | ExcludedProduct])
+
+
+def delivery(inputs: JobInputs) -> dict[str, Any]:
+    """The JSON form of a job's inputs as the Host delivers them to its worker: each edge read as the pin it became,
+    so that the model is pinned or loaded and every other input is a whole result or an exclusion."""
+    if any(not isinstance(item, Excluded) and not (isinstance(item, Pinned) and isinstance(item.selection, Whole))
+           for item in inputs.inputs.values()):
+        raise ValueError("A delivered input is a whole result or an exclusion.")
+    model: dict[str, Any] | None
+    match inputs.model:
+        case None:
+            model = None
+        case Content(ref):
+            model = {"content": _json(ref)}
+        case Pinned(producer, selection):
+            model = {"producer": producer} | model_fields(selection)
+        case Edge() | Ranked() | Excluded():
+            raise ValueError("A delivered model is pinned or loaded.")
+        case _:
+            assert_never(inputs.model)
+    return {"kind": inputs.kind, "model": model, "origins": _ORIGINS.dump_python(inputs.origins, mode="json")}
+
+
+def delivered(raw: Mapping[str, Any]) -> JobInputs:
+    """A job's inputs from their delivery (`delivery`)."""
+    model: Input | None = None
+    if (fields := raw["model"]) is not None:
+        model = (
+            Content(ContentRef.model_validate(fields["content"])) if "content" in fields
+            else Pinned(fields["producer"], model_selection(fields))
+        )
+    return JobInputs(raw["kind"], model, {
+        producer: Pinned(producer, Whole(origin)) if isinstance(origin, ContentObjectRef) else Excluded(producer, origin)
+        for producer, origin in _ORIGINS.validate_python(raw["origins"]).items()
+    })
 
 
 def _json(value: BaseModel) -> Any:

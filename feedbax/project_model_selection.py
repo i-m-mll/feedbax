@@ -50,7 +50,7 @@ _TRIAL_TASK = TypeAdapter(StoredTaskDocument | PythonTaskSelection)
 
 
 def stored_trial_task_slot(value: object, *, path: str = "task") -> StoredTaskDocument | PythonTaskSelection:
-    from feedbax.project_folder import ProjectFolderInvalid
+    from feedbax.project_location import ProjectFolderInvalid
 
     try:
         return _TRIAL_TASK.validate_python(value)
@@ -64,7 +64,7 @@ def trial_task_slot(value: object, *, path: str = "task") -> TaskSource:
 
 
 def _trial_document[Document: BaseModel](path: str, value: object, schema: type[Document]) -> Document:
-    from feedbax.project_folder import ProjectFolderInvalid
+    from feedbax.project_location import ProjectFolderInvalid
 
     try:
         return schema.model_validate(value)
@@ -104,7 +104,7 @@ def selected_model_and_task(
 
 
 def selected_task_signal(folders: ProjectFolder, project_id: str, body: ModelProjectionRequest, signal: str) -> ModelTaskSignal:
-    from feedbax.project_folder import ProjectFolderInvalid
+    from feedbax.project_location import ProjectFolderInvalid
 
     selected = selected_model_and_task(folders, project_id, body)
     if selected is None:

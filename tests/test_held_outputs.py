@@ -381,6 +381,11 @@ def _held(store: Store) -> set[tuple[str, str, str, str]]:
     return {tuple(row) for row in store.db.execute("SELECT store_id, request, role, name FROM held_outputs")}
 
 
+def _reading(store: Store, job: str, request: str) -> None:
+    """Record that ``job`` reads ``request``, as admission does for a job that has not succeeded."""
+    store.db.execute("INSERT INTO job_reads(job, request) VALUES (?, ?)", (job, request))
+
+
 @pytest.mark.parametrize(("reader", "later", "dismissed", "needed"), [
     (None, None, False, False),
     ("queued", None, False, True),
@@ -391,15 +396,16 @@ def _held(store: Store) -> set[tuple[str, str, str, str]]:
     ("failed", "failed", True, True),
     ("succeeded", None, False, False),
 ])
-@pytest.mark.parametrize("reads", ["edge", "retained"])
-def test_a_held_output_is_released_when_no_reader_needs_it(tmp_path, reader, later, dismissed, needed, reads):
+def test_a_held_output_is_released_when_no_reader_needs_it(tmp_path, reader, later, dismissed, needed):
     store, held = _held_store(tmp_path)
 
-    def job(job_id: str, request: str, state: str, payload: dict | None = None) -> None:
+    def job(job_id: str, request: str, state: str) -> None:
         store.db.execute(
             "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
-            (job_id, "p", "store", request, json.dumps({"payload": payload or {}}), "light", "{}", state),
+            (job_id, "p", "store", request, json.dumps({"payload": {}}), "light", "{}", state),
         )
+        if state != "succeeded" and job_id != "producer":
+            _reading(store, job_id, "analyze:p")
 
     source = tmp_path / "scratch" / "object"
     source.parent.mkdir()
@@ -409,11 +415,9 @@ def test_a_held_output_is_released_when_no_reader_needs_it(tmp_path, reader, lat
         job("producer", "analyze:p", "succeeded")
         held.install("store", "analyze:p", "out", "out", "producer", source, digest, len(b"held bytes"))
         if reader is not None:
-            job("reader", "analyze:r", reader, {"retained": {"analyze:p": ["x", 1]}} if reads == "retained" else None)
-            if reads == "edge":
-                store.db.execute("INSERT INTO edges(job, parent, publication) VALUES ('reader', 'producer', '')")
+            job("reader", "analyze:r", reader)
         if later is not None:
-            job("again", "analyze:r", later, {"retained": {"analyze:p": ["x", 1]}})
+            job("again", "analyze:r", later)
     if dismissed:
         store.record_put("activity/seen/reader", {"seen": True})
 
@@ -450,7 +454,7 @@ def test_a_held_object_a_later_run_of_its_output_replaces_is_removed_while_the_n
                 "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
                 (job, "p", "store", "analyze:r" if job == "reader" else "analyze:p", '{"payload": {}}', "light", "{}", state),
             )
-        store.db.execute("INSERT INTO edges(job, parent, publication) VALUES ('reader', 'second', '')")
+        _reading(store, "reader", "analyze:p")
     paths = {}
     for job, data in (("first", b"first run"), ("second", b"second run")):
         source = tmp_path / job
@@ -481,7 +485,7 @@ def test_a_reader_of_a_held_output_starts_before_a_producer_of_one(tmp_path):
         job("adds", "analyze:adds", payload={"produces": {"out": False}})
         job("other", "analyze:other")
         job("reads", "analyze:reads")
-        store.db.execute("INSERT INTO edges(job, parent, publication, satisfied) VALUES ('reads', 'held', '', 1)")
+        _reading(store, "reads", "analyze:held")
     store.policy(light=3)
     assert [row["id"] for row in store.ready()] == ["reads", "other", "adds"]
     store.policy(light=1)

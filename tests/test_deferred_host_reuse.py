@@ -178,6 +178,8 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
                 )
                 store.db.execute("DROP INDEX jobs_by_collected_resume")
                 store.db.execute("DROP INDEX jobs_by_store_state")
+                store.db.execute("ALTER TABLE session_stream DROP COLUMN root")
+                store.db.execute("DROP TABLE job_reads")
                 store.db.execute("PRAGMA user_version=8")
             store.db.close()
             store = Store(path)
@@ -189,7 +191,7 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
     else:
         assert reserved["state"] == ("stopped" if action == "stop" else "blocked")
         if action == "product_missing":
-            assert json.loads(reserved["outcome"])["error"]["code"] == "dependency_corrupt"
+            assert json.loads(reserved["outcome"])["error"]["code"] == "output_unreadable"
         assert store.get(dependent.id)["state"] == "blocked"
         assert store.ready() == []
     store.db.close()

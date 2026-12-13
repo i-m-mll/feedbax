@@ -33,7 +33,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
 from tests.support.commands import command_on, local_command
 from tests.support.host import wait_until
-from tests.support.inline_host import inline_host_at
+from tests.support.inline_host import deliveries_held, inline_host_at
 from tests.support.list_inputs import two_model_definition
 from tests.support.map_dims import MASSES
 from tests.support.saved_project import save_project
@@ -237,7 +237,7 @@ def copy_folder(source: Path, target: Path) -> None:
 
 
 def project_id(folder: Path) -> str:
-    from feedbax.project_folder import ProjectFolderLocation
+    from feedbax.project_location import ProjectFolderLocation
 
     return ProjectFolderLocation.selected(folder).project_id
 
@@ -257,7 +257,12 @@ def relocate(source: Path, target: Path, project: str) -> None:
         (str(source.resolve()), str(target.resolve())), (project, moved),
         (store_key(stored, source / results), store_key(stored, target / results)),
     )
-    with closing(sqlite3.connect(target / "host" / "host.sqlite")) as database, database:
+    for host in sorted(target.glob("host*/host.sqlite")):
+        _rename(host, renames)
+
+
+def _rename(host: Path, renames: Sequence[tuple[str, str]]) -> None:
+    with closing(sqlite3.connect(host)) as database, database:
         for (table,) in database.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
             for column in database.execute(f"PRAGMA table_info('{table}')").fetchall():
                 if column[2].upper() != "TEXT":
@@ -285,6 +290,8 @@ class Journey:
     timings: dict[str, float] = field(default_factory=dict)
     failed: set[str] = field(default_factory=set)
     """The jobs the journey made fail on purpose, which `settle` does not require to succeed."""
+    waiting: tuple[ExitStack, str] | None = None
+    """The held deliveries and the project of a submission whose jobs wait to start (`submit_waiting`)."""
 
     @property
     def projects(self) -> Path:
@@ -310,8 +317,14 @@ class Journey:
         return self.served
 
     def jobs(self, project: str | None = None) -> list[dict[str, Any]]:
-        """The Host's job rows, of ``project`` when one is named, as the JSON objects they are."""
-        return cast(list[dict[str, Any]], self.host.jobs(project=project))
+        """The Host's job rows, of ``project`` when one is named."""
+        return job_rows(self.host, project)
+
+    def settled(self, project: str) -> list[dict[str, Any]]:
+        """Wait for every job of ``project`` to end; its jobs."""
+        settled = wait_until(lambda: self._settled(project))
+        assert settled is not None
+        return settled[0]
 
     @property
     def store(self) -> ImmutableArtifactBlobProvider:
@@ -365,12 +378,29 @@ class Journey:
         self.settle(submission["project_id"])
         return submission
 
+    def submit_waiting(self, *selectors: str, again: bool = False) -> None:
+        """Submit ``selectors`` as `run` does, with every delivery held, so that the admitted jobs wait to start until
+        `deliver`."""
+        assert self.waiting is None
+        held = ExitStack()
+        held.enter_context(deliveries_held())
+        self.stack.callback(held.close)
+        submission = self.succeeds("run", ".", *selectors, "--start-long", *(["--again"] if again else []))
+        assert "admitted" in {item["disposition"] for item in submission["items"]}, submission["items"]
+        self.waiting = held, submission["project_id"]
+
+    def deliver(self) -> None:
+        """Let the jobs `submit_waiting` held start, and settle them."""
+        if self.waiting is not None:
+            held, project = self.waiting
+            self.waiting = None
+            held.close()
+            self.settle(project)
+
     def settle(self, project: str) -> list[dict]:
         """Wait for every job of ``project`` to end and require each to have succeeded or stopped with a checkpoint."""
         started = time.perf_counter()
-        settled = wait_until(lambda: self._settled(project))
-        assert settled is not None
-        (jobs,) = settled
+        jobs = self.settled(project)
         self.timed("jobs", started)
         failed = {
             job["request"]: job["outcome"] for job in jobs
@@ -414,6 +444,38 @@ class Journey:
             self.host_scope.close()
         self.host_scope = self.served = None
 
+    def saved(self) -> Saved:
+        """Stop the Host and keep the journey as it stands at ``root``, for `Saved.begin` to copy."""
+        assert self.served is not None
+        host = self.served.root.relative_to(self.root.resolve()).as_posix()
+        self.stop()
+        return Saved(
+            self.root, project_id(self.folder), host, list(self.edits), self.homes, set(self.failed),
+        )
+
+
+@dataclass(frozen=True)
+class Saved:
+    """A journey kept as it stood after some operations, with its Host stopped: each row that starts there begins on
+    a copy."""
+
+    root: Path
+    project: str
+    host: str
+    edits: list[Edit]
+    homes: int
+    failed: set[str]
+
+    def begin(self, root: Path, stack: ExitStack) -> Journey:
+        """A copy at ``root``, served by the copy of the Host that served the original."""
+        relocate(self.root, root, self.project)
+        journey = Journey(
+            root, kept=False, stack=stack, edits=list(self.edits), homes=self.homes, failed=set(self.failed),
+        )
+        journey.serve(self.host)
+        assert self.host != "host" or journey.jobs(project_id(journey.folder)), "the Host knows the copy's jobs"
+        return journey
+
 
 class Reference:
     """What one run of the project with everything kept, on one Host, records of each output: the project as each
@@ -442,6 +504,11 @@ class Reference:
             self.journey.save()
             self.journey.run()
             self._read()
+
+
+def job_rows(host: HostClient, project: str | None = None) -> list[dict[str, Any]]:
+    """``host``'s job rows, of ``project`` when one is named, as the JSON objects they are."""
+    return cast(list[dict[str, Any]], host.jobs(project=project))
 
 
 def authored(view: SuccessView, request: str) -> ContentObjectRef:

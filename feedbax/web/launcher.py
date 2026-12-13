@@ -17,7 +17,7 @@ from feedbax.contracts.base import StrictModel
 from feedbax._private_json import read_private_json, write_private_json
 
 if TYPE_CHECKING:
-    from feedbax.project_folder import ProjectFolderLocation
+    from feedbax.project_location import ProjectFolderLocation
 
 LAUNCHER_VARIABLE = "FEEDBAX_STUDIO_LAUNCHER"
 
@@ -61,7 +61,7 @@ class BrowserFolder(StrictModel):
 
     @property
     def location(self) -> ProjectFolderLocation:
-        from feedbax.project_folder import ProjectFolderLocation
+        from feedbax.project_location import ProjectFolderLocation
 
         return ProjectFolderLocation(self.path, self.inode)
 

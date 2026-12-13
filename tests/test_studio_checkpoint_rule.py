@@ -12,9 +12,8 @@ from feedbax.contracts.request_refs import UpdateSeriesMember
 from feedbax.contracts.studio_checkpoint_rule import StudioCheckpointRuleRequest
 from feedbax.web.app import create_app
 from feedbax.web.services.checkpoint_rule import prepare_checkpoint_rule_edit
-from feedbax.web.services.project_folder import (
-    ProjectFolderInvalid, ProjectFolderService, preview_authored_files,
-)
+from feedbax.web.services.project_folder import ProjectFolderService, preview_authored_files
+from feedbax.project_location import ProjectFolderInvalid
 from tests.support.checked_runs import whole_train_runs
 from tests.support.saved_project import save_project
 from tests.support.saved_update_series import definition

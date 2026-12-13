@@ -22,7 +22,8 @@ from feedbax.contracts.model_checkpoint import model_replica_array_path
 from feedbax.contracts.project import Project
 from feedbax.contracts.jobs import StudioActivityJob
 from feedbax.host import AdmissionItem, Edge, HostClient, ladder
-from feedbax.jobs import JobService, host_cursor, take_custody
+from feedbax.jobs import JobService, take_custody
+from feedbax.job_status import host_cursor
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.method_checkpoint import verify_method_checkpoint_content
@@ -472,19 +473,15 @@ def test_a_standing_read_returns_live_jobs_and_current_receipts_whatever_the_res
 def test_a_read_of_what_reads_requests_returns_their_jobs_and_readers_and_no_other_job(tmp_path):
     """Caught: retire's Host question returning the project's other jobs or a reader that can no longer run, or
     missing a job that may still run and reads a selected request."""
-    from feedbax.host.protocol import Launch
-
     release = tmp_path / "release"
     project = "probe"
     with inline_host_at(tmp_path / "host") as host:
         producer = inline_job("producer", "pass", project=project, request="analyze:producer")
         reader = inline_job("reader", "pass", project=project, request="analyze:reader", edges=(Edge(producer.id),))
         other = inline_job("other", "pass", project=project, request="analyze:other")
-        held = inline_job("held", held_until_released(release), project=project, request="analyze:pinning")
-        held = replace(held, launch=Launch(
-            held.launch.argv, cwd=held.launch.cwd, warm_entrypoint=held.launch.warm_entrypoint,
-            payload={"retained": {"analyze:producer": {}}},
-        ))
+        held = inline_job(
+            "held", held_until_released(release), project=project, request="analyze:pinning", edges=(Edge(producer.id),),
+        )
         host.admit(token("jobs"), [AdmissionItem(job.id, job) for job in (producer, reader, other)], record={})
         for job in (producer, reader, other):
             wait_until(lambda job=job: host.jobs(job_id=job.id)[0]["outcome"])

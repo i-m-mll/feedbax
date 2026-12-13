@@ -18,6 +18,7 @@ from feedbax.jobs import JobService
 from feedbax.orchestration.session import KeepOpen, SessionAuthorization, SessionDriver
 from feedbax.orchestration.session_jobs import SessionJobs
 from feedbax.orchestration.targets import TargetRegistry
+from feedbax.orchestration.venue_history import VenueHistory
 from feedbax.orchestration.venue_jobs import VenueJobs
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
@@ -56,22 +57,33 @@ class Machines:
             kind="session", id="cpu-rehearsal", label="CPU rehearsal", driver=self.provider.target,
             resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=720_000,
         )
+        stack.callback(lambda: [self.provider.remove(resource) for resource in self.provider.inventory()])
+        self.stack = stack
+        self._start()
+        self.unresolved: list[str] = []
+        handler = _Unresolved(self.unresolved)
+        logging.getLogger("uvicorn.error").addHandler(handler)
+        stack.callback(logging.getLogger("uvicorn.error").removeHandler, handler)
+
+    def _start(self) -> None:
+        """Start the owner's Service over the controller's recorded state, as Studio starts."""
         self.owner = StudioRemoteRuns(
             (self.profile,),
             (StudioVenue(self.driver, ENVIRONMENT, self._venue_jobs, 600, lambda _: StudioVenueQuote(self.provider.rate)),),
             attest=lambda quote, request: _authorization(request, expires_at_ms=quote.expires_at_ms),
         )
         self.remote = ProjectRemoteRuns(self.owner)
-        self.folders = ProjectFolderService(journey.projects, application_registries())
-        self.local = JobService(journey.host, new_application_registry_bundle())
+        self.folders = ProjectFolderService(self.journey.projects, application_registries())
+        self.local = JobService(self.journey.host, new_application_registry_bundle())
         self.plans = ProjectPlanService(self.folders, self.local, self.remote)
-        stack.callback(lambda: [self.provider.remove(resource) for resource in self.provider.inventory()])
-        stack.callback(self.owner.stop_collection)
-        stack.callback(self.plans.close)
-        self.unresolved: list[str] = []
-        handler = _Unresolved(self.unresolved)
-        logging.getLogger("uvicorn.error").addHandler(handler)
-        stack.callback(logging.getLogger("uvicorn.error").removeHandler, handler)
+        self.stack.callback(self.owner.stop_collection)
+        self.stack.callback(self.plans.close)
+
+    def restart(self) -> None:
+        """Stop the owner's Service, abandoning any collection it is making, and start it again."""
+        self.owner.stop_collection()
+        self.plans.close()
+        self._start()
 
     def _venue_jobs(self, driver, session_id):
         directory = self.provider.directory(driver.record(session_id).venue)
@@ -98,10 +110,27 @@ class Machines:
     def delegate(self, *steps: str, row: str | None = None, until: int | None = None) -> list[str]:
         """Quote, approve and open a machine for ``steps``, as the owner does, then collect what it makes; the jobs it
         ran."""
+        return self.collect(self.approve(*steps, row=row, until=until))
+
+    def approve(self, *steps: str, row: str | None = None, until: int | None = None):
+        """Quote and approve a machine for ``steps``, as the owner does; the session."""
         quote = self.quote(*steps, row=row, until=until)
         assert self.remote.approve(self.folders, self.journey.folder.name, quote.id)
         self.remote.acknowledge_opening(quote.id)
-        return self.collect(quote.id)
+        return quote.id
+
+    def finalizing(self, session) -> None:
+        """Observe until a job of ``session`` has entered its finalizing phase on the machine."""
+
+        def entered() -> bool | None:
+            self.remote.advance_openings()
+            self.remote.observe(self.local)
+            observed = VenueHistory(self.driver).observation(session)
+            return True if observed is not None and any(
+                (job["phase"] or {}).get("phase") == "finalizing" for job in observed[2]["jobs"]
+            ) else None
+
+        wait_until(entered)
 
     def open(self, *steps: str, row: str | None = None) -> list[str]:
         """Open a machine for ``steps`` without a quote, as an approval that the Plan no longer offers does: a row

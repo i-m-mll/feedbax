@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from feedbax.builtins.synthesis import ConstantParametersSettings, constant_parameters
+from feedbax.contracts.job_inputs import delivered
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.effective_success import success_content_ref
@@ -393,7 +394,8 @@ def test_analyze_reads_a_declared_synthesis_dataset(tmp_path, monkeypatch):
             project_id="test", manifest_root=store.root, request=source_object,
             declaration=light_jobs.AdmittedDeclaration.of(provider), produces={"model": True, "diagnostic": True},
         ).model_dump(mode="json"),
-        "synthesized", source_id, {}, products, provider=asdict(provider.source),
+        "synthesized", source_id, delivered({"kind": "light", "model": None, "origins": {}}), products,
+        provider=asdict(provider.source),
     )
     assert set(products) == {"model", "diagnostic"}
 

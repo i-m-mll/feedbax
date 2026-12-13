@@ -30,7 +30,8 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.project_plan import PlannedRun, ProjectPlan
 from feedbax.project_folder import PlanEdit, SettledProjectPlan
 from feedbax.studio.selection import StoredEdit
-from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
+from feedbax.web.services.project_folder import ProjectFolderService
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.web.services.project_plan import admit_run_selection, read_settled_project_plan, saved_resumed_run
 from feedbax.web.services.set_authoring import copied_runs
 from feedbax.web.services.trial_scope import preview_stored

@@ -1,8 +1,10 @@
 """Which jobs may still run, which requests' outputs a job reads, and what the jobs that may still run name in their
 Store.
 
-`may_run` and `read_requests` are the only statements of these two rules; the held-output release, the order of
-ready jobs, the jobs a retirement reads and `bindings` are written on them.
+`may_run` states the first rule. The second is `JobInputs.reads`, which admission writes once into the Host table
+`job_reads` (`record_reads`); the held-output release, the order of ready jobs, the jobs a retirement reads and the
+readers of a reservation join it through `readers`. A job's rows are deleted when it succeeds or is reused, so a read
+of a request's readers costs the jobs of it that have not succeeded.
 """
 
 from __future__ import annotations
@@ -45,17 +47,26 @@ def may_run(job: str) -> str:
     ))"""
 
 
-def read_requests(job: str) -> str:
-    """SQL: the requests whose outputs the job ``job`` (a table alias) reads: the request of each job its edges
-    name, and each request whose receipt its delivery pins in ``retained``."""
-    return f"""SELECT producer.request FROM edges JOIN jobs producer ON producer.id = edges.parent
-        WHERE edges.job = {job}.id
-        UNION SELECT key FROM json_each({job}.launch, '$.payload.retained')"""
+def readers(request: str, reader: str = "reader") -> str:
+    """SQL: a join of the jobs ``reader`` (a table alias) that read the output of ``request`` (an SQL expression),
+    from `job_reads`. It names the job of each row, which stays while the job has not succeeded."""
+    return (
+        f"job_reads {reader}_read JOIN jobs {reader} ON {reader}.id = {reader}_read.job "
+        f"AND {reader}_read.request = {request}"
+    )
 
 
-def reads(job: str, request: str) -> str:
-    """SQL: the job ``job`` (a table alias) reads the output of ``request`` (an SQL expression)."""
-    return f"{request} IN ({read_requests(job)})"
+def record_reads(db: sqlite3.Connection, job: str, request: str, launch: dict[str, Any]) -> None:
+    """Write the requests the job ``job`` reads (`JobInputs.reads`) into `job_reads`, once its edges are written."""
+    db.executemany(
+        "INSERT INTO job_reads(job, request) VALUES (?, ?)",
+        [(job, read) for read in sorted(inputs(db, job, request, launch).reads)],
+    )
+
+
+def forget_reads(db: sqlite3.Connection, job: str) -> None:
+    """Delete the reads of the job ``job``, which succeeded or was reused and reads nothing more."""
+    db.execute("DELETE FROM job_reads WHERE job = ?", (job,))
 
 
 _EDGES = """SELECT edges.job, edges.parent, producer.request, edges.authenticated_completion,
@@ -90,8 +101,7 @@ def bindings(db: sqlite3.Connection, store_id: str) -> list[JobBinding]:
     and the receipt of each producer its edges name that succeeded. Two statements, whose rows are the jobs that may
     run and their edges."""
     jobs = db.execute(
-        f"""SELECT job.id, job.request, job.state, json_extract(job.data, '$.label'), job.launch,
-               (SELECT json_group_array(request) FROM ({read_requests('job')}))
+        f"""SELECT job.id, job.request, job.state, json_extract(job.data, '$.label'), job.launch
             FROM jobs job WHERE job.store_id = ? AND {may_run('job')} ORDER BY job.seq""",
         (store_id,),
     ).fetchall()
@@ -105,14 +115,15 @@ def bindings(db: sqlite3.Connection, store_id: str) -> list[JobBinding]:
         if outcome is not None and (receipt := json.loads(outcome).get("store_success")) is not None:
             succeeded[job].append(ContentObjectRef.model_validate(receipt))
     found = []
-    for job, request, state, label, launch, read in jobs:
+    for job, request, state, label, launch in jobs:
         launch = json.loads(launch)
-        holds = job_inputs(request, launch, edges[job]).holds
+        decoded = job_inputs(request, launch, edges[job])
+        holds = decoded.holds
         holds.request(_request(request, launch["payload"]))
         for receipt in succeeded[job]:
             holds.receipt(receipt)
         found.append(JobBinding(
-            job=job, request=request, state=state, label=label, reads=tuple(sorted(set(json.loads(read)))),
+            job=job, request=request, state=state, label=label, reads=tuple(sorted(decoded.reads)),
             requests=tuple(holds.requests[key] for key in sorted(holds.requests)),
             objects=tuple(holds.objects[key] for key in sorted(holds.objects)),
             receipts=tuple(holds.receipts[key] for key in sorted(holds.receipts)),

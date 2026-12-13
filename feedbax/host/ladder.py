@@ -815,9 +815,32 @@ def _step_14(db: sqlite3.Connection) -> None:
     db.execute("ALTER TABLE session_stream ADD COLUMN root TEXT")
 
 
+_STEP_15 = """
+CREATE TABLE job_reads (
+    job TEXT NOT NULL REFERENCES jobs(id),
+    request TEXT NOT NULL,
+    PRIMARY KEY (job, request)
+) WITHOUT ROWID;
+CREATE INDEX job_reads_by_request ON job_reads(request, job);
+"""
+
+
+def _step_15(db: sqlite3.Connection) -> None:
+    """Write the requests each job that may still run reads (`feedbax.host.bindings.record_reads`) into `job_reads`,
+    which the held-output release, the order of ready jobs and the readers of a request read in place of the job's
+    edges and launch. A job that cannot run again reads nothing."""
+    from feedbax.host.bindings import may_run, record_reads
+
+    run_script(db, _STEP_15)
+    jobs = db.execute(f"SELECT id, request, launch FROM jobs job WHERE {may_run('job')}").fetchall()
+    for job, request, launch in jobs:
+        record_reads(db, job, request, json.loads(launch))
+    _log.info("Host database: recorded what %d jobs that may still run read.", len(jobs))
+
+
 STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (
     _step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7, _step_8, _step_9, _step_10, _step_11, _step_12,
-    _step_13, _step_14,
+    _step_13, _step_14, _step_15,
 )
 """Step `n` carries a database from version `n - 1` to version `n`."""
 

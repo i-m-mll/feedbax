@@ -16,7 +16,7 @@ from feedbax.contracts.effective_success import (
     success_content_ref,
 )
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
-from feedbax.contracts.request_refs import ContentRef, ProductRef, is_synthesized_model_product
+from feedbax.contracts.request_refs import ContentRef, ProductRef
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.persistence.completion import completion_checkpoint, completion_file
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -156,8 +156,8 @@ def bind_train_inputs(
 ) -> Bindings:
     """The receipt inputs of a Train: its starting model, and each dataset its method read, from ``origins``.
 
-    ``binding`` is the Train's canonical binding; ``start`` is the receipt of the predecessor whose last checkpoint
-    the attempt started from.
+    ``binding`` is the Train's canonical binding; ``start`` is the receipt of the producer the attempt started from:
+    the predecessor whose last checkpoint it read, or the Synthesize whose Model it read.
     """
     from feedbax.persistence.canonical_train import train_dataset_inputs
 
@@ -173,12 +173,10 @@ def bind_train_inputs(
         )
         for role, reference in datasets.items()
     } if origins else {}
-    return read | _bind_train_start(view, decoded, start, binding)
+    return read | _bind_train_start(view, decoded, start)
 
 
-def _bind_train_start(
-    view: SuccessView, decoded, start: ContentObjectRef | None, binding: Mapping[str, Any],
-) -> Bindings:
+def _bind_train_start(view: SuccessView, decoded, start: ContentObjectRef | None) -> Bindings:
     if "checkpoint" not in decoded.inputs:
         if start is not None:
             raise ValueError("Train result names a predecessor its request does not read")
@@ -189,8 +187,6 @@ def _bind_train_start(
         if not isinstance(reference, ProductRef) or read_success_object(start, view.store.get_object).request.id != reference.request_id:
             raise ValueError("Train result names a different predecessor request")
         return {"checkpoint": view.resolve(decoded, member, start)}
-    if "model_receipt" in binding and is_synthesized_model_product(reference):
-        return {"checkpoint": view.resolve(decoded, member, ContentObjectRef.model_validate(binding["model_receipt"]))}
     if isinstance(reference, ContentRef):
         from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE
 

@@ -48,7 +48,8 @@ from feedbax.studio.selection import StoredEdit, TrainSelection
 from feedbax.contracts.matrix_core import apply_override_patches
 from feedbax.jobs import JobService
 from feedbax.web.app import create_app
-from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
+from feedbax.web.services.project_folder import ProjectFolderService
+from feedbax.project_location import ProjectFolderInvalid
 from tests.support import external_method_witness
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.event_stream import frames_until, opened_at

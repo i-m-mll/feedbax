@@ -10,7 +10,8 @@ from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.studio_authoring import StudioInputBindingEdit, StudioInputBindingRequest
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch
 from feedbax.planner.project_plan import RunKey
-from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
+from feedbax.web.services.project_folder import ProjectFolderService
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.web.services.trial_scope import _selection_file, selection_scope
 
 _BINDING: TypeAdapter[InputBinding] = TypeAdapter(InputBinding)

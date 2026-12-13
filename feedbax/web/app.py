@@ -26,7 +26,7 @@ from feedbax.planner.compile_session import answering
 from feedbax.application.composition import compose_application
 from feedbax.validity.admission import QUICK_RECEIPT_DURATION
 from feedbax.project_environment import PackageAvailability, running_environment
-from feedbax.project_folder import ProjectFolderLocation
+from feedbax.project_location import ProjectFolderLocation
 
 from feedbax.web.api import (
     components,

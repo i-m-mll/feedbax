@@ -46,7 +46,8 @@ from feedbax.studio.selection import StoredEdit, TrainSelection, merged_files
 from feedbax.studio.step_differences import normalized_patches
 from feedbax.web.services.axis_values import axis_values, values_rule
 from feedbax.web.services.authored_scope import preview_plan
-from feedbax.web.services.project_folder import ProjectFolderInvalid, preview_authored_files
+from feedbax.web.services.project_folder import preview_authored_files
+from feedbax.project_location import ProjectFolderInvalid
 
 
 _SWEEP_WRITE = TypeAdapter(SetValue | RemoveValue)

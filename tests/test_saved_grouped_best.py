@@ -22,7 +22,8 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evaluation_subject import evaluation_subject_objects
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
-from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
+from feedbax.web.services.project_folder import ProjectFolderService
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.saved_project import save_project
 from tests.support.host import ended, admit, held_until_released, job_row, restart, inline_job, token, wait_until

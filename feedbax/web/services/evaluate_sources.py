@@ -29,7 +29,7 @@ from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode, compose_document
 from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.project_sources import ValueSource, pointer
-from feedbax.project_folder import ProjectFolderInvalid
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.project_model_selection import selected_model
 from feedbax.web.services.axis_values import axis_values
 from feedbax.web.services.pinned_model_labels import pinned_model_labels
