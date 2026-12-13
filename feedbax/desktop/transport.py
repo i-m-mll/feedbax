@@ -256,12 +256,16 @@ def _checked(request: _TicketRequest, windows: ScriptedWindows | None) -> None:
 
 
 async def _locate(
-    request: _TicketRequest, locations: ProjectLocations, opened: Callable[[str], ProjectFolderLocation | None],
+    request: _TicketRequest, located: Callable[[], ProjectLocations],
+    opened: Callable[[str], ProjectFolderLocation | None],
 ) -> tuple[ProjectFolderLocation, str | None] | HomeWindow:
     """The project folder the request names, with the name of the declaration it names, if any; or the home window it
     asks for. ``opened`` gives the folder of a project id that a running backend has open."""
     if request.activity:
         return HomeWindow.ACTIVITY
+    if (request.project_folder, request.project_file, request.project_path, request.project_id) == (None,) * 4:
+        return HomeWindow.START
+    locations = located()
     if request.project_folder is not None:
         return await run_in_threadpool(locations.folder, request.project_folder, request.folder_inode), None
     if request.project_file is not None:
@@ -278,7 +282,7 @@ async def _locate(
         if routed is None:
             return await run_in_threadpool(locations.named, request.project_id), None
         return await run_in_threadpool(locations.folder, routed.path, routed.inode), None
-    return HomeWindow.START
+    raise AssertionError("a ticket request names one thing to open")
 
 
 async def _opened(location: ProjectFolderLocation, declaration: str | None) -> tuple[Path, dict]:
@@ -438,7 +442,7 @@ class ControlRouter(_Transport):
         async def open_project(request: _TicketRequest, window: _ScriptedWindow | None) -> AsyncIterator[dict]:
             if is_stopping() or await run_in_threadpool(outdated):
                 raise Refused(ServiceStopping())
-            target = await _locate(request, locations, backends.location)
+            target = await _locate(request, lambda: locations, lambda project_id: backends.location(project_id))
             if isinstance(target, HomeWindow):
                 async for state in route(target, window):
                     yield state
@@ -536,7 +540,7 @@ class DesktopTransport(_Transport):
         async def open_project(request: _TicketRequest) -> AsyncIterator[dict]:
             if is_stopping():
                 raise Refused(ServiceStopping())
-            target = await _locate(request, locations(), lambda project_id: None)
+            target = await _locate(request, locations, lambda project_id: None)
             if isinstance(target, HomeWindow):
                 yield ready(target)
                 return
