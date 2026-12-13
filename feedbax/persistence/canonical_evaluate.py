@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from functools import cache, lru_cache
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from types import MappingProxyType
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +12,7 @@ from typing import TYPE_CHECKING
 from pydantic import Field, TypeAdapter, model_validator
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.job_inputs import SynthesizedSubjectBinding
 from feedbax.contracts.base import ArtifactRef, ParentRef, Provenance, StrictModel
 from feedbax.contracts.dataset import (
     DATASET_MEDIA_TYPE as STATES_MEDIA_TYPE, REPLICATE_DIM, DatasetDescriptor, DatasetProductRef, OutputNotKept,
@@ -35,7 +35,7 @@ from feedbax.contracts.model_input import (
     INITIAL_MODEL_MEDIA_TYPE, InitialModelSource,
     document_input_object, read_document_input,
 )
-from feedbax.contracts.model_origin import ModelProductKey, SynthesizedModelOrigin
+from feedbax.contracts.model_origin import SynthesizedModelOrigin
 from feedbax.contracts.objective_document import ObjectiveDocument, objective_term_labels
 from feedbax.contracts.outputs import SUMMARY
 from feedbax.contracts.project_sources import pointer
@@ -80,6 +80,7 @@ if TYPE_CHECKING:
     from feedbax.contracts.effective_success import BoundMember
     from feedbax.contracts.model_document import ModelDocument
     from feedbax.dataset import Dataset
+    from feedbax.persistence.outputs import HostFacts, Item, ResultReading
 
 
 ROLLOUT_JAX_BACKEND = "cpu"
@@ -87,15 +88,6 @@ _LIVE_POINTS = TypeAdapter(tuple[BoundLiveEvaluationPoint, ...])
 ROLLOUT_JAX_ENABLE_X64 = False
 
 
-class SynthesizedSubjectBinding(StrictModel):
-    receipt: ContentObjectRef
-    key: ModelProductKey
-
-    def provenance(self, origin: SynthesizedModelOrigin) -> Provenance:
-        return Provenance(parents=[ParentRef(
-            kind="Success", id=origin.job_id, role="subject",
-            metadata={"manifest_sha256": self.receipt.sha256, "request_id": origin.request_id},
-        )])
 
 
 class EvaluationRequestBinding(StrictModel):
@@ -662,11 +654,11 @@ def _scene_points(
 
 @dataclass(frozen=True)
 class HeldObjects:
-    """What the Host holds of one result's outputs for its Store: the Host's held objects, and the digests of the
-    outputs it holds."""
+    """What the Host holds of one result's outputs for its Store: the Host's held objects, and its facts, which say
+    which outputs it holds."""
 
     provider: ImmutableArtifactBlobProvider
-    digests: frozenset[str]
+    facts: HostFacts
 
 
 class EvaluationResult:
@@ -679,7 +671,7 @@ class EvaluationResult:
     def __init__(
         self, root: Path, job_id: str, request_id: str, receipt: JobReceipt,
         *, manifest_object: ContentObjectRef, subject_input: BoundMember | None = None,
-        earlier: Callable[[], Mapping[str, tuple[DatasetProductRef, bool]]] = lambda: MappingProxyType({}),
+        reading: Callable[[HostFacts | None], ResultReading],
         held: Callable[[], HeldObjects | None] = lambda: None,
     ):
         self._root = root
@@ -688,12 +680,12 @@ class EvaluationResult:
         self.receipt = receipt
         self._manifest_object = manifest_object
         self._subject_input = subject_input
-        self._earlier = cache(earlier)
-        """The outputs that earlier attempts of this result made and this attempt did not, each with whether the Store
-        keeps it, read when asked."""
+        self._reading = cache(lambda: reading(None))
+        """The reading of this result (`read_result`), which states each output and whether the Store keeps it."""
         self._held = cache(held)
         """What the Host holds for this result's Store, asked only when an output the Store does not keep is opened;
         None with no Host running."""
+        self._held_reading = cache(lambda: reading(held.facts) if (held := self._held()) is not None else self._reading())
 
     def _verified_manifest(self, store: ImmutableArtifactBlobProvider) -> tuple[EvaluationRunManifest, RolloutParameters, EvaluationSubject]:
         return decode_evaluation_manifest(
@@ -704,38 +696,29 @@ class EvaluationResult:
     def _manifest(self) -> EvaluationRunManifest:
         return self._verified_manifest(ImmutableArtifactBlobProvider(self._root))[0]
 
-    def _refs(
-        self, manifest: EvaluationRunManifest, names: Collection[str] | None = None,
-    ) -> dict[str, tuple[DatasetProductRef, bool]]:
-        """This attempt's outputs, each with whether the Store keeps it, and those of earlier attempts when ``names``
-        asks for one this attempt lacks or is None."""
-        refs = {name: (ref, held is None) for name, (ref, held) in _states(manifest).items()}
-        if names is not None and set(names) <= refs.keys():
-            return refs
-        return refs | {name: item for name, item in self._earlier().items() if name not in refs}
-
-    def _not_kept(self, refs: Mapping[str, tuple[DatasetProductRef, bool]]) -> list[str]:
-        """The outputs of ``refs`` the Store does not keep and the Host does not hold for it."""
-        held = self._held() if any(not kept for _, kept in refs.values()) else None
-        return [
-            name for name, (ref, kept) in refs.items()
-            if not kept and (held is None or ref.content.sha256 not in held.digests)
-        ]
+    def _items(self, names: Collection[str]) -> dict[str, Item]:
+        """``summary`` and those of ``names`` the result has, each as the reading states it: with what the Host holds
+        when one is not kept."""
+        reading = self._reading()
+        found = {name: item for name in (SUMMARY, *names) if (item := reading.item("states", name)) is not None}
+        if all(item.state == "kept" for item in found.values()):
+            return found
+        reading = self._held_reading()
+        return {name: item for name in found if (item := reading.item("states", name)) is not None}
 
     def _refused(self, names: Iterable[str]) -> Refused:
         return Refused(OutputNotKept(producer=self._request_id, outputs=tuple(f"states/{name}" for name in names)))
 
     @property
     def outputs(self) -> tuple[str, ...]:
-        """The result's outputs by name, ``summary`` first, as this attempt's receipt lists them and then those of
-        earlier attempts; reading them opens no dataset."""
-        return tuple(self._refs(self._manifest()))
+        """The result's outputs by name, ``summary`` first, as its newest attempt's receipt lists them and then those
+        of earlier attempts; reading them opens no dataset."""
+        return tuple(item.product.name for item in self._reading().items("states"))
 
     def readable(self, names: Collection[str]) -> list[str]:
         """Those of ``names`` that the result has and can open now: the Store keeps it, or the Host holds it."""
-        refs = self._refs(self._manifest(), names)
-        found = {name: refs[name] for name in names if name in refs}
-        return [name for name in found if name not in self._not_kept(found)]
+        found = self._items(names)
+        return [name for name in names if name in found and found[name].state != "not_kept"]
 
     @contextmanager
     def open(self, names: Collection[str] = (), *, verify: bool = False) -> Iterator[Dataset]:
@@ -749,24 +732,25 @@ class EvaluationResult:
     def _open(self, names: Collection[str], *, verify: bool = False) -> Iterator[tuple[Dataset, bool]]:
         """`open`, and whether it read an output the Host holds."""
         from feedbax.dataset import Dataset
+        from feedbax.host.light_jobs import dataset_member
         from feedbax.persistence.dataset import open_stored_dataset
 
         store = ImmutableArtifactBlobProvider(self._root)
-        manifest, _, _ = self._verified_manifest(store)
-        refs = self._refs(manifest, names)
-        if missing := set(names) - refs.keys():
+        self._verified_manifest(store)
+        found = self._items(names)
+        if missing := set(names) - found.keys():
             raise ValueError(f"This Evaluate records no field {min(missing)!r}.")
-        refs = {name: item for name, item in refs.items() if name == SUMMARY or name in names}
-        if not_kept := self._not_kept(refs):
+        if not_kept := [name for name, item in found.items() if item.state == "not_kept"]:
             raise self._refused(not_kept)
         held = self._held()
         with ExitStack() as stack:
             parts = []
-            for name, (ref, kept) in refs.items():
+            for name, item in found.items():
+                kept = item.state == "kept"
                 try:
-                    parts.append(stack.enter_context(
-                        open_stored_dataset(store if kept or held is None else held.provider, ref, verify=verify),
-                    ))
+                    parts.append(stack.enter_context(open_stored_dataset(
+                        store if kept or held is None else held.provider, dataset_member(item.product), verify=verify,
+                    )))
                 except FileNotFoundError as error:
                     if kept:
                         raise
@@ -774,7 +758,7 @@ class EvaluationResult:
             dataset = Dataset.join(parts)
             if dataset.descriptor.schema_id != STATES_SCHEMA:
                 raise ValueError("Evaluation receipt names an incompatible states schema.")
-            yield dataset, not all(kept for _, kept in refs.values())
+            yield dataset, not all(item.state == "kept" for item in found.values())
 
     def _summary(self) -> DatasetDescriptor:
         with self.open() as summary:

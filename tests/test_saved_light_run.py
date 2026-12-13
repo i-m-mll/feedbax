@@ -316,15 +316,13 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
             catalog = response.json()
             states = catalog["states"]["variables"] | catalog["states"]["coordinates"]
             offered = catalog["figure_inputs"]["states"]["fields"]
-            selected = catalog["operation_outputs"]["selected"]["dataset"]
-            products = selected["variables"] | selected["coordinates"]
             size = "/v1/task/variable/size"
             expected = {
                 field: f"{reach_signal['label']} / {hold_signal['label']}",
                 size: f"{reach_variables['size']['label']} / {hold_variables['size']['label']}",
                 "/v1/task/variable/shared": "Shared pace",
             }
-            for fields in (states, offered, products):
+            for fields in (states, offered):
                 assert {name: fields[name]["label"] for name in expected} == expected
             for setting, name in (("variable", field), ("by", size)):
                 choices = catalog["choices"]["summary"][setting]["choices"]

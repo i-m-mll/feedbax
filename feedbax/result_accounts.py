@@ -93,10 +93,10 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
     _bytes: dict[tuple[str, int], bytes]
     _sound: set[str]
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, recorded: bool = False) -> None:
         for name, value in (("_computing", []), ("_statuses", []), ("_bytes", {}), ("_sound", set())):
             object.__setattr__(self, name, value)
-        super().__init__(root)  # Opening the Store may convert it, through the overrides below.
+        super().__init__(root, recorded=recorded)  # Opening the Store may convert it, through the overrides below.
 
     @contextmanager
     def status(self) -> Iterator[set[str]]:
@@ -494,17 +494,24 @@ class ResultRemoved:
     """When the retirement removed it."""
 
 
+@dataclass(frozen=True)
+class ResultNotKnown:
+    """A result in a Store reached through a record that this release does not read: why, as Studio states it."""
+
+    reason: str
+
+
 class ResultView(SuccessView):
     """One request's view of a Store, whose parsed content outlives the request.
 
     With ``plan``, a request the plan holds is read from the plan, not decoded from the Store: its ID is the digest of
-    its content.
+    its content. A view ``recorded`` reads a Store reached through a record (see `ImmutableArtifactBlobProvider`).
     """
 
     store: _ObservedStore
 
-    def __init__(self, root: Path, plan: ProjectPlan | None = None) -> None:
-        super().__init__(_ObservedStore(root))
+    def __init__(self, root: Path, plan: ProjectPlan | None = None, *, recorded: bool = False) -> None:
+        super().__init__(_ObservedStore(root, recorded=recorded))
         self._accounts = _store_accounts(self.store.root)
         self._request = self._accounts.begin()
         self._at = self._accounts.follow(self.store)
@@ -753,7 +760,7 @@ class ResultView(SuccessView):
             if self.attempt_ref(attempt) is not None:
                 return None
             summaries = ReceiptSummaries.studio()
-            found = summaries.removal(summaries.sync(ImmutableArtifactBlobProvider(self.store.root)), attempt)
+            found = summaries.removal(summaries.sync(ImmutableArtifactBlobProvider(self.store.root, recorded=self.store.recorded)), attempt)
             return None if found is None else ResultRemoved(found[1])
 
         return self.keep(("removal", attempt), read)

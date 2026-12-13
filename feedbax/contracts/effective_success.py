@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Container, Mapping
-from typing import Annotated, Literal, Protocol, TypeGuard
+from collections.abc import Callable, Collection, Container, Iterator, Mapping
+from enum import Enum
+from typing import Annotated, Literal, Protocol, TypeGuard, assert_never
 
 from pydantic import AwareDatetime, ConfigDict, Field, JsonValue, model_validator
 
@@ -485,16 +486,88 @@ def releasable(product: ReceiptProduct) -> TypeGuard[Product]:
     )
 
 
+class AttemptLink(Protocol):
+    """What a receipt, or its summary, says of where it stands among its request's receipts."""
+
+    @property
+    def attempt(self) -> str | None: ...
+
+    @property
+    def effective(self) -> str | None: ...
+
+    @property
+    def supersedes(self) -> ContentObjectRef | None: ...
+
+
+class Succession(Enum):
+    """What a receipt is to the receipt it supersedes (`successor`)."""
+
+    CUSTODY = "custody"
+    """The same attempt: only the form of its outputs differs, kept or not kept (a release or Keep Result)."""
+    SAME_RESULT = "same_result"
+    """Another attempt with the same effective id: the earlier still supplies the outputs the later did not make."""
+    PAST = "past"
+    """Another attempt on other inputs: the earlier is a past result of the request."""
+
+
+def successor(newer: AttemptLink, older: AttemptLink) -> Succession:
+    """What ``newer`` is to ``older``, the receipt it supersedes. The only reader of what ``supersedes`` means."""
+    if newer.attempt is not None and newer.attempt == older.attempt:
+        return Succession.CUSTODY
+    if newer.effective is not None and newer.effective == older.effective:
+        return Succession.SAME_RESULT
+    return Succession.PAST
+
+
+def custody_chain[L: AttemptLink](
+    ref: ContentObjectRef, link: L, read: Callable[[ContentObjectRef], L | None],
+) -> Iterator[tuple[ContentObjectRef, L]]:
+    """``link``, the receipt at ``ref``, then each receipt it supersedes in turn while `successor` says custody: its
+    attempt's receipts from ``ref`` down, newest first. ``read`` gives a receipt's link, None when it cannot be read."""
+    yield ref, link
+    while (older := link.supersedes) is not None and (found := read(older)) is not None:
+        match successor(link, found):
+            case Succession.CUSTODY:
+                ref, link = older, found
+                yield ref, link
+            case Succession.SAME_RESULT | Succession.PAST:
+                return
+            case unreachable:
+                assert_never(unreachable)
+
+
 def custody_pair(newer: Success, ref: ContentObjectRef, older: Success) -> bool:
     """Whether ``newer`` supersedes ``older`` (at ``ref``) as the same result with its products in another form, kept
     or not kept: the same attempt, request, inputs and evidence. An attempt's custody receipts form a chain of such
     pairs, and the newest states where its output is."""
     return (
         newer.supersedes == ref
+        and successor(newer, older) is Succession.CUSTODY
         and newer.products != older.products
         and kept_form(newer.products) == kept_form(older.products)
         and newer.model_copy(update={"products": older.products, "supersedes": older.supersedes}) == older
     )
+
+
+def newest_form(newest: Success, receipt: Success) -> Products:
+    """``receipt``'s products in the form its attempt's newest receipt, ``newest``, states them: where they are now."""
+    if newest is not receipt and (
+        successor(newest, receipt) is not Succession.CUSTODY or kept_form(newest.products) != kept_form(receipt.products)
+    ):
+        raise ValueError(f"The newest receipt of attempt {receipt.attempt!r} states another result")
+    return newest.products
+
+
+def states_made(receipt: Success, made: Products, read: Callable[[ContentObjectRef], Success | None]) -> bool:
+    """Whether ``receipt`` states ``made``, what its attempt made as its run recorded it: as made, or, when it is a
+    custody successor (a release or Keep Result), in the other form. ``read`` gives a receipt, None when the Store does
+    not hold it."""
+    if receipt.products == made:
+        return True
+    if kept_form(receipt.products) != kept_form(made) or receipt.supersedes is None:
+        return False
+    older = read(receipt.supersedes)
+    return older is not None and successor(receipt, older) is Succession.CUSTODY
 
 
 def read_committed_success(
@@ -505,16 +578,21 @@ def read_committed_success(
     """The receipt at ``ref`` when ``committed`` commits it: its attempt's newest receipt, or one of that attempt's
     earlier custody receipts."""
     receipt = read_success_object(ref, read_object)
-    at = committed.attempt_ref(receipt.attempt)
-    while at != ref:
-        newer = None if at is None else read_success_object(at, read_object)
-        if newer is None or newer.supersedes is None:
-            raise UncommittedReceipt("Receipt has no committed attempt in this Store")
-        older = receipt if newer.supersedes == ref else read_success_object(newer.supersedes, read_object)
-        if not custody_pair(newer, newer.supersedes, older):
-            raise UncommittedReceipt("Receipt has no committed attempt in this Store")
-        at = newer.supersedes
-    return receipt
+    if (at := committed.attempt_ref(receipt.attempt)) == ref:
+        return receipt
+    if at is not None:
+        chain = custody_chain(
+            at, read_success_object(at, read_object),
+            lambda older: receipt if older == ref else read_success_object(older, read_object),
+        )
+        newer = next(chain)[1]
+        for older_ref, older in chain:
+            if not custody_pair(newer, older_ref, older):
+                break
+            if older_ref == ref:
+                return receipt
+            newer = older
+    raise UncommittedReceipt("Receipt has no committed attempt in this Store")
 
 
 def read_success_object(

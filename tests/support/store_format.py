@@ -5,11 +5,18 @@ import json
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.committed import CommittedResults, run_ref_name
-from feedbax.persistence.store_format import INDEX_REF
+from feedbax.persistence.store_format import INDEX_REF, STORE_FORMAT
 
 
 def store_document(store: ImmutableArtifactBlobProvider, document: dict) -> None:
     (store.root / "store.json").write_bytes(artifact_custody._encode_store_document(document))
+
+
+def format_two(store: ImmutableArtifactBlobProvider) -> None:
+    """Rewrite ``store``, one format below the code's, as format 2 wrote it: with its retention index."""
+    assert STORE_FORMAT == 3, "format_two writes the Store one format below the code's"
+    (store.root / "retention").mkdir(exist_ok=True)
+    store_document(store, {"format": 2, "id": store.read_stored_id()})
 
 
 def format_one(store: ImmutableArtifactBlobProvider) -> None:
@@ -35,4 +42,4 @@ def format_one(store: ImmutableArtifactBlobProvider) -> None:
     (store.root / "refs" / "attempts").rmdir()
     (store.root / "refs" / "proof").mkdir()
     store._ref_path(INDEX_REF).write_bytes(artifact_custody._encode_store_document(index))
-    store_document(store, {"id": store.read_store_id()})
+    store_document(store, {"id": store.read_stored_id()})

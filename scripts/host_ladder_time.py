@@ -2,7 +2,9 @@
 
 The database is the fixture of `tests/test_host_ladder.py` grown to `--events` events over `--jobs` Train jobs, of
 which `--frames` are frames of `--frame-bytes` each, the rest progress, log and publication events in the proportions
-of a Train. Run with `uv run python -m scripts.host_ladder_time <directory>`; it prints the build and conversion times.
+of a Train. The Host keys each managed job by its Store as it admits it, so the synthetic jobs take a Store id once
+the ladder adds the column, and `--held` held outputs of theirs are recorded once the ladder makes the table. Run with
+`uv run python -m scripts.host_ladder_time <directory>`; it prints the build time and each step's conversion time.
 """
 
 import argparse
@@ -11,8 +13,9 @@ from pathlib import Path
 import shutil
 import sqlite3
 import time
+import uuid
 
-from feedbax.host.store import Store
+from feedbax.host import ladder
 
 FIXTURE = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "host_ladder"
 
@@ -57,6 +60,7 @@ def main() -> None:
     parser.add_argument("--events", type=int, default=100_000)
     parser.add_argument("--frames", type=int, default=4_000)
     parser.add_argument("--frame-bytes", type=int, default=110_000)
+    parser.add_argument("--held", type=int, default=200)
     args = parser.parse_args()
     shutil.rmtree(args.directory, ignore_errors=True)
     args.directory.mkdir(parents=True)
@@ -64,12 +68,32 @@ def main() -> None:
     started = time.perf_counter()
     build(database, jobs=args.jobs, events=args.events, frames=args.frames, frame_bytes=args.frame_bytes)
     built = time.perf_counter()
-    Store(database).db.close()
-    converted = time.perf_counter()
+    steps = convert(database, held=args.held)
     print(json.dumps({
         "database_bytes": database.stat().st_size, "build_seconds": round(built - started, 2),
-        "conversion_seconds": round(converted - built, 3),
+        "conversion_seconds": round(sum(steps.values()), 3), "step_seconds": steps,
     }))
+
+
+def convert(database: Path, *, held: int) -> dict[int, float]:
+    """Carry the database through each ladder step as `ladder.prepare` does; the seconds of each step."""
+    seconds = {}
+    with sqlite3.connect(database, isolation_level=None) as db:
+        for number, step in enumerate(ladder.STEPS, start=1):
+            started = time.perf_counter()
+            db.execute("BEGIN IMMEDIATE")
+            step(db)
+            db.execute(f"PRAGMA user_version={number}")
+            db.execute("COMMIT")
+            seconds[number] = round(time.perf_counter() - started, 3)
+            if number == 1:
+                db.execute("UPDATE jobs SET store_id=? WHERE id LIKE 'synthetic-%'", (str(uuid.uuid4()),))
+            if number == 12:
+                db.executemany(
+                    "INSERT INTO held_outputs SELECT store_id, request, 'output', ?, id, ?, 1 FROM jobs WHERE id=?",
+                    [(f"o{n}", f"{n:064x}", f"synthetic-{n}") for n in range(held)],
+                )
+    return seconds
 
 
 if __name__ == "__main__":

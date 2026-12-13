@@ -136,6 +136,8 @@ class ResolutionCode(StrEnum):
     """A row names a declaration of a package this process does not have; ``PACKAGE_UNAVAILABLE`` says why."""
     PACKAGE_UNAVAILABLE = "package_unavailable"
     """The project-level Problem of one unavailable package, which its ``MISSING_PACKAGE`` rows point at."""
+    NO_SUCH_OUTPUT = "no_such_output"
+    """A reader names a field that the output it reads does not hold; ``stated`` names both."""
 
 
 @dataclass(frozen=True)
@@ -172,6 +174,8 @@ class ProjectDiagnostic:
     """The declaration key at ``path`` that no registered declaration provides."""
     package: str | None = None
     """The unavailable package of a ``MISSING_PACKAGE`` or ``PACKAGE_UNAVAILABLE`` Problem."""
+    stated: Refusal | None = None
+    """The Problem as a declared refusal whose parameters are its own and not a sentence; it is placed here."""
 
 
 class SelectionValueMissing(Refusal, code="selection_value_missing", text="{axis} no longer has {label}."):
@@ -203,6 +207,8 @@ def diagnostic_refusal(diagnostic: ProjectDiagnostic, *, declaration: str) -> Re
         document_pointer=diagnostic.document_path, file=diagnostic.authored_file or source,
         pointer=diagnostic.authored_path, span=diagnostic.span,
     )
+    if diagnostic.stated is not None:
+        return diagnostic.stated.model_copy(update={"at": at})
     if (selection := diagnostic.selection_value) is not None:
         return SelectionValueMissing(
             axis=selection.axis, label=selection.missing.label, clause=selection.clause_index,

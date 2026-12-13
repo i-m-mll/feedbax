@@ -27,7 +27,7 @@ from feedbax._secure_fs import (
     recheck_directory_chain,
 )
 from feedbax.checkpoint_coordinates import finite_coordinates
-from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
+from feedbax.contracts.artifact_custody import ArtifactBlobCustodyError, ContentObjectRef, StoreTransferProgress
 from feedbax.contracts import outputs
 from feedbax.contracts.base import StrictModel, diagnostic_detail
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
@@ -78,8 +78,8 @@ from feedbax.contracts.request_identity import DecodedRequest, decode_request
 from feedbax.contracts.receipt_validity import InputDifference, ReceiptValidity, VersionNotice
 from feedbax.contracts.outputs import SUMMARY, Custody, Produces, custody
 from feedbax.contracts.effective_success import (
-    BoundMember, EvaluationClosure, EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion, NotKeptProduct,
-    Product, TerminalTrainSubject,
+    BoundMember, EvaluationClosure, EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion,
+    TerminalTrainSubject,
 )
 from feedbax.contracts.request_refs import (
     BatchMember, BatchSetMember, BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, RequestId, RequestKind,
@@ -98,16 +98,17 @@ from feedbax.host.protocol import EVALUATE_ENTRYPOINT, JsonObject, LIGHT_ENTRYPO
 from feedbax.host.records import DeferredReuse, HeldState, JobsEvidence, KeptEvidence, TerminalReuse
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.store_format import StoreFormatError
 from feedbax.persistence.evidence import EvidenceSegment
 from feedbax.contracts.refusal import NoSuchOutput, ProducerHasNoResult, Refusal, UpdateNotSaved
 from feedbax.contracts.dataset import OutputNotKept
 from feedbax.persistence.outputs import (
     HostFacts, Last, Names, Pending, Read, Updates, can_still_publish, checkpoint_members, checkpoint_pin, checkpoint_read,
-    launch_checkpoint, resolve, series_gaps,
+    launch_checkpoint, read_result, resolve, series_gaps,
 )
 from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.result_accounts import (
-    UNREAD, EvaluationDetail, ResultRemoved, ResultView, Unread, project_best_subject, unread,
+    UNREAD, EvaluationDetail, ResultNotKnown, ResultRemoved, ResultView, Unread, project_best_subject, unread,
 )
 from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.validity.admission import LONG_RECEIPT_DURATION, QUICK_RECEIPT_DURATION, validity_reason
@@ -117,9 +118,9 @@ from feedbax.persistence.canonical_evaluate import ROLLOUT_JAX_BACKEND, ROLLOUT_
 from feedbax.persistence.canonical_train import (
     BoundStudioTrainingJobInput,
     CanonicalTrainRequestBinding,
-    StoreTrainStart,
     bind_canonical_train,
 )
+from feedbax.contracts.job_inputs import StoreTrainStart
 from feedbax.persistence.shared_build import SharedBuild
 from feedbax.persistence.train_start import store_train_start
 
@@ -410,8 +411,14 @@ class PlanJobAttempts:
     """The checkpoint coordinates each Train producer published on its way to success, once no attempt of it is live."""
     retained_checkpoints: Mapping[RequestId, tuple[int, ...]] = field(default_factory=dict)
     by_address: Mapping[str, tuple[PlanJobAttempt, ...]] = field(default_factory=dict)
-    held: Mapping[RequestId, int] = field(default_factory=dict)
-    """The size of each output the Host holds for the Store, by producer request, for the requests this evidence read."""
+    held: Mapping[RequestId, Mapping[str, int]] = field(default_factory=dict)
+    """The outputs the Host holds for the Store, by producer request, for the requests this evidence read: each one's
+    size by its digest."""
+
+    @property
+    def held_facts(self) -> HostFacts:
+        """What the Host holds, as the reading of a result takes it."""
+        return HostFacts(scratch=frozenset(digest for held in self.held.values() for digest in held))
 
     def joined(self, later: PlanJobAttempts) -> PlanJobAttempts:
         """This evidence of some requests with ``later``'s of others: where both name one, ``later``'s. What the Host
@@ -1401,8 +1408,9 @@ class JobService(PlanJobReader):
         """The job of an Evaluate row that starts; raises `_CannotStart`."""
         from feedbax.contracts.rollout import CannotRun
         from feedbax.persistence.canonical_evaluate import (
-            BoundEvaluationJobInput, EvaluationRequestBinding, SynthesizedSubjectBinding,
+            BoundEvaluationJobInput, EvaluationRequestBinding,
         )
+        from feedbax.contracts.job_inputs import SynthesizedSubjectBinding
 
         raw = plan.requests[run.request_id]
         try:
@@ -1640,7 +1648,7 @@ class JobService(PlanJobReader):
             raise
         return HeldObjects(
             ImmutableArtifactBlobProvider(self.host.root / HELD_DIRECTORY),
-            frozenset(Path(path).name for path in held.get("states", {}).values()),
+            HostFacts(scratch=frozenset(Path(path).name for path in held.get("states", {}).values())),
         )
 
     def _held_facts(self, project: str, store: Path, request: RequestId) -> HeldObjects | None:
@@ -1657,7 +1665,7 @@ class JobService(PlanJobReader):
             if host_absent(error):
                 return None
             raise
-        return HeldObjects(ImmutableArtifactBlobProvider(self.host.root / HELD_DIRECTORY), facts.scratch)
+        return HeldObjects(ImmutableArtifactBlobProvider(self.host.root / HELD_DIRECTORY), facts)
 
     def _training_item(
         self,
@@ -2003,7 +2011,7 @@ class JobService(PlanJobReader):
                         reusable = "it has not made an output its readers read"
                     if candidate.id in demand and isinstance(reusable, PublishedSuccess):
                         reusable = self._on_demand(reusable, attempts, policy)
-                    if automatic and isinstance(reusable, DeferredReuse) and _not_kept(view.read_receipt(reusable.receipt)):
+                    if automatic and isinstance(reusable, DeferredReuse) and read_result(view, reusable.receipt).not_kept():
                         # Whether the output is still held is known only when the Host settles the reservation; if
                         # it is not, a run is demanded, and an automatic admission starts only quick runs.
                         reusable = self._reservation(reusable.attempt, reusable.receipt, "automatic")
@@ -2043,7 +2051,7 @@ class JobService(PlanJobReader):
                         needs_confirmation[unconfirmed[candidate.run_key]] = stale
                     decided.append(candidate)
                     decisions[candidate.id] = (snapshot["cursor"] if eligible else None, reusable)
-            demand_now = _demanded(candidates, decided, reused)
+            demand_now = _demanded(candidates, decided, reused, view)
             unreadable_now = _unreadable_producers(candidates, decided, reused, view)
             if demand_now <= demand and unreadable_now <= unreadable:
                 break
@@ -2233,7 +2241,7 @@ class JobService(PlanJobReader):
                 continue
             status, _ = _job_status(
                 row, result=(
-                    row["state"] != "succeeded" or _result_intact(ResultView(Path(row["data"]["manifest_root"])), row)
+                    row["state"] != "succeeded" or _recorded_result(_recorded_view(row), row, _result_intact)
                 ),
             )
             if status in {JobStatus.SUCCEEDED, JobStatus.FAILED}:
@@ -2602,12 +2610,12 @@ class JobService(PlanJobReader):
             retained.update({
                 row["id"]: row for row in self.host.jobs_snapshot(job_ids=tuple(missing))["jobs"]
             })
-        views: dict[str, ResultView] = {}
+        views: dict[str, ResultView | ResultNotKnown] = {}
 
-        def view(job: dict[str, Any]) -> ResultView:
+        def view(job: dict[str, Any]) -> ResultView | ResultNotKnown:
             root = job["data"]["manifest_root"]
             if root not in views:
-                views[root] = ResultView(Path(root))
+                views[root] = _recorded_view(job)
             return views[root]
 
         for row in rows:
@@ -2617,15 +2625,13 @@ class JobService(PlanJobReader):
                 reused = row["state"] == "reused"
                 source = retained.get(row["outcome"]["retained_attempt"]) if reused else row
                 receipt = source["outcome"]["receipt"] if reused and source is not None else None
-                if source is not None:
-                    intact = _result_intact(view(source), source) if source["state"] == "succeeded" else not reused
+                if source is None:
+                    found = _recorded_result(view(row), row, _collected_result)
+                    intact, receipt = (found, None) if isinstance(found, ResultNotKnown) else found
+                elif source["state"] == "succeeded":
+                    intact = _recorded_result(view(source), source, _result_intact)
                 else:
-                    # The reused attempt has no row here (it was collected from another Host): the Store's
-                    # success for that attempt is the result.
-                    attempt = row["outcome"]["retained_attempt"]
-                    standing = _retained_standing(view(row), row["request"], attempt)
-                    intact = standing is not None or view(row).removal(attempt) or False
-                    receipt = standing.receipt.model_dump(mode="json") if standing is not None else None
+                    intact = not reused
                 result[row["id"]] = _project_activity(
                     row,
                     result=intact,
@@ -2864,27 +2870,27 @@ def _later_attempt(
     produces: Produces, result: PublishedSuccess, view: ResultView, viewed: Collection[str] = (),
     host: HostFacts | None = None,
 ) -> dict[str, bool | None] | None:
-    """What a later attempt of an Evaluate's ``result`` makes when its attempts have not made every output ``produces``
-    names (`_unmade`); None when they have, an output the Host may hold included. An output a window shows, one of
+    """What a later attempt of an Evaluate's ``result`` makes when its reading lacks an output ``produces`` names
+    (`_unmade`); None when it has each, an output the Host may hold included. An output a window shows, one of
     ``viewed``, counts as made not kept only while ``host`` holds it: no reader waits on a reservation for it."""
     if not produces:
         return None
-    from feedbax.persistence.outputs import attempts_of
-
     kept: set[str] = set()
     held: set[str] = set()
-    for _, attempt in attempts_of(view, result.ref, result.receipt):
-        for product in attempt.products.get("states", ()):
-            if isinstance(product, Product):
-                kept.add(product.name)
-            elif product.name not in viewed or host is not None and product.recorded.sha256 in host.scratch:
-                held.add(product.name)
+
+    def unmade() -> dict[str, bool | None] | None:
         left = _unmade(produces, kept)
-        if all(
-            name == SUMMARY or name in held or custody(left, name) is Custody.NOT_MADE for name in left
-        ):
+        made = all(name == SUMMARY or name in held or custody(left, name) is Custody.NOT_MADE for name in left)
+        return None if made else left
+
+    for item in read_result(view, result.ref, host).items("states"):
+        if item.state == "kept":
+            kept.add(item.product.name)
+        elif item.product.name not in viewed or item.state == "held":
+            held.add(item.product.name)
+        if unmade() is None:
             return None
-    return left
+    return unmade()
 
 
 def _unresolved_input(
@@ -2913,17 +2919,13 @@ def _unresolved_input(
     return None
 
 
-def _not_kept(receipt: Success) -> bool:
-    return any(isinstance(product, NotKeptProduct) for items in receipt.products.values() for product in items)
-
-
 def _demanded(
     candidates: Sequence[AdmissionItem | _Candidate], decided: Sequence[AdmissionItem | _Candidate],
-    reused: Mapping[str, PublishedSuccess],
+    reused: Mapping[str, PublishedSuccess], view: ResultView,
 ) -> set[str]:
-    """The reused producers, by candidate id, whose output is not kept and which a run admitted to execute or to settle
-    later reads."""
-    not_kept = {job_id for job_id, result in reused.items() if _not_kept(result.receipt)}
+    """The reused producers, by candidate id, whose result has an output the Store does not keep and which a run
+    admitted to execute or to settle later reads."""
+    not_kept = {job_id for job_id, result in reused.items() if read_result(view, result.ref).not_kept()}
     admitted = {candidate.id for candidate in decided if isinstance(candidate, _Candidate)}
     return {
         edge.job_id
@@ -3529,6 +3531,48 @@ def _retained_standing(view: ResultView, request: RequestId, attempt: str) -> Re
     return None if isinstance(standing, UNREAD) or standing.success.attempt != attempt else standing
 
 
+def _recorded_view(job: dict[str, Any]) -> ResultView | ResultNotKnown:
+    """A view of the Store a job's record names, opened as a recorded path: never converted, and recording no
+    damage."""
+    try:
+        return ResultView(Path(job["data"]["manifest_root"]), recorded=True)
+    except StoreFormatError:
+        return ResultNotKnown(_OTHER_FORMAT)
+    except (OSError, ArtifactBlobCustodyError):
+        return ResultNotKnown(_UNREADABLE_STORE)
+
+
+_OTHER_FORMAT = "The Store is in a format only its own project converts."
+_UNREADABLE_STORE = "The Store cannot be read."
+
+
+def _recorded_result[T](
+    view: ResultView | ResultNotKnown, job: dict[str, Any], read: Callable[[ResultView, dict], T],
+) -> T | ResultNotKnown:
+    """``read`` of ``job`` in a recorded Store's view, or why that Store's result is not known; another Store's rows
+    are not affected."""
+    if isinstance(view, ResultNotKnown):
+        return view
+    try:
+        return read(view, job)
+    except StoreFormatError:
+        return ResultNotKnown(_OTHER_FORMAT)
+    except OSError:
+        return ResultNotKnown(_UNREADABLE_STORE)
+
+
+def _collected_result(
+    view: ResultView, job: dict[str, Any],
+) -> tuple[bool | ResultRemoved | ObjectInTrash, dict | None]:
+    """Whether the result a reused job retained is intact, with its receipt, when the attempt that made it has no row
+    on this Host (it was collected from another): the Store's success for that attempt is the result."""
+    attempt = job["outcome"]["retained_attempt"]
+    standing = _retained_standing(view, job["request"], attempt)
+    if standing is None:
+        return view.removal(attempt) or False, None
+    return True, standing.receipt.model_dump(mode="json")
+
+
 def _result_intact(view: ResultView, job: dict[str, Any]) -> bool | ResultRemoved | ObjectInTrash:
     """Whether a succeeded job's result is intact, or how a removal took it or an object of it."""
     found = view.job_standing(job)
@@ -3560,18 +3604,11 @@ def _evaluation_result(
         raise Refused(detail)
     if isinstance(detail, str):
         raise JobConflict(f"The completed Evaluate receipt cannot be authenticated: {detail}")
-    from feedbax.host.light_jobs import dataset_member
-    from feedbax.persistence.outputs import result_items
-
     (subject,) = success.inputs["subject"]
     return EvaluationResult(
         view.store.root, success.attempt, success.request.id, standing.receipt,
         manifest_object=manifest, subject_input=subject,
-        earlier=lambda: MappingProxyType({
-            name: (dataset_member(product), isinstance(product, Product))
-            for name, (holder, product) in result_items(view, standing.ref, success, "states").items()
-            if holder != standing.ref
-        }),
+        reading=lambda facts: read_result(view, standing.ref, facts),
         held=lambda: held(view.store, success.request.id),
     )
 
@@ -3694,11 +3731,14 @@ def _running_since_ms(job: dict[str, Any]) -> int | None:
     return phase.get("at_ms") if job["state"] in _LIVE_STATES and phase.get("phase") == "running" else None
 
 
-def _unread_status(failure: ResultRemoved | Unread) -> tuple[JobStatus, str | None]:
+def _unread_status(failure: ResultRemoved | ResultNotKnown | Unread) -> tuple[JobStatus, str | None]:
     """The status and reason of an attempt whose result cannot be read: removed, when a retirement removed it or the
-    trash holds an object of it, which a restore puts back; else corrupt, for ``failure``'s reason."""
+    trash holds an object of it, which a restore puts back; not known, when its Store was not read; else corrupt, for
+    ``failure``'s reason."""
     if isinstance(failure, str):
         return JobStatus.CORRUPT, failure
+    if isinstance(failure, ResultNotKnown):
+        return JobStatus.NOT_KNOWN, failure.reason
     return JobStatus.REMOVED, None
 
 
@@ -3711,7 +3751,7 @@ def _refuse_trash(error: Exception) -> str:
 
 
 def _job_status(
-    job: dict[str, Any], *, result: bool | ResultRemoved | Unread,
+    job: dict[str, Any], *, result: bool | ResultRemoved | ResultNotKnown | Unread,
 ) -> tuple[JobStatus, str | None]:
     """A job's status and reason; ``result`` says whether a succeeded job's result is intact, or how a retirement
     removed it, which removal holds an object of it, or why it cannot be read."""
@@ -3760,6 +3800,9 @@ def saved_request_status(
 ) -> tuple[JobStatus, str | None]:
     """Project a request's attempts to its status and the reason that names nothing typed elsewhere.
 
+    A request with a result is succeeded, or stale, with the reason its result's validity gives; another attempt's
+    reason stays on that attempt.
+
     A refused request's problems and a changed definition's place travel as typed references, so
     their reason is ``None``. A request whose latest result a retirement removed, with no other result, reads as one
     never run; one whose result has an object in the trash reads as removed, and its Problem names the removal.
@@ -3776,15 +3819,10 @@ def saved_request_status(
         if latest.status is JobStatus.NOT_CHOSEN:
             return latest.status, latest.reason
         if success is not None and latest.status is not JobStatus.CORRUPT:
-            notice = None
-            if latest != success and latest.status is not JobStatus.REMOVED:
-                notice = latest.reason or f"A later attempt was {latest.status.value.replace('_', ' ')}."
-            if success.validity is not None:
-                validity = validity_reason(success.validity)
-                notice = " ".join(filter(None, (validity, notice))) or None
-                if success.validity.state == "stale":
-                    return JobStatus.STALE, notice
-            return JobStatus.SUCCEEDED, notice
+            if success.validity is None:
+                return JobStatus.SUCCEEDED, None
+            stale = success.validity.state == "stale"
+            return (JobStatus.STALE if stale else JobStatus.SUCCEEDED), validity_reason(success.validity)
         return latest.status, latest.reason
     if changed:
         return JobStatus.STALE, None
@@ -3820,14 +3858,14 @@ def held_activity(attempt: Mapping[str, Any], store: Path) -> StudioActivityJob:
 def _project_activity(
     job: dict[str, Any],
     *,
-    result: bool | ResultRemoved | Unread,
+    result: bool | ResultRemoved | ResultNotKnown | Unread,
     seen: bool,
     earlier_definition: bool,
     actor: StudioSubmissionActor | None,
     reused_receipt: dict | None = None,
 ) -> StudioActivityJob:
-    """``result`` says whether a succeeded or reused job's result is intact, or how a retirement removed it or which
-    removal holds an object of it."""
+    """``result`` says whether a succeeded or reused job's result is intact, how a retirement removed it, which removal
+    holds an object of it, or why its Store was not read."""
     state = job["state"]
     outcome = job.get("outcome")
     if state == "reused" and result is True:

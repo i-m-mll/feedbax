@@ -39,7 +39,7 @@ from feedbax.host.launcher import record_terminal
 from feedbax.host.protocol import MANAGED_ENTRYPOINTS
 from feedbax.host.source_roster import SourceRoster
 from feedbax.host.worker import serve
-from tests.support.hang import HANG_SECONDS
+from tests.support.reach import answering, reached
 
 _deliveries = threading.Lock()
 _hosts: dict[Path, "InlineHost"] = {}
@@ -235,19 +235,7 @@ class InlineHost:
         self._started.wait()
         if self._error is not None:
             raise self._error
-        client = HostClient(self.root, interpreter=None)
-        client.prohibit_start()
-        deadline = time.monotonic() + HANG_SECONDS
-        while True:
-            try:
-                client.ping()
-                return
-            except Refused as error:
-                if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
-                    return
-                if not self.running() or time.monotonic() >= deadline:
-                    raise
-            time.sleep(0.005)
+        reached(answering(self.root), start=None)
 
     async def _run(self) -> None:
         self._loop = asyncio.get_running_loop()

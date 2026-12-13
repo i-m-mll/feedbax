@@ -244,8 +244,8 @@ class _Check:
         for attempt, ref in committed.attempt_refs().items():
             try:
                 self.record(ref)
-                closure.receipt_for_attempt(attempt)
-                for receipt in (ref, *closure.earlier_receipts(ref)):
+                _, newest = closure.receipt_for_attempt(attempt)
+                for receipt in closure.custody_receipts(ref, newest):
                     closure.walk(StoreClosureRef(roots=(ReceiptRoot(receipt=receipt),), include_ancestry=True))
             except (ValueError, OSError, KeyError) as error:
                 self.incomplete(f"successful attempt {attempt}", str(error))

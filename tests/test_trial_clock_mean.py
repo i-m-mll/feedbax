@@ -130,7 +130,7 @@ def saved_evaluation(tmp_path):
     sha = "a" * 64
     return EvaluationResult(
         tmp_path, "job", "request", JobReceipt(manifest_id="manifest", manifest_sha256=sha),
-        manifest_object=ContentObjectRef((sha, 0)),
+        manifest_object=ContentObjectRef((sha, 0)), reading=lambda _facts: pytest.fail("the test serves the outputs"),
     )
 
 

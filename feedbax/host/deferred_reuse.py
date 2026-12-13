@@ -17,15 +17,15 @@ from typing import TYPE_CHECKING
 from pydantic import TypeAdapter
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.effective_success import ExcludedProduct, LightOrigins, NotKeptProduct, Success, TerminalTrainSubject
+from feedbax.contracts.effective_success import LightOrigins
 from feedbax.contracts.execution_target import attempt_target
 from feedbax.contracts.request_refs import BestRank
 from feedbax.persistence.checkpoint_selection import CheckpointSelection
-from feedbax.persistence.outputs import launch_checkpoint
+from feedbax.persistence.outputs import launch_checkpoint, read_result
 from feedbax.host.live_evaluate import PLACEMENT_EVENT
 from feedbax.contracts.refusal import Refused, RetainedAttemptElsewhere
 from feedbax.persistence.trash import unreadable
-from feedbax.host.protocol import LIGHT_ENTRYPOINT, MANAGED_ENTRYPOINTS
+from feedbax.host.protocol import MANAGED_ENTRYPOINTS
 from feedbax.host.records import DeferredReuse
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
@@ -76,9 +76,9 @@ class DeferredAdmissions:
             source = self.store.get(pending.attempt)
             if not self._same_request(row, source) or source["state"] != "succeeded":
                 raise ValueError("Deferred reuse must name a successful attempt of the same request.")
-            if not job["edges"] and not _not_kept(
-                self.store._success_view(job["launch"]["payload"]["manifest_root"]).read_receipt(pending.receipt),
-            ):
+            if not job["edges"] and not read_result(
+                self.store._success_view(job["launch"]["payload"]["manifest_root"]), pending.receipt,
+            ).not_kept():
                 raise ValueError("Deferred reuse requires exact producer edges or a result the Store does not keep.")
         except (*_UNAVAILABLE, OverflowError) as error:
             raise Refused(unreadable(error)) from error
@@ -163,12 +163,7 @@ class DeferredAdmissions:
         reader = launch_checkpoint(row["request"], launch["payload"]) if row["request"].startswith("evaluate:") else None
         selection = CheckpointSelection.of(reader[1]) if reader is not None else None
         if selection is not None and selection.allows_gaps:
-            anchors = self.store._parents(row["id"], {}, completion=True)
-            source = (
-                self.store.get(anchors[0]) if anchors
-                else self.store._held_producer(launch["payload"]["canonical_request"].get("held"))
-            )
-            if source is None:
+            if (source := self.store._followed(self.store.inputs(row))) is None:
                 return
             data = json.loads(row["data"])
             job = {"launch": launch, "data": data, "request": row["request"]}
@@ -205,12 +200,13 @@ class DeferredAdmissions:
                 with store._exclusive_lock(), self.db:
                     self._settle_on_demand(row, SuccessView(store))
 
-    def _released(self, row: sqlite3.Row, published: PublishedSuccess) -> bool:
-        """Whether the reserved result has an output the Store does not keep and the Host does not hold."""
-        return _not_kept(published.receipt) and self.db.execute(
-            "SELECT 1 FROM held_outputs WHERE store_id=? AND request=? AND job=?",
-            (row["store_id"], row["request"], published.receipt.attempt),
-        ).fetchone() is None
+    def _released(self, row: sqlite3.Row, published: PublishedSuccess, view: SuccessView) -> bool:
+        """Whether the reserved result has an output the Store does not keep and the Host does not hold: no hold of
+        the attempt that made it."""
+        attempts = {item.attempt for item in read_result(view, published.ref).items() if item.state != "kept"}
+        return any(self.db.execute(
+            "SELECT 1 FROM held_outputs WHERE store_id=? AND request=? AND job=?", (row["store_id"], row["request"], attempt),
+        ).fetchone() is None for attempt in attempts)
 
     def _settle_on_demand(self, row: sqlite3.Row, view: SuccessView) -> None:
         """Run the confirmed reservation `row` if a job that reads it will execute, under its own policy, as a stale
@@ -261,10 +257,8 @@ class DeferredAdmissions:
             return is_long(request_kind(row["request"]), published.receipt, threshold, view)
 
         try:
-            origins, bindings = self._input_authority(row, launch, view)
-            if any(isinstance(origin, ExcludedProduct) for origin in origins.values()) and self.store.exclude_empty_light(
-                row, {key: value.model_dump(mode="json") for key, value in origins.items()},
-            ):
+            origins, bindings = self._input_authority(row, view)
+            if self.store.exclude_empty_light(row, origins):
                 return
             equal = self._equal_inputs(row, published, view, origins, bindings)
         except _UNAVAILABLE as error:
@@ -280,7 +274,7 @@ class DeferredAdmissions:
             return
         validity = decide_validity(published.ref, file_differences=files)
         match reuse_disposition(validity, pending["policy"], quick=quick, long=long):
-            case "reuse" if self._released(row, published):
+            case "reuse" if self._released(row, published, view):
                 self.db.execute("UPDATE deferred_reuses SET confirmed=1 WHERE job=?", (row["id"],))
                 self._changed.add(row["id"])
             case "reuse":
@@ -298,35 +292,18 @@ class DeferredAdmissions:
             case "unconfirmed":
                 self._block_unconfirmed(row, validity_reason(validity) or "its result is out of date")
 
-    def _input_authority(
-        self, row: sqlite3.Row, launch: dict, view: SuccessView,
-    ) -> tuple[LightOrigins, list[dict]]:
-        from pydantic import TypeAdapter
-
-        if launch["warm_entrypoint"] == LIGHT_ENTRYPOINT:
-            raw = self.store.light_origins(row)
-        elif row["request"].startswith("train:"):
-            raw = self.store.train_dataset_origins(row, launch["payload"]) or {}
-        else:
-            raw = {}
-        origins = TypeAdapter(LightOrigins).validate_python(raw)
-        bindings = self.store.input_bindings(row, launch)
-        self.store.verify_completion_bindings(row, launch, bindings)
+    def _input_authority(self, row: sqlite3.Row, view: SuccessView) -> tuple[LightOrigins, list[dict]]:
+        """The result each input of a reservation reads, its model's included, and its model's bindings, checked."""
+        inputs = self.store.inputs(row)
+        origins = self.store.origins(row, inputs, model=True)
+        bindings = self.store.subject(row, inputs)
+        self.store.verify_completion_bindings(row, json.loads(row["launch"]), bindings)
         for binding in bindings:
             if "best_rank" in binding:
                 from feedbax.persistence.canonical_evaluate import best_bound_rank
 
-                rank = BestRank.model_validate(launch["payload"]["canonical_request"]["checkpoint"])
+                rank = BestRank.model_validate(json.loads(row["launch"])["payload"]["canonical_request"]["checkpoint"])
                 best_bound_rank(rank, binding, store=view.store)
-            elif "terminal" in binding:
-                pin = TerminalTrainSubject.model_validate(binding["terminal"])
-                predecessor = launch["payload"]["canonical_request"]["checkpoint"]["request_id"]
-                origins[predecessor] = pin.receipt
-            elif "model_subject" in binding:
-                from feedbax.persistence.canonical_evaluate import SynthesizedSubjectBinding
-
-                subject = SynthesizedSubjectBinding.model_validate(binding["model_subject"])
-                origins[launch["payload"]["canonical_request"]["model"]["request_id"]] = subject.receipt
         return origins, bindings
 
     @staticmethod
@@ -393,6 +370,3 @@ def _reservations(where: str, near: str, woken: list[str] | None) -> tuple[str, 
         (json.dumps(woken),),
     )
 
-
-def _not_kept(receipt: Success) -> bool:
-    return any(isinstance(product, NotKeptProduct) for items in receipt.products.values() for product in items)

@@ -60,8 +60,8 @@ from uuid import UUID, uuid4
 from feedbax.contracts.jobs import LOCAL_TARGET_ID, RunPodMachine
 from scripts.remote_studio import (
     TERMINAL, Interrupted, Machines, OpeningFailed, Studio, StudioFailed, RunsUnconfirmed, close_sessions,
-    commit_argument, installed_control, installed_studio, open_window, opening_timeline, preflight, runpod_machines,
-    signals_tear_down,
+    add_home_arguments, commit_argument, installed_studio, open_window, opening_timeline, preflight, runpod_machines,
+    signals_tear_down, studio_home,
 )
 
 UNREACHABLE_UPDATES = 10_000_000
@@ -716,7 +716,7 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--workdir", type=Path, required=True, help="the folder for the throwaway copy, somewhere cleared on its own such as a session scratchpad; a copy already there is reused")
     parser.add_argument("--project", type=Path, default=SISU_PROJECT, help="the project folder with the SISU Train step")
     parser.add_argument("--step", default=SISU_STEP, help="the SISU Train step")
-    parser.add_argument("--control", type=Path, help="the running Studio app's private control socket; by default the installed app's")
+    add_home_arguments(parser)
     parser.add_argument("--spend-limit", type=float, default=1.00, help="US$ that what Studio's budget has spent and holds, plus the ceiling, may not exceed")
     parser.add_argument("--quote", action="store_true", help="print the quote and stop")
     parser.add_argument("--no-sample", action="store_true",
@@ -736,12 +736,13 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     arguments = _arguments(argv)
-    control = arguments.control or installed_control()
+    home = studio_home(arguments)
+    control = home.paths.service_socket
     installation = installed_studio(control)
     if not (feedbax := installation.serving_commit()).startswith(arguments.commit):
         raise SystemExit(f"Studio runs {feedbax[:12]}, not {arguments.commit}.")
     machines = None if arguments.here else runpod_machines(
-        (arguments.target,), check=lambda _, machine: check_machine(machine, LADDER[0]),
+        home, (arguments.target,), check=lambda _, machine: check_machine(machine, LADDER[0]),
     )
     studio = Studio(lambda folder: open_window(control, folder))
     try:

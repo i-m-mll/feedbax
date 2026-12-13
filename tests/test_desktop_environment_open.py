@@ -35,6 +35,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.checked_runs import checked_train_runs
 from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, analysis_step, environment_project
 from tests.support.hang import HANG_SECONDS
+from tests.support.home_service import end_service
 from tests.support.host import wait_until
 from tests.support.refusals import placed
 from tests.support.uvicorn_thread import serving
@@ -176,8 +177,9 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
         supervisor.close()
 
 
-def test_a_ticket_waits_for_a_starting_backend_until_it_exits_and_then_names_its_status(tmp_path, studio_root, monkeypatch):
-    """Caught: a ticket gives up on a backend that is still starting, or says only that it failed when it exited."""
+def test_a_ticket_waits_for_a_starting_backend_until_it_exits_and_then_says_it_failed(tmp_path, studio_root, monkeypatch):
+    """Caught: a ticket gives up on a backend that is still starting, or calls a backend that never answered one that
+    stopped."""
     paths = AppPaths.resolve(instance_root=studio_root)
     paths.control.mkdir(parents=True, mode=0o700)
     release = ServiceRuntime(Path(sys.executable), tmp_path / "uv", None, tmp_path, None)
@@ -230,8 +232,9 @@ def test_a_ticket_waits_for_a_starting_backend_until_it_exits_and_then_names_its
         waiting.join(HANG_SECONDS)
         (refused,) = outcome
         assert isinstance(refused, Refused)
-        (exited,) = refused.refusals
-        assert (exited.code, exited.status) == ("backend_exited", 3)
+        (failed,) = refused.refusals
+        assert failed.code == "backend_failed"
+        assert Path(failed.log).is_file()
     finally:
         exits.set()
         waiting.join(HANG_SECONDS)
@@ -469,62 +472,62 @@ def test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_thro
         except (OSError, TimeoutError):
             return None
 
-    with service_at(addressed_home(studio_root)) as service:
-        try:
-            ticket = call_ticket(service.control, {"project_folder": str(folder)}, timeout=HANG_SECONDS)
-            origin = ticket["origin"]
-            assert origin != health()["origin"]
-            token = ticket["ticket"]
-            exchange = Request(f"{origin}/_desktop/exchange", method="POST",
-                               headers={"Origin": origin, "X-Feedbax-Ticket": token})
-            with client.open(exchange, timeout=HANG_SECONDS) as response:
-                project_id = response.headers["X-Feedbax-Project"]
-            project = f"{origin}/api/projects/{project_id}"
+    service = service_at(addressed_home(studio_root))
+    try:
+        ticket = call_ticket(service.control, {"project_folder": str(folder)}, timeout=HANG_SECONDS)
+        origin = ticket["origin"]
+        assert origin != health()["origin"]
+        token = ticket["ticket"]
+        exchange = Request(f"{origin}/_desktop/exchange", method="POST",
+                           headers={"Origin": origin, "X-Feedbax-Ticket": token})
+        with client.open(exchange, timeout=HANG_SECONDS) as response:
+            project_id = response.headers["X-Feedbax-Project"]
+        project = f"{origin}/api/projects/{project_id}"
 
-            def get(path):
-                with client.open(path, timeout=HANG_SECONDS) as response:
-                    return json.load(response)
+        def get(path):
+            with client.open(path, timeout=HANG_SECONDS) as response:
+                return json.load(response)
 
-            def api(path):
-                return client.open(f"{origin}/api{path}", timeout=HANG_SECONDS)
+        def api(path):
+            return client.open(f"{origin}/api{path}", timeout=HANG_SECONDS)
 
-            def window():
-                revision = get(project)["revision"]
-                return revision, checked_train_runs(api, project_id, revision)["window_map"]
+        def window():
+            revision = get(project)["revision"]
+            return revision, checked_train_runs(api, project_id, revision)["window_map"]
 
-            revision, plan = window()
-            assert plan["problems"] == []
-            run = json.dumps({
-                "revision": revision, "token": "desktop-environment",
-                "run_keys": [row["key"] for row in plan["rows"]],
-            }).encode()
-            with client.open(Request(
-                f"{project}/train-runs", data=run, headers={"Origin": origin, "content-type": "application/json"},
-            ), timeout=HANG_SECONDS) as response:
-                assert response.status == 202
-            jobs = wait_until(lambda: (rows := host.jobs(project=project_id)) and all(row["outcome"] for row in rows) and rows)
-            assert {row["state"] for row in jobs} == {"succeeded"}, jobs
-            assert {Path(row["data"]["runtime"]) for row in jobs} == {folder.parent / ".venv/bin/python"}
-            host_pid = host.ping()["pid"]
+        revision, plan = window()
+        assert plan["problems"] == []
+        run = json.dumps({
+            "revision": revision, "token": "desktop-environment",
+            "run_keys": [row["key"] for row in plan["rows"]],
+        }).encode()
+        with client.open(Request(
+            f"{project}/train-runs", data=run, headers={"Origin": origin, "content-type": "application/json"},
+        ), timeout=HANG_SECONDS) as response:
+            assert response.status == 202
+        jobs = wait_until(lambda: (rows := host.jobs(project=project_id)) and all(row["outcome"] for row in rows) and rows)
+        assert {row["state"] for row in jobs} == {"succeeded"}, jobs
+        assert {Path(row["data"]["runtime"]) for row in jobs} == {folder.parent / ".venv/bin/python"}
+        host_pid = host.ping()["pid"]
 
-            source = folder.parent / PACKAGE_SOURCE / "__init__.py"
-            original = source.read_text()
-            extra = original[original.index("@operation"):original.index("class Readout")].replace("def speed(", "def speed_again(")
-            source.write_text(original + "\n\n" + extra)
-            (folder / "steps/again.json").write_text(json.dumps(analysis_step(f"{OPERATION}_again", "rollout")))
+        source = folder.parent / PACKAGE_SOURCE / "__init__.py"
+        original = source.read_text()
+        extra = original[original.index("@operation"):original.index("class Readout")].replace("def speed(", "def speed_again(")
+        source.write_text(original + "\n\n" + extra)
+        (folder / "steps/again.json").write_text(json.dumps(analysis_step(f"{OPERATION}_again", "rollout")))
 
-            def updated():
-                try:
-                    _, plan = window()
-                except (URLError, OSError):
-                    return None
-                return (
-                    any(row["key"]["step"] == "again" for row in plan["rows"])
-                    and not any(placed(problem, "step") == "again" for problem in plan["problems"])
-                )
+        def updated():
+            try:
+                _, plan = window()
+            except (URLError, OSError):
+                return None
+            return (
+                any(row["key"]["step"] == "again" for row in plan["rows"])
+                and not any(placed(problem, "step") == "again" for problem in plan["problems"])
+            )
 
-            wait_until(updated)
-            assert host.ping()["pid"] == host_pid
-        finally:
-            host.shutdown()
-    assert health() is None, "the Service a caller started ends with its context"
+        wait_until(updated)
+        assert host.ping()["pid"] == host_pid
+    finally:
+        end_service(paths)
+        host.shutdown()

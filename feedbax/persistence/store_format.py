@@ -39,12 +39,18 @@ def store_format(document: dict) -> int:
 
 
 def open_store(store: ImmutableArtifactBlobProvider) -> None:
-    """Convert ``store`` to the current format if it is below it; refuse one above it."""
+    """Convert ``store`` to the current format if it is below it; refuse one above it. A Store opened ``recorded`` is
+    never converted: one at another format is refused."""
     from feedbax.persistence.artifact_custody import _read_store_document
 
     record = _read_store_document(store.root / "store.json")
-    if record is None or store_format(record[1]) == STORE_FORMAT:
+    if record is None or (found := store_format(record[1])) == STORE_FORMAT:
         return
+    if store.recorded:
+        raise StoreFormatError(
+            f"The Store at {store.root} is in format {found}; this release reads format {STORE_FORMAT}, and converts a "
+            "Store only when it is opened for its own project."
+        )
     with store._exclusive_lock():
         record = _read_store_document(store.root / "store.json")
         assert record is not None
@@ -66,7 +72,7 @@ def _write_format(store: ImmutableArtifactBlobProvider, step: int) -> None:
 
     write_store_metadata(
         store.root, store.root / "store.json",
-        _encode_store_document({"format": step, "id": store._ensure_store_id_locked()}),
+        _encode_store_document({"format": step, "id": store._ensure_stored_id_locked()}),
         error_factory=ArtifactBlobContainmentError,
     )
 

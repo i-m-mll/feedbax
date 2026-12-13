@@ -915,13 +915,16 @@ class ProjectFolderGone(Refusal, code="not_found", text="The project folder was 
 
 
 class BackendFailed(Refusal, code="backend_failed", text="The project could not start.", kind="unavailable"):
-    pass
+    log: Name | None = absent()
+    """The file the backend wrote its output to, when one was started."""
 
 
 class BackendExited(Refusal, code="backend_exited", text="The project's backend stopped.", kind="unavailable"):
-    status: int | None = absent()
-    log: Name | None = absent()
-    """The file the backend wrote its output to, when it wrote one."""
+    """A backend that had answered exited."""
+
+    status: int
+    log: Name
+    """The file the backend wrote its output to."""
 
 
 class ServiceStopping(Refusal, code="stopping", text="The Studio service is stopping.", kind="unavailable"):
@@ -1192,6 +1195,13 @@ class AdmittedByEarlierRelease(
     Refusal, code="admitted_by_earlier_release", text="An earlier release admitted this run and cannot start it; run it again.",
 ):
     """A run still queued when the Host was upgraded, whose launch is of a form this release does not start."""
+
+
+class AdmittedElsewhere(
+    Refusal, code="admitted_elsewhere", text="Studio at another home admitted this run, so it does not run here; run it again.",
+):
+    """A run that might still run when its Host's record was copied or moved to another place, where it ends without
+    running and without signalling the worker that ran it at its own."""
 
 
 # The Host's refusals: what its calls answer with, and what its client raises when the Host does not answer.

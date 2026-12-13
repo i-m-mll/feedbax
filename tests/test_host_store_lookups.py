@@ -147,7 +147,8 @@ def test_a_queued_evaluate_holds_its_pinned_synthesize_receipt(tmp_path):
     from feedbax.contracts.model_origin import ModelProductKey
     from feedbax.contracts.request_refs import ProductRef
     from feedbax.host.bindings import bindings
-    from feedbax.persistence.canonical_evaluate import EvaluationRequestBinding, SynthesizedSubjectBinding
+    from feedbax.contracts.job_inputs import SynthesizedSubjectBinding
+    from feedbax.persistence.canonical_evaluate import EvaluationRequestBinding
 
     receipt = ContentObjectRef.model_validate([f"{5:064x}", 9])
     bound = EvaluationRequestBinding(

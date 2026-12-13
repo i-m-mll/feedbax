@@ -8,7 +8,7 @@ from feedbax.contracts.dataset import DatasetDescriptor
 from feedbax.contracts.effective_success import (
     EVALUATION_SUBJECT_MEDIA_TYPE, BoundMember, CheckpointPublicationSource,
     EvaluationSubjectValue, Success, TerminalTrainSubject,
-    kept_form, read_effective_request, read_success_object, read_success_request, select_success_product,
+    read_effective_request, read_success_object, states_made, read_success_request, select_success_product,
     success_content_ref,
 )
 from feedbax.contracts.base import ParentRef, Provenance
@@ -23,8 +23,9 @@ from feedbax.contracts.request_refs import (
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec, EvaluationRequestSpec
 from feedbax.contracts.rollout import ROLLOUT_TYPE, STATES_SCHEMA, ResolvedRolloutMember, RolloutParameters
 from feedbax.contracts.jobs import JobReceipt
+from feedbax.contracts.job_inputs import SynthesizedSubjectBinding
 from feedbax.persistence.canonical_evaluate import (
-    EvaluationManifestRead, SynthesizedSubjectBinding, evaluation_manifest_id, read_evaluation_manifest,
+    EvaluationManifestRead, evaluation_manifest_id, read_evaluation_manifest,
     read_resolved_evaluation,
     states_products, summary_ref, verified_imported_subject, verify_initial_rollout, verify_rollout_selection,
     verify_rollout_trial_axis, verify_synthesized_rollout,
@@ -425,10 +426,9 @@ def verify_evaluation_success_evidence(
         read = read_success_evaluation(store, success)
     manifest, params, subject = read.manifest, read.params, read.subject
     recorded = {"states": states_products(manifest)}
-    if manifest.request != success.request.object or success.products != recorded and (
-        success.supersedes is None or kept_form(success.products) != kept_form(recorded)
+    if manifest.request != success.request.object or not states_made(
+        success, recorded, lambda older: read_success_object(older, store.get_object) if store.holds(older) else None,
     ):
-        # A custody successor (a release or Keep Result) states some outputs in the other form than the manifest.
         raise ValueError("Accepted Evaluate manifest differs from the typed Store success")
     manifest_objects = (ref,)
     if manifest.resolved_binding is not None:

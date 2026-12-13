@@ -110,7 +110,6 @@ class ScriptedWindows:
     deciding: asyncio.Lock = field(default_factory=asyncio.Lock)
     _open: set[_ScriptedWindow] = field(default_factory=set)
     _ended: asyncio.Event = field(default_factory=asyncio.Event)
-    _vacant: asyncio.Event = field(default_factory=asyncio.Event)
 
     def listed(self) -> list[dict]:
         return [
@@ -121,17 +120,6 @@ class ScriptedWindows:
     def holds(self, environment: Path) -> bool:
         """Whether a window open now is served by the backend of ``environment``."""
         return any(window.environment == environment for window in tuple(self._open))
-
-    async def vacated(self) -> None:
-        """Return once no window is open."""
-        while self._open:
-            self._vacant.clear()
-            await self._vacant.wait()
-
-    def _close(self, window: _ScriptedWindow) -> None:
-        self._open.discard(window)
-        if not self._open:
-            self._vacant.set()
 
     def end(self) -> None:
         """Close every held window, so that a stopping server need not wait for its clients."""
@@ -170,7 +158,7 @@ class _HeldTicket(Response):
             if closed not in done:
                 await send({"type": "http.response.body", "body": b"", "more_body": False})
         finally:
-            self.windows._close(self.window)
+            self.windows._open.discard(self.window)
 
     async def _stream(self, send: Callable[[dict], Awaitable[None]]) -> None:
         await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
@@ -260,9 +248,11 @@ class DesktopTransport:
         self, is_stopping: Callable[[], bool],
         *, rebind_arrangement: Callable[[str, ProjectFolderLocation], None] | None = None,
         backends: Backends | None = None, windows: ScriptedWindows | None = None, source: HostSource | None = None,
+        outdated: Callable[[], bool] = lambda: False,
     ) -> None:
         """Serve tickets on the control socket; with ``windows``, a ticket that names its client holds a window. A
-        backend gives the ``source`` it loaded at start, which its ready state reports."""
+        backend gives the ``source`` it loaded at start, which its ready state reports. Each ticket first asks
+        ``outdated``, on a thread, whether this process's code has changed, and is refused as stopping when it has."""
         endpoint = {"origin": self.endpoint.origin, "generation": self.endpoint.generation} | (
             {"source": source} if source is not None else {}
         )
@@ -282,7 +272,7 @@ class DesktopTransport:
             return lambda: {"state": "ready", **endpoint, "ticket": self.issue_ticket(destination)}
 
         async def open_project(request: _TicketRequest, window: _ScriptedWindow | None) -> AsyncIterator[dict]:
-            if is_stopping():
+            if is_stopping() or await run_in_threadpool(outdated):
                 raise Refused(ServiceStopping())
             if request.activity:
                 yield await admit(ready(_SpecialWindow.ACTIVITY))

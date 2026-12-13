@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from contextlib import AbstractContextManager as ContextManager, ExitStack, closing
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager as ContextManager, ExitStack, closing, contextmanager
 from dataclasses import dataclass, field
 import json
 import os
@@ -14,8 +14,10 @@ import sqlite3
 import stat
 import time
 import traceback
+from typing import Any, cast
 
 import numpy as np
+from fastapi.testclient import TestClient
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
 from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
@@ -25,7 +27,7 @@ from feedbax.contracts.project import Project
 from feedbax.examples import load_shipped_projects
 from feedbax.host import HostClient
 from feedbax.host.light_jobs import dataset_member
-from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, store_key
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
@@ -187,10 +189,15 @@ def _content(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, tree: 
 
 
 def _without_jobs(value: object) -> object:
+    """``value`` without job ids. A figure names, per input, each attempt of each run it read; a run whose outputs
+    came from two attempts is named twice, so a list of named attempts becomes the runs it names, once each."""
     if isinstance(value, dict):
         return {key: _without_jobs(item) for key, item in value.items() if key != "job_id"}
     if isinstance(value, list):
-        return [_without_jobs(item) for item in value]
+        items = [_without_jobs(item) for item in value]
+        if value and all(isinstance(item, dict) and "job_id" in item for item in value):
+            return list({json.dumps(item, sort_keys=True): item for item in items}.values())
+        return items
     return value
 
 
@@ -218,7 +225,7 @@ def dataset_media(output: Made) -> bool:
 type Edit = Callable[[dict], None]
 
 
-def _copy(source: Path, target: Path) -> None:
+def copy_folder(source: Path, target: Path) -> None:
     """Copy ``source`` to ``target`` as new files, leaving out sockets, which a Host makes anew. A copied file takes the
     time it is written: one that kept its original's time could reuse a removed file's inode and look unchanged to a
     reader that remembers what it read at the same path."""
@@ -237,11 +244,19 @@ def project_id(folder: Path) -> str:
 
 def relocate(source: Path, target: Path, project: str) -> None:
     """Copy the journey ``source``, whose project's id is ``project``, to ``target``, as the same project on the same
-    Host: the Host's records name the project by its folder's id, which a copy changes with its path and inode, and
-    its Store by its path."""
-    _copy(source, target)
+    Host: the Host's records name the project by its folder's id, its Store by its path and its key, and the place the
+    record was made, all of which a copy changes with its path and inode. This stands for the owner's own home, made
+    once and reused for speed; an owner's copy of a home keeps the old place and is another Host's history
+    (`test_a_copy_of_the_home_runs_nothing`)."""
+    copy_folder(source, target)
     moved = project_id(target / "projects" / "journey")
-    renames = ((str(source.resolve()), str(target.resolve())), (project, moved))
+    results = Path("projects", "journey", "results")
+    stored = ImmutableArtifactBlobProvider(target / results).read_stored_id()
+    assert stored is not None
+    renames = (
+        (str(source.resolve()), str(target.resolve())), (project, moved),
+        (store_key(stored, source / results), store_key(stored, target / results)),
+    )
     with closing(sqlite3.connect(target / "host" / "host.sqlite")) as database, database:
         for (table,) in database.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
             for column in database.execute(f"PRAGMA table_info('{table}')").fetchall():
@@ -261,11 +276,15 @@ class Journey:
     root: Path
     kept: bool
     stack: ExitStack
+    name: str = "journey"
     edits: list[Edit] = field(default_factory=list)
-    host: HostClient | None = None
+    served: HostClient | None = None
+    """The Host the commands reach now, if one is served."""
     host_scope: ExitStack | None = None
     homes: int = 0
     timings: dict[str, float] = field(default_factory=dict)
+    failed: set[str] = field(default_factory=set)
+    """The jobs the journey made fail on purpose, which `settle` does not require to succeed."""
 
     @property
     def projects(self) -> Path:
@@ -273,7 +292,26 @@ class Journey:
 
     @property
     def folder(self) -> Path:
-        return self.projects / "journey"
+        return self.projects / self.name
+
+    def copy(self, name: str) -> "Journey":
+        """A copy of the project folder, with its Store, as the owner copies it beside the original: another project,
+        with the same edits, reaching the same Host."""
+        copy_folder(self.folder, self.projects / name)
+        return Journey(
+            self.root, kept=self.kept, stack=self.stack, name=name, edits=list(self.edits), served=self.served,
+        )
+
+    @property
+    def host(self) -> HostClient:
+        """The Host the commands reach now."""
+        if self.served is None:
+            raise AssertionError("No Host is served")
+        return self.served
+
+    def jobs(self, project: str | None = None) -> list[dict[str, Any]]:
+        """The Host's job rows, of ``project`` when one is named, as the JSON objects they are."""
+        return cast(list[dict[str, Any]], self.host.jobs(project=project))
 
     @property
     def store(self) -> ImmutableArtifactBlobProvider:
@@ -298,7 +336,6 @@ class Journey:
     def command(self, *argv: str) -> tuple[int, str, str]:
         """The exit code, standard output and standard error of ``feedbax <argv>`` run on the project. A command that
         raises fails the test with the exception's text and without its frames, which hold the readers it opened."""
-        assert self.host is not None
         started = time.perf_counter()
         raised = None
         try:
@@ -330,20 +367,21 @@ class Journey:
 
     def settle(self, project: str) -> list[dict]:
         """Wait for every job of ``project`` to end and require each to have succeeded or stopped with a checkpoint."""
-        assert self.host is not None
         started = time.perf_counter()
-        (jobs,) = wait_until(lambda: self._settled(project))
+        settled = wait_until(lambda: self._settled(project))
+        assert settled is not None
+        (jobs,) = settled
         self.timed("jobs", started)
         failed = {
             job["request"]: job["outcome"] for job in jobs
             if job["state"] not in ("succeeded", "reused", "not_chosen") and not (job["state"] == "stopped" and job["checkpoint"])
+            and job["id"] not in self.failed
         }
         assert not failed, failed
         return jobs
 
     def _settled(self, project: str) -> tuple[list[dict]] | None:
-        assert self.host is not None
-        jobs = self.host.jobs(project=project)
+        jobs = self.jobs(project)
         return (jobs,) if all(job["outcome"] for job in jobs) else None
 
     def serve(self, name: str) -> None:
@@ -352,7 +390,7 @@ class Journey:
         if self.host_scope is not None:
             self.host_scope.close()
         self.host_scope = self.stack.enter_context(ExitStack())
-        self.host = self.host_scope.enter_context(inline_host_at((self.root / name).resolve()))
+        self.served = self.host_scope.enter_context(inline_host_at((self.root / name).resolve()))
         self.timed("host", started)
 
     def new_home(self) -> None:
@@ -360,13 +398,21 @@ class Journey:
         self.serve(f"host-{self.homes}")
 
     def restart(self) -> None:
-        assert self.host is not None
         self.serve(self.host.root.relative_to(self.root.resolve()).as_posix())
+
+    @contextmanager
+    def api(self) -> Iterator[TestClient]:
+        """A client of a backend of the project's folder on its own client of the Host, as a Studio window reaches it."""
+        from feedbax.web.app import create_app
+
+        app = create_app(projects_dir=self.projects, automatic_run="off", host=HostClient(self.host.root, interpreter=None))
+        with TestClient(app) as client:
+            yield client
 
     def stop(self) -> None:
         if self.host_scope is not None:
             self.host_scope.close()
-        self.host_scope = self.host = None
+        self.host_scope = self.served = None
 
 
 class Reference:
@@ -374,10 +420,9 @@ class Reference:
     sequence of edits leaves it, each request run once in one Store."""
 
     def __init__(self, root: Path, stack: ExitStack):
+        """The reference whose first run is already at ``root``; `run_reference` makes one."""
         self.journey = Journey(root, kept=True, stack=stack)
-        self.journey.save()
         self.journey.serve("host")
-        self.journey.run()
         self.outputs: dict[OutputKey, Made] = {}
         self.seen: set[tuple[Edit, ...]] = set()
         self._read()
@@ -399,6 +444,23 @@ class Reference:
             self._read()
 
 
+def authored(view: SuccessView, request: str) -> ContentObjectRef:
+    """The receipt of ``request``'s authored result, which it must have."""
+    ref = view.authored_ref(request)
+    if ref is None:
+        raise AssertionError(f"{request} has no result")
+    return ref
+
+
+def run_reference(root: Path) -> None:
+    """Run the project with everything kept once on its own Host at ``root``, and stop the Host."""
+    with ExitStack() as stack:
+        journey = Journey(root, kept=True, stack=stack)
+        journey.save()
+        journey.serve("host")
+        journey.run()
+
+
 def check(journey: Journey, reference: Reference) -> None:
     """The five checks, after an operation that damaged nothing.
 
@@ -410,10 +472,11 @@ def check(journey: Journey, reference: Reference) -> None:
     """
     started = time.perf_counter()
     reference.cover(journey.edits)
-    journey.run()
     submission = journey.run()
-    admitted = [item["run_key"] for item in submission["items"] if item["disposition"] != "reused"]
-    assert not admitted, ("1: a second Run reuses everything", admitted)
+    if any(item["disposition"] != "reused" for item in submission["items"]):
+        submission = journey.run()
+        admitted = [item["run_key"] for item in submission["items"] if item["disposition"] != "reused"]
+        assert not admitted, ("1: a second Run reuses everything", admitted)
     stored = made(journey.store)
     differ = {
         key: [(output.attempt, output.kept, output.product.recorded.sha256[:12]) for output in outputs]

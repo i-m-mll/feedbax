@@ -98,7 +98,9 @@ class KeptStatuses:
                 (retained, read.attempts.retained_checkpoints),
             ):
                 joined.update((request, value) for request, value in of_read.items() if fresh(request))
-            held.update((request, size) for request, size in read.attempts.held.items() if fresh(request))
+            held.update(
+                (request, sum(sizes.values())) for request, sizes in read.attempts.held.items() if fresh(request)
+            )
         return PlanJobAttempts(
             MappingProxyType(by_request), True, frozenset(producers), MappingProxyType(catalogs),
             MappingProxyType(finished), MappingProxyType(retained), MappingProxyType(by_address),
