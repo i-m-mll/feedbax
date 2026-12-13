@@ -14,6 +14,7 @@ import sqlite3
 import stat
 import time
 import traceback
+from typing import Any, cast
 
 import numpy as np
 from fastapi.testclient import TestClient
@@ -275,7 +276,8 @@ class Journey:
     stack: ExitStack
     name: str = "journey"
     edits: list[Edit] = field(default_factory=list)
-    host: HostClient | None = None
+    served: HostClient | None = None
+    """The Host the commands reach now, if one is served."""
     host_scope: ExitStack | None = None
     homes: int = 0
     timings: dict[str, float] = field(default_factory=dict)
@@ -293,8 +295,19 @@ class Journey:
         with the same edits, reaching the same Host."""
         _copy(self.folder, self.projects / name)
         return Journey(
-            self.root, kept=self.kept, stack=self.stack, name=name, edits=list(self.edits), host=self.host,
+            self.root, kept=self.kept, stack=self.stack, name=name, edits=list(self.edits), served=self.served,
         )
+
+    @property
+    def host(self) -> HostClient:
+        """The Host the commands reach now."""
+        if self.served is None:
+            raise AssertionError("No Host is served")
+        return self.served
+
+    def jobs(self, project: str | None = None) -> list[dict[str, Any]]:
+        """The Host's job rows, of ``project`` when one is named, as the JSON objects they are."""
+        return cast(list[dict[str, Any]], self.host.jobs(project=project))
 
     @property
     def store(self) -> ImmutableArtifactBlobProvider:
@@ -319,7 +332,6 @@ class Journey:
     def command(self, *argv: str) -> tuple[int, str, str]:
         """The exit code, standard output and standard error of ``feedbax <argv>`` run on the project. A command that
         raises fails the test with the exception's text and without its frames, which hold the readers it opened."""
-        assert self.host is not None
         started = time.perf_counter()
         raised = None
         try:
@@ -351,9 +363,10 @@ class Journey:
 
     def settle(self, project: str) -> list[dict]:
         """Wait for every job of ``project`` to end and require each to have succeeded or stopped with a checkpoint."""
-        assert self.host is not None
         started = time.perf_counter()
-        (jobs,) = wait_until(lambda: self._settled(project))
+        settled = wait_until(lambda: self._settled(project))
+        assert settled is not None
+        (jobs,) = settled
         self.timed("jobs", started)
         failed = {
             job["request"]: job["outcome"] for job in jobs
@@ -363,8 +376,7 @@ class Journey:
         return jobs
 
     def _settled(self, project: str) -> tuple[list[dict]] | None:
-        assert self.host is not None
-        jobs = self.host.jobs(project=project)
+        jobs = self.jobs(project)
         return (jobs,) if all(job["outcome"] for job in jobs) else None
 
     def serve(self, name: str) -> None:
@@ -373,7 +385,7 @@ class Journey:
         if self.host_scope is not None:
             self.host_scope.close()
         self.host_scope = self.stack.enter_context(ExitStack())
-        self.host = self.host_scope.enter_context(inline_host_at((self.root / name).resolve()))
+        self.served = self.host_scope.enter_context(inline_host_at((self.root / name).resolve()))
         self.timed("host", started)
 
     def new_home(self) -> None:
@@ -381,7 +393,6 @@ class Journey:
         self.serve(f"host-{self.homes}")
 
     def restart(self) -> None:
-        assert self.host is not None
         self.serve(self.host.root.relative_to(self.root.resolve()).as_posix())
 
     @contextmanager
@@ -389,7 +400,6 @@ class Journey:
         """A client of a backend of the project's folder on its own client of the Host, as a Studio window reaches it."""
         from feedbax.web.app import create_app
 
-        assert self.host is not None
         app = create_app(projects_dir=self.projects, automatic_run="off", host=HostClient(self.host.root, interpreter=None))
         with TestClient(app) as client:
             yield client
@@ -397,7 +407,7 @@ class Journey:
     def stop(self) -> None:
         if self.host_scope is not None:
             self.host_scope.close()
-        self.host_scope = self.host = None
+        self.host_scope = self.served = None
 
 
 class Reference:
@@ -427,6 +437,14 @@ class Reference:
             self.journey.save()
             self.journey.run()
             self._read()
+
+
+def authored(view: SuccessView, request: str) -> ContentObjectRef:
+    """The receipt of ``request``'s authored result, which it must have."""
+    ref = view.authored_ref(request)
+    if ref is None:
+        raise AssertionError(f"{request} has no result")
+    return ref
 
 
 def run_reference(root: Path) -> None:
