@@ -30,6 +30,7 @@ from feedbax.persistence.dataset import dataset_member
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, store_key
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.request_restatement import read_conversion
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
 from tests.support.commands import command_on, local_command
 from tests.support.host import wait_until
@@ -510,7 +511,8 @@ def check(journey: Journey, reference: Reference) -> None:
     2. Every output listed kept opens; every one listed not kept is so recorded.
     3. Nothing listed kept is held only by past results that a collection keeping none would remove.
     4. Check reports nothing.
-    5. Every stored value equals the reference's.
+    5. Every stored value equals the reference's, but a result a conversion of the Store left under its old request
+       id, which is no request of the project.
     6. No output made again differs from what the result it superseded recorded.
     """
     started = time.perf_counter()
@@ -520,7 +522,8 @@ def check(journey: Journey, reference: Reference) -> None:
         submission = journey.run()
         admitted = [item["run_key"] for item in submission["items"] if item["disposition"] != "reused"]
         assert not admitted, ("1: a second Run reuses everything", admitted)
-    stored = made(journey.store)
+    left = read_conversion(journey.store).left
+    stored = {key: outputs for key, outputs in made(journey.store).items() if key[0] not in left}
     differ = {
         key: [(output.attempt, output.kept, output.product.recorded.sha256[:12]) for output in outputs]
         for key, outputs in stored.items()

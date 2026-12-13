@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 
 
-STORE_FORMAT = 4
+STORE_FORMAT = 5
 INDEX_REF = "proof/effective-successes-v1"
 """Format 1's success index, which step 2 replaces by one ref per attempt."""
 
@@ -294,6 +294,141 @@ def _train_publications(store: ImmutableArtifactBlobProvider) -> None:
             convert(f"{kind}/{path.name}")
 
 
+def _request_id_rule():
+    """Format 5's rule for request ids, which step 5 restates every stored request by.
+
+    A request states what its run is given: a member a Train or an Evaluate reads, and a light role's one unlabelled
+    member, is its reference alone (`given`); a step label's value digests the references of the members the row
+    reads, not of every member of its role; a Best candidate is its reference. A request of format 4 states each
+    member's key and labels, step labels digested over the role's members, and each Best candidate with its key,
+    variant and row (`OldCandidate`)."""
+    from feedbax.contracts._request_codec import decode, encode
+    from feedbax.contracts.base import StrictModel, sha256_bytes
+    from feedbax.contracts.canonical_json import canonical_json_v2_bytes
+    from feedbax.contracts.effective_success import Success
+    from feedbax.contracts.project_sweep import STEP_LABELS
+    from feedbax.contracts.request_identity import (
+        _identity_contract, _pins, decode_request, effective_binding_id,
+    )
+    from feedbax.contracts.request_refs import InputMember, MemberLabel, given
+    from feedbax.persistence.request_restatement import Restated
+
+    class OldCandidate(StrictModel):
+        """A Best candidate as format 4 stated it."""
+
+        key: str
+        variant: str
+        row: str
+        reference: dict
+
+    def replaced(value, ids):
+        if isinstance(value, str):
+            return ids.get(value, value)
+        if isinstance(value, list):
+            return [replaced(item, ids) for item in value]
+        if isinstance(value, dict):
+            return {key: replaced(item, ids) for key, item in value.items()}
+        return value
+
+    def stated(member: dict, ids, candidates: dict[str, str]) -> InputMember:
+        reference = replaced(member["reference"], ids)
+        if reference.get("$family") == "best_rank" and "group" in reference or any(
+            "reference" in item for item in reference.get("candidates", ())
+        ):
+            olds = [OldCandidate.model_validate(item) for item in reference["candidates"]]
+            reference = {key: item for key, item in reference.items() if key != "group"} | {
+                "candidates": [candidate.reference for candidate in olds],
+            }
+            candidates.update((candidate.key, candidate.reference["request_id"]) for candidate in olds)
+        return InputMember.model_validate(
+            decode(member | {"reference": reference}, InputMember, _identity_contract()["fields"]),
+        )
+
+    def relabelled(members: list[InputMember]) -> list[InputMember]:
+        """The members a row reads with their step labels digested over those members alone (`_identified`), or
+        without them when the row reads one operation output of one producer row (`_labelled`), whose members name
+        one request."""
+        steps = [{name: label for name, label in member.labels.items() if name in STEP_LABELS} for member in members]
+        if all("element" in labels for labels in steps) and len({
+            getattr(member.reference, "request_id", None) for member in members
+        }) == 1:
+            return [
+                member.model_copy(update={"labels": {
+                    name: label for name, label in member.labels.items() if name not in STEP_LABELS
+                }})
+                for member in members
+            ]
+        sharing: dict[tuple[str, str], set[str]] = {}
+        for member, labels in zip(members, steps, strict=True):
+            reference = canonical_json_v2_bytes(member.reference.model_dump(mode="json")).decode()
+            for name, label in labels.items():
+                sharing.setdefault((name, label.value_id), set()).add(reference)
+        values: dict[tuple[str, str], str] = {}
+        taken: dict[tuple[str, str], int] = {}
+        for (name, old), references in sharing.items():
+            digest = "members-" + sha256_bytes(canonical_json_v2_bytes(sorted(references)))
+            taken[name, digest] = taken.get((name, digest), 0) + 1
+            values[name, old] = digest if taken[name, digest] == 1 else f"{digest}-{taken[name, digest]}"
+        return [
+            member.model_copy(update={"labels": member.labels | {
+                name: MemberLabel(value_id=values[name, label.value_id]) for name, label in labels.items()
+            }})
+            for member, labels in zip(members, steps, strict=True)
+        ]
+
+    class Rule:
+        def restate(self, payload: dict, ids, read_document):
+            kind, inputs, keys = payload["kind"], {}, {}
+            candidates: dict[str, str] = {}
+            for role, members in payload["inputs"].items():
+                read = [stated(member, ids, candidates) for member in members]
+                if kind not in ("train", "evaluate"):
+                    read = relabelled(read)
+                new = given(kind, read)
+                inputs[role] = [encode(member, InputMember, _pins()) for member in new]
+                keys[role] = {old.get("key", "default"): member.key for old, member in zip(members, new, strict=True)}
+            spec = payload["spec"]
+            if (tasks := spec.get("params", {}).get("best_variant_tasks")) is not None:
+                keyed: dict[str, object] = {}
+                for key, task in tasks.items():
+                    request = candidates[key]
+                    if request in keyed and canonical_json_v2_bytes(keyed[request]) != canonical_json_v2_bytes(task):
+                        raise StoreFormatError(f"The Best candidates of {request} name different Tasks")
+                    keyed[request] = task
+                spec = spec | {"params": spec["params"] | {"best_variant_tasks": keyed}}
+            data = canonical_json_v2_bytes({"schema": payload["schema"], "kind": kind, "inputs": inputs, "spec": spec})
+            if data != canonical_json_v2_bytes(payload) and kind not in ("train", "evaluate") and any(
+                name in STEP_LABELS for members in payload["inputs"].values() for member in members
+                for name in member.get("labels", {})
+            ):
+                return "its outputs state its inputs' step labels, which digest its producers' request ids"
+            return Restated(data, decode_request(data, read_document).id, keys)
+
+        def effective(self, receipt: dict, request: bytes, read_document) -> str:
+            success = Success.model_validate(receipt)
+            return effective_binding_id(
+                decode_request(request, read_document), success.inputs, excluded=success.excluded,
+            )
+
+    return Rule()
+
+
+def _restated_requests(store: ImmutableArtifactBlobProvider) -> None:
+    """Step 5: every stored result is restated under the request id format 5's rule gives it (`_request_id_rule`).
+
+    Outputs are not touched; each old and new id is recorded in the Store (`request_restatement.RECORD_REF`). A light
+    result whose inputs carry step labels is left under its old id, since its outputs state those labels' values,
+    which digest its producers' old ids; so is every result that reads it. The next Run makes them again."""
+    from feedbax.persistence.request_restatement import restate_requests
+    from feedbax.persistence.store_refs import ref_files
+
+    done = restate_requests(store, _request_id_rule())
+    moved = {old for old, new in done.ids.items() if old != new}
+    for name, _ in ref_files(store):
+        if (old := name.rpartition("/")[2]) in moved:
+            raise StoreFormatError(f"The Store's conversion left the ref {name} of {old}")
+
+
 _STEPS: dict[int, Callable[[ImmutableArtifactBlobProvider], None]] = {
-    2: _one_ref_per_attempt, 3: _without_retention_index, 4: _train_publications,
+    2: _one_ref_per_attempt, 3: _without_retention_index, 4: _train_publications, 5: _restated_requests,
 }

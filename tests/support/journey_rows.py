@@ -19,7 +19,7 @@ from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from tests.support.journey import FORCE, Journey, Reference, Saved, authored, project_id, relocate, run_reference
-from tests.support.store_format import format_one, format_three
+from tests.support.store_format import format_four, format_one, format_three
 
 ROW = "conditions@mass=nominal--model=default"
 """One row of the not-kept Evaluate."""
@@ -344,6 +344,30 @@ def _rewritten(journey: Journey, rewrite: Callable[[ImmutableArtifactBlobProvide
     assert held and _train_refs(journey.store) == held
 
 
+def run_converted(journey: Journey) -> None:
+    """Run the project whose Store a release of the old rule for request ids wrote, after its conversion: the record
+    lists each converted request's old and new id, every Train, Evaluate and Synthesize the project asks for is a
+    converted request, and Run makes no Train, Synthesize or kept Evaluate again. It makes the light results the
+    conversion left, whose outputs state their producers' old ids, and the Evaluates' outputs they read that are not
+    kept."""
+    from feedbax.persistence.request_restatement import read_conversion
+
+    conversion = read_conversion(journey.store)
+    assert any(old != new for old, new in conversion.ids.items()), conversion.ids
+    listed = journey.succeeds("result", "outputs", "train", "train_b", "train_c", "conditions", "best", "synthesize",
+                              "synth_eval")
+    asked = {result["request_id"] for result in listed["results"]}
+    assert asked <= set(conversion.ids.values()), asked - set(conversion.ids.values())
+    submission = journey.run()
+    outcomes = {job["id"]: job["state"] for job in journey.host.jobs()}
+    made = {
+        json.JSONDecoder().raw_decode(item["run_key"])[0][1]
+        for item in submission["items"] if item["disposition"] == "admitted" and outcomes[item["job_id"]] != "reused"
+    }
+    assert not made & {"train", "train_b", "train_c", "best", "synthesize"}, made
+    assert made & {"conditions", "best", "synth_eval"} <= {"conditions", "synth_eval"}, made
+
+
 def run_until(journey: Journey) -> None:
     """Run everything, stopping the continued Train at its first update with a checkpoint."""
     journey.run(until=1)
@@ -564,6 +588,8 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "new Host home": Journey.new_home,
     "format 1 Store": lambda journey: _rewritten(journey, format_one),
     "format 3 Store": lambda journey: _rewritten(journey, format_three),
+    "format 4 Store": lambda journey: _rewritten(journey, format_four),
+    "run converted": run_converted,
     "run until": run_until,
     "again until": again_until,
     "again row fails": again_row_fails,
