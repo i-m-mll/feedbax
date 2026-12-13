@@ -137,6 +137,10 @@ def store_request(store: ImmutableArtifactBlobProvider, request: EncodedRequest)
     return stored
 
 
+def _named_product(products: Products, role: str, name: str) -> ReceiptProduct:
+    return next(product for product in products[role] if product.name == name)
+
+
 def _named_items(member: InputMember, items: tuple[BoundMember, ...]) -> tuple[str, ...] | None:
     """The items a bound member names, when it reads an output whose items its reader names."""
     reference = member.reference
@@ -160,6 +164,10 @@ class SuccessView:
 
     def read_receipt(self, ref: ContentObjectRef) -> Success:
         return read_committed_success(self._committed, ref, self.store.get_object)
+
+    def held_receipt(self, ref: ContentObjectRef) -> Success | None:
+        """The receipt at ``ref``, committed or not; None when the Store does not hold it."""
+        return read_success_object(ref, self.store.get_object) if self.store.holds(ref) else None
 
     def read_result_evidence(self, receipt: Success) -> ReceiptEvidence | None:
         from feedbax.persistence.evidence import read_result_evidence
@@ -194,7 +202,9 @@ class SuccessView:
     def owned_objects(self, ref: ContentObjectRef, receipt: Success) -> tuple[ContentObjectRef, ...]:
         from feedbax.persistence.receipt_closure import result_objects
 
-        return result_objects(self.store, ref, receipt, self.evidence_objects(receipt))
+        return result_objects(
+            self.store, ref, receipt, self.newest_products(ref, receipt), self.evidence_objects(receipt),
+        )
 
     def require_sound(self, ref: ContentObjectRef) -> None:
         require_sound(self.store, ref)
@@ -273,10 +283,11 @@ class SuccessView:
         if joins_items(reference.request_id, reference.role) and reference.select is None:
             if items is None:
                 raise ValueError(f"Input {member.key!r} names none of the items it reads")
-            return self._named_members(member.key, reference, origin, producer, items)
+            return self._named_members(member.key, reference, origin, items)
         products, occurrence = select_bound_products(request, reference, producer, items)
+        newest = self.newest_products(origin, producer)
         for product in products:
-            verify_success_content(self.store, self.custody_form(origin, producer, product))
+            verify_success_content(self.store, _named_product(newest, reference.role, product.name))
         return tuple(
             BoundMember(
                 key=member.key,
@@ -288,34 +299,29 @@ class SuccessView:
             for product in products
         )
 
-    def custody_form(self, origin: ContentObjectRef, receipt: Success, product: ReceiptProduct) -> ReceiptProduct:
-        """``product`` of ``receipt`` (at ``origin``) in the form its attempt's newest receipt gives it, which states
-        where the attempt's output is: a product since released is not kept there, and its bytes are not looked for."""
-        newest = self.attempt_ref(receipt.attempt)
-        if newest is None or newest == origin:
-            return product
-        current = self.read_receipt(newest)
-        if current.effective != receipt.effective:
-            raise ValueError(f"The newest receipt of {receipt.attempt!r} is another result")
-        for members in current.products.values():
-            for item in members:
-                if item.name == product.name and item.recorded == product.recorded:
-                    return item
-        raise ValueError(f"The newest receipt of {receipt.attempt!r} does not name {product.name!r}")
+    def newest_products(self, ref: ContentObjectRef, receipt: Success) -> Products:
+        """The products of ``receipt`` (at ``ref``) in the form its attempt's newest receipt states them: where they
+        are now. A product since released is not kept there, and its bytes are not looked for."""
+        from feedbax.persistence.outputs import read_result
+
+        return read_result(self, ref).receipt.products if self.attempt_ref(receipt.attempt) not in (None, ref) else (
+            receipt.products
+        )
 
     def _named_members(
-        self, key: str, reference: ProductRef, origin: ContentObjectRef, producer: Success, items: tuple[str, ...],
+        self, key: str, reference: ProductRef, origin: ContentObjectRef, items: tuple[str, ...],
     ) -> tuple[BoundMember, ...]:
-        """The items ``items`` names of ``reference``'s output, each from the receipt that holds it: ``origin``'s, or an
-        earlier attempt's of the same request on the same inputs (`outputs.named_item`)."""
-        from feedbax.persistence.outputs import named_items
+        """The items ``items`` names of ``reference``'s output, each from the receipt that states it (`read_result`):
+        ``origin``'s attempt's, or an earlier attempt's of the same request on the same inputs."""
+        from feedbax.persistence.outputs import read_result
 
         bound = []
-        for holder, product in named_items(self, origin, producer, reference.role, items):
-            verify_success_content(self.store, self.custody_form(holder, self.read_receipt(holder), product))
+        for item in read_result(self, origin).named(reference.role, items):
+            verify_success_content(self.store, item.product)
             bound.append(BoundMember(
-                key=key, content=product.recorded, descriptor=product.descriptor,
-                selection=Selection(receipt=holder, member=product.name), kept=isinstance(product, Product),
+                key=key, content=item.product.recorded, descriptor=item.product.descriptor,
+                selection=Selection(receipt=item.holder, member=item.product.name),
+                kept=isinstance(item.product, Product),
             ))
         return tuple(bound)
 
@@ -403,9 +409,9 @@ class SuccessView:
         self._verify_inputs(decoded, receipt.inputs, receipt.excluded)
         if receipt.evaluation_manifest is not None:
             verify_evaluation_success_evidence(self.store, receipt)
-        for products in receipt.products.values():
+        for products in self.newest_products(receipt_ref, receipt).values():
             for product in products:
-                verify_success_content(self.store, self.custody_form(receipt_ref, receipt, product))
+                verify_success_content(self.store, product)
         if receipt.continuation is not None:
             for slot_ref in continuation_objects(receipt.continuation):
                 require_sound(self.store, slot_ref)

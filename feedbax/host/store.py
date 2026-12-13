@@ -2538,6 +2538,8 @@ class Store:
         """Name `receipt`, a kept receipt of the attempt `job` that supersedes the one the job names (`SuccessView.keep`),
         as that job's success, and end the viewer hold Keep Result placed to copy its output, which then falls to the
         release rule. Naming it again changes nothing."""
+        from feedbax.persistence.outputs import read_result
+
         row = self.get(job)
         if row is None or row["state"] != "succeeded":
             raise MalformedCall(f"Job {job} has no success to keep.")
@@ -2545,16 +2547,11 @@ class Store:
         ref = ContentObjectRef.model_validate(receipt)
         root = json.loads(row["launch"])["payload"]["manifest_root"]
         self._require_completion_store(row, root)
-        view = self._success_view(root)
-        kept = view.read_receipt(ref)
         published = ContentObjectRef.model_validate(outcome["store_success"])
         if ref == published:
             return
-        try:
-            earlier = view.read_receipt(published)  # Committed only as an earlier custody receipt of the attempt.
-        except ValueError:
-            earlier = None
-        if kept.attempt != job or view.attempt_ref(job) != ref or earlier is None or earlier.attempt != job:
+        reading = read_result(self._success_view(root), ref)
+        if reading.ref != ref or reading.receipt.attempt != job or published not in reading.custody:
             raise MalformedCall(f"Receipt {ref.sha256} does not keep the success of job {job}.")
         success = {"store_success": ref.model_dump(mode="json")}
         with self.db:

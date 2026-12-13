@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from feedbax.persistence import artifact_custody
+from feedbax.persistence.effective_success import SuccessView
 from tests.support.journey import FORCE, Journey, Reference, project_id, relocate, run_reference
 from tests.support.store_format import format_one
 
@@ -107,6 +108,38 @@ def release_target(journey: Journey) -> None:
     _apply(journey, ("store", "retire", ".", "--not-kept"), "--reason", "journey")
 
 
+def open_figure(journey: Journey) -> None:
+    """Open the trial replay of the not-kept Evaluate's row, which draws its Task outputs where it can read them: one
+    the Store does not keep and the Host does not hold is never opened as kept. When what it must draw is not kept,
+    it is refused as not kept; Recompute Result makes it again, and the replay then draws."""
+    step, row = ROW.split("@")
+    key = {"variant": "default", "step": step, "row": row}
+    (request,) = {
+        result["request_id"] for result in journey.succeeds("result", "outputs", step)["results"] if result["address"] == ROW
+    }
+    with journey.api() as client:
+        api = f"/api/projects/{project_id(journey.folder)}"
+        revision = client.get(api).json()["revision"]
+
+        def replay():
+            view = SuccessView(journey.store)
+            job = view.read_receipt(view.authored_ref(request)).attempt
+            return client.post(f"{api}/evaluate-replay", json={
+                "revision": revision, "key": key, "job_id": job, "show": {"kind": "trials"},
+            })
+
+        shown = replay()
+        if shown.status_code == 422:
+            assert [refusal["code"] for refusal in shown.json()["refusals"]] == ["output_not_kept"], shown.text
+            recomputed = client.post(f"{api}/result-keeping/recompute", json={
+                "revision": revision, "token": "journey", "key": key, "request_ids": [request],
+            })
+            assert recomputed.status_code == 202, recomputed.text
+            journey.settle(project_id(journey.folder))
+            shown = replay()
+        assert shown.status_code == 200, shown.text
+
+
 def collect(journey: Journey) -> None:
     """Apply a collection that keeps no past result, and empty the trash."""
     _apply(journey, ("store", "gc", ".", "--keep", "none"))
@@ -163,6 +196,7 @@ OPERATIONS: dict[str, Callable[[Journey], None]] = {
     "keep field": keep_field,
     "release": release,
     "release kept field": release_target,
+    "open figure": open_figure,
     "collect": collect,
     "retire": retire,
     "restart Host": Journey.restart,

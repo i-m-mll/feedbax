@@ -53,7 +53,7 @@ class _Evidence:
     addresses: dict[str, tuple[str, ...]] = field(default_factory=dict)
     """The jobs recorded at each address read."""
     address_requests: dict[str, frozenset[RequestId]] = field(default_factory=dict)
-    held: dict[RequestId, int] | None = None
+    held: dict[RequestId, dict[str, int]] | None = None
     """The size of each output the Host held for the Store at the latest read; an entry stands until an event of its
     request. The Host-wide totals of that read are not kept."""
     lock: Lock = field(default_factory=Lock)
@@ -157,7 +157,7 @@ class _Evidence:
         )
         if self.held is not None:
             snapshot["held"] = HeldRequests(
-                requests={request: size for request, size in self.held.items() if request in wanted},
+                requests={request: held for request, held in self.held.items() if request in wanted},
             )
         return snapshot
 

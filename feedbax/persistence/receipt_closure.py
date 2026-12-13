@@ -13,8 +13,9 @@ from feedbax.contracts.effective_success import (
     Committed,
     Success,
     releasable as is_releasable,
+    custody_chain,
     custody_pair,
-    kept_form,
+    newest_form,
     read_committed_success,
     read_effective_request,
     read_success_object,
@@ -41,13 +42,15 @@ class SuccessClosure:
 
 
 def result_objects(
-    store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, receipt: Success,
+    store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, receipt: Success, products: Products,
     evidence: Iterable[ContentObjectRef],
 ) -> tuple[ContentObjectRef, ...]:
+    """What the result at ``ref`` owns: the receipt, its request, documents, evidence and continuation, and
+    ``products``, its products in their newest form."""
     objects = [ref, receipt.request.object, *receipt.request.documents, *evidence]
     if receipt.evaluation_manifest is not None:
         objects.append(receipt.evaluation_manifest)
-    for group in receipt.products.values():
+    for group in products.values():
         for product in group:
             objects.extend(success_content_objects(store, product))
     if receipt.continuation is not None:
@@ -164,45 +167,42 @@ class ReceiptClosure:
             raise ValueError(f"Receipt differs from the committed attempt {attempt!r}")
         return ref, receipt
 
-    def earlier_receipts(self, ref: ContentObjectRef) -> tuple[ContentObjectRef, ...]:
-        """The earlier custody receipts of the attempt whose newest committed receipt is at ``ref``, newest first: each
-        superseded by the one before it as the same result in another product form (`custody_pair`)."""
-        index = self.custody
-        receipt = self.receipt_at(ref)
-        if index is None or index.attempt_ref(receipt.attempt) != ref:
-            return ()
-        found: list[ContentObjectRef] = []
-        while (previous := receipt.supersedes) is not None:
-            if previous.sha256 not in self._documents and not self.store.holds(previous):
-                break  # The past result of another attempt, which the Store need not hold.
-            try:
-                earlier = read_success_object(previous, self.read)
-            except (ValidationError, StrictJsonError, OSError):
-                break  # A receipt in a format no custody receipt supersedes.
-            if index.attempt_ref(earlier.attempt) == previous or not custody_pair(receipt, previous, earlier):
-                break
-            self._receipts.setdefault(previous.sha256, (previous, earlier))
-            found.append(previous)
-            receipt = earlier
-        return tuple(found)
-
     def custody_receipts(self, ref: ContentObjectRef, receipt: Success) -> tuple[ContentObjectRef, ...]:
-        """The custody receipts of the attempt of the receipt at ``ref``, newest first, when ``ref`` is one of them."""
+        """The custody receipts of the attempt of the receipt at ``ref``, newest first, when ``ref`` is one of them: its
+        newest committed receipt and each it supersedes as the same result in another product form (`custody_pair`)."""
         custody = self.custody
         if custody is None or (newest := custody.attempt_ref(receipt.attempt)) is None:
             return ()
         chain = self._chains.get(newest.sha256)
         if chain is None:
-            chain = self._chains[newest.sha256] = (newest, *self.earlier_receipts(newest))
+            chain = self._chains[newest.sha256] = self._custody_chain(newest)
         return chain if ref in chain else ()
+
+    def _custody_chain(self, newest: ContentObjectRef) -> tuple[ContentObjectRef, ...]:
+        def read(older: ContentObjectRef) -> Success | None:
+            if older.sha256 not in self._documents and not self.store.holds(older):
+                return None
+            try:
+                return read_success_object(older, self.read)
+            except (ValidationError, StrictJsonError, OSError):
+                return None  # A receipt in a format no custody receipt supersedes.
+
+        found = []
+        newer: Success | None = None
+        for ref, receipt in custody_chain(newest, self.receipt_at(newest), read):
+            if newer is not None and not custody_pair(newer, ref, receipt):
+                break
+            self._receipts.setdefault(ref.sha256, (ref, receipt))
+            found.append(ref)
+            newer = receipt
+        return tuple(found)
 
     def held_products(self, receipt: Success) -> Products:
         """``receipt``'s products in the form its attempt's newest receipt states: what the Store holds of them."""
         custody = self.custody
         if custody is None or (newest := custody.attempt_ref(receipt.attempt)) is None:
             return receipt.products
-        products = self.receipt_at(newest).products
-        return products if kept_form(products) == kept_form(receipt.products) else receipt.products
+        return newest_form(self.receipt_at(newest), receipt)
 
     def _request_at(self, ref: ContentObjectRef, receipt: Success) -> DecodedRequest:
         if ref.sha256 not in self._requests:
@@ -212,7 +212,9 @@ class ReceiptClosure:
     def owned_objects(self, ref: ContentObjectRef) -> tuple[ContentObjectRef, ...]:
         """Resolve evidence owned by the result, independent of previously read inputs."""
         receipt = self.receipt_at(ref)
-        return result_objects(self.store, ref, receipt, receipt_evidence_objects(self.store, receipt))
+        return result_objects(
+            self.store, ref, receipt, self.held_products(receipt), receipt_evidence_objects(self.store, receipt),
+        )
 
     def walk(
         self, closure: StoreClosureRef, *, carried: dict[str, tuple[ContentObjectRef, ...]] | None = None,

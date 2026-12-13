@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from feedbax.persistence.effective_success import SuccessView
-from tests.support.journey import FORCE, Journey, check
+from tests.support.journey import FORCE, Journey, check, project_id
 from tests.support.journey_rows import FRESH, OPERATIONS, PEEK, PEEK_AGAIN, READER, ROW, _unpeek
 
 pytest_plugins = ["tests.support.journey_rows"]
@@ -40,6 +40,8 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     (("release kept field",), "again row"),
     (("release kept field",), "new Host home"),
     (("release kept field",), "collect"),
+    (("release kept field",), "open figure"),
+    (("release kept field",), "add reader"),
     (("new Host home",), "again row"),
     (("new Host home",), "again train"),
     (("new Host home",), "edit figure"),
@@ -58,6 +60,7 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     ((), "again until"),
 ]
 
+_NEW_READER = "2d88dd2: a new reader of a not-kept field makes the other readers run again"
 _STALE_READER = "60d2fcc: Run after Run Again of a not-kept Evaluate row fails its reader"
 EXPECTED_FAILURES: dict[tuple[tuple[str, ...], str], str] = {
     ((), "again row"): _STALE_READER,
@@ -66,9 +69,9 @@ EXPECTED_FAILURES: dict[tuple[tuple[str, ...], str], str] = {
     (("release kept field",), "again row"): _STALE_READER,
     (("new Host home",), "again row"): _STALE_READER,
     (("format 1 Store",), "again row"): _STALE_READER,
-    (("again row",), "release kept field"): "dbe5055: Run raises UncommittedReceipt after Run Again then release",
     ((FRESH, "run until", "new Host home"), "resume"): "ce1aca2: a Train stopped by Run Until is not resumed from a new home",
-    ((), "add reader"): "2d88dd2: a new reader of a not-kept field makes the other readers run again",
+    ((), "add reader"): _NEW_READER,
+    (("release kept field",), "add reader"): _NEW_READER,
 }
 """Each row that fails on develop, with its issue."""
 
@@ -160,7 +163,6 @@ def _activity(journey: Journey) -> tuple[set[tuple[str, str]], dict, set[str]]:
     )
 
 
-@pytest.mark.xdist_group(f"journey-{(len(ROWS) + 2) % SHARDS}")
 def test_a_copy_of_the_project_run_at_the_same_home_shares_nothing_with_it(journey, reference):
     """[issue:a98bd38]: the owner copies the project folder with its Store beside the original and runs in the copy, on
     the same Host. Caught: the copy's jobs show in the original's job list, its stopped Train holds results in the

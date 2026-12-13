@@ -29,7 +29,7 @@ from feedbax.feeds import Journal, ReadAgain, weakly
 from feedbax.analysis.report_document import PLOTLY_SCRIPT_NAME, REPORT_HTML_NAME, report_content_security_policy
 from feedbax.execution.trial_resolution import evaluation_conditions
 from feedbax.contracts._request_codec import same_typed_value
-from feedbax.contracts.artifact_custody import ContentTreeRef
+from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor, OutputNotKept
 from feedbax.contracts.effective_success import (
     NotKeptProduct, ReceiptProduct, Success, read_effective_request, success_content_ref,
@@ -202,6 +202,7 @@ from feedbax.orchestration.session_jobs import ApprovedRowStatus
 from feedbax.project_folder import KEPT_COMPILE_SESSIONS, PlanProgress, SavedProjectPlans
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.outputs import read_result
 from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.result_accounts import UNREAD, EvaluationDetail, ResultView, store_followed
 from feedbax.persistence.canonical_evaluate import (
@@ -1607,6 +1608,7 @@ def _analysis_status(
 class _SavedLightReceipt:
     settled: SettledProjectPlan
     store: ImmutableArtifactBlobProvider
+    ref: ContentObjectRef
     receipt: Success
     elements: tuple[PlannedElement, ...]
     """The planned elements whose current or previous result this is."""
@@ -2377,7 +2379,7 @@ class ProjectPlanService:
             if not nodes:
                 raise job_missing(job_id)
         return _SavedLightReceipt(
-            settled, view.store, receipt, tuple(node for node in nodes if isinstance(node, PlannedElement)),
+            settled, view.store, ref, receipt, tuple(node for node in nodes if isinstance(node, PlannedElement)),
         )
 
     def _nodes_showing(
@@ -2487,8 +2489,9 @@ class ProjectPlanService:
             settled = saved.settled
             held = self.jobs.read_plan_attempts(
                 project=settled.project_id, store=settled.store_path, requests={request},
-            ).held
-            if request not in held:
+            ).held_facts
+            item = read_result(SuccessView(store), saved.ref, held).item(role, product.name)
+            if item is None or item.state != "held":
                 raise Refused(OutputNotKept(
                     producer=request, outputs=(f"{role}/{product.name}",),
                     descriptor=self.operation_dataset(project, revision, job_id, role),
@@ -3093,7 +3096,7 @@ def _light_history(
         attempts, success=current, changed=changed is not None,
         refused=isinstance(node, PlannedRun) and node.admission_problem is not None,
     )
-    released = current is not None and _released(current, jobs)
+    released = current is not None and _released(current, jobs, view)
     result = _light_result(settled, current, released=released)
     if released and isinstance(node, PlannedElement) and node.keep and status in {JobStatus.SUCCEEDED, JobStatus.STALE}:
         status, reason, result = JobStatus.NOT_RUN, None, None
@@ -3103,13 +3106,13 @@ def _light_history(
     )
 
 
-def _released(attempt: PlanJobAttempt, jobs: PlanJobAttempts) -> bool:
+def _released(attempt: PlanJobAttempt, jobs: PlanJobAttempts, view: ResultView) -> bool:
     """Whether a result's output was not kept and the Host no longer holds it."""
     assert attempt.light_success is not None
-    return attempt.request_id not in jobs.held and any(
-        isinstance(product, NotKeptProduct)
-        for members in attempt.light_success.products.values() for product in members
-    )
+    if not any(isinstance(product, NotKeptProduct) for members in attempt.light_success.products.values() for product in members):
+        return False
+    ref = view.attempt_ref(attempt.job_id)
+    return ref is not None and any(item.state == "not_kept" for item in read_result(view, ref, jobs.held_facts).items())
 
 
 def _superseded(view: ResultView, current: PlanJobAttempt | None) -> PlanJobAttempt | None:

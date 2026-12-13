@@ -5,7 +5,7 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.effective_success import (
     HeldTrainSubject,
     EVALUATION_SUBJECT_MEDIA_TYPE, BestCandidateEvidence, BoundMember,
-    EvaluationSubjectSource, EvaluationSubjectValue, RequestObject, TerminalTrainSubject, success_content_ref,
+    EvaluationSubjectSource, EvaluationSubjectValue, RequestObject, TerminalTrainSubject, states_made, success_content_ref,
 )
 from feedbax.contracts.dataset import DatasetDescriptor
 from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET
@@ -75,7 +75,7 @@ def _publish(
         saved = existing.receipt
         if (
             saved.request != request or saved.evaluation_manifest != manifest_object or saved.target != target
-            or saved.products != {"states": products}
+            or not states_made(saved, {"states": products}, view.held_receipt)
         ):
             raise ValueError("Published Evaluate attempt differs from its accepted result")
         verify_execution_replay(saved, execution_evidence)

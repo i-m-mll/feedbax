@@ -17,11 +17,11 @@ from typing import TYPE_CHECKING
 from pydantic import TypeAdapter
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.effective_success import ExcludedProduct, LightOrigins, NotKeptProduct, Success, TerminalTrainSubject
+from feedbax.contracts.effective_success import ExcludedProduct, LightOrigins, TerminalTrainSubject
 from feedbax.contracts.execution_target import attempt_target
 from feedbax.contracts.request_refs import BestRank
 from feedbax.persistence.checkpoint_selection import CheckpointSelection
-from feedbax.persistence.outputs import launch_checkpoint
+from feedbax.persistence.outputs import launch_checkpoint, read_result
 from feedbax.host.live_evaluate import PLACEMENT_EVENT
 from feedbax.contracts.refusal import Refused, RetainedAttemptElsewhere
 from feedbax.persistence.trash import unreadable
@@ -76,9 +76,9 @@ class DeferredAdmissions:
             source = self.store.get(pending.attempt)
             if not self._same_request(row, source) or source["state"] != "succeeded":
                 raise ValueError("Deferred reuse must name a successful attempt of the same request.")
-            if not job["edges"] and not _not_kept(
-                self.store._success_view(job["launch"]["payload"]["manifest_root"]).read_receipt(pending.receipt),
-            ):
+            if not job["edges"] and not read_result(
+                self.store._success_view(job["launch"]["payload"]["manifest_root"]), pending.receipt,
+            ).not_kept():
                 raise ValueError("Deferred reuse requires exact producer edges or a result the Store does not keep.")
         except (*_UNAVAILABLE, OverflowError) as error:
             raise Refused(unreadable(error)) from error
@@ -205,12 +205,13 @@ class DeferredAdmissions:
                 with store._exclusive_lock(), self.db:
                     self._settle_on_demand(row, SuccessView(store))
 
-    def _released(self, row: sqlite3.Row, published: PublishedSuccess) -> bool:
-        """Whether the reserved result has an output the Store does not keep and the Host does not hold."""
-        return _not_kept(published.receipt) and self.db.execute(
-            "SELECT 1 FROM held_outputs WHERE store_id=? AND request=? AND job=?",
-            (row["store_id"], row["request"], published.receipt.attempt),
-        ).fetchone() is None
+    def _released(self, row: sqlite3.Row, published: PublishedSuccess, view: SuccessView) -> bool:
+        """Whether the reserved result has an output the Store does not keep and the Host does not hold: no hold of
+        the attempt that made it."""
+        attempts = {item.attempt for item in read_result(view, published.ref).items() if item.state != "kept"}
+        return any(self.db.execute(
+            "SELECT 1 FROM held_outputs WHERE store_id=? AND request=? AND job=?", (row["store_id"], row["request"], attempt),
+        ).fetchone() is None for attempt in attempts)
 
     def _settle_on_demand(self, row: sqlite3.Row, view: SuccessView) -> None:
         """Run the confirmed reservation `row` if a job that reads it will execute, under its own policy, as a stale
@@ -280,7 +281,7 @@ class DeferredAdmissions:
             return
         validity = decide_validity(published.ref, file_differences=files)
         match reuse_disposition(validity, pending["policy"], quick=quick, long=long):
-            case "reuse" if self._released(row, published):
+            case "reuse" if self._released(row, published, view):
                 self.db.execute("UPDATE deferred_reuses SET confirmed=1 WHERE job=?", (row["id"],))
                 self._changed.add(row["id"])
             case "reuse":
@@ -393,6 +394,3 @@ def _reservations(where: str, near: str, woken: list[str] | None) -> tuple[str, 
         (json.dumps(woken),),
     )
 
-
-def _not_kept(receipt: Success) -> bool:
-    return any(isinstance(product, NotKeptProduct) for items in receipt.products.values() for product in items)

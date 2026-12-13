@@ -41,7 +41,9 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from feedbax.contracts.artifact_custody import CONTENT_OBJECT_REF_PREFIX, ContentObjectRef, ContentRetentionTarget
 from feedbax.contracts.document_kinds import NAMES_NOTHING, document_kinds
-from feedbax.contracts.effective_success import CheckpointPublicationSource, RequestObject, read_success_request
+from feedbax.contracts.effective_success import (
+    CheckpointPublicationSource, RequestObject, custody_chain, read_success_request,
+)
 from feedbax.contracts.job_bindings import JobBinding
 from feedbax.contracts.manifest import canonical_manifest_path, training_run_manifest_id
 from feedbax.contracts.project import Project
@@ -607,10 +609,10 @@ def result_attempts(roots: Roots, ref: ContentObjectRef) -> tuple[ContentObjectR
     seen: set[tuple[str, str]] = set()
     supplied = 1
 
-    def read(older: ContentObjectRef) -> ReceiptSummary | None:
-        return roots.summary(older) if roots.store.holds(older) else None
+    def newest(attempt: str) -> tuple[ContentObjectRef, ReceiptSummary] | None:
+        return None if (at := roots.results.attempt_ref(attempt)) is None else (at, roots.summary(at))
 
-    for holder, summary in result_chain(ref, roots.summary(ref), read, roots.results.attempt_ref):
+    for holder, summary in result_chain(ref, roots.summary(ref), _summary_reader(roots), newest):
         if summary.scanned:
             found = found or [holder]
             break
@@ -621,17 +623,20 @@ def result_attempts(roots: Roots, ref: ContentObjectRef) -> tuple[ContentObjectR
     return tuple(found[:supplied])
 
 
+def _summary_reader(roots: Roots) -> Callable[[ContentObjectRef], ReceiptSummary | None]:
+    """A receipt's summary, None when the Store does not hold the receipt."""
+    return lambda older: roots.summary(older) if roots.store.holds(older) else None
+
+
 def custody(roots: Roots, newest: ContentObjectRef) -> tuple[ContentObjectRef, ...]:
     """The receipts of the attempt whose newest receipt is ``newest``, newest first: it and each earlier custody
-    receipt it supersedes in turn, the same result with its outputs in another form, as the record summarises them."""
-    found = [newest]
-    summary = roots.summary(newest)
-    while not summary.scanned and (previous := summary.supersedes) is not None and roots.store.holds(previous):
-        earlier = roots.summary(previous)
-        if earlier.attempt != summary.attempt:
-            break  # The past result of another attempt.
-        found.append(previous)
-        summary = earlier
+    receipt it supersedes in turn, the same result with its outputs in another form, as the record summarises them. A
+    scanned summary ends the chain."""
+    found = []
+    for ref, summary in custody_chain(newest, roots.summary(newest), _summary_reader(roots)):
+        found.append(ref)
+        if summary.scanned:
+            break
     return tuple(found)
 
 
