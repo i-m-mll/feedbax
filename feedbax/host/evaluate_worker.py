@@ -450,7 +450,7 @@ def rollout_dataset(
     variables.update(trial_fields)
     record_layout = recorded_trial_layout(
         paired.execution.task, document=document, states=prepared.states, model_outputs=paired.rollout_outputs,
-        observation_origins=origins, places=prepared.scorer.places,
+        places=prepared.scorer.places,
     )
     time = np.arange(paired.execution.task.n_steps + 1, dtype=np.float64) * graph.period_seconds
     variation = params.condition_id()

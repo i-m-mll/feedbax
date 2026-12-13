@@ -40,8 +40,6 @@ class RecordedTrialLayout(StrictModel):
     positions: tuple[str, ...]
     configurations: tuple[str, ...]
     discrete_variables: tuple[str, ...] = ()
-    observations: dict[str, str] = Field(default_factory=dict)
-    """Model origin addresses and their dataset variables, including shared raw state."""
     term_places: dict[str, BoundTermPlaces] = Field(default_factory=dict)
 
     def mean_options(self) -> TrialMeanOptions:
@@ -53,8 +51,13 @@ class RecordedTrialLayout(StrictModel):
 
 def read_trial_layout(descriptor: DatasetDescriptor) -> RecordedTrialLayout:
     """Require a retained trial layout understood by the current Store reader."""
+    recorded = descriptor.attrs.get("trial_record")
+    if isinstance(recorded, dict):
+        # A summary written before its layout was the same for every run of a request also lists, as
+        # `observations`, what the port states; it is read as it is until its Evaluate next gets an attempt.
+        recorded = {key: value for key, value in recorded.items() if key != "observations"}
     try:
-        return RecordedTrialLayout.model_validate(descriptor.attrs.get("trial_record"))
+        return RecordedTrialLayout.model_validate(recorded)
     except ValidationError as error:
         raise ValueError("The retained trial layout is unreadable. Run Evaluate again.") from error
 
@@ -133,18 +136,12 @@ def trial_dataset_fields(
 
 def recorded_trial_layout(
     task: TrialSource, *, document: TaskDocument | None, states: Sequence[RetainedStateField],
-    model_outputs: Sequence[RolloutModelOutput], observation_origins: tuple[tuple[str, str], ...],
-    places: TrialPlacePlan | None,
+    model_outputs: Sequence[RolloutModelOutput], places: TrialPlacePlan | None,
 ) -> RecordedTrialLayout:
-    """The trial layout of every run of a request, whatever it keeps: from the Task, every Model state and root
-    output the request can record (``states``, ``model_outputs``) and what its Objective observes."""
-    raw_states = _state_addresses(states)
-    observations = {
-        origin: raw_states.get(origin, semantic_key("model", "output", (), origin)) for _, origin in observation_origins
-    }
+    """The trial layout of every run of a request, whatever it keeps: from the Task, its Objective's places, and every
+    Model state and root output the request can record (``states``, ``model_outputs``)."""
     positions = [field.key for field in states if field.position]
     for output in model_outputs:
-        observations[output.address] = output.key
         if output.reset_readable and output.type.space == "point" and output.type.shape == (2,):
             positions.append(output.key)
     choices = {
@@ -163,7 +160,6 @@ def recorded_trial_layout(
             value.id for value in task.interface.variables
             if value.level < Level.STEP and (value.type.base != ValueBase.REAL or value.id in choices)
         ),
-        observations=observations,
         term_places=places.terms if places is not None else {},
     )
 

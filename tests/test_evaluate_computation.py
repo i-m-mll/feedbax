@@ -173,6 +173,7 @@ def test_recorded_trial_matches_preview_and_its_weighted_steps_reduce(initial_ro
     from feedbax.contracts.trial_record import TrialRecord
     from feedbax.execution.trial_record import aggregate_trials
     from feedbax.persistence.dataset import open_stored_dataset
+    from feedbax.contracts.semantic_values import model_state_address, semantic_key
     from feedbax.persistence.evaluation_trial_records import RecordedTrialLayout, read_trial_record
     from feedbax.web.app import create_app
 
@@ -234,7 +235,10 @@ def test_recorded_trial_matches_preview_and_its_weighted_steps_reduce(initial_ro
             terms = restored.terms["effort"]
             assert terms.covered and any(terms.steps) and not all(terms.steps)
             assert terms.values is not None
-            source = layout.observations[effort]
+            source = {
+                model_state_address(state.key).to_text(): state.key for state in prepared.states
+                if state.key.startswith("/v1/model/state/")
+            }.get(effort, semantic_key("model", "output", (), effort))
             samples = recorded.data(source, selection)
             if "state_time" in recorded.descriptor.variables[source].dims:
                 samples = samples[1:]
@@ -347,11 +351,9 @@ def test_measures_share_post_step_velocity_and_record_its_origin_once(tmp_path):
     )
     assert result is not None
     saved = publish_dataset(store, result[0])
-    addr = ModelAddress.at_state((), "plant", "effector/velocity").to_text()
     field = semantic_key("model", "state", ("plant",), "effector/velocity")
     with open_stored_dataset(store, saved, verify=True) as recorded:
         layout = RecordedTrialLayout.model_validate(recorded.descriptor.attrs["trial_record"])
-        assert [origin for origin, recorded in layout.observations.items() if recorded == field] == [addr]
         assert not any(name.startswith("/v1/model/output/") for name in recorded.descriptor.variables)
         for index, trial in enumerate(prepared.member.trials):
             selection = (0, index)

@@ -291,7 +291,6 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
             assert {key for key in descriptor.variables if key.startswith("/v1/model/")} == {
                 *reference.history, command_variable,
             }
-            assert descriptor.attrs["trial_record"]["observations"][command_origin] == command_variable
             np.testing.assert_allclose(dataset.data(command_variable)[0, 0], reference.retained[command_operand], atol=1e-7)
             state_axes = ("checkpoint", "condition", "trial", "state_time")
             for key, (_, _, units) in plant_fields.items():

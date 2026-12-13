@@ -73,15 +73,14 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     ((FRESH, "run until", "add reader of the held checkpoint"), "add reader of the held checkpoint"),
     (("again resp, waiting",), "release"),
     ((FRESH, "run until", "add Evaluate of the held checkpoint, waiting", "collect"), "retire train"),
+    (("again row", "edit resp"), "run"),
     ((), "again until"),
     (("again row fails",), "status"),
 ]
 
-_NEW_READER = "2d88dd2: a new reader of a not-kept field makes the other readers run again"
 EXPECTED_FAILURES: dict[tuple[tuple[str, ...], str], str] = {
+    (("again row", "edit resp"), "run"): "60d2fcc: a reader due after a Run Again is not given the fields it reads",
     ((FRESH, "run until", "new Host home"), "resume"): "ce1aca2: a Train stopped by Run Until is not resumed from a new home",
-    ((), "add reader"): _NEW_READER,
-    (("release kept field",), "add reader"): _NEW_READER,
 }
 """Each row that fails on develop, with its issue."""
 

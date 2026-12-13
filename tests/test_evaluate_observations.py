@@ -18,7 +18,6 @@ from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.contracts.task_document import StoredTaskDocument
 from feedbax.host.evaluate_worker import _prepare_initial_rollout, rollout_dataset
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.evaluation_trial_records import read_trial_layout
 from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
 from tests.support.environment_project import rollout_project
 from tests.support.model_input_defaults import _wire
@@ -117,9 +116,6 @@ def test_observations_capture_only_declared_outputs_at_their_sample_times(tmp_pa
     np.testing.assert_array_equal(observed.data(_output("mixed"))[0, 0], [[3, 1], [3, 1], [4, 3]])
     np.testing.assert_array_equal(observed.data(_output("step"))[0, 0], [[1, 2]] * 3)
     assert observed.data("objective/trial_loss").item() == raw.data("objective/trial_loss").item() == 100
-    assert set(read_trial_layout(observed.descriptor).observations.values()) == {
-        _output(name) for name in ("state", "velocity", "mixed", "step")
-    }
     speed = trial_speed(observed, TrialSpeedParameters(velocity=_output("velocity")))
     np.testing.assert_allclose(speed.data("speed")[0, 0], np.sqrt([20, 20, 40, 100]))
 
