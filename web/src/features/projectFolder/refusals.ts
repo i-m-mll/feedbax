@@ -1,6 +1,5 @@
 import type { StudioResultState } from '@/components/activity/studioVocabulary';
 import type { PlanStepView, PlanView } from '@/features/pipeline/planView';
-import { refusalMessage } from '@/api/request';
 import type { NoSpace } from '@/generated/studioContracts';
 import type { StepField } from './StudioEvaluateAuthoring';
 
@@ -41,8 +40,8 @@ function count(counts: PlanStepView['statusCounts'], state: StudioResultState | 
 /** The plan as drawn: a refused run reads Can't run with the refusal as its reason; a refused step carries it. */
 export function planWithRefusal(plan: PlanView, refusal: Refusal | undefined): PlanView {
   if (refusal?.kind === 'step' || refusal?.kind === 'space') {
-    const reason = refusal.kind === 'step' ? refusal.reason : refusalMessage([refusal.refusal]);
-    return { ...plan, steps: plan.steps.map((step) => step.id === refusal.step ? { ...step, refusal: reason } : step) };
+    const stood = refusal.kind === 'step' ? { reason: refusal.reason } : {};
+    return { ...plan, steps: plan.steps.map((step) => step.id === refusal.step ? { ...step, refusal: stood } : step) };
   }
   if (refusal?.kind !== 'runs') return plan;
   const { reasons } = refusal;

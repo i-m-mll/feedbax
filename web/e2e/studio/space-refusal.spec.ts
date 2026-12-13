@@ -5,13 +5,14 @@ import {
 } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { payloadOf } from './fixtures/stored';
-import { studioAccessibleName, studioBytes, studioName } from '../../src/components/activity/studioVocabulary';
+import { studioAccessibleName, studioBytes, studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 import { runsPanel, tab, windowInspector } from './fixtures/page';
 
 const problems = (page: Page) => page.getByRole('dialog', { name: studioName('problems'), exact: true });
 
-// Catches a space refusal that names outputs that could be not kept and is drawn only as a tooltip, or whose Problems
-// list does not name them by label and size; and a candidate whose Show Keep, from the list or from the palette, does
+// Catches a space refusal that names outputs that could be not kept and is drawn only as a tooltip, or also as one; a
+// refused step whose full card has no Can't run mark that opens its Problems; a Problems list that does not name the
+// outputs by label and size; and a candidate whose Show Keep, from the list or from the palette, does
 // not put the keyboard on that output's own Keep: an Evaluate output's in its step's Outputs, or an Analyze node's in
 // the Inspector. The Run is answered by an intercepted refusal, so no volume needs to be short.
 test('a space refusal lists in its step\'s Problems the outputs that could be not kept, and Show Keep reaches each one\'s Keep', async ({ page, request, studio }) => {
@@ -43,7 +44,10 @@ test('a space refusal lists in its step\'s Problems the outputs that could be no
   await mapStep(page, 'analyze').click();
   await tab(page, 'runs').click();
   await runsPanel(page).getByRole('button', { name: studioName('run'), exact: true }).click();
-  const mark = page.getByRole('button', { name: new RegExp(`^${studioName('problems')}\\b`) });
+  // The step's card, full on this map, reads Can't run with no text of its own, and its mark opens the Problems.
+  const mark = page.locator('[data-map-step="analyze"]').getByRole('button', { name: studioRunStatus('cannot_run'), exact: true });
+  await expect(mark).toBeVisible();
+  await expect(mark).not.toHaveAttribute('aria-description');
 
   await mark.click();
   const candidates = problems(page).getByRole('list', { name: studioName('outputs'), exact: true }).getByRole('button');
