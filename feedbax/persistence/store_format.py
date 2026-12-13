@@ -410,16 +410,15 @@ def _restated_requests(store: ImmutableArtifactBlobProvider) -> None:
     """Step 5: every stored result is restated under the request id format 5's rule gives it (`_request_id_rule`).
 
     A dataset output whose header states a step label's value, which digests its producers' ids, states the new value
-    with its arrays unchanged; no other output is touched, and a figure or Report whose id changes is left. Each old and
-    new id is recorded in the Store (`request_restatement.RECORD_REF`)."""
-    from feedbax.persistence.request_restatement import restate_requests
-    from feedbax.persistence.store_refs import ref_files
+    with its arrays unchanged; no other output is touched, and a figure or Report whose id changes is set aside with
+    every result that reads it. Each old and new id, and each request set aside, is recorded in the Store
+    (`request_restatement.RECORD_REF`). The step fails if any ref or attempt file then states an old id."""
+    from feedbax.persistence.request_restatement import read_conversion, restate_requests, stating
 
-    done = restate_requests(store, _request_id_rule())
-    moved = {old for old, new in done.ids.items() if old != new}
-    for name, _ in ref_files(store):
-        if (old := name.rpartition("/")[2]) in moved:
-            raise StoreFormatError(f"The Store's conversion left the ref {name} of {old}")
+    restate_requests(store, _request_id_rule())
+    done = read_conversion(store)
+    if found := stating(store, {old for old, new in done.ids.items() if old != new} | done.left.keys()):
+        raise StoreFormatError(f"The Store's conversion left {found[0]}, which states a request before it")
 
 
 _STEPS: dict[int, Callable[[ImmutableArtifactBlobProvider], None]] = {

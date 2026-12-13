@@ -21,8 +21,14 @@ in turn. The conversion is therefore one pass over the records the Store's refs 
 No other output is opened: the rule leaves a figure or Report whose request id changes, since what it states of its
 inputs is drawn, and cannot be read. The files an attempt keeps outside the objects (its checkpoint directory, its
 run manifest, a manifest reference) are rewritten in place the same way, and then every ref: a run ref moves to its new
-request's name. A request the rule leaves, and every record that states it, is left whole under its old id. What was
-restated and left is recorded in the Store, under `RECORD_REF`.
+request's name.
+
+A request the rule leaves, and every record that states it, is set aside whole under its old id: each ref and attempt
+file that states it, or names one of its records, moves under `SET_ASIDE` in the Store's folder, where no reader of
+results looks, and every object of those results is held by the closure ref `SET_ASIDE_REF`, a plain list that the
+Store's liveness walk reads without decoding a request. A Train attempt's checkpoint directory moves whole. What was
+restated and set aside, and why, is recorded in the Store, under `RECORD_REF`. A set-aside result stays until the owner
+retires it.
 
 The pass is deterministic, so a conversion stopped part way is run again from the start: what it wrote is written
 again with the same bytes, and a ref it already moved names records that state no old id.
@@ -35,7 +41,7 @@ header, so the cost follows the records of the results converted and the bytes o
 from __future__ import annotations
 
 from collections import Counter, deque
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from graphlib import TopologicalSorter
@@ -43,7 +49,7 @@ import json
 from pathlib import Path
 import re
 import time
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from feedbax._atomic import write_bytes_atomic
 from feedbax.contracts.artifact_custody import ContentObjectRef
@@ -63,7 +69,12 @@ STEP_LABEL_VALUE = re.compile(r"members-[0-9a-f]{64}(-[0-9]+)?")
 RECEIPT_SCHEMA = "feedbax.proof.effective-success.v2"
 CHECKPOINT_MANIFEST_SCHEMA = "feedbax.method_checkpoint.v1"
 RECORD_REF = "conversions/request-ids"
-"""The ref naming the record of each converted request's old and new id, and of each request left."""
+"""The ref naming the record of each converted request's old and new id, and of each request set aside with why."""
+SET_ASIDE_REF = "conversions/set-aside"
+"""The closure ref holding every object of the results a conversion set aside."""
+SET_ASIDE = "conversions/set-aside"
+"""The folder of the Store, beside its refs and attempt files, that holds the refs and attempt files of the results a
+conversion set aside, each under its path in the Store."""
 _RECORD_SCHEMA = "feedbax.request_id_conversion.v1"
 _LARGEST_RECORD = 64 * 2**20
 """No record is this large; an object this large is an output, which is never read."""
@@ -157,6 +168,8 @@ class Conversion:
     """Each old id, digest and effective binding id a record may state, with its new one."""
     keys: dict[str, KeyMap] = field(default_factory=dict)
     """Each restated request's member keys, by its old id."""
+    held: tuple[ContentObjectRef, ...] = ()
+    """Every object of the results set aside."""
     tally: Tally = field(default_factory=Tally)
 
 
@@ -180,6 +193,8 @@ class _Pass:
         """For each restated request, by its old id, the new value of each step-label value its datasets may state."""
         self.olds: dict[str, str] = {}
         self.headers: dict[str, tuple[Json, set[str]] | None] = {}
+        self.aside: set[str] = set()
+        """Every record left under its old id."""
         self.done = done or Conversion()
 
     def object_path(self, digest: str) -> Path:
@@ -257,13 +272,16 @@ class _Pass:
         return {item for item in named if item in self.records}
 
     def run(self) -> None:
-        order = TopologicalSorter({digest: self.edges(record) - {digest} for digest, record in self.records.items()})
+        graph = {digest: self.edges(record) - {digest} for digest, record in self.records.items()}
         objects = {object_digest: request for request, object_digest in self.requests.items()}
-        for digest in order.static_order():
+        for digest in TopologicalSorter(graph).static_order():
             record = self.records[digest]
-            if (left := self._left(record.ids)) is not None:
+            if (left := self._left(record.ids)) is not None or not self.aside.isdisjoint(graph[digest]):
+                # A record that names a record left, as a Train publication names its attempt's header, is of the
+                # same result.
+                self.aside.add(digest)
                 if digest in objects:
-                    self.done.left[objects[digest]] = left
+                    self.done.left[objects[digest]] = left or "it reads a record of a result set aside"
                 continue
             if digest in objects and _is_request(record.value):
                 self._request(digest, objects[digest], record)
@@ -288,17 +306,14 @@ class _Pass:
     def _request(self, digest: str, old: str, record: _Record) -> None:
         restated = self.rule.restate(old, record.data, self._substituted(record), self.read_document)
         if isinstance(restated, str):
-            self.done.left[old] = restated
-            return
+            return self._leave(digest, old, restated)
         values = self._values(record, restated)
         if isinstance(values, str):
-            self.done.left[old] = values
-            return
+            return self._leave(digest, old, values)
         changes = any(before != after for before, after in values.items())
         headers = self._headers(old, values) if changes else {}
         if isinstance(headers, str):
-            self.done.left[old] = headers
-            return
+            return self._leave(digest, old, headers)
         for (output, descriptor), metadata in headers.items():
             self._rewrite_dataset(output, descriptor, metadata)
         self.done.tally.requests += 1
@@ -309,6 +324,10 @@ class _Pass:
         self.done.keys[old] = restated.keys
         self.done.strings[old] = restated.id
         self._write(digest, record, restated.data)
+
+    def _leave(self, digest: str, request: str, why: str) -> None:
+        self.done.left[request] = why
+        self.aside.add(digest)
 
     def _values(self, record: _Record, restated: Restated) -> dict[str, str] | str:
         """The new value of each step-label value the outputs of ``record``'s request may state: its own, and those
@@ -420,24 +439,71 @@ class _Pass:
         record what was converted first. The caller holds the Store's exclusive lock."""
         store, tally = self.store, self.done.tally
         start = time.perf_counter()
-        refs = {name: store.read_ref(name) for name, _ in ref_files(store) if name != RECORD_REF}
+        refs = {
+            name: store.read_ref(name) for name, _ in ref_files(store) if name not in (RECORD_REF, SET_ASIDE_REF)
+        }
         files = [(path, data, strict_json_loads(data)) for path, data in _attempt_files(store)]
         self.reach([*refs.values(), *(value for _, _, value in files)])
         tally.seconds["reach"] = time.perf_counter() - start
         start = time.perf_counter()
         self.run()
+        aside_refs = {name for name, value in refs.items() if self._set_aside(name.split("/"), value)}
+        units = {_unit(store, path) for path, data, value in files if self._set_aside((sha256_bytes(data),), value)}
+        aside_files = [(path, value) for path, _, value in files if _unit(store, path) in units]
+        self.done.held = self._held([*(refs[name] for name in aside_refs), *(value for _, value in aside_files)])
         tally.seconds["run"] = time.perf_counter() - start
         if record:
             _record(store, self.done)
         start = time.perf_counter()
+        for unit in sorted(units):
+            target = store.root / SET_ASIDE / unit.relative_to(store.root)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            unit.replace(target)
         for path, data, value in files:
-            self._rewrite_file(path, data, value)
+            if _unit(store, path) not in units:
+                self._rewrite_file(path, data, value)
         tally.seconds["files"] = time.perf_counter() - start
         start = time.perf_counter()
         for name, value in refs.items():
-            self._move_ref(name, value)
+            if name in aside_refs:
+                self._set_aside_ref(name, value)
+            else:
+                self._move_ref(name, value)
         tally.seconds["refs"] = time.perf_counter() - start
         return self.done
+
+    def _set_aside(self, texts: Iterable[str], value: Json) -> bool:
+        """Whether a ref or attempt file whose name or digest states ``texts`` and whose value is ``value`` is of a
+        result set aside: it states a request left, or names a record left."""
+        stated = [*texts, *_strings(value)]
+        return (
+            self._left(text for text in stated if REQUEST_ID.fullmatch(text)) is not None
+            or not self.aside.isdisjoint(stated)
+        )
+
+    def _held(self, roots: Iterable[Json]) -> tuple[ContentObjectRef, ...]:
+        """Every object the Store holds that ``roots`` reach, through the records that name them."""
+        waiting = deque(text for value in roots for text in _strings(value) if _DIGEST.fullmatch(text))
+        seen: set[str] = set()
+        held: list[ContentObjectRef] = []
+        while waiting:
+            digest = waiting.popleft()
+            if digest in seen:
+                continue
+            seen.add(digest)
+            if (record := self.records.get(digest)) is not None:
+                held.append(ContentObjectRef((digest, len(record.data))))
+                waiting.extend((record.digests | self.edges(record)) - seen)
+            elif (path := self.object_path(digest)).is_file():
+                held.append(ContentObjectRef((digest, path.stat().st_size)))
+        return tuple(sorted(held, key=lambda ref: ref.sha256))
+
+    def _set_aside_ref(self, name: str, value: Json) -> None:
+        target = self.store.root / SET_ASIDE / "refs" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        write_bytes_atomic(target, self.store._ref_path(name).read_bytes())
+        if not self.store.compare_and_swap_ref(name, expected=value, replacement=None):
+            raise ValueError(f"The Store ref {name} changed during its conversion")
 
     def _rewrite_file(self, path: Path, data: bytes, value: Json) -> None:
         """Rewrite a file kept outside the objects: as its object's restatement when it is a copy of one, else with
@@ -445,16 +511,13 @@ class _Pass:
         if (ref := self.done.objects.get(sha256_bytes(data))) is not None:
             replacement = self.store.get_object(ref)
         else:
-            if self._left(text for text in _strings(value) if REQUEST_ID.fullmatch(text)) is not None:
-                return
             replacement = _encoded_like(data, value, _substituted(value, self.done))
         if replacement != data:
             write_bytes_atomic(path, replacement)
 
     def _move_ref(self, name: str, value: Json) -> None:
         store, done = self.store, self.done
-        stated = (text for text in _strings(value) if REQUEST_ID.fullmatch(text))
-        replacement = value if self._left(stated) is not None else _substituted(value, done)
+        replacement = _substituted(value, done)
         renamed = "/".join(done.ids.get(part, part) for part in name.split("/"))
         if renamed == name:
             if replacement != value and not store.compare_and_swap_ref(name, expected=value, replacement=replacement):
@@ -487,9 +550,15 @@ def restate_objects(
 
 
 def _record(store: ImmutableArtifactBlobProvider, done: Conversion) -> None:
-    """Write the record of what was converted, with what an earlier run of the conversion recorded."""
+    """Write the record of what was converted, and hold every object of the results set aside, with what an earlier
+    run of the conversion recorded and held."""
     previous = store.read_ref(RECORD_REF)
     earlier = read_conversion(store)
+    if held := tuple(sorted({ref.sha256: ref for ref in (*earlier.held, *done.held)}.values(), key=lambda ref: ref.sha256)):
+        store.compare_and_swap_ref(
+            SET_ASIDE_REF, expected=store.read_ref(SET_ASIDE_REF),
+            replacement=StoreClosureRef(roots=held).model_dump(mode="json"),
+        )
     converted = earlier.ids | done.ids
     left = {request: reason for request, reason in (earlier.left | done.left).items() if request not in converted}
     ref = store.store_object(canonical_json_v2_bytes({
@@ -504,16 +573,37 @@ def _record(store: ImmutableArtifactBlobProvider, done: Conversion) -> None:
 
 
 def read_conversion(store: ImmutableArtifactBlobProvider) -> Conversion:
-    """What the Store's record states was converted: each request's new id by its old, and each request left with
-    why."""
-    value = store.read_ref(RECORD_REF)
+    """What the Store's record states was converted: each request's new id by its old, each request left with why,
+    and every object of the results set aside."""
+    value, aside = store.read_ref(RECORD_REF), store.read_ref(SET_ASIDE_REF)
+    held = () if aside is None else cast(tuple[ContentObjectRef, ...], StoreClosureRef.model_validate(aside).roots)
     if value is None:
-        return Conversion()
+        return Conversion(held=held)
     record = strict_json_loads(store.get_object(StoreClosureRef.model_validate(value).roots[0]))
     return Conversion(
         ids={item["old"]: item["new"] for item in record["converted"]},
         left={item["request"]: item["reason"] for item in record["left"]},
+        held=held,
     )
+
+
+def stating(store: ImmutableArtifactBlobProvider, requests: Collection[str]) -> list[str]:
+    """Each ref and attempt file of ``store`` that states one of ``requests``, in its name or its value: none after
+    a conversion, of the requests it restated under another id or set aside."""
+    found = [f"refs/{name}" for name, path in ref_files(store) if _states(f"{name} {path.read_text()}", requests)]
+    found += [path.relative_to(store.root).as_posix() for path, data in _attempt_files(store) if _states(data.decode(), requests)]
+    return found
+
+
+def _states(text: str, requests: Collection[str]) -> bool:
+    return any(found[0] in requests for found in REQUEST_ID.finditer(text))
+
+
+def _unit(store: ImmutableArtifactBlobProvider, path: Path) -> Path:
+    """What moves with the attempt file at ``path`` when it is set aside: its Train attempt's checkpoint directory, or
+    the file alone."""
+    parts = path.relative_to(store.root).parts
+    return store.root / parts[0] / parts[1] if parts[0] == "checkpoints" else path
 
 
 def _newest(store: ImmutableArtifactBlobProvider, one: Json, other: Json) -> Json:

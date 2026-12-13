@@ -447,8 +447,8 @@ def _retired(text: TextProject, args: argparse.Namespace, output: CommandOutput)
 
 
 def _converted(text: TextProject, args: argparse.Namespace, output: CommandOutput) -> int:
-    """What the Store's conversion of request ids restated and what it left, from the one record `read_conversion`
-    reads."""
+    """What the Store's conversion of request ids restated and what it set aside, from the one record
+    `read_conversion` reads."""
     from collections import Counter
 
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -458,18 +458,18 @@ def _converted(text: TextProject, args: argparse.Namespace, output: CommandOutpu
     if output.json:
         print(json.dumps({
             "converted": [{"old": old, "new": new} for old, new in sorted(record.ids.items())],
-            "left": [{"request": request, "reason": reason} for request, reason in sorted(record.left.items())],
+            "set_aside": [{"request": request, "reason": reason} for request, reason in sorted(record.left.items())],
         }, indent=2), file=output.stdout)
         return 0
     if not record.ids and not record.left:
         output.write("The Store has not been converted")
         return 0
     output.write("The Store has been converted")
-    for title, requests in (("restated", record.ids), ("left", record.left)):
+    for title, requests in (("restated", record.ids), ("set aside", record.left)):
         kinds = Counter(_REQUEST_KINDS.get(kind := request.partition(":")[0], kind) for request in requests)
         output.write(f"{len(requests)} {title}" + "".join(f"\t{count} {kind}" for kind, count in sorted(kinds.items())))
     for reason, count in sorted(Counter(record.left.values()).items(), key=lambda item: (-item[1], item[0])):
-        output.write(f"{count}\tleft\t{reason}")
+        output.write(f"{count}\tset aside\t{reason}")
     return 0
 
 

@@ -506,7 +506,7 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
     json_argument(retired)
     project_argument(retired, option=True)
 
-    converted = commands.add_parser("converted", help="Show what the Store's conversion of request ids restated and left.")
+    converted = commands.add_parser("converted", help="Show what the Store's conversion of request ids restated and set aside.")
     json_argument(converted)
     project_argument(converted)
 
