@@ -1121,7 +1121,9 @@ class JobService(PlanJobReader):
         result that cannot be read."""
         read, use = want.read, want.use
         producer = read.producer
-        host = facts(producer)
+        # A result pinned where it is reused waits on no job: the Host is asked only what closes a series' gaps.
+        reused = producer in at and not isinstance(use, _Members) and not (isinstance(use, _Subject) and use.gaps)
+        host = None if reused else facts(producer)
         results = resolve(read, view, host, at=at)
         match use:
             case _Subject() | _Ranked() | _Start():
@@ -1138,7 +1140,7 @@ class JobService(PlanJobReader):
                         return Pinned(producer, Terminal(pin))
                     case HeldTrainSubject(), _Subject():
                         return Pinned(producer, Held(pin))
-                    case UpdateNotSaved() | ProducerHasNoResult(), _ if can_still_publish(
+                    case UpdateNotSaved() | ProducerHasNoResult(), _ if host is not None and can_still_publish(
                         read, results, view, host, gaps=gaps,
                     ):
                         waits = host.jobs[producer].id if producer in host.jobs else host.attempts[producer]
@@ -1750,6 +1752,7 @@ class JobService(PlanJobReader):
                 if not isinstance(candidate, _Candidate):
                     decided.append(candidate)
                     continue
+                admitted = candidate
                 rebound = self._pin_reused(candidate, reused, view, scratch)
                 if isinstance(rebound, str):
                     decided.append(_rejected(candidate.run_key, rebound))
@@ -1807,7 +1810,7 @@ class JobService(PlanJobReader):
                     ))
                     runs[candidate.run_key]["reused_job_id"] = retained
                     runs[candidate.run_key]["reused_receipt"] = reusable.ref.model_dump(mode="json")
-                elif (unread := _unresolved_input(candidate, view, scratch)) is not None:
+                elif (unread := _unresolved_input(admitted, view, scratch)) is not None:
                     decided.append(_rejected(candidate.run_key, unread.model_dump(mode="json")))
                 else:
                     if unstated and reusable is None and not any(
@@ -2683,9 +2686,10 @@ def _later_attempt(
 def _unresolved_input(
     candidate: _Candidate, view: ResultView, host: Callable[[RequestId], HostFacts],
 ) -> Refusal | None:
-    """Why a run cannot read the items it names of a result it pins, as its worker would read them: an item no attempt
-    of the result kept and the Host does not hold, or that none made, is not kept. ``host`` is asked only of a result
-    with an item not kept."""
+    """Why a run cannot read the items it names of a result outside its submission, which ``candidate`` pins as it was
+    decided, as its worker would read them: an item no attempt of the result kept and the Host does not hold, or that
+    none made, is not kept. A result of its submission that is reused is not asked: a reader that will run demands what
+    it does not keep (`_demanded`). ``host`` is asked only of a result with an item not kept."""
     for want, item in zip(candidate.wants, candidate.bound, strict=True):
         if not isinstance(want.read.items, Names) or not isinstance(item, Pinned) or not isinstance(item.selection, Whole):
             continue
