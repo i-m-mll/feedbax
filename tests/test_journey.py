@@ -102,7 +102,6 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
 ]
 
 EXPECTED_FAILURES: dict[tuple[tuple[str, ...], str], str] = {
-    ((), "add element reader"): "[issue:86e5470]",
 }
 """Each row that fails on develop, with its issue."""
 

@@ -68,7 +68,7 @@ from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import EncodedRequest, encode_request
 from feedbax.contracts.project_sweep import (
-    STEP_IDENTITY_COORDINATES, SweepInputMember, differing_labels, entry_coordinates, sweep_value_name,
+    STEP_LABELS, SweepInputMember, differing_labels, entry_coordinates, sweep_value_name,
 )
 from feedbax.contracts.request_refs import InputMember, MemberLabel, ProductRef, UpdateSeriesMember, given
 from feedbax.contracts.dataset_selectors import TASK_VARIABLE_SELECTORS, setting_members
@@ -546,17 +546,18 @@ class _Lowerer:
             if producer is None or not producer.entries:
                 entries.append(outer)
                 continue
+            if len({inner.coordinates["element"].value_id for inner in producer.entries if "element" in inner.coordinates}) > 1:
+                raise _ElementIssue(
+                    path, f"Member {outer.key!r} already holds the outputs of several operations; "
+                    "a list stacks one level of operation outputs.",
+                )
             for inner in producer.entries:
-                if "element" in inner.coordinates:
-                    raise _ElementIssue(
-                        path, f"Member {outer.key!r} already holds the outputs of several operations; "
-                        "a list stacks one level of operation outputs.",
-                    )
                 if differing := differing_labels(outer.coordinates, inner.coordinates):
                     raise _ElementIssue(
                         path, f"Member {outer.key!r} carries the labels {differing!r} with values its entries differ from.",
                     )
-                for label in sorted(STEP_IDENTITY_COORDINATES & outer.coordinates.keys() & inner.coordinates.keys()):
+                # A member's element is an operation of its producer, an entry's one of an earlier step: never the same.
+                for label in sorted((STEP_LABELS - {"element"}) & outer.coordinates.keys() & inner.coordinates.keys()):
                     own = binding.named[label]
                     held = producer.names[label][inner.coordinates[label].value_id]
                     if (own.key, own.kind, own.card) != (held.key, held.kind, held.card):

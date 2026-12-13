@@ -136,7 +136,8 @@ from feedbax.contracts.retained_state import RetainedStateField
 from feedbax.contracts.member_stack import shared_dataset_port
 from feedbax.contracts.rollout_dataset import UpdateAxis, rollout_update_axis
 from feedbax.contracts.project_sweep import (
-    STEP_IDENTITY_COORDINATES,
+    STEP_LABELS,
+    StepLabel,
     SUBJECT_CHECKPOINT,
     CheckpointRuleAxis,
     DEFAULT_SWEEP_ROW,
@@ -305,12 +306,6 @@ class PlannedSubset:
         return tuple(rank for group in self.rank_groups for rank in group.ranks)
 
 
-STEP_LABELS = ("source", "model", "element")
-"""The member labels whose values are named things of the project; a request identifies them by content.
-
-``source`` is the step whose states the data came from, ``model`` the Train step, and ``element`` the operation
-output a listed member came from."""
-
 RESERVED_LABELS = frozenset({*STEP_LABELS, "variant", "member"})
 
 
@@ -423,8 +418,8 @@ class PlannedInput:
     """The authored selection that chose this member."""
     followed: FollowedReference | None = field(default=None, compare=False)
     """The authored follow that bound this member: its producer's binding, read through another role's member."""
-    named: Mapping[str, LabelName] = field(default_factory=dict)
-    """What the member's step-valued labels name. The request identifies each by content (`_identified`)."""
+    named: Mapping[StepLabel, LabelName] = field(default_factory=dict)
+    """What the member's step labels name. The request identifies each by content (`_identified`)."""
     model_replicas: tuple[str, ...] | None = None
     """Replica IDs of a document-bound Model available before executing the operation."""
     model_document: ModelDocument | None = field(default=None, repr=False, compare=False)
@@ -7994,9 +7989,9 @@ class _Compiler:
                 )
         return coordinates
 
-    def carried_names(self, run: PlannedRow) -> dict[str, LabelName]:
-        """What the step-identity coordinates that the row's input axes carried into it name: what they name on the
-        members those axes chose."""
+    def carried_names(self, run: PlannedRow) -> dict[StepLabel, LabelName]:
+        """What the step labels that the row's input axes carried into it name: what they name on the members those
+        axes chose."""
         bindings = _planned_bindings(run)
         expanded = self.expanded.get(run.key)
         if bindings is None or expanded is None:
@@ -8005,15 +8000,14 @@ class _Compiler:
             label: name
             for role, key in expanded.input_keys.items()
             for binding in bindings.get(role, ()) if binding.member.key == key
-            for label, name in binding.named.items()
-            if label in STEP_IDENTITY_COORDINATES and label in binding.coordinates
+            for label, name in binding.named.items() if label in binding.coordinates
         }
 
     def member_labels(
         self, run: PlannedRow, coordinates: Mapping[str, SweepCoordinate], *, gathers_variants: bool,
-    ) -> tuple[dict[str, MemberLabel], dict[str, LabelName]]:
-        """The labels a stacked dataset carries: the content labels, and the step-valued ones by what they name."""
-        named = {"source": step_label_name(self.variants[run.key.variant].steps[run.key.step], run.key.step)}
+    ) -> tuple[dict[str, MemberLabel], dict[StepLabel, LabelName]]:
+        """The labels a stacked dataset carries: the content labels, and the step labels by what they name."""
+        named: dict[StepLabel, LabelName] = {"source": step_label_name(self.variants[run.key.variant].steps[run.key.step], run.key.step)}
         if (model := self.subject_model(run)) is not None:
             named["model"] = model[1]
         else:
