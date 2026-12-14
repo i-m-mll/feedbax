@@ -98,8 +98,10 @@ def bindings(db: sqlite3.Connection, store_id: str) -> list[JobBinding]:
     """Each job of the Store ``store_id`` that is live or reads a request in `job_reads`, with its request and what
     its inputs hold in the Store, and the receipt of each producer its edges name that succeeded. A job that ended and
     reads nothing holds nothing: it never runs again, and what a later attempt reads is bound at its admission. Nor
-    does a job from before a conversion of the Store (`feedbax.host.conversions`), whose request nothing decodes: a
-    Train it stopped resumes from the plan and the Store. Two statements, whose rows are those jobs and their edges."""
+    does a job from before a conversion of the Store (`feedbax.host.conversions`), submitted before its record and
+    with a request the record does not list as unchanged, which nothing decodes: its reads are deleted when it is
+    marked, and a Train it stopped resumes from the plan and the Store. Two statements, whose rows are those jobs and
+    their edges."""
     jobs = db.execute(
         f"""SELECT job.id, job.request, job.state, json_extract(job.data, '$.label'), job.launch, job.seq
             FROM jobs job WHERE job.store_id = ? AND job.state IN {LIVE} AND NOT job.before_conversion

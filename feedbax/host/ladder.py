@@ -879,9 +879,16 @@ def _step_17(db: sqlite3.Connection) -> None:
     run_script(db, _STEP_17)
 
 
+def _step_18(db: sqlite3.Connection) -> None:
+    """Empty the records the Host settled (`feedbax.host.conversions`), so that each converted Store settles again by
+    when its rows were submitted, which also marks its stopped and failed rows whose requests the record does not
+    list."""
+    db.execute("DELETE FROM conversions")
+
+
 STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (
     _step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7, _step_8, _step_9, _step_10, _step_11, _step_12,
-    _step_13, _step_14, _step_15, _step_16, _step_17,
+    _step_13, _step_14, _step_15, _step_16, _step_17, _step_18,
 )
 """Step `n` carries a database from version `n - 1` to version `n`."""
 

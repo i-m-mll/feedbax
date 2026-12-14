@@ -1,15 +1,21 @@
 """The Host's rows from before a conversion of a Store's request ids.
 
 A conversion of a Store's format may change the rule for request ids (`feedbax.persistence.request_restatement`); its
-record lists each request it restated under another id and each it left, by the id the Host's rows state. A row of that
-Store whose request the record lists under such an old id is from before the conversion: nothing reads its request,
-which the current code cannot decode. One that is finished is history. One that is not finished ends as admitted by an
-earlier release, and so does every queued job that waited on it.
+record lists each request it restated, with its old and new id, and each it left, and states when it was written. A row
+of that Store is from before the conversion when it was submitted before the record was written and its request is not
+listed as unchanged (its old id equal to its new): nothing reads its request, which the current code may not decode, or
+the checkpoint refs it names, which the conversion may have moved. Its reads in `job_reads` are deleted, so it holds
+nothing and is no job that may still run (`feedbax.host.bindings`). One that is finished, stopped or failed is history:
+a rerun is admitted anew from the plan, and a Train resumes from its entry. One that is not finished ends as admitted by
+an earlier release, and so does every queued job that waited on it. The record is written only by a completed
+conversion, and admission settles before it reads the Store, so no row admitted under the new rule was submitted before
+it; both times are stamped on the Host's machine.
 
 The Host settles a Store's conversion when it starts, for each Store a job that is not finished names; before each pass
 of its scheduler, for each Store a queued job names; and before each call that names a Store. So no read or write of a
 converted Store, and none of the scheduler's reads of a queued job's request, meets a row from before it unsettled. The record
-the Host last settled for each Store is kept, so settling a Store again whose record is unchanged reads one ref.
+the Host last settled for each Store is kept, so settling a Store again whose record is unchanged reads one ref. Settling
+is idempotent, so emptying what the Host kept settles each converted Store again.
 
 Only a call that names a Store is its own project asking, and only it converts the Store. A Store reached through a job
 row is opened ``recorded`` and never converted (`settle_reached`): one below the code's format was written by an
@@ -50,7 +56,7 @@ def settled(db: sqlite3.Connection) -> dict[str, str]:
 
 
 def settle_conversion(db: sqlite3.Connection, root: str | Path, *, recorded: bool = False) -> int | None:
-    """Mark each row of the Store at ``root`` that its conversion's record lists under an old id, and end those not
+    """Mark each row of the Store at ``root`` from before its conversion, delete their reads, and end those not
     finished; the number ended. A Store not converted, or whose record the Host has settled, changes nothing, and
     gives None."""
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -63,12 +69,19 @@ def settle_conversion(db: sqlite3.Connection, root: str | Path, *, recorded: boo
     if db.execute("SELECT 1 FROM conversions WHERE store_id=? AND record=?", (key, record)).fetchone() is not None:
         return None
     conversion = read_conversion(ImmutableArtifactBlobProvider(root, recorded=recorded))
-    earlier = sorted({old for old, new in conversion.ids.items() if old != new} | conversion.left.keys())
+    assert conversion.at is not None
+    at_ms = int(conversion.at.timestamp() * 1000)
+    unchanged = sorted(old for old, new in conversion.ids.items() if old == new)
     with db:
         db.execute("BEGIN IMMEDIATE")
         db.execute(
-            "UPDATE jobs SET before_conversion=1 WHERE store_id=? AND request IN (SELECT value FROM json_each(?))",
-            (key, json.dumps(earlier)),
+            """UPDATE jobs SET before_conversion=1 WHERE store_id=? AND NOT before_conversion
+                AND (submitted_at_ms IS NULL OR submitted_at_ms < ?)
+                AND request NOT IN (SELECT value FROM json_each(?))""",
+            (key, at_ms, json.dumps(unchanged)),
+        )
+        db.execute(
+            "DELETE FROM job_reads WHERE job IN (SELECT id FROM jobs WHERE store_id=? AND before_conversion)", (key,),
         )
         ended = db.execute(
             f"""SELECT id, project FROM jobs WHERE store_id=? AND before_conversion
