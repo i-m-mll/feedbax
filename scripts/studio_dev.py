@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import errno
-import fcntl
 import os
 import shlex
 import shutil
@@ -13,36 +11,41 @@ import socket
 import socketserver
 import subprocess
 import sys
-import time
-from collections.abc import Callable, Sequence
-from contextlib import ExitStack, suppress
+from collections.abc import Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
 from hashlib import sha256
+from pathlib import Path
 from queue import SimpleQueue
+from tempfile import mkdtemp
 from threading import Lock, Thread
 from typing import NamedTuple
 from urllib.parse import urlencode
-from pathlib import Path
-from tempfile import mkdtemp
-from typing import BinaryIO
 
 from feedbax.backends import BackendProcess, BackendSupervisor, rules_process, stop_process
-from feedbax.desktop.release import AppPaths
 from feedbax.contracts.refusal import Refused
+from feedbax.desktop.release import AppPaths
+from feedbax.help import PENDING_FILE as HELP_PENDING_FILE
+from feedbax.help import PENDING_VARIABLE as HELP_PENDING
 from feedbax.host import HostClient, require_matching_host
 from feedbax.host.io import OWNER_ENV
 from feedbax.host.platform import end_with
 from feedbax.host.python import python_argv
-from feedbax.help import PENDING_FILE as HELP_PENDING_FILE, PENDING_VARIABLE as HELP_PENDING
 from feedbax.host.source import host_source
 from feedbax.project_environment import (
-    ENVIRONMENT_VARIABLE, EnvironmentFailure, StudioFeedbax, StudioRuntime, environment_root, project_environment,
+    ENVIRONMENT_VARIABLE,
+    EnvironmentFailure,
+    StudioFeedbax,
+    StudioRuntime,
+    environment_root,
+    project_environment,
 )
 from feedbax.project_location import ProjectFolderLocation
 from feedbax.web import launcher
 from feedbax.web.origin import frontend_origins
 from feedbax.web.serve import STUDIO_APP
 from tests.support.home_service import end_service
+from web.e2e.studio.fixtures.studio_service import claimed_home
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
@@ -71,32 +74,6 @@ def spawn(scope: ExitStack, command: list[str], **options) -> subprocess.Popen:
     if held:
         raise SystemExit(128 + held[0])
     return process
-
-
-def process_exists(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
-
-
-def wait_until(check: Callable[[], bool], description: str, *, timeout: float = 5) -> None:
-    deadline = time.monotonic() + timeout
-    while not check():
-        if time.monotonic() >= deadline:
-            raise TimeoutError(description)
-        time.sleep(0.05)
-
-
-def try_test_lock(lease: BinaryIO) -> bool:
-    try:
-        fcntl.lockf(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError as error:
-        if error.errno in {errno.EACCES, errno.EAGAIN}:
-            return False
-        raise
-    return True
 
 
 def stop_isolated_host(root: Path) -> None:
@@ -359,51 +336,8 @@ class FolderLauncher:
         return path
 
 
-def seed_jax_cache(shared: Path, host_root: Path) -> None:
-    host_root.mkdir(mode=0o700, parents=True)
-    subprocess.run(["cp", "-cR", f"{shared}/", str(host_root / "jax")], check=True)
-    (host_root / "jax").chmod(0o700)
-
-
-def publish_jax_cache(host_root: Path, shared: Path) -> None:
-    """Link this home's JAX cache entries, which JAX names by content and Feedbax writes whole, into the shared cache."""
-    for entry in (host_root / "jax").glob("*-cache"):
-        try:
-            os.link(entry, shared / entry.name)
-        except FileExistsError:
-            pass
-
-
-def stop_host_workers(host_root: Path) -> None:
-    """Stop the workers a stopped Host leaves running, which may still write to the home."""
-    found = subprocess.run(["pgrep", "-f", str(host_root / "workers")], capture_output=True, text=True)
-    pids = [int(pid) for pid in found.stdout.split()]
-    for pid in pids:
-        with suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGKILL)
-    wait_until(lambda: not any(process_exists(pid) for pid in pids), f"Studio workers did not exit in {host_root}")
-
-
-def finish_test_home(home: Path, host_root: Path, *, remove: bool, jax_cache: Path | None) -> None:
-    end_service(AppPaths.resolve(instance_root=home))
-    stop_isolated_host(host_root)
-    stop_host_workers(host_root)
-    if jax_cache is not None and (host_root / "jax").is_dir():
-        publish_jax_cache(host_root, jax_cache)
-    if remove:
-        shutil.rmtree(home)
-
-
-def claim_test_home(home: Path, paths: AppPaths, args: argparse.Namespace, scope: ExitStack) -> None:
-    if paths.host.resolve() != paths.host:
-        raise ValueError(f"Studio test host must be contained in {home}")
-    home.mkdir(mode=0o700, parents=True, exist_ok=not args.remove_test_home)
-    lease = scope.enter_context((home / ".studio-test.lock").open("a+b"))
-    if not try_test_lock(lease):
-        raise RuntimeError(f"Another Studio test launcher owns {home}")
-    if args.jax_cache is not None:
-        seed_jax_cache(args.jax_cache, paths.host)
-    scope.callback(finish_test_home, home, paths.host, remove=args.remove_test_home, jax_cache=args.jax_cache)
+def claim_test_home(home: Path, args: argparse.Namespace, scope: ExitStack) -> None:
+    scope.enter_context(claimed_home(home, jax_cache=args.jax_cache, remove=args.remove_test_home))
 
 
 def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: str) -> int:
@@ -419,7 +353,7 @@ def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: s
     port = args.port or (3009 if args.preview or args.preview_from else 3008)
     backend_port = args.backend_port or (0 if args.preview or args.preview_from else port + 5000)
     if args.owner is not None:
-        claim_test_home(home, paths, args, scope)
+        claim_test_home(home, args, scope)
     folders = FolderLauncher(args.folder_picker)
     channel = folders.serve(scope)
     paths.configure_studio()

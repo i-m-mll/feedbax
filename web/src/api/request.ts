@@ -137,6 +137,12 @@ export async function requestResponse(path: string, options?: RequestInit): Prom
   return response;
 }
 
+/** Sends a request whose answer the caller does not read; its body is read anyway, since a response served `no-store`
+ * whose body is never read never finishes loading. */
+export async function requestDone(path: string, options?: RequestInit): Promise<void> {
+  await (await requestResponse(path, options)).arrayBuffer();
+}
+
 export async function requestJson(path: string, options?: RequestInit): Promise<unknown> {
   const response = await requestResponse(path, options);
   return response.json() as Promise<unknown>;

@@ -5,7 +5,7 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { Agent } from 'node:http';
-import type { Plugin } from 'vite';
+import type { Plugin, ProxyOptions } from 'vite';
 import { buildSync } from 'esbuild';
 import { appearanceBootEntry } from './entries';
 import { mandibleInterfaceNotes } from './mandible-notes';
@@ -19,6 +19,30 @@ const isDesktop = process.env.VITE_FEEDBAX_DESKTOP === '1';
  */
 const isWalkthrough = process.env.FEEDBAX_WALKTHROUGH === '1';
 const apiAddress = `127.0.0.1:${process.env.VITE_FEEDBAX_API_PORT ?? 8000}`;
+
+/**
+ * Vite in front of a Studio backend's port. The page's origin is Vite's, and the backend accepts a page's requests and
+ * its ticket exchange only from its own origin, which the proxy therefore presents.
+ */
+const backend: ProxyOptions = {
+  target: `http://${apiAddress}`,
+  changeOrigin: true,
+  // Reuse backend connections; without an agent every proxied request closes both legs.
+  agent: new Agent({ keepAlive: true }),
+  configure(proxy) {
+    proxy.on('proxyReq', (request) => {
+      if (request.getHeader('origin') !== undefined) request.setHeader('origin', `http://${apiAddress}`);
+    });
+    // A stopped backend answers nothing; the page must see that, not the proxy's 500.
+    proxy.on('error', (_error, request) => { request.socket.destroy(); });
+    proxy.on('proxyRes', (upstream, _request, downstream) => {
+      if (!upstream.headers['content-type']?.startsWith('text/event-stream')) return;
+      upstream.once('close', () => {
+        if (!upstream.complete && !downstream.writableEnded) downstream.destroy();
+      });
+    });
+  },
+};
 
 const plotlyPackage = 'plotly.js-dist-min';
 const desktopPlotlyAsset = 'vendor/plotly.mjs';
@@ -137,25 +161,6 @@ export default defineConfig({
   },
   server: {
     port: 3008,
-    proxy: isE2E
-      ? undefined
-      : {
-          '/api': {
-            target: `http://${apiAddress}`,
-            changeOrigin: true,
-            // Reuse backend connections; without an agent every proxied request closes both legs.
-            agent: new Agent({ keepAlive: true }),
-            configure(proxy) {
-              // A stopped backend answers nothing; the page must see that, not the proxy's 500.
-              proxy.on('error', (_error, request) => { request.socket.destroy(); });
-              proxy.on('proxyRes', (upstream, _request, downstream) => {
-                if (!upstream.headers['content-type']?.startsWith('text/event-stream')) return;
-                upstream.once('close', () => {
-                  if (!upstream.complete && !downstream.writableEnded) downstream.destroy();
-                });
-              });
-            },
-          },
-        },
+    proxy: isE2E ? undefined : { '/api': backend, '/_desktop': backend },
   },
 });
