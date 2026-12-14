@@ -51,7 +51,6 @@ LAYERS: tuple[tuple[str, ...], ...] = (
     ("feedbax.builtins.models",),
     ("feedbax.builtins.templates",),
     ("feedbax.mechanics.templates",),
-    ("feedbax.models",),
     ("feedbax.tasks", "feedbax.trial_dataset_coordinates"),
     ("feedbax.objectives",),
     ("feedbax.execution",),
@@ -81,9 +80,6 @@ LAYERS: tuple[tuple[str, ...], ...] = (
 UPWARD: dict[tuple[str, str], str] = {
     ("feedbax/builtins/mechanics/direct_force_components.py", "feedbax.builtins.templates.mechanics_templates"): (
         "PointMass's default template is the point-mass template graph, which is built from PointMass"
-    ),
-    ("feedbax/compiler/serialization.py", "feedbax.models.feedback"): (
-        "serialization recognizes the canonical feedback graph to expose its state view, which models defines"
     ),
     ("feedbax/component_registry/registry.py", "feedbax.compiler.acausal_compiler"): (
         "the registry checks an acausal template graph by compiling it"

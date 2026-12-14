@@ -14,16 +14,16 @@ from pydantic import BaseModel, Field, ConfigDict
 from feedbax.builtins.runtime.channel import Channel
 from feedbax.builtins.runtime.components import Gain
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
+from feedbax.builtins.templates.cde_templates import cde_controller_spec
+from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.compiler.builders import build_component
-from feedbax.compiler.serialization import graph_to_spec
-from feedbax.models.cde import cde_controller
 from feedbax.runtime.graph import Component
 from feedbax.contracts.portable import Ports, ComponentOptions
 from feedbax.contracts.component import PortType
 from feedbax.contracts.component_presentation import PresentationOverride
 from tests.support.graph_compiler_test_support import spec_to_graph
 from feedbax.contracts.representation import REPRESENTATION_SCHEMA_VERSION
-from tests.support.application_registry import application_registries, installed_component_registry
+from tests.support.application_registry import installed_component_registry
 
 
 class _PrototypeSource(Component):
@@ -283,17 +283,17 @@ def test_cde_standard_template_matches_recurrent_cde_first_step() -> None:
     meta = registry.get("feedbax.CDEStandard")
     assert meta is not None
     graph = spec_to_graph(meta.template_graph, registry)
-    net = cde_controller(
-        obs_dim=1,
-        hidden_dim=1,
-        out_size=1,
-        vf_width=128,
-        vf_depth=1,
-        decay=0.0,
-        use_anti_nf=False,
-        key=jax.random.PRNGKey(42),
-        components=application_registries().components,
-    )
+    field_key, readout_key, _, _ = jax.random.split(jax.random.PRNGKey(42), 4)
+    net = compile_graph(
+        GraphDocument(
+            graph=cde_controller_spec(
+                obs_dim=1, hidden_dim=1, out_size=1, vf_width=128, vf_depth=1,
+                decay=0.0, use_anti_nf=False,
+            )
+        ),
+        registry,
+        initialization_keys={("vf",): field_key, ("linear",): readout_key},
+    ).graph
     graph = eqx.tree_at(lambda g: g.nodes["vf"].linears, graph, net.nodes["vf"].linears)
     graph = eqx.tree_at(lambda g: g.nodes["linear"].layer, graph, net.nodes["linear"].layer)
 
@@ -604,11 +604,7 @@ class _TypedGain(Gain):
 def test_downstream_typed_model_is_the_only_schema_source() -> None:
     registry = installed_component_registry()
     register_owners(registry, "downstream", _TypedGain)
-    graph = spec_to_graph(_single_node_spec("downstream._TypedGain", {"gain": 4.5}), registry)
-    serialized = graph_to_spec(graph, registry)
-    assert serialized.nodes["component"].type == "downstream._TypedGain"
-    assert serialized.nodes["component"].revision == 1
-    assert serialized.nodes["component"].params == {"gain": 4.5}
+    spec_to_graph(_single_node_spec("downstream._TypedGain", {"gain": 4.5}), registry)
     with pytest.raises(ValueError, match="valid number"):
         registry.resolve_component_spec("downstream._TypedGain", {"gain": "4.5"})
 

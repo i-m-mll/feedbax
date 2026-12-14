@@ -91,8 +91,7 @@ def test_custom_nested_prototype_drives_compiler_and_studio_dimensions(declared_
         ("feedbax.FirstOrderFilter", True),
     ],
 )
-def test_stateful_dtype_survives_scan_and_serialization(component_type, nested) -> None:
-    from feedbax.compiler.serialization import graph_to_spec
+def test_stateful_dtype_survives_scan(component_type, nested) -> None:
     from feedbax.runtime.graph import init_state_from_component
 
     components = installed_component_registry()
@@ -151,32 +150,26 @@ def test_stateful_dtype_survives_scan_and_serialization(component_type, nested) 
         else leaf
     )
     prototypes = {("__graph__", "input"): jnp.zeros(3, dtype=jnp.float16)}
-    for _ in range(2):
-        result = compile_graph(GraphDocument(graph=spec), components, input_prototypes=prototypes)
-        graph = result.graph
-        runtime_leaf = graph.nodes["nested"] if nested else graph
-        component = runtime_leaf.nodes["stateful"]
-        assert component.input_proto.shape == (1, 3)
-        assert component.input_proto.dtype == jnp.float16
-        state = init_state_from_component(graph)
-        stateful_state = state.get(component.state_index)
-        assert all(
-            x.dtype == jnp.float16 for x in jax.tree.leaves(stateful_state) if hasattr(x, "dtype")
-        )
+    result = compile_graph(GraphDocument(graph=spec), components, input_prototypes=prototypes)
+    graph = result.graph
+    runtime_leaf = graph.nodes["nested"] if nested else graph
+    component = runtime_leaf.nodes["stateful"]
+    assert component.input_proto.shape == (1, 3)
+    assert component.input_proto.dtype == jnp.float16
+    state = init_state_from_component(graph)
+    stateful_state = state.get(component.state_index)
+    assert all(
+        x.dtype == jnp.float16 for x in jax.tree.leaves(stateful_state) if hasattr(x, "dtype")
+    )
 
-        def step(carry, value, graph=graph):
-            outputs, carry, _ = graph.step({"input": value}, carry, key=jax.random.PRNGKey(0))
-            return carry, outputs["output"]
+    def step(carry, value, graph=graph):
+        outputs, carry, _ = graph.step({"input": value}, carry, key=jax.random.PRNGKey(0))
+        return carry, outputs["output"]
 
-        _, output = jax.lax.scan(step, state, jnp.ones((3, 3), dtype=jnp.float16))
-        assert output.shape == (3, 1, 3)
-        assert output.dtype == jnp.float16
-        assert bool(jnp.all(jnp.isfinite(output)))
-        spec = graph_to_spec(graph, components)
-        serialized_leaf = spec.subgraphs["nested"] if nested else spec
-        node = serialized_leaf.nodes["stateful"]
-        assert node.params["input_dtype"] == "float16"
-        assert node.revision == 2
+    _, output = jax.lax.scan(step, state, jnp.ones((3, 3), dtype=jnp.float16))
+    assert output.shape == (3, 1, 3)
+    assert output.dtype == jnp.float16
+    assert bool(jnp.all(jnp.isfinite(output)))
 
 
 def test_stateful_prototype_declarations_and_schema_migration() -> None:
@@ -442,17 +435,6 @@ def test_final_parameter_meaning_drives_derived_state_and_studio(nested) -> None
     _, outputs = jax.lax.scan(step, init_state_from_component(graph), None, length=3)
     assert outputs.shape == (3, 3)
     assert jnp.array_equal(outputs, jnp.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [1.0, 1.0, 1.0]]))
-    from feedbax.compiler.serialization import graph_to_spec
-
-    saved = graph_to_spec(graph, registry)
-    saved_leaf = saved.subgraphs["nested"] if nested else saved
-    assert saved_leaf.nodes["source"].params["width"] == 3
-    rebuilt = compile_graph(
-        GraphDocument(graph=GraphSpec.model_validate_json(saved.model_dump_json())), registry
-    )
-    rebuilt_graph = rebuilt.graph.nodes["nested"] if nested else rebuilt.graph
-    assert rebuilt_graph.nodes["source"].width == 3
-    assert calls == {"source": 2, "relay": 2}
     calls.update(source=0, relay=0)
     resolution = resolve_graph_parameters(spec, {}, registry, allow_incomplete=True)
     issues = validate_graph_connection_schema(spec, component_registry=registry, _resolution=resolution)

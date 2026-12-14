@@ -7,7 +7,6 @@ import subprocess
 import sys
 import textwrap
 
-import equinox as eqx
 import jax
 import jax.numpy as jnp
 import pytest
@@ -34,7 +33,7 @@ from feedbax.runtime._graph_key_schedule import (
 )
 from feedbax.builtins.runtime.components import RandomSample
 from feedbax.runtime.graph import Component, Graph, Wire, init_state_from_component
-from feedbax.runtime.iteration import iterate_component
+from tests.support.iteration import iterate_component
 from tests.support.application_registry import installed_component_registry
 from tests.support.hang import HANG_SECONDS
 
@@ -123,9 +122,15 @@ def test_nested_noise_reset_keys_follow_producers() -> None:
         assert not jnp.array_equal(scanned[f"{node}_first"][0], scanned[f"{node}_live"][0])
         assert not jnp.array_equal(scanned[f"{node}_live"][0], scanned[f"{node}_live"][1])
 
-    edited_graph = graph.add_node("ahead", RandomSample(shape=(4,)))
-    edited_child = graph.nodes["left"].add_node("ahead", RandomSample(shape=(4,)))
-    edited_graph = eqx.tree_at(lambda g: g.nodes["left"], edited_graph, edited_child)
+    ahead = ComponentSpec(
+        type="feedbax.RandomSample", params={"shape": [4]}, input_ports=["like"], output_ports=["output"]
+    )
+    edited_child = child.model_copy(update={"nodes": {**child.nodes, "ahead": ahead}})
+    edited_spec = spec.model_copy(update={
+        "nodes": {**spec.nodes, "ahead": ahead},
+        "subgraphs": {**spec.subgraphs, "left": edited_child},
+    })
+    edited_graph = compile_graph(GraphDocument(graph=edited_spec), installed_component_registry()).graph
     replayed = rollout(edited_graph, 3)
 
     with pytest.raises(ValueError, match="Missing recurrent carry for subgraph"):

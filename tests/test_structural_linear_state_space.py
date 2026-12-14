@@ -14,7 +14,6 @@ from feedbax.contracts.array_values import (
     ARRAY_VALUE_SCHEMA_ID,
     ARRAY_VALUE_SCHEMA_VERSION,
 )
-from feedbax.compiler.serialization import graph_to_spec
 from tests.support.graph_compiler_test_support import spec_to_graph
 from feedbax.builtins.mechanics.linear_state_space import (
     StructuralLinearDynamicsPerturbation,
@@ -192,21 +191,7 @@ def test_signed_and_nominal_structural_variants(
         assert outputs["state"].tolist() == [expected + tail, 2.0]
 
 
-def test_graphspec_round_trip_preserves_structural_identity() -> None:
-    registry = installed_component_registry()
-    graph = spec_to_graph(_spec(active=True), registry)
-    graph = eqx.tree_at(lambda model: model.nodes["plant"].state_index.init.vector, graph, jnp.array([3.0, 4.0]))
-    round_tripped = graph_to_spec(graph, registry)
-    node = round_tripped.nodes["plant"]
-
-    assert node.type == "feedbax.StructuralLinearStateSpace"
-    assert node.revision == 3
-    assert node.params["delta_A"] == [[0.0, 0.5], [0.0, 0.0]]
-    assert node.params["active"] is True
-    assert node.params["initial_state"] == [3.0, 4.0]
-
-
-def test_sparse_graphspec_round_trip_preserves_canonical_entry_identity() -> None:
+def test_sparse_delta_applies_in_trial_state() -> None:
     registry = installed_component_registry()
     graph = spec_to_graph(_sparse_spec(), registry)
     component = graph.nodes["plant"]
@@ -222,47 +207,7 @@ def test_sparse_graphspec_round_trip_preserves_canonical_entry_identity() -> Non
         key=jr.PRNGKey(0),
     )
 
-    round_tripped = graph_to_spec(graph, registry)
-    node = round_tripped.nodes["plant"]
-
     assert jnp.allclose(outputs["state"], jnp.asarray([0.0, 0.0, 1.0, 0.75]))
-    assert node.params["delta_A"] == {
-        "schema_id": ARRAY_VALUE_SCHEMA_ID,
-        "schema_version": ARRAY_VALUE_SCHEMA_VERSION,
-        "encoding": "sparse_coo",
-        "shape": [4, 4],
-        "dtype": "float32",
-        "nonfinite": "forbid",
-        "fill": 0.0,
-        "entries": [{"coordinate": [3, 2], "value": -0.25}],
-    }
-    assert (
-        graph_to_spec(
-            spec_to_graph(GraphSpec.model_validate_json(round_tripped.model_dump_json()), registry), registry,
-        )
-        .nodes["plant"]
-        .params["delta_A"]
-        == node.params["delta_A"]
-    )
-
-    edited_A = component.A.at[0, 0].set(2.0)
-    edited_model = eqx.tree_at(lambda model: model.nodes["plant"].A, graph, edited_A)
-    edited_model_spec = graph_to_spec(edited_model, registry).nodes["plant"]
-    assert edited_model_spec.params["A"] == edited_A.tolist()
-    assert edited_model_spec.params["delta_A"] == node.params["delta_A"]
-
-    edited = eqx.tree_at(
-        lambda model: model.nodes["plant"].structural_params_index.init.delta_A,
-        graph,
-        edited_delta,
-    )
-    edited_spec = graph_to_spec(edited, registry)
-    assert edited_spec.nodes["plant"].params["delta_A"] == edited_delta.tolist()
-    reloaded = spec_to_graph(edited_spec, registry).nodes["plant"]
-    assert jnp.array_equal(
-        init_state_from_component(reloaded).get(reloaded.structural_params_index).delta_A,
-        edited_delta,
-    )
 
 
 def test_nested_component_revision_migration_preserves_sparse_precision() -> None:
@@ -314,11 +259,6 @@ def test_nested_component_revision_migration_preserves_sparse_precision() -> Non
         )
         == high_precision
     )
-    round_tripped = graph_to_spec(graph, registry)
-    node = round_tripped.subgraphs["wrapper"].nodes["plant"]
-    assert node.revision == 3
-    assert node.params["delta_A"] == nested_delta
-    assert node.params["dt"] == 0.01
 
 
 @pytest.mark.parametrize(

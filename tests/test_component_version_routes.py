@@ -52,7 +52,6 @@ def test_integer_history_rename_and_namespace_reservations():
     register_owners(registry, "rename", CurrentName)
     old = registry.resolve_component_spec("rename.PreviousName", {}, revision=1)
     assert (old.type_id, old.revision, old.params) == ("rename.CurrentName", 2, {"gain": 2.0})
-    assert registry.serialize_component(CurrentName()) == ("rename.CurrentName", {"gain": 2.0}, 2)
     for invalid in (True, "2", 0):
         with pytest.raises(ValueError, match="strictly positive integer"):
             registry.resolve_component_spec("rename.CurrentName", {}, revision=invalid)

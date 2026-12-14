@@ -7,14 +7,13 @@ import jax.numpy as jnp
 import pytest
 
 from feedbax.contracts.project_storage import write_project_file
-from feedbax.runtime.graph import Graph, init_state_from_component
+from feedbax.runtime.graph import init_state_from_component
 from feedbax.builtins.mechanics.linear_state_space import LinearStateSpace
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.contracts.migrations import UnsupportedComponentMigration
 from feedbax.contracts.project import RootDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
-from feedbax.compiler.serialization import graph_to_spec
-from tests.support.application_registry import application_regions, application_registries, installed_component_registry
+from tests.support.application_registry import application_regions, installed_component_registry
 from tests.support.graph_compiler_test_support import spec_to_graph
 
 
@@ -70,7 +69,7 @@ def test_linear_state_space_projects_effector_slices() -> None:
     assert jnp.allclose(outputs["effector"].force, jnp.array([5.0, 6.0]))
 
 
-def test_linear_state_space_graph_spec_round_trips() -> None:
+def test_linear_state_space_graph_spec_builds_and_steps() -> None:
     spec = GraphSpec(
         nodes={
             "mechanics": ComponentSpec(
@@ -109,23 +108,6 @@ def test_linear_state_space_graph_spec_round_trips() -> None:
         key=jax.random.PRNGKey(0),
     )
     assert jnp.allclose(outputs["state"], jnp.array([2.5, 3.25]))
-
-    restored = graph_to_spec(
-        Graph(
-            nodes={"mechanics": graph.nodes["mechanics"]},
-            input_ports=("force", "epsilon"),
-            output_ports=("state",),
-            input_bindings={
-                "force": ("mechanics", "force"),
-                "epsilon": ("mechanics", "epsilon"),
-            },
-            output_bindings={"state": ("mechanics", "state")},
-        ), application_registries().components)
-
-    assert restored.nodes["mechanics"].type == "feedbax.LinearStateSpace"
-    assert restored.nodes["mechanics"].params["A"] == [[0.0, 1.0], [0.0, 0.0]]
-    assert restored.nodes["mechanics"].params["discretization"] == "euler"
-    assert restored.nodes["mechanics"].params["pos_slice"] == [0, 1]
 
 
 @pytest.mark.parametrize("revision", [1, 2])

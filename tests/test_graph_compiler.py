@@ -16,7 +16,6 @@ from feedbax.compiler import (
     ResolvedGraph,
     compile_graph,
 )
-from feedbax.compiler.serialization import graph_to_spec
 from feedbax.contracts.component_history import Change, History
 from feedbax.contracts.component import PortType
 from feedbax.contracts.portable import ComponentOptions, Ports
@@ -39,30 +38,6 @@ def _owner_registry(owner, history=None):
     registry = installed_component_registry()
     register_owners(registry, "example", owner)
     return registry
-
-
-def test_replacing_a_removed_node_does_not_reuse_its_trainability() -> None:
-    registry = installed_component_registry()
-
-    def compile_linear(**params):
-        spec = GraphSpec(
-            nodes={
-                "linear": ComponentSpec(
-                    type="feedbax.Linear",
-                    params={"input_size": 1, "output_size": 1, **params},
-                    input_ports=["input"],
-                    output_ports=["output"],
-                )
-            }
-        )
-        return compile_graph(GraphDocument(graph=spec), registry).graph
-
-    frozen = compile_linear(trainable=False)
-    fresh = compile_linear().nodes["linear"]
-    replacement = frozen.remove_node("linear").add_node("linear", fresh)
-
-    assert graph_to_spec(frozen, registry).nodes["linear"].params["trainable"] is False
-    assert "trainable" not in graph_to_spec(replacement, registry).nodes["linear"].params
 
 
 def _document() -> GraphDocument:
@@ -333,10 +308,6 @@ def test_migrated_component_semantics_are_the_executed_graph(nested: bool) -> No
     )
     assert float(outputs["output"]) == 24.0
     assert child.nodes["gain"].type == "example.LegacyGain"
-    exported = graph_to_spec(compiled.graph, registry)
-    exported_child = exported.subgraphs["nested"] if nested else exported
-    saved = exported_child.nodes["gain"]
-    assert (saved.type, saved.revision, saved.params) == ("example.ScaledGain", 2, {"gain": 8.0})
 
 
 def test_migrations_precede_inference_and_defaults_follow_derived_dimensions() -> None:

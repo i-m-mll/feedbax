@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from operator import attrgetter
 from typing import Any, ClassVar
 
 import jax.tree as jt
+from equinox import Module
 from jaxtyping import PyTree
 from pydantic import BaseModel, ConfigDict
 from pydantic import Field as ConfigField
@@ -15,6 +16,9 @@ from pydantic import Field as ConfigField
 from feedbax.contracts.component import PortType
 from feedbax.contracts.model_values import ModelFacts
 from feedbax.contracts.portable import ComponentOptions, OutputSignals, PassedSignal, Ports
+from feedbax.builtins.runtime.channel import ChannelState, SignalChannel
+from feedbax.builtins.runtime.components import Concatenate
+from feedbax.builtins.runtime.filters import FilterState
 from feedbax.runtime.graph import Component, GraphNode, Wire
 from feedbax.runtime.prototypes import _required_input
 
@@ -171,3 +175,60 @@ def feedback_wires(count: int, *, force_filter: bool) -> tuple[Wire, ...]:
 
 FEEDBACK_INPUT = ("net", "input")
 FEEDBACK_OUTPUT = ("mechanics", "effector")
+
+
+class SimpleFeedbackState(Module):
+    """State of the canonical feedback graph: its mechanics, controller and signal paths."""
+
+    mechanics: PyTree
+    net: PyTree
+    feedback: PyTree[ChannelState]
+    efferent: ChannelState
+    force_filter: FilterState
+
+
+def feedback_state_view(
+    nodes: Mapping[str, Component],
+    wires: Sequence[Wire],
+    *,
+    input_bindings: Mapping[str, tuple[str, str]] | None = None,
+    output_bindings: Mapping[str, tuple[str, str]] | None = None,
+) -> Callable[[dict[str, PyTree]], PyTree] | None:
+    """Expose the state projection of the canonical feedback graph."""
+    concatenate = nodes.get("feedback_values")
+    if not isinstance(concatenate, Concatenate):
+        if (
+            set(nodes) == {"select", "channel"}
+            and isinstance(nodes["select"], StateSelection)
+            and isinstance(nodes["channel"], SignalChannel)
+            and tuple(wires) == (Wire("select", "output", "channel", "input"),)
+            and input_bindings == {"mechanics": ("select", "state")}
+            and output_bindings == {"feedback": ("channel", "output")}
+        ):
+            return _selected_channel_state
+        return None
+    channel_names = tuple(channel for _, channel in feedback_node_names(concatenate.n_inputs))
+    expected = feedback_wires(len(channel_names), force_filter="force_filter" in nodes)
+    if not set(expected).issubset(wires):
+        return None
+    layout = jt.structure(0 if len(channel_names) == 1 else tuple(0 for _ in channel_names))
+    return _FeedbackStateView(layout, channel_names)
+
+
+def _selected_channel_state(node_states: dict[str, PyTree]) -> PyTree:
+    return node_states["channel"]
+
+
+@dataclass(frozen=True)
+class _FeedbackStateView:
+    structure: Any
+    channel_names: tuple[str, ...]
+
+    def __call__(self, node_states: dict[str, PyTree]) -> SimpleFeedbackState:
+        return SimpleFeedbackState(
+            mechanics=node_states["mechanics"],
+            net=node_states.get("net"),
+            feedback=self.structure.unflatten([node_states[name] for name in self.channel_names]),
+            efferent=node_states["efferent"],
+            force_filter=node_states.get("force_filter", FilterState(output=None, solver=None)),
+        )

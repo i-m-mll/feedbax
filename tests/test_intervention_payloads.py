@@ -5,7 +5,6 @@ import jax.random as jr
 import pytest
 
 from feedbax.compiler import GraphCompilationError, GraphDocument, compile_graph
-from feedbax.compiler.serialization import graph_to_spec
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.builtins.runtime.signal_transforms import (
     ConstantInput,
@@ -14,8 +13,8 @@ from feedbax.builtins.runtime.signal_transforms import (
     NetworkConstantInput,
     NetworkValueParams,
 )
-from feedbax.runtime.graph import Graph, init_state_from_component
-from feedbax.runtime.iteration import run_component
+from feedbax.runtime.graph import init_state_from_component
+from tests.support.iteration import run_component
 from tests.support.application_registry import installed_component_registry
 
 
@@ -65,43 +64,23 @@ def _authored_spec(component_type, params):
 
 
 @pytest.mark.parametrize(
-    ("component_cls", "params_cls", "field", "values", "expected"),
+    ("component_type", "field", "values", "expected"),
     [
-        (NetworkClamp, NetworkValueParams, "unit_spec", [8.0, None], [8.0, 3.0]),
-        (NetworkConstantInput, NetworkValueParams, "unit_spec", [5.0, None], [12.0, 3.0]),
-        (ConstantInput, ConstantInputParams, "arrays", [5.0, 7.0], [12.0, 17.0]),
+        ("NetworkClamp", "unit_spec", [8.0, None], [8.0, 3.0]),
+        ("NetworkConstantInput", "unit_spec", [5.0, None], [12.0, 3.0]),
+        ("ConstantInput", "arrays", [5.0, 7.0], [12.0, 17.0]),
     ],
     ids=["clamp", "selected-addition", "dense-addition"],
 )
-def test_intervention_payload_survives_public_graph_round_trip(
-    registry, component_cls, params_cls, field, values, expected
-):
-    payload = jnp.array([jnp.nan if value is None else value for value in values])
-    graph = Graph(
-        nodes={
-            "intervention": component_cls(params_cls(active=True, scale=2.0, **{field: payload}))
-        },
-        input_ports=("input",),
-        output_ports=("output",),
-        input_bindings=_INPUT_PORT,
-        output_bindings=_OUTPUT_PORT,
-    )
-    _assert_rollout(graph, expected)
-    exported = graph_to_spec(graph, registry)
-    rebuilt = _compile(registry, exported)
-    _assert_rollout(rebuilt.graph, expected)
-
+def test_authored_intervention_payload_rolls_out(registry, component_type, field, values, expected):
     params = {field: values, "active": True}
-    if component_cls is not NetworkClamp:
+    if component_type != "NetworkClamp":
         params["scale"] = 2.0
-    authored = _compile(registry, _authored_spec(component_cls.__name__, params))
+    authored = _compile(registry, _authored_spec(component_type, params))
     _assert_rollout(authored.graph, expected)
 
-    disabled = _compile(
-        registry, _authored_spec(component_cls.__name__, {**params, "active": False})
-    )
+    disabled = _compile(registry, _authored_spec(component_type, {**params, "active": False}))
     _assert_rollout(disabled.graph, [2.0, 3.0])
-    assert graph_to_spec(disabled.graph, registry).nodes["intervention"].params[field] == values
 
 
 def test_intervention_payload_must_fit_the_signal(registry):
@@ -114,25 +93,17 @@ def test_intervention_payload_preserves_state_dtype_and_precision(registry):
     with jax.enable_x64(True):
         signal = jnp.array([2.0, 3.0], dtype=jnp.float64)
         value = 8.00000001
-        graph = Graph(
-            nodes={
-                "intervention": NetworkClamp(
-                    NetworkValueParams(unit_spec=jnp.array([value, jnp.nan], dtype=jnp.float64))
-                )
-            },
-            input_ports=("input",),
-            output_ports=("output",),
-            input_bindings=_INPUT_PORT,
-            output_bindings=_OUTPUT_PORT,
+        authored = _authored_spec(
+            "NetworkClamp",
+            {"active": True, "unit_spec": [value, None], "payload_dtype": "float64"},
         )
-        exported = graph_to_spec(graph, registry)
-        rebuilt = _compile(registry, exported, signal).graph
+        rebuilt = _compile(registry, authored, signal).graph
         _assert_rollout(rebuilt, [value, 3.0], signal)
         state = init_state_from_component(rebuilt).get(rebuilt.nodes["intervention"].params_index)
         assert state.unit_spec.dtype == jnp.float64
 
     with jax.enable_x64(False), pytest.raises(GraphCompilationError, match="float64"):
-        _compile(registry, exported)
+        _compile(registry, authored)
 
 
 @pytest.mark.parametrize(

@@ -317,51 +317,6 @@ class ComponentRegistry:
         effective_params = meta.params.require(params).model_dump(mode="python")
         return derive_dynamic_port_layout(meta.dynamic_port_policy, effective_params)
 
-    def serialize_component(
-        self,
-        component: Any,
-        *,
-        type_id: str | None = None,
-        revision: int | None = None,
-    ) -> tuple[str, dict[str, Any], int]:
-        """Serialize one runtime leaf through the declaration that owns it."""
-
-        if revision is not None:
-            from feedbax.contracts.component_history import require_revision
-
-            require_revision(revision)
-        from feedbax.runtime.graph import Component
-
-        if not isinstance(component, Component):
-            raise ValueError(
-                f"GraphNode {type(component).__name__!r} executes in Python but has no portable Component contract"
-            )
-        if type_id is not None:
-            meta = self._component(type_id)
-            if meta is None:
-                raise ValueError(f"Unknown bound component type {type_id!r}")
-            if revision != meta.revision:
-                raise UnsupportedComponentMigration(
-                    "Runtime component binding has unsupported revision: "
-                    f"type={type_id!r}, bound={revision!r}, "
-                    f"current={meta.revision!r}"
-                )
-        else:
-            matches = [
-                candidate
-                for candidate in self._components.values()
-                if candidate.alias_of is None and type(component) is candidate.params.runtime_type
-            ]
-            if len(matches) != 1:
-                names = sorted(candidate.name for candidate in matches)
-                raise ValueError(
-                    "Programmatic graph component reverse resolution must match exactly one "
-                    f"registered runtime type; runtime={type(component).__name__!r}, "
-                    f"matches={names!r}"
-                )
-            meta = self.declaration_record(matches[0].name).value
-        return meta.name, meta.params.dump(component), meta.revision
-
     def names(self) -> List[str]:
         return list(self._components.keys())
 

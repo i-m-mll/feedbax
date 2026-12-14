@@ -11,11 +11,11 @@ import optax
 
 from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
-from feedbax.models.cde import cde_controller
-from feedbax.runtime.iteration import iterate_component
+from feedbax.builtins.templates.cde_templates import cde_controller_spec
+from tests.support.iteration import iterate_component
 from tests.support.solver_checkpoint_continuation import assert_same_arrays
 from tests.support.hang import HANG_SECONDS
-from tests.support.application_registry import application_registries, installed_component_registry
+from tests.support.application_registry import installed_component_registry
 
 
 def _nonlinear_graph():
@@ -61,14 +61,13 @@ def _nonlinear_graph():
 def _initial_slots(kind, *, seed):
     key = jax.random.PRNGKey(seed)
     if kind == "graph":
-        graph = compile_graph(
-            GraphDocument(graph=_nonlinear_graph()), installed_component_registry()
-        ).graph
-        model = graph.prepare()
+        spec, keys = _nonlinear_graph(), {}
     else:
-        model = cde_controller(
-            obs_dim=2, hidden_dim=3, out_size=2, vf_width=4, vf_depth=1, key=key, components=application_registries().components
-        ).prepare()
+        spec = cde_controller_spec(obs_dim=2, hidden_dim=3, out_size=2, vf_width=4, vf_depth=1)
+        keys = dict(zip((("vf",), ("linear",), ("gru_gate",)), jax.random.split(key, 3)))
+    model = compile_graph(
+        GraphDocument(graph=spec), installed_component_registry(), initialization_keys=keys
+    ).graph.prepare()
     return {
         "model": (model, (model.init_state(key=key), None)),
         "optimizer": optax.adam(0.05).init(eqx.filter(model, eqx.is_inexact_array)),

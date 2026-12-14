@@ -27,7 +27,6 @@ import pytest
 from feedbax.compiler import GraphCompilationError
 from feedbax.component_registry import ComponentRegistry, required_interior_domain
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
-from feedbax.compiler.serialization import graph_to_spec
 from tests.support.application_registry import installed_component_registry
 from tests.support.graph_compiler_test_support import spec_to_graph
 from feedbax.builtins.templates.templates import network_template_graph
@@ -112,11 +111,6 @@ def test_causal_composite_builds_from_subgraph_not_outer_params() -> None:
     assert built.output_ports == ("force_2d",)
     # No muscle machinery was constructed from the outer params.
     assert not any("Muscle" in type(node).__name__ for node in built.nodes.values())
-
-    serialized = graph_to_spec(graph, registry)
-    assert serialized.nodes["plant"].params == {}
-    assert serialized.subgraphs is not None
-    assert serialized.subgraphs["plant"].nodes["scale"].params == {"gain": 7.0}
 
 
 def test_nested_controller_uses_its_authored_subgraph() -> None:
@@ -342,10 +336,6 @@ def test_linear_zero_initialization_is_compiled_executed_and_serialized() -> Non
     )
     assert jnp.array_equal(outputs["output"], jnp.zeros((2,), dtype=jnp.float32))
 
-    serialized = graph_to_spec(graph, _registry()).nodes["linear"]
-    assert serialized.revision == 2
-    assert serialized.params["initialization"] == "zeros"
-
     legacy = spec_to_graph(
         linear_spec({}, revision=1),
         _registry(),
@@ -357,21 +347,6 @@ def test_linear_zero_initialization_is_compiled_executed_and_serialized() -> Non
     assert jnp.any(default_linear.layer.weight != 0)
     assert jnp.array_equal(legacy_linear.layer.weight, default_linear.layer.weight)
     assert jnp.array_equal(legacy_linear.layer.bias, default_linear.layer.bias)
-
-
-def test_round_trip_preserves_node_types_and_topology() -> None:
-    graph = spec_to_graph(_two_node_spec(), _registry())
-
-    round_tripped = graph_to_spec(graph, _registry())
-
-    assert {name: node.type for name, node in round_tripped.nodes.items()} == {
-        "gain": "feedbax.Gain",
-        "lin": "feedbax.Linear",
-    }
-    assert [
-        (wire.source_node, wire.source_port, wire.target_node, wire.target_port)
-        for wire in round_tripped.wires
-    ] == [("gain", "output", "lin", "input")]
 
 
 def test_unknown_component_type_is_rejected_not_defaulted() -> None:
@@ -409,7 +384,7 @@ def test_unknown_activation_name_is_not_silently_relu() -> None:
 
 
 def test_leaky_rnn_cell_vocabulary_builds_a_leaky_cell() -> None:
-    """The leaky vocabulary carries its dynamics through a GraphSpec round trip."""
+    """The leaky vocabulary builds a cell with its dynamics."""
     spec = network_template_graph(
         {
             "input_size": 3,
@@ -424,21 +399,18 @@ def test_leaky_rnn_cell_vocabulary_builds_a_leaky_cell() -> None:
             "noise_strength": 0.03,
         }
     )
-    first = spec_to_graph(spec, _registry())
-    second = spec_to_graph(graph_to_spec(first, _registry()), _registry())
+    cell = spec_to_graph(spec, _registry()).nodes["cell"].cell
 
     values = jnp.array([-2.0, 0.0, 3.0])
-    for graph in (first, second):
-        cell = graph.nodes["cell"].cell
-        assert float(cell.dt) == pytest.approx(0.05)
-        assert float(cell.tau) == pytest.approx(0.5)
-        assert cell.use_bias is False
-        activated, slope = jax.jvp(cell.nonlinearity, (values,), (jnp.ones_like(values),))
-        assert jnp.array_equal(activated, jnp.array([0.0, 0.0, 3.0]))
-        assert jnp.array_equal(slope, jnp.array([0.0, 0.0, 1.0]))
-        assert cell.use_noise is True
-        assert float(cell.noise_strength) == pytest.approx(0.03)
-        assert float(cell.alpha) == pytest.approx(0.1)
+    assert float(cell.dt) == pytest.approx(0.05)
+    assert float(cell.tau) == pytest.approx(0.5)
+    assert cell.use_bias is False
+    activated, slope = jax.jvp(cell.nonlinearity, (values,), (jnp.ones_like(values),))
+    assert jnp.array_equal(activated, jnp.array([0.0, 0.0, 3.0]))
+    assert jnp.array_equal(slope, jnp.array([0.0, 0.0, 1.0]))
+    assert cell.use_noise is True
+    assert float(cell.noise_strength) == pytest.approx(0.03)
+    assert float(cell.alpha) == pytest.approx(0.1)
 
 
 def test_composite_with_a_subgraph_does_not_require_unused_outer_params() -> None:

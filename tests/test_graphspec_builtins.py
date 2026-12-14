@@ -31,7 +31,7 @@ from feedbax.contracts.task_document import Epoch, Length, Link, TaskDocument, V
 from feedbax.expression_builtins import register_builtins
 from feedbax.runtime._graph_key_schedule import derive_key, step_key
 from feedbax.runtime.graph import GraphTraceRequest, init_state_from_component
-from feedbax.runtime.iteration import run_component
+from tests.support.iteration import run_component
 from feedbax.builtins.mechanics.force_fields import (
     CurlField,
     CurlFieldParams,
@@ -43,12 +43,9 @@ from feedbax.builtins.mechanics.force_fields import (
 from feedbax.mechanics.mechanics import Mechanics, MechanicsState
 from feedbax.mechanics.plant import PlantState
 from feedbax.runtime.noise import Normal
-from feedbax.compiler.serialization import (
-    graph_to_spec,
-    prototypes_from_task_bindings,
-)
+from feedbax.compiler.serialization import prototypes_from_task_bindings
 from feedbax.compiler import GraphCompilationError, GraphDocument, compile_graph
-from tests.support.application_registry import application_registries, installed_component_registry
+from tests.support.application_registry import installed_component_registry
 from tests.support.graph_compiler_test_support import spec_to_graph
 from feedbax.compiler.prototypes import output_prototypes_for_node
 from feedbax.compiler.prototypes import infer_node_input_prototypes
@@ -502,7 +499,7 @@ def _point_mass_feedback_spec(paths: list[str], **channel_params: Any) -> GraphS
 
 
 @pytest.mark.parametrize("noise_model", ["additive_gaussian", "none"])
-def test_disabled_channel_roundtrip_preserves_authored_noise(noise_model: str) -> None:
+def test_disabled_channel_preserves_authored_noise(noise_model: str) -> None:
     spec = _single_node_spec(
         "feedbax.Channel",
         {"delay": 0, "add_noise": False, "noise_model": noise_model, "noise_std": 0.7},
@@ -512,14 +509,6 @@ def test_disabled_channel_roundtrip_preserves_authored_noise(noise_model: str) -
     registry = _components()
     proto = {("field", "input"): jnp.zeros(1)}
     graph = spec_to_graph(spec, component_registry=registry, input_prototypes=proto)
-    exported = graph_to_spec(graph, registry)
-    params = exported.nodes["field"].params
-    assert params["noise_model"] == noise_model
-    assert params["add_noise"] is False
-    if noise_model == "additive_gaussian":
-        assert params["noise_std"] == 0.7
-
-    reloaded = spec_to_graph(exported, component_registry=registry, input_prototypes=proto)
     signal = {"input": jnp.ones((5, 1))}
     key = jr.key(0)
 
@@ -529,8 +518,8 @@ def test_disabled_channel_roundtrip_preserves_authored_noise(noise_model: str) -
             signal, model.init_state(key=key), key=key, n_steps=5, trace=()
         )[0]["output"]
 
-    assert jnp.array_equal(rollout(reloaded), signal["input"])
-    enabled = rollout(toggle_channel_noise(reloaded, True))
+    assert jnp.array_equal(rollout(graph), signal["input"])
+    enabled = rollout(toggle_channel_noise(graph, True))
     if noise_model == "none":
         assert jnp.array_equal(enabled, signal["input"])
     else:
@@ -572,15 +561,9 @@ def test_feedback_channels_materialize_point_mass_selector() -> None:
     assert selected[0].shape == (2,)
     assert selected[1].shape == (2,)
 
-    roundtrip = graph_to_spec(graph, application_registries().components)
-    interior = roundtrip.subgraphs["feedback"]
-    params = interior.nodes["channel"].params
-    assert interior.nodes["select"].params["paths"] == ["plant.skeleton.pos", "plant.skeleton.vel"]
-    assert params["noise_role"] == "sensory_feedback"
-    restored = spec_to_graph(roundtrip, component_registry=_components())
-    _, _, trace, _ = restored.rollout_with_trace_and_history(
+    _, _, trace, _ = graph.rollout_with_trace_and_history(
         {"force": jnp.ones((4, 2))},
-        restored.init_state(key=jr.key(0)),
+        graph.init_state(key=jr.key(0)),
         key=jr.key(1),
         n_steps=4,
         trace=(
@@ -1273,7 +1256,7 @@ def test_split_graphspec_rejects_sizes_output_port_count_mismatch() -> None:
 
 
 @pytest.mark.usefixtures("enable_jax_x64")
-def test_stateful_signal_blocks_compile_and_round_trip_with_float32_carry() -> None:
+def test_stateful_signal_blocks_compile_with_float32_carry() -> None:
     stages = {
         "limiter": ("feedbax.RateLimiter", {"max_rate": 2.0, "n_dims": 2, "initial_value": 0.1}),
         "highpass": ("feedbax.HighPassFilter", {"tau": 0.2}),
@@ -1303,8 +1286,6 @@ def test_stateful_signal_blocks_compile_and_round_trip_with_float32_carry() -> N
     registry = _components()
     samples = jnp.array([[1.0, -1.0], [1.0, -1.0]], dtype=jnp.float32)
     graph = spec_to_graph(spec, registry, {("limiter", "input"): samples[0]})
-    roundtrip = GraphSpec.model_validate_json(graph_to_spec(graph, registry).model_dump_json())
-    rebuilt = spec_to_graph(roundtrip, registry)
     key = jr.key(0)
 
     # End-of-interval outputs with each stage holding its input for that sample.
@@ -1313,20 +1294,19 @@ def test_stateful_signal_blocks_compile_and_round_trip_with_float32_carry() -> N
         "highpass": [[0.18195920, -0.06065307], [0.23166996, -0.15809408]],
         "bandpass": [[0.05575853, -0.01858618], [0.09247712, -0.05560727]],
     }
-    for candidate in (graph, rebuilt):
 
-        def step(state, sample, candidate=candidate):
-            outputs, next_state = candidate({"input": sample}, state, key=key)
-            return next_state, outputs
+    def step(state, sample):
+        outputs, next_state = graph({"input": sample}, state, key=key)
+        return next_state, outputs
 
-        state = candidate.init_state(key=key)
-        assert {leaf.dtype for leaf in jax.tree.leaves(state)} == {jnp.dtype(jnp.float32)}
-        _, outputs = jax.lax.scan(step, state, samples)
-        for name, values in expected.items():
-            output = outputs[name]
-            assert output.shape == samples.shape
-            assert output.dtype == jnp.float32
-            assert jnp.allclose(output, jnp.array(values, dtype=jnp.float32), atol=1e-7)
+    state = graph.init_state(key=key)
+    assert {leaf.dtype for leaf in jax.tree.leaves(state)} == {jnp.dtype(jnp.float32)}
+    _, outputs = jax.lax.scan(step, state, samples)
+    for name, values in expected.items():
+        output = outputs[name]
+        assert output.shape == samples.shape
+        assert output.dtype == jnp.float32
+        assert jnp.allclose(output, jnp.array(values, dtype=jnp.float32), atol=1e-7)
 
 
 def test_registered_bandpass_attenuates_nyquist_and_remains_bounded_at_small_tau() -> None:
