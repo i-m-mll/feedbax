@@ -128,7 +128,7 @@ def test_nested_noise_reset_keys_follow_producers() -> None:
     edited_child = child.model_copy(update={"nodes": {**child.nodes, "ahead": ahead}})
     edited_spec = spec.model_copy(update={
         "nodes": {**spec.nodes, "ahead": ahead},
-        "subgraphs": {**spec.subgraphs, "left": edited_child},
+        "subgraphs": {**(spec.subgraphs or {}), "left": edited_child},
     })
     edited_graph = compile_graph(GraphDocument(graph=edited_spec), installed_component_registry()).graph
     replayed = rollout(edited_graph, 3)

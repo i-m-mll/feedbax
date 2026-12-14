@@ -188,7 +188,7 @@ class SimpleFeedbackState(Module):
 
 
 def feedback_state_view(
-    nodes: Mapping[str, Component],
+    nodes: Mapping[str, GraphNode],
     wires: Sequence[Wire],
     *,
     input_bindings: Mapping[str, tuple[str, str]] | None = None,
