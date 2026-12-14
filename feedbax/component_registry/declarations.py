@@ -19,7 +19,6 @@ from feedbax.contracts.base import validation_failures
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.component import (
     ComponentIdentity,
-    ComponentMigrationInfo,
     DynamicPortPolicy,
     DynamicPortPolicyError,
     PortTypeSpec,
@@ -262,7 +261,6 @@ class ComponentStudioFacet:
 @dataclass(frozen=True)
 class ComponentSerializationFacet:
     revision: int
-    migrations: tuple[ComponentMigrationInfo, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -375,14 +373,6 @@ class DeclaredComponent:
     @property
     def revision(self) -> int:
         return self.serialization.revision
-
-    @property
-    def supported_revisions(self) -> list[int]:
-        return list(range(1, self.revision + 1))
-
-    @property
-    def migrations(self) -> list[ComponentMigrationInfo]:
-        return list(self.serialization.migrations)
 
     @property
     def trainable_by_default(self) -> bool:

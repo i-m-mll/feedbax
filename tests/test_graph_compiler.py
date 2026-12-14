@@ -17,7 +17,6 @@ from feedbax.compiler import (
     compile_graph,
 )
 from feedbax.compiler.serialization import graph_to_spec
-from feedbax.contracts.component_history import Change, History
 from feedbax.contracts.component import PortType
 from feedbax.contracts.portable import ComponentOptions, Ports
 from feedbax.runtime.graph import Component
@@ -34,8 +33,7 @@ from feedbax.contracts.graph import (
 from feedbax.runtime.graph import init_state_from_component
 
 
-def _owner_registry(owner, history=None):
-    owner.component_history = history
+def _owner_registry(owner):
     registry = installed_component_registry()
     register_owners(registry, "example", owner)
     return registry
@@ -259,134 +257,6 @@ def test_graph_document_and_compiler_reject_presentation_state() -> None:
 
     with pytest.raises(ValidationError, match="extra_forbidden"):
         GraphDocument.model_validate(payload)
-
-
-@pytest.mark.parametrize("nested", [False, True])
-def test_migrated_component_semantics_are_the_executed_graph(nested: bool) -> None:
-    class ScaledGain(Component):
-        gain: float
-        ports: ClassVar = Ports(
-            {"input": PortType(label="Input", dtype="any")}, {"output": PortType(label="Output", dtype="any")}
-        )
-        component_options: ClassVar = ComponentOptions(
-            output_prototype_fn=lambda params, inputs: {"output": inputs.get("input", jnp.zeros(()))}
-        )
-
-        def __call__(self, inputs, state, *, key):
-            return {"output": self.gain * inputs["input"]}, state
-
-    registry = _owner_registry(ScaledGain, History(
-        Change(2, renamed_from="LegacyGain", migrate=lambda params: {"gain": params["scale"]}),
-    ))
-    child = GraphSpec(
-        nodes={
-            "gain": ComponentSpec(
-                type="example.LegacyGain",
-                params={"scale": 8.0},
-                revision=1,
-                input_ports=["input"],
-                output_ports=["output"],
-            )
-        },
-        input_ports=["input"],
-        input_bindings={"input": ("gain", "input")},
-        output_ports=["output"],
-        output_bindings={"output": ("gain", "output")},
-    )
-    spec = (
-        GraphSpec(
-            nodes={
-                "nested": ComponentSpec(
-                    type="feedbax.Subgraph",
-                    input_ports=["input"],
-                    output_ports=["output"],
-                )
-            },
-            subgraphs={"nested": child},
-            input_ports=["input"],
-            input_bindings={"input": ("nested", "input")},
-            output_ports=["output"],
-            output_bindings={"output": ("nested", "output")},
-        )
-        if nested
-        else child
-    )
-    compiled = compile_graph(GraphDocument(graph=spec), registry)
-    semantic = compiled.resolved.graph.subgraphs["nested"] if nested else compiled.resolved.graph
-    runtime = compiled.graph.nodes["nested"] if nested else compiled.graph
-    if nested:
-        entry = next(
-            item
-            for item in compiled.resolved.source_map.entries
-            if item.resolved_path == "/graph/subgraphs/nested/nodes/gain"
-        )
-        assert entry.authored_path == "/graph/subgraphs/nested/nodes/gain"
-        assert entry.origin == "authored"
-    node = semantic.nodes["gain"]
-    binding = runtime.component_bindings["gain"]
-    assert (node.type, node.revision, node.params) == ("example.ScaledGain", 2, {"gain": 8.0})
-    assert (binding.type_id, binding.revision) == (node.type, node.revision)
-    outputs, _ = compiled.graph(
-        {"input": jnp.asarray(3.0)},
-        init_state_from_component(compiled.graph),
-        key=jax.random.PRNGKey(0),
-    )
-    assert float(outputs["output"]) == 24.0
-    assert child.nodes["gain"].type == "example.LegacyGain"
-    exported = graph_to_spec(compiled.graph, registry)
-    exported_child = exported.subgraphs["nested"] if nested else exported
-    saved = exported_child.nodes["gain"]
-    assert (saved.type, saved.revision, saved.params) == ("example.ScaledGain", 2, {"gain": 8.0})
-
-
-def test_migrations_precede_inference_and_defaults_follow_derived_dimensions() -> None:
-    class VectorSource(Component):
-        width: int = 3
-        ports: ClassVar = Ports({}, {"output": PortType(label="Output", dtype="vector")})
-        component_options: ClassVar = ComponentOptions(
-            output_prototype_fn=lambda params, inputs: {"output": jnp.ones(params["width"])}
-        )
-
-        def __call__(self, inputs, state, *, key):
-            return {"output": jnp.ones(self.width)}, state
-
-    registry = _owner_registry(VectorSource, History(Change(
-        2, renamed_from="LegacyVectorSource", migrate=lambda params: {"width": params["n"]}
-    )))
-    graph = GraphSpec(
-        nodes={
-            "source": ComponentSpec(
-                type="example.LegacyVectorSource", revision=1, params={"n": 5}, output_ports=["output"]
-            ),
-            "linear": ComponentSpec(
-                type="feedbax.Linear",
-                params={"output_size": 2, "initialization": "zeros"},
-                input_ports=["input"],
-                output_ports=["output"],
-            ),
-        },
-        wires=[
-            WireSpec(
-                source_node="source",
-                source_port="output",
-                target_node="linear",
-                target_port="input",
-            )
-        ],
-        output_ports=["output"],
-        output_bindings={"output": ("linear", "output")},
-        derived_dimensions=[{"node": "linear", "param": "input_size", "port": "input"}],
-    )
-    compiled = compile_graph(GraphDocument(graph=graph), registry)
-    params = compiled.resolved.graph.nodes["linear"].params
-    runtime = compiled.graph.nodes["linear"]
-    assert params["input_size"] == runtime.input_size == 5
-    assert params["use_bias"] == runtime.use_bias is True
-    outputs, _ = compiled.graph(
-        {}, init_state_from_component(compiled.graph), key=jax.random.PRNGKey(0)
-    )
-    assert jnp.array_equal(outputs["output"], jnp.zeros(2))
-    assert "input_size" not in graph.nodes["linear"].params
 
 
 def test_unknown_component_version_points_to_nested_authored_node() -> None:

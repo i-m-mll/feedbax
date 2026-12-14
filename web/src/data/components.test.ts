@@ -20,8 +20,6 @@ describe('component catalog transport', () => {
             icon: 'box',
             default_params: { gain: 1.0 },
             revision: 1,
-            supported_revisions: [1],
-            migrations: [],
             trainable_by_default: false,
             representation: {
               schema_id: 'feedbax.spec.studio.representation',

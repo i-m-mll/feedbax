@@ -309,17 +309,12 @@ def test_built_component_params_match_spec_exactly() -> None:
 
 
 def test_linear_zero_initialization_is_compiled_executed_and_serialized() -> None:
-    def linear_spec(
-        params: dict[str, Any],
-        *,
-        revision: int | None = None,
-    ) -> GraphSpec:
+    def linear_spec(params: dict[str, Any]) -> GraphSpec:
         return GraphSpec(
             nodes={
                 "linear": ComponentSpec(
                     type="feedbax.Linear",
                     params={"input_size": 3, "output_size": 2, **params},
-                    revision=revision,
                     input_ports=["input"],
                     output_ports=["output"],
                 )
@@ -346,17 +341,9 @@ def test_linear_zero_initialization_is_compiled_executed_and_serialized() -> Non
     assert serialized.revision == 2
     assert serialized.params["initialization"] == "zeros"
 
-    legacy = spec_to_graph(
-        linear_spec({}, revision=1),
-        _registry(),
-    )
-    default = spec_to_graph(linear_spec({}), _registry())
-    legacy_linear = legacy.nodes["linear"]
-    default_linear = default.nodes["linear"]
-    assert legacy_linear.initialization == default_linear.initialization == "random"
+    default_linear = spec_to_graph(linear_spec({}), _registry()).nodes["linear"]
+    assert default_linear.initialization == "random"
     assert jnp.any(default_linear.layer.weight != 0)
-    assert jnp.array_equal(legacy_linear.layer.weight, default_linear.layer.weight)
-    assert jnp.array_equal(legacy_linear.layer.bias, default_linear.layer.bias)
 
 
 def test_round_trip_preserves_node_types_and_topology() -> None:

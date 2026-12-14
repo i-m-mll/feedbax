@@ -23,7 +23,6 @@ if TYPE_CHECKING:
 
     from pydantic import JsonValue
 
-    from feedbax.contracts.component_history import History
     from feedbax.contracts.component_presentation import PresentationOverride
 
 
@@ -440,7 +439,8 @@ class ComponentOwner:
     ports: ClassVar[Ports | None] = None
     component_options: ClassVar[ComponentOptions | None] = None
     component_key: ClassVar[str | None] = None
-    component_history: ClassVar[History | None] = None
+    component_revision: ClassVar[int] = 1
+    """Raised when the parameters change; read from the class itself, never inherited."""
     component_presentation: ClassVar[PresentationOverride | None] = None
     component_sources: ClassVar[tuple[Path, ...]] = ()
     model_facts: ClassVar[ModelFacts | None] = None

@@ -27,7 +27,6 @@ from equinox import field
 from equinox.nn import State, StateIndex
 from jaxtyping import PRNGKeyArray, PyTree
 
-from feedbax.contracts.component_history import Change, History
 from feedbax.mechanics.hill_muscles import ActivationDynamics
 from feedbax.contracts.component import PortType
 from feedbax.runtime.graph import Component
@@ -74,10 +73,6 @@ def thelen_muscle_output_prototype(
     return dict.fromkeys(RigidTendonHillMuscleThelen.output_ports, proto)
 
 
-def _materialize_v1_defaults(params):
-    return {"n_muscles": 6, "tendon_slack_length": 0.2, **params}
-
-
 class RigidTendonHillMuscleThelen(Component):
     """Thelen 2003 rigid tendon model with pre-computed FV constants.
 
@@ -97,7 +92,7 @@ class RigidTendonHillMuscleThelen(Component):
         dt: Euler integration timestep [s].
     """
 
-    component_history = History(Change(2, migrate=_materialize_v1_defaults))
+    component_revision = 2
     ports = Ports(
         inputs={
             "excitation": PortType(label="Excitation", dtype="any"),

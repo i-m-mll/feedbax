@@ -12,7 +12,6 @@ from jaxtyping import Array, PRNGKeyArray, PyTree
 from pydantic import BaseModel, ConfigDict
 from pydantic import Field as ConfigField
 
-from feedbax.contracts.component_history import Change, History
 from feedbax.contracts.component import PortType
 from feedbax.contracts.portable import ComponentOptions, ConfigBinding, Ports
 from feedbax.runtime.graph import Component
@@ -251,13 +250,6 @@ class _AffineValueComposerConfig(BaseModel):
     use_bias: bool = ConfigField(default=True)
 
 
-def _drop_label(params):
-    return {name: value for name, value in params.items() if name != "label"}
-
-def _drop_schema_version(params):
-    return {name: value for name, value in params.items() if name != "schema_version"}
-
-
 class AffineValueComposer(Component):
     """Compose ``base + gain @ features(state, target) + bias``.
 
@@ -271,10 +263,7 @@ class AffineValueComposer(Component):
     component-parameter lane.
     """
 
-    component_history = History(
-        Change(2, migrate=_drop_label),
-        Change(3, migrate=_drop_schema_version),
-    )
+    component_revision = 3
     config: ClassVar[type[BaseModel]] = _AffineValueComposerConfig
 
     ports: ClassVar[Ports] = Ports(

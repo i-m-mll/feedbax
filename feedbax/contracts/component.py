@@ -72,42 +72,13 @@ def migrate_component_definition_v2_to_v3_payload(payload: Dict[str, Any]) -> Di
 def migrate_component_definition_v3_to_v4_payload(
     payload: Dict[str, Any], *, component_registry=None
 ) -> Dict[str, Any]:
-    """Resolve exact historical component metadata through its owning registry."""
+    """Refuse v3 definitions: their revisions were resolved through histories that no longer exist."""
     if payload.get("schema_version") != COMPONENT_DEFINITION_SCHEMA_VERSION_V3:
         return dict(payload)
-    if component_registry is None:
-        from feedbax.application.composition import load_application
-
-        component_registry = load_application().bundle.components
-    resolved = component_registry.resolve_component_spec(
-        payload["name"],
-        payload.get("default_params", {}),
-        legacy_token=payload.get("param_schema_version"),
-        complete_params=False,
-        historical_unversioned="param_schema_version" not in payload,
+    raise ValueError(
+        f"Component definition {payload.get('name')!r} is written at "
+        f"{COMPONENT_DEFINITION_SCHEMA_VERSION_V3}; only {COMPONENT_DEFINITION_SCHEMA_VERSION} is read"
     )
-    migrated = dict(payload)
-    migrated.pop("param_schema_version", None)
-    migrated.pop("supported_param_schema_versions", None)
-    migrated.update(
-        schema_version=COMPONENT_DEFINITION_SCHEMA_VERSION,
-        name=resolved.type_id,
-        revision=resolved.revision,
-        supported_revisions=resolved.meta.supported_revisions,
-        default_params=resolved.params,
-        migrations=[item.model_dump(mode="json") for item in resolved.meta.migrations],
-    )
-    if resolved.meta.port_types is not None and isinstance(port_types := migrated.get("port_types"), dict):
-        migrated["port_types"] = {
-            direction: {
-                port: payload | {"label": declarations[port].label}
-                for port, payload in port_types.get(direction, {}).items()
-            }
-            for direction, declarations in (
-                ("inputs", resolved.meta.port_types.inputs), ("outputs", resolved.meta.port_types.outputs),
-            )
-        }
-    return migrated
 
 
 def migrate_component_definition_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -380,19 +351,6 @@ class ComponentIdentity(BaseModel):
     stable: bool = False
 
 
-class ComponentMigrationInfo(BaseModel):
-    """Discoverable component ID or parameter-schema migration edge."""
-
-    migration_id: str
-    owner: str
-    source_type: str
-    target_type: str
-    source_revision: Optional[Annotated[StrictInt, Field(gt=0)]] = None
-    target_revision: Optional[Annotated[StrictInt, Field(gt=0)]] = None
-    source_token: Optional[str] = None
-    description: str = ""
-
-
 class ComponentHeadline(BaseModel):
     """The type name and, where useful, the authored field shown on its Model card."""
 
@@ -444,10 +402,6 @@ class ComponentDefinition(BaseModel):
     identity: Optional[ComponentIdentity] = None
     owner: Optional[str] = None
     revision: Annotated[StrictInt, Field(gt=0)] = 1
-    supported_revisions: List[Annotated[StrictInt, Field(gt=0)]] = Field(
-        default_factory=lambda: [1]
-    )
-    migrations: List[ComponentMigrationInfo] = Field(default_factory=list)
     trainable_by_default: bool = False
     reset_outputs: list[str] = Field(default_factory=list)
     representation: Optional[RepresentationSpec] = None

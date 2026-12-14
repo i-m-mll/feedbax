@@ -129,8 +129,8 @@ def test_linear_state_space_graph_spec_round_trips() -> None:
 
 
 @pytest.mark.parametrize("revision", [1, 2])
-def test_pinned_discrete_revision_cannot_be_reinterpreted_as_continuous(revision):
-    with pytest.raises(UnsupportedComponentMigration):
+def test_older_revision_is_refused(revision):
+    with pytest.raises(UnsupportedComponentMigration, match=f"written at revision {revision}; its current revision is 3"):
         installed_component_registry().resolve_component_spec("feedbax.LinearStateSpace", {}, revision=revision)
 
 
