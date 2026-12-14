@@ -47,7 +47,7 @@ from feedbax.runtime.state import StateBounds
 
 
 
-# Specific tension: force per unit PCSA.  30 N/cm^2 matches MJXPlant.
+# Specific tension: force per unit PCSA.
 SPECIFIC_TENSION = 30.0  # N/cm^2
 
 
@@ -517,7 +517,7 @@ class AnalyticalMusculoskeletalPlant(AbstractPlant):
         if n_joints != 2:
             raise ValueError(
                 f"AnalyticalMusculoskeletalPlant requires exactly 2 joints, "
-                f"got {n_joints}. For other topologies, use MJXPlant."
+                f"got {n_joints}."
             )
 
         seg_l = jnp.asarray(preset.segment_lengths)

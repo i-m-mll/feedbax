@@ -196,24 +196,6 @@ def default_6muscle_2link_moment_arms() -> Float[np.ndarray, "6 2"]:
     )
 
 
-def default_6muscle_2link_muscled_arm_parameters() -> dict[str, Array]:
-    """Canonical parameters for legacy ``MuscledArm`` defaults.
-
-    ``MuscledArm`` stores moment arms as ``(n_joints, n_muscles)`` and uses
-    normalized muscle lengths.  The returned ``l0`` values are the canonical
-    musculotendon reference lengths, so its normalized length model matches
-    ``TwoLinkArmMuscleGeometry.default_six_muscle()`` divided by ``l0``.
-    """
-    moment_arms = jnp.asarray(default_6muscle_2link_moment_arms().T)
-    l0 = jnp.asarray(default_6muscle_2link_reference_lengths())
-    return {
-        "moment_arms": moment_arms,
-        "theta0": jnp.zeros_like(moment_arms),
-        "l0": l0,
-        "f0": jnp.ones_like(l0),
-    }
-
-
 def default_monoarticular_topology(
     n_joints: int, muscles_per_joint: int = 2,
 ) -> MuscleTopology:

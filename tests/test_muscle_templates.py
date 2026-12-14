@@ -22,7 +22,10 @@ from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
 from feedbax.runtime.graph import init_state_from_component
 from feedbax.builtins.mechanics.muscles.relu_muscle import ReluMuscle
 from feedbax.builtins.mechanics.muscles.thelen_muscle import RigidTendonHillMuscleThelen
-from feedbax.mechanics.templates import Arm6MuscleRigidTendon, PointMass8MuscleRelu
+from feedbax.builtins.templates.muscle_templates import (
+    arm_6muscle_rigid_tendon_graph,
+    point_mass_8muscle_relu_graph,
+)
 from feedbax.mechanics.geometry import (
     PointMassRadialGeometry,
     TwoLinkArmMuscleGeometry,
@@ -57,14 +60,18 @@ def thelen_muscle():
     )
 
 
+def _compiled(spec):
+    return compile_graph(GraphDocument(graph=spec), application_registries().components).graph
+
+
 @pytest.fixture
 def arm_template():
-    return Arm6MuscleRigidTendon(dt=0.01, components=application_registries().components)
+    return _compiled(arm_6muscle_rigid_tendon_graph(dt=0.01))
 
 
 @pytest.fixture
 def pointmass_template():
-    return PointMass8MuscleRelu(dt=0.01, components=application_registries().components)
+    return _compiled(point_mass_8muscle_relu_graph(dt=0.01))
 
 
 # ============================================================================
@@ -366,7 +373,7 @@ class TestArm6MuscleRigidTendon:
                 ),
             )
         )
-        arm = Arm6MuscleRigidTendon(geometry=geometry, components=application_registries().components)
+        arm = _compiled(arm_6muscle_rigid_tendon_graph(geometry=geometry))
         state = init_state_from_component(arm)
         angular_velocities = jnp.array([-0.2, 0.4], dtype=dtype)
         poses = jnp.array([[0.1, q] for q in (0.3, -0.3, 0.005, -0.005, 0.0)], dtype=dtype)

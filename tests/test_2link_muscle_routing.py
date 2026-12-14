@@ -8,37 +8,24 @@ span multiple joints.
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-import numpy as np
 import pytest
 
 from feedbax.mechanics.analytical_plant import AnalyticalMusculoskeletalPlant
-from feedbax.mechanics.backend import DiffraxBackend
 from feedbax.mechanics.body import (
     BodyPreset,
     default_2link_bounds,
-    default_3link_bounds,
     sample_preset,
 )
 from feedbax.mechanics.geometry import TwoLinkArmMuscleGeometry
-from feedbax.mechanics.mechanics import Mechanics
-from feedbax.mechanics.model_builder import ChainConfig, SimConfig
-from feedbax.mechanics.mjx_plant import MJXPlant
-from feedbax.mechanics.muscle import (
-    AbstractFLVFunction,
-    ActivationFilter,
-    HillActivationFunction,
-    VirtualMuscle,
-)
+from feedbax.mechanics.model_builder import ChainConfig
 from feedbax.mechanics.muscle_config import (
     default_6muscle_2link_moment_arm_magnitudes,
     default_6muscle_2link_moment_arms,
-    default_6muscle_2link_muscled_arm_parameters,
     default_6muscle_2link_reference_lengths,
     default_6muscle_2link_topology,
     default_monoarticular_topology,
     default_muscle_config,
 )
-from feedbax.mechanics.plant import MuscledArm, PlantState
 from feedbax.mechanics.skeleton.arm import TwoLinkArm
 
 
@@ -68,11 +55,6 @@ def chain_2link(topo_2link):
 
 
 @pytest.fixture
-def sim_config():
-    return SimConfig(dt=0.002, episode_duration=2.0)
-
-
-@pytest.fixture
 def bounds_2link():
     return default_2link_bounds()
 
@@ -80,24 +62,6 @@ def bounds_2link():
 @pytest.fixture
 def preset_2link(bounds_2link, key):
     return sample_preset(bounds_2link, key)
-
-
-@pytest.fixture
-def plant_2link(preset_2link, chain_2link, sim_config):
-    return MJXPlant.from_body_preset(
-        preset_2link, chain_2link, sim_config, clip_states=False,
-    )
-
-
-class _DummyMuscle(eqx.Module):
-    n_muscles: int = 1
-
-    def change_n_muscles(self, n_muscles: int) -> "_DummyMuscle":
-        return eqx.tree_at(lambda muscle: muscle.n_muscles, self, n_muscles)
-
-
-class _DummyActivator(eqx.Module):
-    pass
 
 
 # ---------------------------------------------------------------------------
@@ -187,23 +151,6 @@ class TestCanonicalSixMuscleDefaults:
             default_6muscle_2link_moment_arms(),
         )
 
-    def test_legacy_muscled_arm_defaults_match_canonical_geometry(self):
-        arm = MuscledArm(
-            muscle_model=_DummyMuscle(),
-            activator=_DummyActivator(),
-        )
-        params = default_6muscle_2link_muscled_arm_parameters()
-        geometry = TwoLinkArmMuscleGeometry.default_six_muscle()
-        angles = jnp.array([0.4, -0.2])
-
-        assert jnp.allclose(arm.moment_arms, params["moment_arms"])
-        assert jnp.allclose(arm.theta0, params["theta0"])
-        assert jnp.allclose(arm.l0, params["l0"])
-        assert jnp.allclose(
-            arm._muscle_length(angles),
-            geometry.musculotendon_lengths(angles) / params["l0"],
-        )
-
     def test_analytical_plant_public_muscle_accessors(
         self,
         preset_2link,
@@ -223,56 +170,6 @@ class TestCanonicalSixMuscleDefaults:
             plant.musculotendon_velocities(state.skeleton.d_angle),
             jnp.zeros(6),
         )
-
-
-class _LinearTension(AbstractFLVFunction):
-    def __call__(self, input, state, key):
-        return input
-
-
-@pytest.mark.parametrize("use_backend", [False, True], ids=["legacy", "backend"])
-def test_muscled_arm_steps_with_independent_actuation_and_loads(key, use_backend):
-    plant = MuscledArm(
-        muscle_model=VirtualMuscle(1, HillActivationFunction(), _LinearTension()),
-        activator=ActivationFilter(tau_act=0.02, tau_deact=0.04),
-        moment_arms=[[0.03], [-0.02]],
-        theta0=[[0.0], [np.pi / 2]],
-        l0=[0.1],
-        f0=[200.0],
-    )
-    dt = 0.001
-    backend = DiffraxBackend(control_dt=dt) if use_backend else None
-    mechanics = Mechanics(plant, dt, backend=backend, key=key)
-    state = eqx.nn.State(mechanics)
-    activation = jnp.array([0.25])
-    held_torque = jnp.array([0.4, -0.3])
-    endpoint_force = jnp.array([1.0, -2.0])
-    initial = eqx.tree_at(
-        lambda s: (
-            s.plant.skeleton.angle,
-            s.plant.skeleton.torque,
-            s.plant.muscles.activation,
-            s.effector.force,
-        ),
-        state.get(mechanics.state_index),
-        (jnp.array([0.0, np.pi / 2]), held_torque, activation, endpoint_force),
-    )
-    state = state.set(mechanics.state_index, initial)
-
-    outputs, _ = mechanics({"force": activation}, state, key=key)
-    skeleton = outputs["state"].plant.skeleton
-
-    # At rest with perpendicular links, the inertial coupling from cos(q2) is zero.
-    l1, l2 = np.asarray(plant.skeleton.l)
-    i1, i2 = np.asarray(plant.skeleton.I)
-    m2 = float(plant.skeleton.m[1])
-    mass = np.array([[i1 + i2 + m2 * l1**2, i2], [i2, i2]])
-    jacobian = np.array([[-l2, -l2], [l1, 0.0]])
-    muscle_torque = 50.0 * np.array([0.03, -0.02])
-    expected = np.linalg.solve(mass, muscle_torque + held_torque + jacobian.T @ endpoint_force)
-    np.testing.assert_allclose(skeleton.d_angle / dt, expected, rtol=1e-5, atol=1e-5)
-    np.testing.assert_array_equal(skeleton.torque, held_torque)
-    np.testing.assert_array_equal(skeleton.effector_force, endpoint_force)
 
 
 def test_analytical_isometric_actuation_survives_load_release(key):
@@ -341,189 +238,3 @@ class TestMuscleConfig:
         # Biarticular extensor (index 5): negative at both joints.
         assert float(mc.moment_arms[5, 0]) < 0
         assert float(mc.moment_arms[5, 1]) < 0
-
-
-# ---------------------------------------------------------------------------
-# MJXPlant 2-link integration tests
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.optional_mjx
-class TestMJXPlant2Link:
-
-    def test_input_size_is_n_muscles(self, plant_2link):
-        assert plant_2link.input_size == 6
-
-    def test_skeleton_nu_is_n_joints(self, plant_2link):
-        """MuJoCo model should have n_joints torque actuators."""
-        assert plant_2link.skeleton.input_size == 2
-
-    def test_init_state(self, plant_2link, key):
-        state = plant_2link.init(key=key)
-        assert isinstance(state, PlantState)
-        assert state.skeleton.qpos.shape == (2,)
-        assert state.skeleton.qvel.shape == (2,)
-        assert jnp.all(jnp.isfinite(state.skeleton.qpos))
-
-    def test_effector_position(self, plant_2link, key):
-        state = plant_2link.init(key=key)
-        eff = plant_2link.skeleton.effector(state.skeleton)
-        assert eff.pos.shape == (2,)
-        assert jnp.all(jnp.isfinite(eff.pos))
-        assert float(jnp.linalg.norm(eff.pos)) < 2.0
-
-    def test_euler_50_steps_stable(self, plant_2link, key):
-        """Run 50 Euler steps and verify finite state."""
-        import diffrax as dfx
-
-        state = plant_2link.init(key=key)
-        term = dfx.ODETerm(plant_2link.vector_field)
-        solver = dfx.Euler()
-        dt = 0.002
-        ctrl = jnp.ones(6) * 0.3
-
-        for _ in range(50):
-            state = plant_2link.kinematics_update(ctrl, state)
-            state, _, _, _, _ = solver.step(
-                term, 0, dt, state, ctrl, None, made_jump=False,
-            )
-
-        assert jnp.all(jnp.isfinite(state.skeleton.qpos))
-        assert jnp.all(jnp.isfinite(state.skeleton.qvel))
-
-
-# ---------------------------------------------------------------------------
-# Biarticular torque production (critical test)
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.optional_mjx
-class TestBiarticularTorque:
-    """Critical test: activating a biarticular muscle should produce torque
-    at BOTH joints."""
-
-    def test_biarticular_flexor_produces_dual_torque(self, plant_2link):
-        """Activating only the biarticular flexor (muscle 4) should produce
-        non-zero torque at both shoulder and elbow."""
-        activations = jnp.array([0, 0, 0, 0, 1, 0], dtype=jnp.float32)
-        torques = plant_2link._muscle_activations_to_joint_torques(activations)
-        assert torques.shape == (2,)
-        # Both joints should receive torque.
-        assert float(jnp.abs(torques[0])) > 0, "Shoulder torque is zero"
-        assert float(jnp.abs(torques[1])) > 0, "Elbow torque is zero"
-        # Both should be positive (flexion).
-        assert float(torques[0]) > 0, "Shoulder torque should be positive (flexion)"
-        assert float(torques[1]) > 0, "Elbow torque should be positive (flexion)"
-
-    def test_biarticular_extensor_produces_dual_torque(self, plant_2link):
-        """Activating only the biarticular extensor (muscle 5) should produce
-        non-zero torque at both joints."""
-        activations = jnp.array([0, 0, 0, 0, 0, 1], dtype=jnp.float32)
-        torques = plant_2link._muscle_activations_to_joint_torques(activations)
-        assert torques.shape == (2,)
-        assert float(jnp.abs(torques[0])) > 0, "Shoulder torque is zero"
-        assert float(jnp.abs(torques[1])) > 0, "Elbow torque is zero"
-        # Both should be negative (extension).
-        assert float(torques[0]) < 0, "Shoulder torque should be negative (extension)"
-        assert float(torques[1]) < 0, "Elbow torque should be negative (extension)"
-
-    def test_monoarticular_produces_single_torque(self, plant_2link):
-        """Activating a monoarticular muscle should produce torque at one joint
-        only."""
-        # Shoulder flexor (muscle 0).
-        activations = jnp.array([1, 0, 0, 0, 0, 0], dtype=jnp.float32)
-        torques = plant_2link._muscle_activations_to_joint_torques(activations)
-        assert float(jnp.abs(torques[0])) > 0, "Shoulder torque is zero"
-        assert float(jnp.abs(torques[1])) == pytest.approx(0.0, abs=1e-10)
-
-        # Elbow flexor (muscle 2).
-        activations = jnp.array([0, 0, 1, 0, 0, 0], dtype=jnp.float32)
-        torques = plant_2link._muscle_activations_to_joint_torques(activations)
-        assert float(jnp.abs(torques[0])) == pytest.approx(0.0, abs=1e-10)
-        assert float(jnp.abs(torques[1])) > 0, "Elbow torque is zero"
-
-    def test_antagonist_cancellation(self, plant_2link):
-        """Equal activation of flexor and extensor at same joint should
-        partially cancel (net torque depends on moment arm magnitudes)."""
-        # Activate shoulder flexor and extensor equally.
-        activations = jnp.array([1, 1, 0, 0, 0, 0], dtype=jnp.float32)
-        torques = plant_2link._muscle_activations_to_joint_torques(activations)
-        # If muscle_gear values are equal for muscles 0 and 1, and moment
-        # arm magnitudes are equal, net shoulder torque should be ~0.
-        # With sampled presets, they won't be exactly zero but should be
-        # smaller than one muscle alone.
-        single = plant_2link._muscle_activations_to_joint_torques(
-            jnp.array([1, 0, 0, 0, 0, 0], dtype=jnp.float32),
-        )
-        assert float(jnp.abs(torques[0])) < float(jnp.abs(single[0])) * 2
-
-
-# ---------------------------------------------------------------------------
-# Batch build tests
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.optional_mjx
-class TestBatch2Link:
-    def test_build_batch_2_bodies(self, bounds_2link, chain_2link, sim_config):
-        key = jax.random.PRNGKey(0)
-        keys = jax.random.split(key, 2)
-        presets = [sample_preset(bounds_2link, k) for k in keys]
-        batch = MJXPlant.build_batch(
-            presets, chain_2link, sim_config, clip_states=False,
-        )
-        # Should have leading batch dim on array leaves.
-        assert batch.moment_arms.shape == (2, 6, 2)
-        assert batch.muscle_gear.shape == (2, 6)
-        assert batch.segment_lengths.shape == (2, 2)
-
-    def test_vmap_over_batch(self, bounds_2link, chain_2link, sim_config):
-        import equinox as eqx
-
-        key = jax.random.PRNGKey(0)
-        keys = jax.random.split(key, 2)
-        presets = [sample_preset(bounds_2link, k) for k in keys]
-        batch = MJXPlant.build_batch(
-            presets, chain_2link, sim_config, clip_states=False,
-        )
-
-        init_keys = jax.random.split(jax.random.PRNGKey(99), 2)
-        states = eqx.filter_vmap(
-            lambda plant, k: plant.init(key=k),
-        )(batch, init_keys)
-        assert states.skeleton.qpos.shape == (2, 2)
-
-        ctrl = jnp.ones((2, 6)) * 0.5
-        d_states = eqx.filter_vmap(
-            lambda plant, s, c: plant.vector_field(0.0, s, c),
-        )(batch, states, ctrl)
-        assert d_states.skeleton.qpos.shape == (2, 2)
-        assert jnp.all(jnp.isfinite(d_states.skeleton.qpos))
-        assert jnp.all(jnp.isfinite(d_states.skeleton.qvel))
-
-
-# ---------------------------------------------------------------------------
-# Backward compatibility: 3-link monoarticular
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.optional_mjx
-class TestBackwardCompat3Link:
-    def test_3link_still_works(self):
-        """Default ChainConfig(n_joints=3) should still produce a working
-        plant with 6 monoarticular muscles."""
-        key = jax.random.PRNGKey(7)
-        bounds = default_3link_bounds()
-        preset = sample_preset(bounds, key)
-        chain = ChainConfig(n_joints=3)
-        sim = SimConfig(dt=0.002, episode_duration=2.0)
-        plant = MJXPlant.from_body_preset(preset, chain, sim, clip_states=False)
-
-        assert plant.input_size == 6
-        assert plant.moment_arms.shape == (6, 3)
-        assert plant.skeleton.input_size == 3  # 3 torque actuators
-
-        state = plant.init(key=key)
-        ctrl = jnp.ones(6) * 0.5
-        d_state = plant.vector_field(0.0, state, ctrl)
-        assert jnp.all(jnp.isfinite(d_state.skeleton.qpos))

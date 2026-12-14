@@ -71,13 +71,6 @@ def diffrax_backend_multi(dt):
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
-def chain_config():
-    pytest.importorskip("mujoco")
-    from feedbax.mechanics.model_builder import ChainConfig
-    return ChainConfig(n_joints=3)
-
-
-@pytest.fixture
 def sim_config():
     pytest.importorskip("mujoco")
     from feedbax.mechanics.model_builder import SimConfig
@@ -85,19 +78,38 @@ def sim_config():
 
 
 @pytest.fixture
-def preset(key):
-    pytest.importorskip("mujoco")
-    from feedbax.mechanics.body import default_3link_bounds, sample_preset
-    return sample_preset(default_3link_bounds(), key)
+def mjx_plant(sim_config):
+    """Two motor-driven hinges, stepped natively at ``sim_config.dt``."""
+    mujoco = pytest.importorskip("mujoco")
+    from mujoco import mjx
+    from feedbax.mechanics.skeleton.mjx_skeleton import MJXSkeleton
 
-
-@pytest.fixture
-def mjx_plant(preset, chain_config, sim_config):
-    pytest.importorskip("mujoco")
-    from feedbax.mechanics.mjx_plant import MJXPlant
-    return MJXPlant.from_body_preset(
-        preset, chain_config, sim_config, clip_states=False
+    model = mujoco.MjModel.from_xml_string(f"""
+        <mujoco>
+            <option gravity="0 0 0" timestep="{sim_config.dt}" integrator="Euler"/>
+            <worldbody>
+                <body name="link0">
+                    <joint name="shoulder" axis="0 0 1"/>
+                    <inertial pos="0.15 0 0" mass="1" diaginertia="0.01 0.01 0.01"/>
+                    <body name="link1" pos="0.3 0 0">
+                        <joint name="elbow" axis="0 0 1"/>
+                        <inertial pos="0.15 0 0" mass="1" diaginertia="0.01 0.01 0.01"/>
+                        <site name="effector" pos="0.3 0 0"/>
+                    </body>
+                </body>
+            </worldbody>
+            <actuator>
+                <motor joint="shoulder"/>
+                <motor joint="elbow"/>
+            </actuator>
+        </mujoco>
+    """)
+    skeleton = MJXSkeleton(
+        mjx.put_model(model, impl="jax"),
+        mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "effector"),
+        mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "link1"),
     )
+    return DirectForceInput(skeleton, clip_states=False)
 
 
 @pytest.fixture
@@ -245,35 +257,6 @@ class TestMJXBackendMultiSubstep:
             single_state.plant.skeleton.qpos - state.plant.skeleton.qpos
         )
         assert multi_delta > single_delta
-
-
-@requires_mujoco
-@pytest.mark.optional_mjx
-class TestMJXSkeletonStep:
-    """Tests for MJXSkeleton.step() method."""
-
-    def test_step_finite_with_nonzero_ctrl(self, key):
-        """step() with nonzero control remains finite."""
-        from feedbax.mechanics.body import default_3link_bounds, sample_preset
-        from feedbax.mechanics.model_builder import (
-            ChainConfig, SimConfig, build_model, get_body_id, get_site_id, to_mjx,
-        )
-        from feedbax.mechanics.skeleton.mjx_skeleton import MJXSkeleton
-
-        preset = sample_preset(default_3link_bounds(), key)
-        cc = ChainConfig(n_joints=3)
-        sc = SimConfig(dt=0.002, episode_duration=2.0)
-        mj = build_model(preset, cc, sc)
-        mjx_model = to_mjx(mj)
-        skel = MJXSkeleton(
-            mjx_model, get_site_id(mj, "effector"),
-            get_body_id(mj, "link2"),
-        )
-        state = skel.init(key=key)
-        ctrl = jnp.ones(skel.input_size) * 0.5
-        new_state = skel.step(state, ctrl)
-        assert jnp.all(jnp.isfinite(new_state.qpos))
-        assert jnp.all(jnp.isfinite(new_state.qvel))
 
 
 # ===========================================================================

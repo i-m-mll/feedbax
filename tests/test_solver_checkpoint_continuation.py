@@ -19,10 +19,10 @@ import pytest
 from feedbax.mechanics import DiffraxBackend, Mechanics
 from feedbax.mechanics.plant import DirectForceInput
 from feedbax.mechanics.skeleton.pointmass import PointMass
-from feedbax.mechanics.skeleton.pointmass_dae import PointMassDAE
 from feedbax.builtins.runtime.filters import LowPassFilter
 from feedbax.runtime.graph import Graph
 from feedbax.runtime.state import CartesianState
+from tests.support.acausal_mass import DrivenMass
 from tests.support.hang import HANG_SECONDS
 from tests.support.solver_checkpoint_continuation import assert_same_arrays
 
@@ -36,11 +36,6 @@ def _mixed_cartesian_state():
         vel=jnp.full(2, 1 + 1e-10, dtype=jnp.float64),
         force=jnp.zeros(2, dtype=jnp.float32),
     )
-
-
-class MixedCheckpointDAE(PointMassDAE):
-    def init_system_state(self, *, key):
-        return _mixed_cartesian_state()
 
 
 class MixedCheckpointPointMass(PointMass):
@@ -71,7 +66,9 @@ def _build(kind, solver_type, parameter):
             },
         ).prepare()
     if kind == "dae":
-        return MixedCheckpointDAE(mass=parameter, solver_type=solver_type).prepare()
+        return DrivenMass(
+            mass=parameter, solver_type=solver_type, initial_velocity=1 + 1e-10
+        ).prepare()
     return Mechanics(
         DirectForceInput(MixedCheckpointPointMass(mass=parameter), clip_states=False),
         dt=0.01,
@@ -86,7 +83,7 @@ def _parameter(kind, model):
     if kind == "filter":
         return model.tau_rise
     if kind == "dae":
-        return model.params.mass
+        return model.params.values["mass.mass"]
     return model.plant.skeleton.mass
 
 
@@ -115,7 +112,7 @@ def _exercise_checkpoint_continuation(tmp_path, kind, solver_type, *, publish=Tr
     first_input = (
         {"input": jt.map(jnp.ones_like, model.input_proto)}
         if kind == "filter"
-        else {"force": jnp.ones(2)}
+        else {"force": jnp.ones(() if kind == "dae" else 2)}
     )
     if kind == "nested":
         first_input = {
@@ -177,10 +174,10 @@ def _exercise_checkpoint_continuation(tmp_path, kind, solver_type, *, publish=Tr
             analytic = 2 * decay - 1 + 1e-10 * decay**2
             np.testing.assert_allclose(actual_output["output"]["y"], analytic, atol=1e-13, rtol=0)
             assert abs(float(actual_output["output"]["y"][0]) - (2 * decay - 1)) > 1e-11
+        elif kind == "dae":
+            np.testing.assert_allclose(actual_output["velocity"], 1 + 1e-10, atol=1e-13, rtol=0)
         elif kind != "nested":
-            physical = (
-                actual_output["state"] if kind == "dae" else actual_output["state"].plant.skeleton
-            )
+            physical = actual_output["state"].plant.skeleton
             np.testing.assert_allclose(physical.vel, 1 + 1e-10, atol=1e-13, rtol=0)
 
 
