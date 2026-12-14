@@ -3,9 +3,10 @@
 Both releases are fixture `accept`, staged from HEAD with build numbers 1 and 2, the second from the first.
 `FEEDBAX_ACCEPTANCE_FIRST_RELEASE` names a staged release to install first instead, such as a build of the commit
 before a change to the installer, so that the test also retires a launcher from before the change. Builds are kept
-in `~/.cache/feedbax-acceptance` by build number and reused while HEAD is the commit they were built at. Releases are
-signed with deploy's Apple Development identity: an ad-hoc release's designated requirement is its code hash, so the
-installer refuses one ad-hoc release over another. Run with `-s` to see the measured times.
+in `~/.cache/feedbax-acceptance` by build number and reused while HEAD is the commit they were built at; nothing else
+is kept beside them. Releases are signed with deploy's Apple Development identity: an ad-hoc release's designated
+requirement is its code hash, so the installer refuses one ad-hoc release over another. Run with `-s` to see the
+measured times.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ seal = importlib.import_module("seal")
 
 FIXTURE = "accept"
 CACHE = Path.home() / ".cache" / "feedbax-acceptance"
+BUILDS = (1, 2)
 HOLD_SECONDS = 25.0
 """How long the new `serve` is held stopped; beyond the 20 s health wait that failed aab74387."""
 POLL_SECONDS = 0.05
@@ -78,6 +80,10 @@ def _build(build_number: int, base: Release | None = None) -> Release:
 
 @pytest.fixture(scope="module")
 def releases() -> tuple[Release, Release]:
+    folder = CACHE / "releases"
+    for entry in folder.iterdir() if folder.is_dir() else ():
+        if entry.name not in {str(build) for build in BUILDS}:
+            seal.discard(entry)
     given = os.environ.get("FEEDBAX_ACCEPTANCE_FIRST_RELEASE")
     first = Release(Path(given)) if given else _build(1)
     second = _build(2, first)

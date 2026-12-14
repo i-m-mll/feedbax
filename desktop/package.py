@@ -303,11 +303,19 @@ def _exported_wheels(stage: Path) -> dict[str, dict]:
 
 
 def stage_numerical_wheels(cache: Path) -> Path:
-    """Download the locked MJX CPU wheels once per `uv.lock` and return their manifest."""
+    """Download the locked MJX CPU wheels once per `uv.lock` and return their manifest. Wheels staged for other locks
+    are removed."""
     lock_sha256 = sha256(ROOT / "uv.lock")
     directory = cache / lock_sha256
-    if (directory / "manifest.json").is_file():
-        return directory / "manifest.json"
+    if not (directory / "manifest.json").is_file():
+        _stage_wheels(cache, directory, lock_sha256)
+    for other in cache.iterdir():
+        if other != directory and not other.name.startswith("."):
+            discard(other)
+    return directory / "manifest.json"
+
+
+def _stage_wheels(cache: Path, directory: Path, lock_sha256: str) -> None:
     cache.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=".stage-", dir=cache))
     try:
@@ -330,7 +338,6 @@ def stage_numerical_wheels(cache: Path) -> Path:
     finally:
         if stage.exists():
             shutil.rmtree(stage)
-    return directory / "manifest.json"
 
 
 def _unpack_python(destination: Path) -> None:

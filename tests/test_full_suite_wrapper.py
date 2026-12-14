@@ -4,8 +4,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import shutil
-import stat
 import subprocess
 import sys
 import tomllib
@@ -14,6 +12,7 @@ import pytest
 
 from tests.support.git_fixtures import git_repository, isolate_git, run_fixture_git
 from tests.support.hang import HANG_SECONDS
+from tests.support.host import wait_until
 
 
 def load_full_suite_module():
@@ -199,111 +198,62 @@ def test_a_green_memo_certifies_only_a_clean_tree_with_the_same_lock(tmp_path: P
 
 
 @pytest.mark.parametrize("returncode", [0, 7])
-def test_main_removes_sealed_temporary_tree_after_pytest_exit(
+def test_main_runs_every_group_in_its_lease_root_and_leaves_removal_to_the_lease(
     monkeypatch, tmp_path: Path, returncode: int
 ) -> None:
     full_suite = load_full_suite_module()
     repo_root = Path(__file__).resolve().parents[1]
-    caller_root = tmp_path / "caller temporary root with spaces"
-    caller_root.mkdir()
-    caller_sentinel = caller_root / "keep-me"
-    caller_sentinel.write_text("caller-owned", encoding="utf-8")
-    caller_sentinel.chmod(0o444)
-    external_directory = caller_root / "external sealed directory"
-    external_directory.mkdir()
-    external_directory.chmod(0o555)
-    observed_root = None
+    lease = tmp_path / "admit.1"
+    lease.mkdir()
+    observed = []
 
-    monkeypatch.setenv("TMPDIR", str(caller_root))
     monkeypatch.setenv("FEEDBAX_FULL_SUITE_DISABLE_XDIST", "1")
     monkeypatch.setattr(full_suite, "repo_root_from", lambda start: repo_root)
+    monkeypatch.setattr(full_suite, "lease_root", lambda: lease)
 
     def run_pytest(command, *, cwd, env, check):
-        nonlocal observed_root
-        observed_root = Path(env["TMPDIR"])
-        assert cwd == repo_root
-        assert check is False
-        assert observed_root.parent == caller_root
-        assert observed_root != caller_root
-        assert (observed_root / full_suite.TEMP_ROOT_MARKER).is_file()
-        sealed_snapshot = observed_root / "sealed repo snapshot"
-        if not sealed_snapshot.exists():
-            sealed_snapshot.mkdir()
-            sealed_file = sealed_snapshot / "large-fixture.bin"
-            sealed_file.write_bytes(b"fixture")
-            sealed_file.chmod(0o444)
-            os.link(caller_sentinel, sealed_snapshot / "hardlinked-cache-entry")
-            (sealed_snapshot / "external-link").symlink_to(external_directory, target_is_directory=True)
-            sealed_snapshot.chmod(0o555)
+        observed.append((env["TMPDIR"], env["ADMIT_ROOT"], "ADMIT_LEASE" in env))
+        (Path(env["TMPDIR"]) / "written-by-a-group").write_text("x", encoding="utf-8")
         return subprocess.CompletedProcess(command, returncode)
 
     monkeypatch.setattr(full_suite.subprocess, "run", run_pytest)
 
     assert full_suite.main([]) == returncode
-    assert observed_root is not None
-    assert not observed_root.exists()
-    assert caller_sentinel.read_text(encoding="utf-8") == "caller-owned"
-    if os.name != "nt":
-        assert stat.S_IMODE(caller_sentinel.stat().st_mode) == 0o444
-    assert stat.S_IMODE(external_directory.stat().st_mode) == 0o555
-    external_directory.chmod(0o755)
+    assert observed
+    assert set(observed) == {(str(lease), str(lease), "ADMIT_LEASE" in os.environ)}
+    assert (lease / "written-by-a-group").is_file()
 
 
-def test_main_removes_sealed_temporary_tree_after_interruption(monkeypatch, tmp_path: Path) -> None:
-    full_suite = load_full_suite_module()
-    repo_root = Path(__file__).resolve().parents[1]
-    caller_root = tmp_path / "caller root"
-    caller_root.mkdir()
-    observed_root = None
+@pytest.mark.real_process("A controller process is started and killed.")
+def test_a_killed_run_leaves_no_root_once_admit_reaps_its_lease(tmp_path: Path) -> None:
+    """The controller's root belongs to its lease: killing the controller without cleanup, then any `admit` call, removes it."""
+    admit_dir, roots = tmp_path / "ledger", tmp_path / "roots"
+    admit_dir.mkdir()
+    roots.mkdir()
+    environment = {
+        **{name: value for name, value in os.environ.items() if not name.startswith("ADMIT_")},
+        "ADMIT_DIR": str(admit_dir),
+        "ADMIT_ROOTS_DIR": str(roots),
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+    }
+    controller = subprocess.Popen(
+        [
+            sys.executable, "-c",
+            "import sys; sys.path.insert(0, 'scripts'); import full_suite, pathlib, time;"
+            "root = full_suite.lease_root(); (root / 'fixture.bin').write_bytes(b'x' * 4096);"
+            "print(root, flush=True); sys.stdin.read()",
+        ],
+        cwd=Path(__file__).resolve().parents[1], env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        root = Path(controller.stdout.readline().strip())
+        assert root.parent == roots and (root / "fixture.bin").is_file()
+    finally:
+        controller.kill()
+        controller.wait()
 
-    monkeypatch.setenv("TMPDIR", str(caller_root))
-    monkeypatch.setenv("FEEDBAX_FULL_SUITE_DISABLE_XDIST", "1")
-    monkeypatch.setattr(full_suite, "repo_root_from", lambda start: repo_root)
-
-    def interrupt_pytest(command, *, cwd, env, check):
-        nonlocal observed_root
-        observed_root = Path(env["TMPDIR"])
-        sealed_snapshot = observed_root / "sealed-repo-snapshot"
-        sealed_snapshot.mkdir()
-        sealed_file = sealed_snapshot / "partial-fixture.bin"
-        sealed_file.write_bytes(b"partial")
-        sealed_file.chmod(0o444)
-        sealed_snapshot.chmod(0o555)
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(full_suite.subprocess, "run", interrupt_pytest)
-
-    with pytest.raises(KeyboardInterrupt):
-        full_suite.main([])
-
-    assert observed_root is not None
-    assert not observed_root.exists()
-    assert caller_root.exists()
-
-
-def test_temporary_root_cleanup_refuses_missing_ownership_marker(tmp_path: Path) -> None:
-    full_suite = load_full_suite_module()
-    caller_root = tmp_path / "caller-root"
-    caller_root.mkdir()
-    with pytest.raises(
-        full_suite.TemporaryRootOwnershipError,
-        match="refusing to remove unverified suite temporary root",
-    ):
-        with full_suite.owned_suite_temporary_root({"TMPDIR": str(caller_root)}) as owned_root:
-            sealed_directory = owned_root / "sealed"
-            sealed_directory.mkdir()
-            sealed_file = sealed_directory / "read-only"
-            sealed_file.write_text("caller-like", encoding="utf-8")
-            sealed_file.chmod(0o444)
-            sealed_directory.chmod(0o555)
-            (owned_root / full_suite.TEMP_ROOT_MARKER).unlink()
-
-    assert owned_root.is_dir()
-    assert owned_root.parent == caller_root
-    assert stat.S_IMODE(sealed_directory.stat().st_mode) == 0o555
-    assert stat.S_IMODE(sealed_file.stat().st_mode) == 0o444
-    sealed_directory.chmod(0o755)
-    shutil.rmtree(owned_root)
+    subprocess.run(["admit", "status"], env=environment, capture_output=True, timeout=HANG_SECONDS, check=True)
+    wait_until(lambda: not root.exists())
 
 
 def test_auto_workers_and_native_threads_have_explicit_budgets(monkeypatch, tmp_path) -> None:
@@ -382,11 +332,11 @@ def test_session_worker_count_and_booking_follow_what_it_runs(tmp_path, selectio
 
 
 @pytest.mark.parametrize(
-    ("returncode", "raw_written", "cleanup_interrupted"),
-    [(0, True, False), (7, True, False), (7, False, False), (7, True, True)],
+    ("returncode", "raw_written"),
+    [(0, True), (7, True), (7, False)],
 )
 def test_profile_records_its_execution_and_redacts_argument_values(
-    monkeypatch, tmp_path: Path, returncode: int, raw_written: bool, cleanup_interrupted: bool
+    monkeypatch, tmp_path: Path, returncode: int, raw_written: bool
 ) -> None:
     full_suite = load_full_suite_module()
     repo = tmp_path / "private checkout"
@@ -394,6 +344,9 @@ def test_profile_records_its_execution_and_redacts_argument_values(
     monkeypatch.setattr(full_suite, "repo_root_from", lambda start: repo)
     clock = [10.0]
     monkeypatch.setattr(full_suite.time, "perf_counter", lambda: clock[0])
+    lease = tmp_path / "admit.1"
+    lease.mkdir()
+    monkeypatch.setattr(full_suite, "lease_root", lambda: lease)
 
     def run_pytest(command, *, cwd, env, check):
         if "scripts.pytest_suite_profile" not in command:
@@ -419,36 +372,14 @@ def test_profile_records_its_execution_and_redacts_argument_values(
 
     monkeypatch.setattr(full_suite.subprocess, "run", run_pytest)
     output = tmp_path / "diagnostics.json"
-    remove_tree = full_suite.shutil.rmtree
-
-    def finish_cleanup(path):
-        pending = json.loads(output.read_text())
-        assert pending["execution"] == {
-            "elapsed_seconds": 2.0,
-            "returncode": returncode,
-            "cleanup_complete": False,
-        }
-        remove_tree(path)
-        clock[0] += 3.0
-        if cleanup_interrupted:
-            raise KeyboardInterrupt
-
-    monkeypatch.setattr(full_suite.shutil, "rmtree", finish_cleanup)
-    if cleanup_interrupted:
-        with pytest.raises(KeyboardInterrupt):
-            full_suite.main(["--profile-json", str(output), str(repo)])
-    else:
-        assert full_suite.main(["--profile-json", str(output), str(repo)]) == returncode
+    assert full_suite.main(["--profile-json", str(output), str(repo)]) == returncode
     text = output.read_text()
     assert str(repo) not in text
     data = json.loads(text)
     assert data["execution"]["returncode"] == returncode
-    assert data["execution"]["elapsed_seconds"] == (2.0 if cleanup_interrupted else 5.0)
-    assert data["execution"]["cleanup_complete"] is not cleanup_interrupted
-    assert data["complete"] == (raw_written and not cleanup_interrupted)
-    if cleanup_interrupted:
-        assert data["incomplete_reason"] == "suite temporary-root cleanup has not completed"
-    elif not raw_written:
+    assert data["execution"]["elapsed_seconds"] == 2.0
+    assert data["complete"] == raw_written
+    if not raw_written:
         assert data["incomplete_reason"] == "pytest exited without session diagnostics"
     if raw_written:
         assert data["fixtures"]["module:expensive"]["seconds"] == 12.0
