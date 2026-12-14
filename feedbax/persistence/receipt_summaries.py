@@ -486,10 +486,7 @@ class ReceiptSummaries:
                     values = {name: self._read(store, name) for name in names}
                 else:
                     with store._shared_lock():
-                        values = {
-                            name: self._read(store, name) for name, _ in ref_files(store)
-                            if not any(part.startswith(".") for part in name.split("/"))
-                        }
+                        values = {name: self._read(store, name) for name, _ in ref_files(store)}
                 made = [self._ref_summary(store, name, value) for name, value in values.items() if value is not None]
                 self.ensure(closure or ReceiptClosure(store), (ref for item in made for ref in item.receipts))
                 gone = [name for name, value in values.items() if value is None]

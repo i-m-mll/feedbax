@@ -96,7 +96,7 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     (("format 1 Store",), "new Host home"),
     ((FRESH, "run until", "format 3 Store"), "resume"),
     ((FRESH, "run until", "format 4 Store"), "resume converted"),
-    ((FRESH, "run until", "add set-aside reader", "format 4 Store and Host"), "status converted"),
+    ((FRESH, "run until", "add set-aside reader", "retire and side run", "format 4 Store and Host"), "status converted"),
     ((FRESH, "run until", "resume", "format 3 Store"), "collect"),
     (("format 3 Store",), "collect"),
     (("format 3 Store",), "add reader of an intermediate update"),
@@ -417,12 +417,14 @@ def test_a_train_stopped_before_the_store_converts_resumes_after_it(workspace, r
 def test_a_conversion_reads_each_record_once_and_opens_no_output_but_a_dataset_header(journey, reference, tmp_path):
     """The cost of converting the owner's Store to the new request ids follows the results it converts
     ([issue:dad0e56] comment f646f828). Copies of one format 4 Store differ from it in one size each: one result
-    fewer (the Report, which is left); two more attempts of every result, each with JSON outputs of its own; and the results of another Store,
-    which the conversion leaves as they are. Each record is parsed once, so an attempt adds its receipt and nothing
-    else, and another result its own records; each request the conversion changes is decoded once; no output is
-    opened but the header of a dataset of a restated request. Caught: a request decoded again for each attempt or for a
-    request left as it is; an output parsed as a record; a dataset header read again for each attempt or for a result
-    left as it is."""
+    fewer (the Report, which is left); two more attempts of every result, each with JSON outputs of its own; the
+    results of another Store, which the conversion leaves as they are; and those results with another attempt each
+    whose datasets are not kept, each with a descriptor object as large as an owner's. Each record is parsed once, so
+    an attempt adds its receipt and nothing else, and another result its own records; each request the conversion
+    changes is decoded once; no output is opened but the header of a dataset of a restated request, and a not-kept
+    dataset's descriptor only when its request's step-label values change. Caught: a request decoded again for each
+    attempt or for a request left as it is; an output or a descriptor object parsed as a record; a dataset header
+    read again for each attempt or for a result left as it is."""
     from feedbax.contracts import request_identity
     from feedbax.persistence import request_restatement
     from tests.support.store_format import format_four
@@ -485,10 +487,35 @@ def test_a_conversion_reads_each_record_once_and_opens_no_output_but_a_dataset_h
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(path, target)
 
+    def described(root: Path) -> None:
+        with_other_results(root)
+        other = reference.journey.store.root
+        for path in sorted((other / "refs" / "attempts").iterdir()):
+            digest = json.loads(path.read_bytes())["receipt"][0]
+            receipt = json.loads((other / "artifacts" / "sha256" / digest[:2] / digest).read_bytes())
+            attempt = hashlib.sha256(f"{receipt['attempt']} described".encode()).hexdigest()[:32]
+            descriptor = canonical_json_v2_bytes({
+                "schema_version": "feedbax.array_container.v1", "attempt": attempt,
+                "coords": [f"member-{index}" for index in range(30_000)],
+            })
+            products = {role: [
+                item | {"kept": False, "descriptor_object": [hashlib.sha256(descriptor).hexdigest(), len(descriptor)]}
+                if item["content"]["media_type"] == DATASET_MEDIA_TYPE else item for item in items
+            ] for role, items in receipt["products"].items()}
+            if products == receipt["products"]:
+                continue
+            for data in (descriptor, canonical_json_v2_bytes(receipt | {"attempt": attempt, "products": products})):
+                digest = hashlib.sha256(data).hexdigest()
+                (folder := root / "artifacts" / "sha256" / digest[:2]).mkdir(exist_ok=True)
+                (folder / digest).write_bytes(data)
+            ref = json.loads(path.read_bytes()) | {"receipt": [digest, len(data)]}
+            (root / "refs" / "attempts" / attempt).write_bytes(canonical_json_v2_bytes(ref))
+
     base = converted("base")
     fewer = converted("fewer", without_report)
     more = converted("attempts", attempted)
     other = converted("other", with_other_results)
+    descriptors = converted("descriptors", described)
     receipt = "feedbax.proof.effective-success.v2"
     assert base["decoded"] and base["datasets_rewritten"], base
     assert fewer["left"] == base["left"] - 1 and sum(fewer["opened"].values()) < sum(base["opened"].values()), (
@@ -502,6 +529,13 @@ def test_a_conversion_reads_each_record_once_and_opens_no_output_but_a_dataset_h
         key: base[key] for key in ("decoded", "dataset_headers_read", "datasets_rewritten", "bytes_copied")
     }, (other, base)
     assert other["requests_restated"] > base["requests_restated"], (other, base)
+    added = descriptors["opened"][receipt] - other["opened"][receipt]
+    assert added and descriptors["opened"] == other["opened"] | {receipt: other["opened"][receipt] + added}, (
+        descriptors, other,
+    )
+    assert {kind: size for kind, size in descriptors["parsed_bytes"].items() if kind != receipt} == {
+        kind: size for kind, size in other["parsed_bytes"].items() if kind != receipt
+    }, (descriptors, other)
 
 
 def test_a_conversion_stopped_part_way_finishes_when_the_store_is_next_opened(journey, reference, tmp_path, monkeypatch):

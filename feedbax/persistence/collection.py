@@ -14,10 +14,12 @@ from datetime import datetime
 import os
 
 from feedbax.contracts.job_bindings import JobBinding
+from feedbax.contracts.refusal import Refused, RetiredBeforeConversion
 from feedbax.persistence import trash
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.liveness import CollectionPlan, Days, DocumentRoot, Refusal, Removal, plan_collection
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
+from feedbax.persistence.request_restatement import read_conversion
 from feedbax.persistence.retirement import (
     RetirementPlan, RetirementRecord, RetirementRefused, Selection, StoreFile, commit, forget_removed,
     plan_retirement, retirement_record,
@@ -157,6 +159,8 @@ def restore(store: ImmutableArtifactBlobProvider, record: str | None) -> Restore
             (name,) = names
         found = retirement_record(store, name)
         assert found is not None
+        if name in read_conversion(store).retired:
+            raise Refused(RetiredBeforeConversion(record=name))
         if not trash.folder(store.root, name).is_dir():
             raise ValueError(f"The trash no longer holds removal {name}")
         files = sorted(trash.files(store.root, name))

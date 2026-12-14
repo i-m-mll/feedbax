@@ -440,6 +440,21 @@ def add_set_aside_reader(journey: Journey) -> None:
     journey.run("aside_train", "loss_figure")
 
 
+SIDE_RUNS = ("restarted", "aside_train")
+"""The Trains `retire and side run` launches a side run of: one the conversion restates, one it sets aside."""
+
+
+def retire_and_side_run(journey: Journey) -> None:
+    """Retire the Report's result and Run it, which makes it again, then launch a side run of the restarted Train and
+    one of the Train that reads the stacked Analyze's summary."""
+    (request,) = {result["request_id"] for result in journey.succeeds("result", "outputs", "report")["results"]}
+    _apply(journey, ("store", "retire", ".", "--request", request), "--reason", "journey")
+    journey.run("report")
+    for step in SIDE_RUNS:
+        launched = journey.succeeds("run", ".", step, "--set", "training_config.batch_size=3")
+        journey.settle(launched["submission"]["project_id"])
+
+
 def status_converted(journey: Journey) -> None:
     """Read the status and the jobs of a project whose Store converted while the Host held rows from before: every
     command answers, the blocked and the queued row read as ended by an earlier release, and Resume continues the Train
@@ -457,6 +472,7 @@ def status_converted(journey: Journey) -> None:
 
     code, out, err = journey.command("status", ".")
     assert code == 0, (out, err)
+    _history_and_side_runs_converted(journey)
     with journey.api() as client:
         listed = client.get("/api/jobs", params={"project": project_id(journey.folder)})
     assert listed.status_code == 200 and not listed.json()["unreadable"], listed.text
@@ -483,6 +499,44 @@ def status_converted(journey: Journey) -> None:
     collect(journey)
     assert all(journey.store.holds(ref) for ref in held), [ref.sha256 for ref in held if not journey.store.holds(ref)]
     resume_converted(journey)
+
+
+def _history_and_side_runs_converted(journey: Journey) -> None:
+    """The retirement made before the conversion is unchanged, listed and not restored, and of the side runs made
+    before it, the one whose request it restated is named by its new record id and states its new request, and the
+    other is set aside with its request. Caught: the conversion reads or restates a retirement record, or refuses for its ids of
+    results already gone; a retirement from before it is put back under ids this release does not read; a side run
+    keeps its old request or a ref name that is no longer its id, or stays listed when its request is set aside."""
+    from feedbax.contracts.refusal import RetiredBeforeConversion
+    from feedbax.contracts.side_run import SideRunRecord
+    from feedbax.persistence.request_restatement import read_conversion
+    from tests.support.refusals import written_refusals
+
+    conversion = read_conversion(journey.store)
+    (retired,) = (journey.store.root / "refs" / "retired").iterdir()
+    value = json.loads(retired.read_bytes())
+    assert value["roots"][0][0] == retired.name == hashlib.sha256(
+        journey.store.get_object(ContentObjectRef(tuple(value["roots"][0])))
+    ).hexdigest(), value
+    assert conversion.retired == {retired.name}, conversion.retired
+    assert journey.succeeds("store", "retired", retired.name)["record"] == retired.name
+    code, out, err = journey.command("store", "restore", retired.name, "--json")
+    assert code == 2 and [type(refusal) for refusal in written_refusals(err)] == [RetiredBeforeConversion], (out, err)
+    (side,) = (path for path in (journey.store.root / "refs" / "side-runs").rglob("*") if path.is_file())
+    record = SideRunRecord.model_validate_json(
+        journey.store.get_object(ContentObjectRef(tuple(json.loads(side.read_bytes())["roots"][0])))
+    )
+    assert record.step == SIDE_RUNS[0] and record.request_id in conversion.ids.values(), (record, conversion.ids)
+    assert record.id == side.name, (record.id, side.name)
+    side_request = record.request_id
+    (aside,) = (path for path in (journey.store.root / SET_ASIDE / "refs" / "side-runs").rglob("*") if path.is_file())
+    record = json.loads(journey.store.get_object(ContentObjectRef(tuple(json.loads(aside.read_bytes())["roots"][0]))))
+    assert record["step"] == SIDE_RUNS[1] and record["request_id"] in conversion.left, (record, conversion.left)
+    # Dismissed in the Store, since a copy of the journey is another project, whose side runs are under another scope.
+    journey.store.compare_and_swap_ref(
+        side.relative_to(journey.store.root / "refs").as_posix(), expected=json.loads(side.read_bytes()), replacement=None,
+    )
+    _apply(journey, ("store", "retire", ".", "--request", side_request), "--reason", "journey")
 
 
 SUMMARY = {"step": "analyze", "element": "summarize", "product": "summary"}
@@ -919,6 +973,7 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "resume converted": resume_converted,
     "status converted": status_converted,
     "add set-aside reader": add_set_aside_reader,
+    "retire and side run": retire_and_side_run,
     "add reader of the held checkpoint": add_held_reader,
     "add reader of an intermediate update": add_held_reader,
     "add synthesized train": add_synthesized_train,
