@@ -20,12 +20,10 @@ TypeScript API contracts are generated from Python models by [`scripts/generate_
 
 [`feedbax/web/app.py`](../feedbax/web/app.py) is the public FastAPI route inventory. Components, domains, and provider registries supply authoring metadata. The Scenario task-trial sampler, domain registry, and MuJoCo asset intake retain their explicit endpoints. The managed window uses Plan and Jobs for training and activity. The retired Studio training and simulation transports have no routes in this app.
 
-Analysis, figure, trajectory, statistics, and inspection routes are listed in the FastAPI route inventory. The managed Figures view comes from the selected authored analysis. The [downstream stability inventory](design/downstream_interface_stability.md) links the current managed interfaces and the historical ratification. See the [typed domain design](design/typed_subgraph_domains.md) for domain contracts.
+Analysis, figure, trajectory, statistics, and inspection routes are listed in the FastAPI route inventory. The managed Figures view comes from the selected authored analysis.
 
 ## Verification
 
 Follow the [source setup](../README.md) before running `scripts/dev.sh`. Its default launch creates a temporary home. `--home <dir>` keeps an explicit project and run home. `--preview` builds and serves the production browser bundle. Both modes proxy to the isolated loopback API. [`.claude/launch.json`](../.claude/launch.json) names both launch modes.
 
 From `web/`, `bun scripts/check-reachability.ts` checks the production import graph rooted at `main.tsx` and checks for exported API functions without references in that graph. `bun run check` runs it, in the affected gate when Studio's sources change and in the develop run. `bun run test:studio <spec-or-pattern>` starts a real isolated backend through the [Studio Playwright configuration](../web/playwright.studio.config.ts). It serves the production browser build and runs the iteration set; `bun run test:studio:all` adds the tests that start a job or are slow. `bun run test:e2e` runs the separate mocked smoke configuration.
-
-The older [web UI specification](WEB_UI_SPEC.md) and [design response](WEB_UI_RESPONSE_2026-01-27.md) record the architecture before the managed project window.

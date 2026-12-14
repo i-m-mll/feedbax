@@ -9,14 +9,12 @@ from scripts.reachability.imports import ROOT, module_files, unreachable
 
 RLRMP3 = "imported by rlrmp3, which tracks the installed release"
 REFERENCE_MECHANICS = "the pre-Studio mechanics stack: owner decision [issue:67e0db5] item 2"
-CONFORMANCE_KIT = "the downstream conformance kit: owner decision [issue:67e0db5] item 5"
 
 KEPT: dict[str, str] = {
     "feedbax.host.worker": "a Host worker role, which launcher.command loads by name",
     "feedbax.planner.compile_counts": "the compile's count hook, used by the count tests and scripts/compile_profile.py",
     "feedbax.mechanics.mjx_plant": REFERENCE_MECHANICS,
     "feedbax.mechanics.templates": REFERENCE_MECHANICS,
-    "feedbax.testing": CONFORMANCE_KIT,
     "feedbax.analysis.aligned": RLRMP3,
     "feedbax.analysis.linear_dataset": RLRMP3,
     "feedbax.analysis.operation_inputs": RLRMP3,

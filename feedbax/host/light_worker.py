@@ -63,7 +63,7 @@ from feedbax.host.light_jobs import (
     validate_light_request,
 )
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.evidence import release_staged, stage_outputs
+from feedbax.persistence.evidence import stage_outputs
 from feedbax.persistence.dataset import dataset_member, encode_dataset, hold_dataset, open_stored_dataset, publish_dataset, publish_encoded
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
 from feedbax.persistence.effective_success import SuccessView
@@ -75,7 +75,6 @@ from feedbax.plot.figure_labels import project_figure_task_labels
 
 if TYPE_CHECKING:
     from feedbax.analysis.operations import RegisteredOperation
-    from feedbax.contracts.receipt_validity import ResultReplay, ValidityCheckEvidence
     from feedbax.application.bundle import ApplicationRegistryBundle
     from feedbax.plugins.declarations import ResolvedDeclaration
 
@@ -408,27 +407,6 @@ def _publish_not_kept(
     )
 
 
-def check_light_environment(
-    store: ImmutableArtifactBlobProvider,
-    request: DecodedRequest,
-    bindings: Bindings,
-    products: Products,
-    attempt: str,
-) -> bool:
-    """Replay the ordinary operation without publishing a successful receipt."""
-    from feedbax.validity.light_products import light_product_matches
-
-    role, operation = validate_light_request(request, registry=operation_application())
-    candidate = _compute_products(store, request, bindings, attempt, role, operation)
-    try:
-        return candidate.keys() == products.keys() and all(
-            len(products[name]) == 1 and light_product_matches(store, products[name][0], items[0])
-            for name, items in candidate.items()
-        )
-    finally:
-        release_staged(store, attempt)
-
-
 def _compute_products(
     store: ImmutableArtifactBlobProvider, request: DecodedRequest, bindings: Bindings,
     attempt: str, role: str, operation: LightDeclaration | None,
@@ -548,23 +526,3 @@ def main(_argv: list[str]) -> int:
     append(log, "result", result, sync=True)
     return 0
 
-
-def replay_light(replay: ResultReplay, attempt: str) -> ValidityCheckEvidence:
-    """Repeat a quick result's computation and compare its products with the retained ones."""
-    from feedbax.contracts.receipt_validity import CheckOutcome, ValidityCheckEvidence
-
-    store = ImmutableArtifactBlobProvider(replay.store_root)
-    view = SuccessView(store)
-    previous = view.read_success(replay.receipt).receipt
-    if previous.request.id != replay.request_id or replay.checks != ("environment",):
-        raise ValueError("Quick replay needs the exact successful request and environment check")
-    view.verify_bindings(previous.request, previous.inputs, excluded=previous.excluded)
-    matches = check_light_environment(
-        store, view.read_request(previous.request), previous.inputs, previous.products,
-        attempt,
-    )
-    return ValidityCheckEvidence(environment=CheckOutcome(
-        outcome="equal" if matches else "different",
-        detail="Quick replay reproduced the retained products within tolerance." if matches
-        else "The quick replay's products differ from the retained products.",
-    ))

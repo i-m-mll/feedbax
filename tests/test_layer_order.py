@@ -73,7 +73,7 @@ LAYERS: tuple[tuple[str, ...], ...] = (
     ("feedbax.jobs", "feedbax.host_evidence", "feedbax.job_status"),
     ("feedbax.orchestration",),
     ("feedbax.web",),
-    ("feedbax.bin", "feedbax.desktop", "feedbax.governance", "feedbax.testing"),
+    ("feedbax.bin", "feedbax.desktop"),
     ("feedbax.__main__", "feedbax.cli"),
 )
 
@@ -86,10 +86,6 @@ UPWARD: dict[tuple[str, str], str] = {
     ),
     ("feedbax/component_registry/registry.py", "feedbax.compiler.normalization"): (
         "a component definition is stamped with versions by the compiler's normalization"
-    ),
-    ("feedbax/contracts/component.py", "feedbax.application.composition"): (
-        "the v3 component-definition migration runs inside validation, which has no registry to pass, so it reads "
-        "the loaded application's component registry"
     ),
     ("feedbax/contracts/model_input.py", "feedbax.tasks.registry"): (
         "reading a stored Python task input resolves its selection through the task registry it is given"

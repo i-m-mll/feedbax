@@ -158,7 +158,7 @@ def test_component_pack_collision_leaves_no_partial_registration() -> None:
 
     registry = installed_component_registry()
     register_owners(registry, "test", PluginGain)
-    with pytest.raises(ValueError, match="reserved"):
+    with pytest.raises(ValueError, match="already registered"):
         register_owners(registry, "test", _PluginGain, PluginGain)
     assert registry.get("test._PluginGain") is None
     register_owners(registry, "test", _PluginGain)
@@ -567,7 +567,7 @@ def test_absent_downstream_owner_fails_with_actionable_message() -> None:
     assert "rlrmp.LegacyGain" in message
 
 
-def test_loaded_owner_without_migration_edge_fails_with_version_context() -> None:
+def test_loaded_owner_refuses_a_type_it_does_not_declare() -> None:
     class CurrentGain(Gain):
         pass
 
@@ -575,21 +575,17 @@ def test_loaded_owner_without_migration_edge_fails_with_version_context() -> Non
     register_owners(registry, "rlrmp", CurrentGain)
     with pytest.raises(ValueError) as exc_info:
         spec_to_graph(_single_node_spec("rlrmp.UnsupportedGain", {"gain": 1.0}), registry)
-    message = str(exc_info.value)
-    assert "No component migration registered" in message
-    assert "owner='rlrmp'" in message
-    assert "rlrmp.UnsupportedGain" in message
+    assert "Unknown component type 'rlrmp.UnsupportedGain'" in str(exc_info.value)
 
 
-def test_unsupported_component_parameter_schema_fails_with_current_version() -> None:
+def test_other_revision_is_refused_with_both_revisions() -> None:
     registry = installed_component_registry()
 
     with pytest.raises(ValueError) as exc_info:
         registry.resolve_component_spec("feedbax.Gain", {"scale": 1.0}, revision=999)
-    message = str(exc_info.value)
-    assert "No component migration registered" in message
-    assert "999" in message
-    assert "current_revision=1" in message
+    assert str(exc_info.value) == (
+        "Component 'feedbax.Gain' is written at revision 999; its current revision is 1"
+    )
 
 
 class _TypedGainParams(BaseModel):

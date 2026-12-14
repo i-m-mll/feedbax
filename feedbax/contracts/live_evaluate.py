@@ -59,15 +59,6 @@ def slot_block(slot: str) -> tuple[str, dict[str, range]] | None:
     return origin, elements
 
 
-def block_sizes(computation: ComputationTrace, coordinate: int | None) -> dict[str, int] | None:
-    """The elements per block of each dimension with which a recorded Evaluate ran the checkpoint at `coordinate`."""
-    for start in computation.starts:
-        named = slot_block(start.slot)
-        if named is not None and named[0] == _origin(coordinate):
-            return {dim: len(elements) for dim, elements in named[1].items()}
-    return None
-
-
 def _tiles(blocks: list[dict[str, range]], sizes: Mapping[str, int]) -> bool:
     """Whether the blocks are every block of one equal size per dimension, the last of each dimension short."""
     if not blocks or any(block.keys() != sizes.keys() for block in blocks):

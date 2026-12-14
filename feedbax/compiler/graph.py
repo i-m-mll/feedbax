@@ -314,13 +314,11 @@ def _require_version(family: str, value: str, current: str) -> str:
     return value
 
 
-def migrate_graph_spec(
-    payload: GraphSpec | Mapping[str, Any], *, component_registry: ComponentRegistry
-) -> Any:
+def migrate_graph_spec(payload: GraphSpec | Mapping[str, Any]) -> Any:
     """Call the public migration boundary without creating an import cycle."""
     from feedbax.contracts.migrations import migrate_graph_spec as migrate
 
-    return migrate(payload, component_registry=component_registry)
+    return migrate(payload)
 
 
 T = TypeVar("T")
@@ -584,7 +582,7 @@ def resolve_graph(
     )
 
     def parse_graph() -> tuple[Any, GraphSpec]:
-        migration = migrate_graph_spec(document.graph, component_registry=component_registry)
+        migration = migrate_graph_spec(document.graph)
         graph = GraphSpec.model_validate(migration.payload)
         if conflict := next(graph_input_driver_conflicts(graph, "/graph"), None):
             raise conflict
