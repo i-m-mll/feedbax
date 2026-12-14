@@ -250,7 +250,7 @@ class _Check:
             except (ValueError, OSError, KeyError) as error:
                 self.incomplete(f"successful attempt {attempt}", str(error))
         for name, path in ref_files(self.store):
-            if name.startswith(f"{ATTEMPT_REFS}/") or any(part.startswith(".") for part in name.split("/")):
+            if name.startswith(f"{ATTEMPT_REFS}/"):
                 continue
             try:
                 self.ref(closure, name, read_ref_file(self.store, name, path)[1])

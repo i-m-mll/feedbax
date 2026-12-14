@@ -19,9 +19,16 @@ in turn. The conversion is therefore one pass over the records the Store's refs 
 - every other record has each old id and old digest it states replaced.
 
 No other output is opened: the rule leaves a figure or Report whose request id changes, since what it states of its
-inputs is drawn, and cannot be read. The files an attempt keeps outside the objects (its checkpoint directory, its
-run manifest, a manifest reference) are rewritten in place the same way, and then every ref: a run ref moves to its new
-request's name.
+inputs is drawn, and cannot be read. A not-kept dataset's descriptor object is read only when its request's step-label
+values change. The files an attempt keeps outside the objects (its checkpoint directory, its run manifest, a manifest
+reference) are rewritten in place the same way, and then every ref: a run ref moves to its new request's name, and a
+side run's ref to its record's new id.
+
+The conversion declares every family of refs and every entry of the Store's folder it knows, with what it does to each
+(`REF_FAMILIES`, `STORE_ENTRIES`); one it does not know stops it before it writes anything. The Store's history (its
+retirement records and its trash) is not read and not changed: a retirement record keeps the ids its results had, and
+the conversion's record names each retirement made before it, which is then never restored. An unfinished retirement
+stops the conversion.
 
 A request the rule leaves, and every record that states it, is set aside whole under its old id: each ref and attempt
 file that states it, or names one of its records, moves under `SET_ASIDE` in the Store's folder, where no reader of
@@ -49,7 +56,7 @@ import json
 from pathlib import Path
 import re
 import time
-from typing import Any, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 
 from feedbax._atomic import write_bytes_atomic
 from feedbax.contracts.artifact_custody import ContentObjectRef
@@ -60,7 +67,10 @@ from feedbax.contracts.store_closure import StoreClosureRef
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.persistence.array_container import open_array_container, restated_container
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
+from feedbax.persistence.store_journal import JOURNAL
 from feedbax.persistence.store_refs import ref_files
+from feedbax.persistence.store_snapshot import RETIRED_REFS, RETIRING_REF
+from feedbax.persistence.trash import TRASH
 
 REQUEST_ID = re.compile(r"(train|evaluate|analyze|synthesize|render|report):[0-9a-f]{64}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -70,6 +80,7 @@ STEP_LABEL_VALUE = re.compile(r"members-[0-9a-f]{64}(-[0-9]+)?")
 """A step label's value, which digests the references of the members it names (`store_format._request_id_rule`)."""
 RECEIPT_SCHEMA = "feedbax.proof.effective-success.v2"
 CHECKPOINT_MANIFEST_SCHEMA = "feedbax.method_checkpoint.v1"
+SIDE_RUN_SCHEMA = "feedbax.side_run.v1"
 RECORD_REF = "conversions/request-ids"
 """The ref naming the record of each converted request's old and new id, and of each request set aside with why."""
 SET_ASIDE_REF = "conversions/set-aside"
@@ -83,6 +94,24 @@ _LARGEST_RECORD = 64 * 2**20
 _ATTEMPT_FILES = ("checkpoints", "manifests", "references")
 """The Store's folders of files that are not objects: each Train attempt's checkpoint directory and run manifest, and
 each manifest reference."""
+
+type Family = Literal["results", "packets", "history", "unfinished", "own"]
+"""What the conversion does to a family of refs: restates and moves the results it names (``results``), and also stops
+if one is set aside (``packets``, receipts of imported or delivered results, several per ref); reads and changes
+nothing of the Store's history (``history``); stops (``unfinished``, a retirement not finished); or skips its own
+records (``own``)."""
+REF_FAMILIES: dict[str, Family] = {
+    "runs/": "results", "attempts/": "results", "jobs/": "results", "held/": "results", "checkpoints/": "results",
+    "execution/staged/": "results", "execution/checkpoints/": "results", "side-runs/": "results",
+    "packets/": "packets", f"{RETIRED_REFS}/": "history", RETIRING_REF: "unfinished", "conversions/": "own",
+}
+"""Every family of refs the conversion knows, by the prefix of its refs' names, or a ref's whole name."""
+STORE_ENTRIES = frozenset((
+    "store.json", "artifacts", "refs", *_ATTEMPT_FILES, TRASH, "conversions", "index", "integrity", JOURNAL,
+))
+"""Every entry of the Store's folder the conversion knows, apart from dot-files: the objects, the refs and the files of
+attempts, which it restates; the trash, which is history, and its own records, which it does not read; the manifest
+index, the damage record and the journal, which state no request id it changes."""
 
 type Json = Any
 type KeyMap = dict[str, dict[str, str]]
@@ -148,7 +177,6 @@ class Tally:
 
 @dataclass(frozen=True)
 class _Record:
-    path: Path
     value: dict
     data: bytes
     strings: frozenset[str]
@@ -172,6 +200,8 @@ class Conversion:
     """Each restated request's member keys, by its old id."""
     held: tuple[ContentObjectRef, ...] = ()
     """Every object of the results set aside."""
+    retired: frozenset[str] = frozenset()
+    """The retirement records the Store held when it was converted, which state the ids before it."""
     tally: Tally = field(default_factory=Tally)
 
 
@@ -195,6 +225,8 @@ class _Pass:
         """For each restated request, by its old id, the new value of each step-label value its datasets may state."""
         self.olds: dict[str, str] = {}
         self.headers: dict[str, tuple[Json, set[str]] | None] = {}
+        self.side_runs: dict[str, str] = {}
+        """Each restated side run's new record id, by its old."""
         self.aside: set[str] = set()
         """Every record left under its old id."""
         self.attempts: dict[str, str] = {}
@@ -211,8 +243,23 @@ class _Pass:
         """The record ``digest`` names, read once; nothing for an output, an object that is no record, or one that is
         absent."""
         self.seen.add(digest)
-        if digest in self.outputs:
+        if digest in self.outputs or (parsed := self._parsed(digest)) is None:
             return None
+        data, value = parsed
+        strings: set[str] = set()
+        named: list[dict] = []
+        _scan(value, strings, named)
+        found = self.records[digest] = _Record(
+            value, data, frozenset(strings),
+            frozenset(text for text in strings if _DIGEST.fullmatch(text)),
+            frozenset(text for text in strings if REQUEST_ID.fullmatch(text)),
+        )
+        self._index(digest, found, named)
+        return found
+
+    def _parsed(self, digest: str) -> tuple[bytes, dict] | None:
+        """The bytes and value of the JSON object ``digest`` names, parsed and tallied; nothing for an object that is
+        no JSON object, or that is absent."""
         path = self.object_path(digest)
         try:
             with path.open("rb") as file:
@@ -225,19 +272,10 @@ class _Pass:
             value = strict_json_loads(data)
         except ValueError:
             return None
-        strings: set[str] = set()
-        named: list[dict] = []
-        _scan(value, strings, named)
         kind = value.get("schema_version") or value.get("schema") or "other"
         self.done.tally.opened[kind] += 1
         self.done.tally.parsed[kind] += len(data)
-        found = self.records[digest] = _Record(
-            path, value, data, frozenset(strings),
-            frozenset(text for text in strings if _DIGEST.fullmatch(text)),
-            frozenset(text for text in strings if REQUEST_ID.fullmatch(text)),
-        )
-        self._index(digest, found, named)
-        return found
+        return data, value
 
     def _index(self, digest: str, record: _Record, named: list[dict]) -> None:
         value = record.value
@@ -248,7 +286,10 @@ class _Pass:
             self.effective.setdefault(value["effective"], set()).add(digest)
             self.receipts.setdefault(value["request"]["id"], []).append(digest)
             for items in (*value["products"].values(), *value["inputs"].values()):
-                self.outputs.update(item["content"]["sha256"] for item in items)
+                for item in items:
+                    self.outputs.add(item["content"]["sha256"])
+                    if (descriptor := item.get("descriptor_object")) is not None:
+                        self.outputs.add(descriptor[0])
         if value.get("schema_version") == CHECKPOINT_MANIFEST_SCHEMA:
             self.states[_checkpoint_state(value)] = digest
         if isinstance(attempt := value.get("attempt"), str) and isinstance(request := value.get("request"), dict):
@@ -358,9 +399,10 @@ class _Pass:
                     ) in restated:
                         continue
                     if item.get("kept") is False:
-                        descriptor = self.records.get(item["descriptor_object"][0])
+                        descriptor = self._parsed(item["descriptor_object"][0])
                         if descriptor is not None and any(
-                            values.get(text) != text for text in descriptor.strings if STEP_LABEL_VALUE.fullmatch(text)
+                            values.get(text) != text for text in _strings(descriptor[1])
+                            if STEP_LABEL_VALUE.fullmatch(text)
                         ):
                             return f"its output {item['name']} is not kept, and states a step label's value it changes"
                         continue
@@ -411,6 +453,10 @@ class _Pass:
             return
         if value.get("schema_version") == CHECKPOINT_MANIFEST_SCHEMA:
             self.done.strings[_checkpoint_state(record.value)] = _checkpoint_state(value)
+        if value.get("schema_version") == SIDE_RUN_SCHEMA:
+            from feedbax.contracts.side_run import SideRunRecord
+
+            self.side_runs[SideRunRecord.model_validate(record.value).id] = SideRunRecord.model_validate(value).id
         self._write(digest, record, _encoded_like(record.data, record.value, value))
 
     def _write(self, digest: str, record: _Record, data: bytes) -> None:
@@ -445,9 +491,12 @@ class _Pass:
         record what was converted first. The caller holds the Store's exclusive lock."""
         store, tally = self.store, self.done.tally
         start = time.perf_counter()
-        refs = {
-            name: store.read_ref(name) for name, _ in ref_files(store) if name not in (RECORD_REF, SET_ASIDE_REF)
-        }
+        families = _families(store)
+        refs = {name: store.read_ref(name) for name, family in families.items() if family in ("results", "packets")}
+        self.done.retired = frozenset(
+            name.removeprefix(f"{RETIRED_REFS}/") for name, family in families.items() if family == "history"
+            and name.startswith(f"{RETIRED_REFS}/")
+        )
         files = [(path, data, strict_json_loads(data)) for path, data in _attempt_files(store)]
         self.reach([*refs.values(), *(value for _, _, value in files)])
         tally.seconds["reach"] = time.perf_counter() - start
@@ -458,6 +507,8 @@ class _Pass:
         aside_files = [(path, value) for path, _, value in files if _unit(store, path) in units]
         for name in sorted(aside_refs):
             self._owned(f"ref {name}", name, [refs[name]])
+            if families[name] == "packets":
+                raise ValueError(f"The conversion would set aside ref {name}, which names a result it sets aside")
         for unit in sorted(units):
             values = [value for path, value in aside_files if _unit(store, path) == unit]
             self._owned(unit.relative_to(store.root).as_posix(), unit.relative_to(store.root).as_posix(), values)
@@ -505,6 +556,8 @@ class _Pass:
                 if isinstance(value, dict):
                     if isinstance(request := value.get("request"), dict) and isinstance(request.get("id"), str):
                         owners.add(request["id"])
+                    if isinstance(request := value.get("request_id"), str):
+                        owners.add(request)
                     for key in ("attempt", "run_id"):
                         if isinstance(attempt := value.get(key), str) and attempt in self.attempts:
                             owners.add(self.attempts[attempt])
@@ -548,7 +601,7 @@ class _Pass:
     def _move_ref(self, name: str, value: Json) -> None:
         store, done = self.store, self.done
         replacement = _substituted(value, done)
-        renamed = "/".join(done.ids.get(part, part) for part in name.split("/"))
+        renamed = "/".join(done.ids.get(part, self.side_runs.get(part, part)) for part in name.split("/"))
         if renamed == name:
             if replacement != value and not store.compare_and_swap_ref(name, expected=value, replacement=replacement):
                 raise ValueError(f"The Store ref {name} changed during its conversion")
@@ -591,10 +644,12 @@ def _record(store: ImmutableArtifactBlobProvider, done: Conversion) -> None:
         )
     converted = earlier.ids | done.ids
     left = {request: reason for request, reason in (earlier.left | done.left).items() if request not in converted}
+    retired = earlier.retired | done.retired
     ref = store.store_object(canonical_json_v2_bytes({
         "schema_version": _RECORD_SCHEMA,
         "converted": [{"old": old, "new": new} for old, new in sorted(converted.items())],
         "left": [{"request": request, "reason": reason} for request, reason in sorted(left.items())],
+        **({"retired": sorted(retired)} if retired else {}),
         "at": datetime.now(UTC).isoformat(),
     }))
     store.compare_and_swap_ref(
@@ -604,7 +659,7 @@ def _record(store: ImmutableArtifactBlobProvider, done: Conversion) -> None:
 
 def read_conversion(store: ImmutableArtifactBlobProvider) -> Conversion:
     """What the Store's record states was converted: each request's new id by its old, each request left with why,
-    and every object of the results set aside."""
+    every object of the results set aside, and the retirement records made before the conversion."""
     value, aside = store.read_ref(RECORD_REF), store.read_ref(SET_ASIDE_REF)
     held = () if aside is None else cast(tuple[ContentObjectRef, ...], StoreClosureRef.model_validate(aside).roots)
     if value is None:
@@ -614,15 +669,40 @@ def read_conversion(store: ImmutableArtifactBlobProvider) -> Conversion:
         ids={item["old"]: item["new"] for item in record["converted"]},
         left={item["request"]: item["reason"] for item in record["left"]},
         held=held,
+        retired=frozenset(record.get("retired", ())),
     )
 
 
 def stating(store: ImmutableArtifactBlobProvider, requests: Collection[str]) -> list[str]:
     """Each ref and attempt file of ``store`` that states one of ``requests``, in its name or its value: none after
     a conversion, of the requests it restated under another id or set aside."""
-    found = [f"refs/{name}" for name, path in ref_files(store) if _states(f"{name} {path.read_text()}", requests)]
+    found = [
+        f"refs/{name}" for name, family in _families(store).items() if family in ("results", "packets")
+        and _states(f"{name} {store._ref_path(name).read_text()}", requests)
+    ]
     found += [path.relative_to(store.root).as_posix() for path, data in _attempt_files(store) if _states(data.decode(), requests)]
     return found
+
+
+def _families(store: ImmutableArtifactBlobProvider) -> dict[str, Family]:
+    """The family of each ref of ``store``; raises, before anything is written, for an entry of the Store's folder or
+    a ref of a family the conversion does not know, and for an unfinished retirement."""
+    unknown = sorted(
+        entry.name for entry in store.root.iterdir() if entry.name[:1] != "." and entry.name not in STORE_ENTRIES
+    )
+    if unknown:
+        raise ValueError(f"The Store holds {unknown[0]}, which its conversion does not know")
+    families: dict[str, Family] = {}
+    for name, _ in ref_files(store):
+        family = next((family for prefix, family in REF_FAMILIES.items() if name == prefix or (
+            prefix.endswith("/") and name.startswith(prefix)
+        )), None)
+        if family is None:
+            raise ValueError(f"The Store holds ref {name}, of a family its conversion does not know")
+        if family == "unfinished":
+            raise ValueError("A retirement of the Store is unfinished; finish it before the Store is converted")
+        families[name] = family
+    return families
 
 
 def _states(text: str, requests: Collection[str]) -> bool:

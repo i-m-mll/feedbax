@@ -202,3 +202,26 @@ def test_a_publish_and_a_lookup_cost_the_same_however_many_results_the_store_hol
         costs[size] = (_publish_cost(store, f"cost-{size:04}"), _lookup_reads(store, target, monkeypatch))
         held += 1
     assert costs[50] == costs[200] == costs[800], costs
+
+
+def _files(root: Path) -> dict[str, bytes]:
+    return {path.relative_to(root).as_posix(): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
+
+
+@pytest.mark.parametrize(("entry", "refused"), [
+    ("refs/mystery/x", "ref mystery/x, of a family its conversion does not know"),
+    ("mystery/x", "mystery, which its conversion does not know"),
+    ("refs/retiring", "A retirement of the Store is unfinished"),
+])
+def test_a_store_converted_to_new_request_ids_with_an_entry_it_does_not_know_is_refused_unchanged(tmp_path, entry, refused):
+    """A format 4 Store holds a ref of a family, or an entry of its folder, that the conversion of request ids does not
+    declare, or a retirement left unfinished. Caught: the conversion restates the Store anyway, converting by accident
+    a ref or file it does not know or a retirement's ids half-way, or writes anything before it refuses."""
+    store, _ = _results(tmp_path)
+    _store_document(store, {"format": STORE_FORMAT - 1, "id": store.read_stored_id()})
+    (store.root / entry).parent.mkdir(parents=True, exist_ok=True)
+    (store.root / entry).write_bytes(json.dumps({"roots": []}).encode())
+    before = _files(store.root)
+    with pytest.raises(ValueError, match=refused):
+        _reopened(store.root)
+    assert _files(store.root) == before
