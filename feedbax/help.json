@@ -125,24 +125,6 @@
       "use_bias": "Add the bias to the value."
     }
   },
-  "feedbax.AnalyticalMusculoskeletalPlant": {
-    "help": "Two-link arm driven by six rigid-tendon muscles.",
-    "inputs": {
-      "excitation": "Excitation of each of the six muscles, 0 to 1."
-    },
-    "outputs": {
-      "effector": "Endpoint position, velocity and force.",
-      "state": "Full plant state."
-    },
-    "params": {
-      "clip_states": "Keep joint angles and activations within their limits.",
-      "dt": "Time step, in s.",
-      "n_steps": "Solver substeps per Model step.",
-      "solver_type": "Integration method for each substep.",
-      "tau_act": "Activation time constant, in s.",
-      "tau_deact": "Deactivation time constant, in s."
-    }
-  },
   "feedbax.Anchor": {
     "help": "Ground a body frame to the world frame.",
     "inputs": {

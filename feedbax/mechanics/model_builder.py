@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Optional
 
 import equinox as eqx
-import numpy as np
 
 from feedbax.contracts.acausal import (
     AcausalConnectionSpec,
@@ -149,68 +148,3 @@ def planar_chain_graph(
         connections=[AcausalConnectionSpec.model_validate({"a": a, "b": b}) for a, b in edges],
         solver=SolverConfigSpec(solver_type=solver_type, dt=sim_config.dt),
     )
-
-
-def build_model(
-    preset: BodyPreset,
-    chain_config: ChainConfig,
-    sim_config: SimConfig,
-    muscle_config: MuscleConfig | None = None,
-    differentiable: bool = False,
-):
-    """Build the native model through the same graph used for portable models."""
-    from feedbax.mechanics.authored_model import compile_planar_model
-
-    if differentiable:
-        raise ValueError(
-            "This preset has joint limits. For MJX reverse mode, author a constraint-free "
-            "planar_chain_graph and retain its physical settings."
-        )
-    graph = planar_chain_graph(
-        preset, chain_config, sim_config, muscle_config, joint_limits=(-np.pi, np.pi),
-    )
-    return compile_planar_model(graph, external_tendon_actuation=False).model
-
-
-def to_mjx(model):
-    """Transfer a compiled MuJoCo model to an MJX device model.
-
-    Args:
-        model: ``mujoco.MjModel`` instance (CPU).
-
-    Returns:
-        ``mjx.Model`` on the default JAX device.
-    """
-    from mujoco import mjx
-
-    return mjx.put_model(model, impl="jax")
-
-
-def get_site_id(model, name: str) -> int:
-    """Look up a site index by name on a CPU MuJoCo model.
-
-    Args:
-        model: ``mujoco.MjModel`` instance.
-        name: Site name.
-
-    Returns:
-        Integer site ID, or -1 if not found.
-    """
-    import mujoco
-
-    return mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, name)
-
-
-def get_body_id(model, name: str) -> int:
-    """Look up a body index by name on a CPU MuJoCo model.
-
-    Args:
-        model: ``mujoco.MjModel`` instance.
-        name: Body name.
-
-    Returns:
-        Integer body ID, or -1 if not found.
-    """
-    import mujoco
-
-    return mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)

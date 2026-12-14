@@ -9,7 +9,6 @@ from scripts.reachability.imports import ROOT, module_files, unreachable
 
 RLRMP3 = "imported by rlrmp3, which tracks the installed release"
 PYTHON_MODELS = "building a model in Python rather than as a document: owner decision [issue:67e0db5] item 1"
-REFERENCE_MECHANICS = "the pre-Studio mechanics stack: owner decision [issue:67e0db5] item 2"
 CONFORMANCE_KIT = "the downstream conformance kit: owner decision [issue:67e0db5] item 5"
 
 KEPT: dict[str, str] = {
@@ -20,8 +19,6 @@ KEPT: dict[str, str] = {
     "feedbax.models.cde": PYTHON_MODELS,
     "feedbax.models.controllers": PYTHON_MODELS,
     "feedbax.models.feedback_impulse": PYTHON_MODELS,
-    "feedbax.mechanics.mjx_plant": REFERENCE_MECHANICS,
-    "feedbax.mechanics.templates": REFERENCE_MECHANICS,
     "feedbax.testing": CONFORMANCE_KIT,
     "feedbax.analysis.aligned": RLRMP3,
     "feedbax.analysis.linear_dataset": RLRMP3,

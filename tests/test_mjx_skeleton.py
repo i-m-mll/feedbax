@@ -1,4 +1,4 @@
-"""Tests for feedbax.mechanics.skeleton.mjx_skeleton and feedbax.mechanics.mjx_plant."""
+"""Tests for feedbax.mechanics.skeleton.mjx_skeleton and native MJX stepping."""
 
 import equinox as eqx
 import jax
@@ -7,20 +7,9 @@ import numpy as np
 import pytest
 
 from feedbax.mechanics.backend import MJXBackend
-from feedbax.mechanics.body import default_3link_bounds, sample_preset
 from feedbax.mechanics.mechanics import Mechanics
-from feedbax.mechanics.model_builder import (
-    ChainConfig,
-    SimConfig,
-    build_model,
-    get_body_id,
-    get_site_id,
-    to_mjx,
-)
+from feedbax.mechanics.plant import DirectForceInput
 from feedbax.mechanics.skeleton.mjx_skeleton import MJXSkeleton, MJXSkeletonState
-from feedbax.mechanics.mjx_plant import MJXPlant
-from feedbax.mechanics.plant import PlantState
-from feedbax.runtime.state import CartesianState
 
 
 pytestmark = pytest.mark.optional_mjx
@@ -31,68 +20,15 @@ def key():
     return jax.random.PRNGKey(42)
 
 
-@pytest.fixture
-def chain_config():
-    return ChainConfig(n_joints=3)
+def _skeleton(model, site: str, body: str) -> MJXSkeleton:
+    import mujoco
+    from mujoco import mjx
 
-
-@pytest.fixture
-def sim_config():
-    return SimConfig(dt=0.002, episode_duration=2.0)
-
-
-@pytest.fixture
-def preset(key):
-    return sample_preset(default_3link_bounds(), key)
-
-
-@pytest.fixture
-def mj_model(preset, chain_config, sim_config):
-    return build_model(preset, chain_config, sim_config)
-
-
-@pytest.fixture
-def mjx_model(mj_model):
-    return to_mjx(mj_model)
-
-
-@pytest.fixture
-def skeleton(mj_model, mjx_model, chain_config):
     return MJXSkeleton(
-        mjx_model=mjx_model,
-        effector_site_id=get_site_id(mj_model, "effector"),
-        effector_body_id=get_body_id(mj_model, f"link{chain_config.n_joints - 1}"),
+        mjx.put_model(model, impl="jax"),
+        mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, site),
+        mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, body),
     )
-
-
-@pytest.fixture
-def plant(preset, chain_config, sim_config):
-    """Build MJXPlant via from_body_preset so moment_arms/muscle_gear are set."""
-    return MJXPlant.from_body_preset(preset, chain_config, sim_config, clip_states=False)
-
-
-@pytest.fixture
-def state(plant, key):
-    return plant.init(key=key)
-
-
-class TestMJXSkeletonVectorField:
-
-    def test_finite_derivatives(self, skeleton, key):
-        state = skeleton.init(key=key)
-        ctrl = jnp.ones(skeleton.input_size) * 0.5
-        d_state = skeleton.vector_field(0.0, state, ctrl)
-        assert jnp.all(jnp.isfinite(d_state.qpos))
-        assert jnp.all(jnp.isfinite(d_state.qvel))
-
-
-class TestMJXSkeletonEffector:
-
-    def test_effector_plausible(self, skeleton, key):
-        state = skeleton.init(key=key)
-        eff = skeleton.effector(state)
-        # End-effector should be within reasonable workspace (< 2m from origin)
-        assert jnp.linalg.norm(eff.pos) < 2.0
 
 
 def test_body_origin_velocities_match_body_origin_motion():
@@ -116,7 +52,7 @@ def test_body_origin_velocities_match_body_origin_motion():
             </worldbody>
         </mujoco>
     """)
-    skeleton = MJXSkeleton(to_mjx(model), get_site_id(model, "tip"), get_body_id(model, "link"))
+    skeleton = _skeleton(model, "tip", "link")
     states = MJXSkeletonState(
         qpos=jnp.array([[0.6, 0.2], [-0.4, -0.1]]),
         qvel=jnp.array([[1.7, -0.3], [-0.9, 0.4]]),
@@ -148,7 +84,7 @@ def offset_hinge(key):
             </worldbody>
         </mujoco>
     """)
-    skeleton = MJXSkeleton(to_mjx(model), get_site_id(model, "tip"), get_body_id(model, "link"))
+    skeleton = _skeleton(model, "tip", "link")
     state = eqx.tree_at(
         lambda s: (s.qpos, s.qvel),
         skeleton.init(key=key),
@@ -198,7 +134,7 @@ def test_effector_force_satisfies_virtual_work(offset_hinge):
 
 def test_native_step_refuses_replaced_model_timestep_under_jit(offset_hinge, key):
     model, skeleton, _ = offset_hinge
-    plant = MJXPlant(skeleton)
+    plant = DirectForceInput(skeleton)
     backend = MJXBackend(control_dt=model.opt.timestep, sub_dt=model.opt.timestep)
     state = backend.init_state(plant, key=key)
     changed_plant = eqx.tree_at(
@@ -218,7 +154,7 @@ def test_native_substeps_apply_held_force_at_moving_site(offset_hinge, key):
     force = jnp.array([1.4, -0.9])
     substeps = 3
     dt = model.opt.timestep * substeps
-    plant = MJXPlant(skeleton)
+    plant = DirectForceInput(skeleton)
     backend = MJXBackend(control_dt=dt, sub_dt=model.opt.timestep)
     mechanics = Mechanics(plant, dt, backend=backend, key=key)
     storage = eqx.nn.State(mechanics)
@@ -279,7 +215,7 @@ def test_native_step_projects_only_the_limited_joint(key):
             </worldbody>
         </mujoco>
     """)
-    skeleton = MJXSkeleton(to_mjx(model), get_site_id(model, "tip"), get_body_id(model, "link"))
+    skeleton = _skeleton(model, "tip", "link")
     start = MJXSkeletonState(
         qpos=jnp.array([0.24, 0.4]), qvel=jnp.array([2.0, -1.0]), effector_force=jnp.zeros(2),
     )
@@ -288,7 +224,7 @@ def test_native_step_projects_only_the_limited_joint(key):
     force = jnp.array([0.0, 0.2])
 
     def step(clip_states):
-        plant = MJXPlant(skeleton, clip_states=clip_states)
+        plant = DirectForceInput(skeleton, clip_states=clip_states)
         mechanics = Mechanics(plant, dt, backend=backend, key=key)
         state = eqx.nn.State(mechanics)
         initial = eqx.tree_at(
@@ -312,68 +248,3 @@ def test_native_step_projects_only_the_limited_joint(key):
     expected_effector = skeleton.effector(projected)
     np.testing.assert_allclose(effector.pos, expected_effector.pos)
     np.testing.assert_allclose(effector.vel, expected_effector.vel)
-
-
-class TestMJXSkeletonIK:
-    def test_raises(self, skeleton):
-        dummy = CartesianState(
-            pos=jnp.zeros(2), vel=jnp.zeros(2), force=jnp.zeros(2),
-        )
-        with pytest.raises(NotImplementedError):
-            skeleton.inverse_kinematics(dummy)
-
-
-class TestMJXPlantInit:
-    def test_shapes(self, state, plant):
-        assert state.skeleton.qpos.shape == (plant.skeleton.nq,)
-        assert state.muscles is None
-
-class TestMJXPlantInputSize:
-    def test_matches_n_muscles(self, plant):
-        # input_size is n_muscles (policy output dim), not n_joints (MuJoCo nu).
-        assert plant.input_size == plant.moment_arms.shape[0]
-
-
-class TestMJXPlantVectorField:
-    def test_returns_plant_state(self, plant, state):
-        ctrl = jnp.zeros(plant.input_size)
-        d_state = plant.vector_field(0.0, state, ctrl)
-        assert isinstance(d_state, PlantState)
-        assert d_state.muscles is None
-        assert jnp.all(jnp.isfinite(d_state.skeleton.qpos))
-        assert jnp.all(jnp.isfinite(d_state.skeleton.qvel))
-
-
-class TestMJXPlantDiffraxIntegration:
-    def test_euler_100_steps(self, plant, state):
-        """Integrate MJXPlant with Diffrax Euler for 100 steps."""
-        import diffrax as dfx
-
-        term = dfx.ODETerm(plant.vector_field)
-        solver = dfx.Euler()
-        dt = 0.002
-        ctrl = jnp.zeros(plant.input_size)
-
-        for _ in range(100):
-            state = plant.kinematics_update(ctrl, state)
-            new_state, _, _, _, _ = solver.step(
-                term, 0, dt, state, ctrl, None, made_jump=False,
-            )
-            state = new_state
-
-        assert jnp.all(jnp.isfinite(state.skeleton.qpos))
-        assert jnp.all(jnp.isfinite(state.skeleton.qvel))
-
-
-class TestMJXPlantVmap:
-    def test_vmap_4_states(self, plant, key):
-        """vmap over 4 plants with different initial states."""
-        keys = jax.random.split(key, 4)
-        states = jax.vmap(plant.init)(key=keys)
-
-        ctrl = jnp.zeros((4, plant.input_size))
-        d_states = jax.vmap(plant.vector_field, in_axes=(None, 0, 0))(
-            0.0, states, ctrl,
-        )
-        assert d_states.skeleton.qpos.shape == (4, plant.skeleton.nq)
-        assert jnp.all(jnp.isfinite(d_states.skeleton.qpos))
