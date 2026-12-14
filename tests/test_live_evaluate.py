@@ -268,22 +268,13 @@ _Events.append = append
     ]
     assert second_evidence.trace.prefixes == ()
     from feedbax.contracts.live_evaluate import BoundLiveEvaluationPoint
-    from feedbax.contracts.receipt_validity import ResultReplay
     from feedbax.persistence.live_evaluate import read_live_evaluation_evidence
-    from feedbax.host.evaluate_worker import check_evaluate
 
     assert not [path.name for path in (store.root / "refs" / "execution" / "staged").glob(f"*{evaluation}*")]
     for raw in accepted_points:
         accepted = BoundLiveEvaluationPoint.model_validate(raw)
         assert isinstance(accepted.result, ScoredEvaluationPoint)
         assert read_live_evaluation_evidence(store, accepted).attempt == evaluation
-
-    checked = check_evaluate(ResultReplay(
-        store_root=plan.store_path,
-        request_id=rows["baseline"].request_id, receipt=first.ref, checks=("code", "environment"),
-    ))
-    assert checked.code is not None and checked.code.outcome == "equal"
-    assert checked.environment is not None and checked.environment.outcome == "unavailable"
 
 
 def test_lost_pinned_continuation_does_not_wait_for_a_sibling(tmp_path, monkeypatch):

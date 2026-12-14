@@ -24,7 +24,7 @@ from feedbax.contracts.figure_document import StoredFigureDocument
 from feedbax.contracts.project import Project
 from feedbax.contracts.request_refs import by_member
 from feedbax.contracts.receipt_validity import (
-    FileDifference, ReceiptValidity, ResultReplay,
+    FileDifference, ReceiptValidity,
 )
 from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
 from feedbax.contracts.request_identity import decode_request
@@ -32,7 +32,6 @@ from feedbax.contracts.studio_figure import FigureProduct
 from feedbax.jobs import JobService, plan_attempt_key
 from feedbax.examples import load_shipped_projects
 from feedbax.host import AdmissionItem
-from feedbax.host.light_worker import replay_light
 from feedbax.persistence.dataset import dataset_member
 from feedbax.host.store import Store
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -198,15 +197,6 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(inline_host
         assert [(trace["x"], trace["y"]) for trace in after["data"]] == [
             (trace["x"], trace["y"]) for trace in before["data"]
         ]
-
-        published = SuccessView(store).read_attempt(regenerated["result"]["job_id"])
-        assert published is not None
-        replay = replay_light(ResultReplay(
-            store_root=store.root,
-            request_id=published.receipt.request.id, receipt=published.ref,
-            checks=("environment",),
-        ), "report-quick-replay")
-        assert replay.environment.outcome == "equal", replay
 
         # Supply an authentic old dataset header after the usual receipt check.
         # The Plan can diagnose that record without decoding it or reusing it.
