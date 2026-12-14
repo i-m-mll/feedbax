@@ -290,8 +290,8 @@ _TABLES = """
 """
 
 
-def staged_live_sessions(root: Path) -> tuple[LiveSession, ...]:
-    """The live sessions recorded at the controller ``root``, as an installer asks a staged release before it replaces
+def staged_live_sessions(root: Path, at_ms: int) -> tuple[LiveSession, ...]:
+    """The live sessions recorded at the controller ``root`` at ``at_ms``, as an installer asks a staged release before it replaces
     the one that recorded them, whatever release that was. Writes nothing: records of an earlier release are read
     from a copy in memory brought up to date and then discarded. Raises `RecordsNewer` for records of a later one."""
     database = root / "sessions.sqlite3"
@@ -302,18 +302,18 @@ def staged_live_sessions(root: Path) -> tuple[LiveSession, ...]:
         if version > RECORDS_VERSION:
             raise RecordsNewer(version)
         if version == RECORDS_VERSION:
-            return live_sessions(db)
+            return live_sessions(db, at_ms)
         with closing(sqlite3.connect(":memory:")) as copy:
             db.backup(copy)
             upgrade_records(copy)
-            return live_sessions(copy)
+            return live_sessions(copy, at_ms)
 
 
-def staged_answer(root: Path) -> JsonObject:
+def staged_answer(root: Path, at_ms: int) -> JsonObject:
     """A staged release's answer to an installer that asks for the live sessions recorded at the controller ``root``
     (`service live-sessions`): their ids, or ``records_newer`` with both versions for records of a later release."""
     try:
-        live = staged_live_sessions(root)
+        live = staged_live_sessions(root, at_ms)
     except RecordsNewer as newer:
         return {"status": "records_newer", "records": newer.records, "release": RECORDS_VERSION}
     return {"sessions": [str(session.request.id) for session in live]}

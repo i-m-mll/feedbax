@@ -113,7 +113,7 @@ class LocalVenueProvider:
         return result
 
     def machine_observation(self, resource: ProviderResource) -> ProviderMachineObservation:
-        if resource not in self.inventory():
+        if resource not in self.inventory() or (self.directory(resource) / "exited").exists():
             state = "off"
         else:
             state = "on" if (self.directory(resource) / "realization.json").is_file() else "starting"
@@ -207,6 +207,10 @@ class LocalVenueProvider:
             if verify(process["pid"], process["token"])[0] != "gone":
                 raise
         self.remove(resource)
+
+    def exited(self, resource: ProviderResource) -> None:
+        """Report the machine off for good while still listing it, as RunPod does a pod that exited."""
+        (self.directory(resource) / "exited").touch()
 
     def remove(self, resource: ProviderResource) -> None:
         directory = self.directory(resource)
