@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 import sys
 from types import SimpleNamespace
+from typing import cast
 from uuid import UUID
 
 import pytest
@@ -17,7 +19,8 @@ from feedbax.desktop.release import ServiceRuntime
 from feedbax.desktop.remote_control import register_remote_runs_control
 from feedbax.desktop.transport import ScriptedWindows
 from feedbax.host import HostClient
-from feedbax.orchestration.session import SessionAuthorization, SessionDriver
+from feedbax.orchestration.session import SessionAuthorization, SessionDriver, SessionError
+from feedbax.jobs import JobService
 from feedbax.web.app import create_app
 from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider
@@ -69,9 +72,65 @@ def test_a_machine_being_approved_is_live(tmp_path):
     assert remote.live_sessions() == (quote.id,), "an approved machine not yet staged is live"
 
 
+def _observed(controller: Controller, **remote) -> StudioRemoteRuns:
+    """The owner of remote runs over ``controller``'s venue, whose Host and the sessions' jobs are never reached."""
+    profile, venue = controller.venue()
+
+    def unreachable(*_):
+        raise SessionError("The machine does not answer.")
+
+    return StudioRemoteRuns((profile,), (replace(venue, jobs=unreachable),), attest=lambda *_: pytest.fail("nothing is approved"), **remote)
+
+
+def _phases(controller: Controller) -> dict[UUID, str]:
+    return {record.launch.request.id: record.phase for record in controller.driver.records()}
+
+
+def test_an_open_session_whose_machine_is_off_is_closed_with_evidence(tmp_path, monkeypatch):
+    """Mistake: a session whose machine went off at its cutoff stays open and keeps Studio from being replaced; or
+    closing a machine the provider still lists as stopped asks its dead Host and fails on every pass; or a running
+    machine is closed."""
+    controller = Controller(tmp_path / "controller")
+    gone, exited = controller.record("open", machine="gone"), controller.record("open", machine="exited")
+    on = controller.record("open", machine="on")
+    monkeypatch.setattr(controller.provider, "client", lambda *_: pytest.fail("a machine that is off has no Host"))
+    remote = _observed(controller)
+    remote.observe(cast(JobService, None))
+    assert _phases(controller) == {gone: "closed", exited: "closed", on: "open"}
+    for session in (gone, exited):
+        evidence = controller.driver.record(session).close_evidence
+        assert evidence is not None and evidence.remaining == ()
+    assert [resource.id for resource in controller.provider.inventory()] == [on.hex]
+    assert remote.live_sessions() == (on,)
+
+
+def test_a_session_whose_close_fails_or_was_left_closing_is_closed_by_a_later_pass(tmp_path, monkeypatch):
+    """Mistake: a close that failed once, or a session left closing, stays live forever; or one failure stops the
+    pass for the other sessions."""
+    controller = Controller(tmp_path / "controller")
+    failing, other = controller.record("open", machine="gone"), controller.record("open", machine="exited")
+    closing = controller.record("closing", machine="exited")
+    inventory = controller.driver.inventory
+    failures = iter([OSError("The provider did not answer.")])
+
+    def flaky():
+        if (failure := next(failures, None)) is not None:
+            raise failure
+        return inventory()
+
+    monkeypatch.setattr(controller.driver, "inventory", flaky)
+    remote = _observed(controller, provider_retry_seconds=0)
+    remote.observe(cast(JobService, None))
+    assert _phases(controller) == {failing: "open", other: "closed", closing: "closed"}
+    remote.observe(cast(JobService, None))
+    assert _phases(controller) == {failing: "closed", other: "closed", closing: "closed"}
+    assert remote.live_sessions() == ()
+
+
 @pytest.mark.real_process(
     "Studio's service stop, deferred, leaves a real idle Host and the service running while a recorded session is"
-    " being opened, even with its machine read as off, and stops once only an open session read as off remains."
+    " being opened, even with its machine read as off, and stops once the open session whose machine is off is"
+    " closed."
 )
 def test_a_deferred_stop_waits_for_a_session_being_opened(private_host, tmp_path, monkeypatch):
     """Mistake: one off reading of a machine that is booting hides it, and a deploy restarts Studio while it bills;
@@ -80,8 +139,8 @@ def test_a_deferred_stop_waits_for_a_session_being_opened(private_host, tmp_path
     monkeypatch.setenv("FEEDBAX_ORCHESTRATION_ROOT", str(tmp_path / "orchestration"))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     controller = Controller(tmp_path / "controller")
-    booting = controller.record("opening", gone=True)
-    controller.record("open", gone=True)
+    booting = controller.record("opening", machine="gone")
+    controller.record("open", machine="gone")
     profile, venue = controller.venue()
     remote = StudioRemoteRuns((profile,), (venue,), attest=lambda *_: pytest.fail("nothing is approved"))
     (tmp_path / "projects").mkdir()

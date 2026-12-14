@@ -50,10 +50,20 @@ class Controller:
         ApprovedSessionRuns(self.driver, lambda *_: pytest.fail("nothing attaches"))
         self.target = self.provider.target
 
-    def record(self, phase: Literal["opening", "open", "closing", "closed"], *, gone: bool = False) -> UUID:
-        """``gone``: the session has a machine that its provider no longer has, which reads as off."""
+    def record(
+        self, phase: Literal["opening", "open", "closing", "closed"], *,
+        machine: Literal["on", "exited", "gone"] | None = None,
+    ) -> UUID:
+        """``machine``: the session has a machine that its provider lists running (``on``), lists stopped for good
+        (``exited``), or no longer has (``gone``); the last two read as off. No Host runs on it."""
         launch = _launch(self.target)
-        venue = ProviderResource(id=f"gone-{launch.request.id.hex}", intent=launch.intent, kind="venue") if gone else None
+        venue = ProviderResource(id=launch.request.id.hex, intent=launch.intent, kind="venue") if machine else None
+        if venue is not None and machine != "gone":
+            self.provider._write_resource(venue)
+            if machine == "on":
+                (self.provider.directory(venue) / "realization.json").touch()
+            else:
+                self.provider.exited(venue)
         record = SessionRecord(launch=launch, phase=phase, venue=venue)
         self.write(record)
         return record.launch.request.id
