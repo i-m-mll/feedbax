@@ -1,57 +1,56 @@
 """Studio opened on a project inside a uv project computes with that project's package, edits included."""
 
 from hashlib import sha256
+from http.cookiejar import CookieJar
 import json
 import os
 from pathlib import Path
 import shutil
-import signal
-import socket
-import subprocess
-import sys
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit
-from urllib.request import Request, urlopen
+from urllib.parse import urlencode
+from urllib.request import HTTPCookieProcessor, OpenerDirector, Request, build_opener
 
 import pytest
 
-from feedbax.desktop.release import AppPaths
+from feedbax.desktop.control import call_ticket
+from feedbax.desktop.release import addressed_home
+from feedbax.desktop.service import service_at
 from feedbax.host import HostClient
-from feedbax.host.io import OWNER_ENV
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evidence import read_result_provenance
 from feedbax.project_location import ProjectFolderLocation
 from tests.support.checked_runs import checked_train_runs
 from tests.support.environment_project import (
-    COMPONENT, OPERATION, PACKAGE_SOURCE, analysis_step, environment_project, trained_project,
+    OPERATION, PACKAGE_SOURCE, analysis_step, environment_project, trained_project,
 )
 from tests.support.hang import HANG_SECONDS
+from tests.support.home_service import end_service
 from tests.support.host import wait_until
 from tests.support.refusals import placed
 
-REPO = Path(__file__).resolve().parents[1]
 _SETTLED = {"succeeded", "failed", "cannot_run"}
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 class _Studio:
-    def __init__(self, port: int, project_id: str):
-        self.base = f"http://127.0.0.1:{port}/api"
-        self.project_id = project_id
-        self.project = f"{self.base}/projects/{project_id}"
+    """A window on the project ``ticket`` opens, with the session its exchange gives."""
+
+    def __init__(self, ticket: dict):
+        self.origin = ticket["origin"]
+        self.client: OpenerDirector = build_opener(HTTPCookieProcessor(CookieJar()))
+        exchange = Request(f"{self.origin}/_desktop/exchange", method="POST",
+                           headers={"Origin": self.origin, "X-Feedbax-Ticket": ticket["ticket"]})
+        with self.client.open(exchange, timeout=HANG_SECONDS) as response:
+            self.project_id = response.headers["X-Feedbax-Project"]
+        self.base = f"{self.origin}/api"
+        self.project = f"{self.base}/projects/{self.project_id}"
 
     def get(self, url: str, **query):
-        with urlopen(url + (f"?{urlencode(query)}" if query else ""), timeout=HANG_SECONDS) as response:
+        with self.client.open(url + (f"?{urlencode(query)}" if query else ""), timeout=HANG_SECONDS) as response:
             return json.load(response)
 
     def open(self, path: str):
-        return urlopen(self.base + path, timeout=HANG_SECONDS)
+        return self.client.open(self.base + path, timeout=HANG_SECONDS)
 
     def answering(self) -> bool:
         try:
@@ -84,8 +83,10 @@ class _Studio:
             "run_keys": [row["key"] for row in window["rows"] if row["key"]["step"] in steps],
         }).encode()
         try:
-            with urlopen(Request(f"{self.project}/train-runs", data=body, headers={"content-type": "application/json"}),
-                         timeout=HANG_SECONDS) as response:
+            with self.client.open(Request(
+                f"{self.project}/train-runs", data=body,
+                headers={"Origin": self.origin, "content-type": "application/json"},
+            ), timeout=HANG_SECONDS) as response:
                 assert response.status == 202
         except HTTPError as error:
             raise AssertionError(error.read().decode()) from error
@@ -109,31 +110,21 @@ class _Studio:
 
 
 @pytest.mark.real_process(
-    "a fresh uv environment is synced, a Studio backend starts in it, and a model trains, evaluates and is analyzed "
+    "a fresh uv environment is synced, the Service starts a backend in it, and a model trains, evaluates and is analyzed "
     "by real workers; measured floor about 60 s on an M-series Mac with a warm uv and JAX cache",
 )
-def test_studio_opened_on_a_uv_project_runs_its_package(tmp_path):
+def test_studio_opened_on_a_uv_project_runs_its_package(tmp_path, monkeypatch):
     """Caught: the package resolving only when installed into Studio's own environment (issue 3ccdba2), a Host that
     needs the package to publish, opening by copying, stale plans after a module is added, and a typo taking Studio
     down."""
     repository = tmp_path / "repository"
     folder = environment_project(repository, trained_project())
-    home = tmp_path / "home"
-    build = tmp_path / "dist"
-    build.mkdir()
-    (build / "index.html").write_text("<!doctype html>")
-    backend = _free_port()
-    log = (tmp_path / "launcher.log").open("wb")
-    launcher = subprocess.Popen(
-        [sys.executable, "-B", "-m", "scripts.studio_dev", "--home", str(home), "--port", str(_free_port()),
-         "--backend-port", str(backend), "--preview-from", str(build), "--project", str(folder)],
-        cwd=REPO, env=os.environ | {OWNER_ENV: str(os.getpid()), "UV_OFFLINE": "1"}, stdout=log, stderr=log,
-    )
-    studio = _Studio(backend, ProjectFolderLocation.selected(folder).project_id)
-    host = HostClient(AppPaths.resolve(instance_root=home).host, interpreter=None)
+    home = addressed_home(tmp_path / "home")
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    host = HostClient(home.paths.host, interpreter=None)
     try:
-        wait_until(lambda: studio.answering() or launcher.poll() is not None)
-        assert launcher.poll() is None, (tmp_path / "launcher.log").read_text()
+        service = service_at(home)
+        studio = _Studio(call_ticket(service.control, {"project_folder": str(folder)}, timeout=HANG_SECONDS))
         assert studio.window()[1]["problems"] == []
 
         assert studio.run("train", "evaluate", "analysis") == {step: {"succeeded"} for step in ("train", "evaluate", "analysis")}
@@ -149,7 +140,7 @@ def test_studio_opened_on_a_uv_project_runs_its_package(tmp_path):
         locks = {provenance.lock_sha256 for receipt in receipts
                  if (provenance := read_result_provenance(view.store, receipt)) is not None}
         assert locks == {lock}, "results were recorded against another environment's lock"
-        assert not list(home.rglob("*.feedbax")), "opening the project copied it under the home"
+        assert not list(home.paths.instance_root.rglob("*.feedbax")), "opening the project copied it under the home"
 
         source = repository / PACKAGE_SOURCE / "__init__.py"
         original = source.read_text()
@@ -168,73 +159,6 @@ def test_studio_opened_on_a_uv_project_runs_its_package(tmp_path):
         source.write_text(original)
         wait_until(lambda: studio.answering() and studio.problems() == [])
     finally:
-        launcher.send_signal(signal.SIGTERM)
-        launcher.wait(timeout=HANG_SECONDS)
-        log.close()
+        end_service(home.paths)
+        host.shutdown()
     shutil.rmtree(repository / ".venv")
-
-
-@pytest.mark.real_process(
-    "a fresh uv environment is synced, its project opens on a separate origin, and that origin comes back after "
-    "the launcher exits and restarts",
-)
-def test_open_folder_from_studio_on_feedbax_alone_runs_the_folder_in_its_environment(tmp_path):
-    """Caught: one environment displaces another, its project link goes to the wrong origin, or it disappears on reload."""
-    folder = environment_project(tmp_path / "repository", trained_project())
-    home = tmp_path / "home"
-    build = tmp_path / "dist"
-    build.mkdir()
-    (build / "index.html").write_text("<!doctype html>")
-    choice = tmp_path / "choice"
-    choice.write_text(str(folder))
-    # The launcher gives Studio a cache under its home, where uv would find no packages.
-    cache = subprocess.run(
-        ["uv", "cache", "dir"], check=True, timeout=HANG_SECONDS, capture_output=True, text=True,
-    ).stdout.strip()
-    backend, frontend = _free_port(), _free_port()
-    log = (tmp_path / "launcher.log").open("wb")
-    def launch():
-        return subprocess.Popen(
-            [sys.executable, "-B", "-m", "scripts.studio_dev", "--home", str(home), "--port", str(frontend),
-             "--backend-port", str(backend), "--preview-from", str(build),
-             "--folder-picker", f"{sys.executable} -B tests/support/folder_picker.py {choice}"],
-            cwd=REPO, env=os.environ | {OWNER_ENV: str(os.getpid()), "UV_OFFLINE": "1", "UV_CACHE_DIR": cache},
-            stdout=log, stderr=log,
-        )
-
-    launcher = launch()
-    project_id = ProjectFolderLocation.selected(folder).project_id
-    studio = _Studio(backend, project_id)
-    host = HostClient(AppPaths.resolve(instance_root=home).host, interpreter=None)
-    try:
-        wait_until(lambda: studio.answering() or launcher.poll() is not None)
-        assert launcher.poll() is None, (tmp_path / "launcher.log").read_text()
-        assert COMPONENT not in studio.components()
-        owner_pid = host.ping()["pid"]
-        with urlopen(Request(f"{studio.base}/projects/open-folder", method="POST"), timeout=HANG_SECONDS) as response:
-            opened = json.load(response)
-        target = urlsplit(opened["location"])
-        assert target.port not in (frontend, backend)
-        assert target.query == urlencode({"project": project_id})
-        environment = _Studio(target.port, project_id)
-        wait_until(lambda: environment.answering() and COMPONENT in environment.components())
-        assert COMPONENT not in studio.components()
-        assert host.ping()["pid"] == owner_pid
-        assert environment.window()[1]["problems"] == []
-        (listed,) = studio.get(f"{studio.base}/projects")["projects"]
-        assert (listed["project_id"], listed["place"], listed["location"]) == (project_id, "opened", opened["location"])
-        with urlopen(opened["location"], timeout=HANG_SECONDS) as entry:
-            assert entry.status == 200
-
-        launcher.send_signal(signal.SIGTERM)
-        launcher.wait(timeout=HANG_SECONDS)
-        launcher = launch()
-        wait_until(lambda: environment.answering() and studio.answering() or launcher.poll() is not None)
-        assert launcher.poll() is None, (tmp_path / "launcher.log").read_text()
-        assert environment.window()[1]["problems"] == []
-        assert COMPONENT not in studio.components()
-    finally:
-        launcher.send_signal(signal.SIGTERM)
-        launcher.wait(timeout=HANG_SECONDS)
-        log.close()
-    shutil.rmtree(tmp_path / "repository" / ".venv")

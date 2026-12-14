@@ -76,28 +76,6 @@ export async function deleteProjectFolder(id: string, signal?: AbortSignal) {
   }
 }
 
-/** Show the system's folder dialog; the chosen folder's project window, or undefined when the owner cancelled. */
-export async function openFolderInPlace(signal?: AbortSignal) {
-  const path = `${projectsPath}/open-folder`;
-  try {
-    const response = await requestResponse(path, { method: 'POST', signal });
-    if (response.status === 204) return undefined;
-    return parseContract('StudioOpenedFolder', await response.json()).location;
-  } catch (error) {
-    throw asApiRequestError(error, path);
-  }
-}
-
-/** Stop listing a folder opened in place; the folder is untouched. */
-export async function removeFromList(id: string, signal?: AbortSignal) {
-  const path = `${projectPath(id)}/listing`;
-  try {
-    await requestDone(path, { method: 'DELETE', signal });
-  } catch (error) {
-    throw asApiRequestError(error, path);
-  }
-}
-
 export function createProjectFolder(body: StudioProjectNew, signal?: AbortSignal) {
   return readFolder('StudioProjectDocument', undefined, projectsPath, {
     method: 'POST', body: sentBody('StudioProjectNew', body, projectsPath), signal,

@@ -3,7 +3,7 @@ from fastapi import FastAPI, WebSocket
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from feedbax.web import serve
+from feedbax.web.origin import StudioOrigin
 
 FRONTEND = 3108
 BACKEND = "http://127.0.0.1:8108"
@@ -25,12 +25,10 @@ async def events(socket: WebSocket) -> None:
 
 
 @pytest.fixture
-def client(monkeypatch) -> TestClient:
-    """The application as the launcher serves it, with this module's probe in place of Studio's."""
-    monkeypatch.setenv(serve.APP_VARIABLE, f"{__name__}:probe")
-    monkeypatch.setenv(serve.FRONTEND_VARIABLE, str(FRONTEND))
-    monkeypatch.delenv(serve.OWNER_VARIABLE, raising=False)
-    return TestClient(serve.served_app(), base_url=BACKEND)
+def client() -> TestClient:
+    """The probe behind Studio's origin check, accepting the pages of the frontend on ``FRONTEND``."""
+    origins = frozenset(f"http://{name}:{FRONTEND}" for name in ("localhost", "127.0.0.1"))
+    return TestClient(StudioOrigin(probe, origins=origins), base_url=BACKEND)
 
 
 def test_studio_pages_reach_every_route_through_the_proxy(client):

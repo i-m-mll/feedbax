@@ -30,7 +30,7 @@ CATALOGUE = "help.json"
 VOCABULARY = Path("web/src/components/activity/vocabulary.json")
 PENDING_FILE = "help-pending.json"
 PENDING_VARIABLE = "FEEDBAX_HELP_PENDING"
-"""The pending file of a Service started for editing help, which the development launcher sets."""
+"""The pending file of a Service started for editing help, which `scripts/dev.sh` sets."""
 type Section = Literal["inputs", "outputs", "params"]
 SECTIONS: tuple[Section, ...] = ("inputs", "outputs", "params")
 

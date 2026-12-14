@@ -62,7 +62,6 @@ from feedbax.contracts.window_arrangement import ProjectWindowView
 from feedbax.desktop.last_seen import register_last_seen
 from feedbax.desktop.preferences import register_preferences
 from feedbax.studio.library import first_train_task
-from feedbax.web.api import folders
 from feedbax.web.app import create_app
 from scripts.studio_json_schema import emit_contracts
 
@@ -235,7 +234,6 @@ def _refusal_texts() -> str:
 def served_app() -> FastAPI:
     """The routes the desktop backend serves, without starting it."""
     app = create_app(projects_dir=Path())
-    app.include_router(folders.router)
     register_preferences(app, Path())
     register_last_seen(app, Path())
     return app
