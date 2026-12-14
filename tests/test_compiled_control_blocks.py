@@ -5,10 +5,8 @@ import jax.numpy as jnp
 import pytest
 
 from feedbax.compiler import CompilerPhase, GraphCompilationError, GraphDocument, compile_graph
-from feedbax.compiler.serialization import graph_to_spec
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
-from feedbax.builtins.control.pid import PID, PIDDiscrete
-from feedbax.runtime.graph import Graph, init_state_from_component
+from feedbax.runtime.graph import init_state_from_component
 from tests.support.application_registry import installed_component_registry
 
 
@@ -141,18 +139,6 @@ def test_compiled_control_rejects_late_incompatible_prototype(shape, dtype, obse
     assert observed in diagnostic.observed_condition
 
 
-def test_programmatic_pid_unbounded_limits_survive_serialization() -> None:
-    registry = installed_component_registry()
-    graph = Graph(nodes={"continuous": PID(), "discrete": PIDDiscrete()})
-    document = GraphDocument(graph=graph_to_spec(graph, registry))
-
-    restored = compile_graph(
-        GraphDocument.model_validate_json(document.model_dump_json()), registry
-    ).graph
-    assert restored.nodes["continuous"].integral_limit == float("inf")
-    assert restored.nodes["discrete"].output_limit == float("inf")
-
-
 @pytest.mark.parametrize(
     "component_name, input_port",
     [
@@ -187,12 +173,4 @@ def test_default_python_construction_matches_graphspec(component_name, input_por
         registry,
         input_prototypes={("__graph__", "signal"): jnp.zeros(1)},
     ).graph
-    direct_type, direct_values, direct_revision = registry.serialize_component(direct)
-    actual_type, actual_values, actual_revision = registry.serialize_component(
-        compiled.nodes["block"]
-    )
-    assert (actual_type, actual_revision, actual_values) == (
-        direct_type,
-        direct_revision,
-        direct_values,
-    )
+    assert compiled.nodes["block"].configuration() == direct.configuration()

@@ -697,7 +697,6 @@ def _schedule_graph(
     initialization_key: PRNGKeyArray | None = None,
     initialization_keys: Mapping[str | tuple[str, ...], PRNGKeyArray] | None = None,
     artifact_provider: ArtifactBlobProvider | None = None,
-    capture_authored_arrays: bool = True,
 ) -> Graph:
     def build_schedule() -> Graph:
         leaf_keys = {}
@@ -714,7 +713,6 @@ def _schedule_graph(
             initialization_keys=leaf_keys,
             artifact_provider=artifact_provider,
             scoped_schedule=resolved.signal_schedule,
-            capture_authored_arrays=capture_authored_arrays,
         )
         return apply_parameter_constraints(instantiated).prepare()
 
@@ -734,7 +732,7 @@ def describe_graph_layout[T](
 ) -> T:
     """Read structure and array metadata during graph construction, without computing array values."""
     def inspect() -> T:
-        return describe(_schedule_graph(resolved, artifact_provider=artifact_provider, capture_authored_arrays=False))
+        return describe(_schedule_graph(resolved, artifact_provider=artifact_provider))
 
     return eqx.filter_eval_shape(inspect)
 

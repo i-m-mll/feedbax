@@ -7,7 +7,6 @@ import pytest
 
 from feedbax.contracts.artifact_custody import PortableContentObjectRef
 from feedbax.compiler import GraphDocument, compile_graph
-from feedbax.compiler.serialization import graph_to_spec
 from tests.support.component_owners import register_owners
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.component import PortType
@@ -92,7 +91,7 @@ def _document(asset):
     ))
 
 
-def test_authored_laws_roundtrip_and_couple_at_the_same_stage(tmp_path):
+def test_authored_laws_couple_at_the_same_stage(tmp_path):
     pytest.importorskip("mujoco.mjx")
     provider = ImmutableArtifactBlobProvider(tmp_path / "content")
     asset = provider.store_object(b"""
@@ -120,37 +119,32 @@ def test_authored_laws_roundtrip_and_couple_at_the_same_stage(tmp_path):
     def step(graph):
         return graph({"excitation": excitation}, graph.init_state(key=key), key=key)
 
-    original = compile_doc(document)
-    serialized = GraphDocument(graph=graph_to_spec(original, registry)).model_dump_json()
-    reloaded_document = GraphDocument.model_validate_json(serialized)
-    reloaded = compile_doc(reloaded_document)
-    before, _ = step(original)
-    after, continuation = step(reloaded)
-    before_plant, after_plant = before["state"].plant, after["state"].plant
-    np.testing.assert_array_equal(before_plant.skeleton.qvel, after_plant.skeleton.qvel)
+    graph = compile_doc(document)
+    outputs, continuation = step(graph)
+    plant = outputs["state"].plant
 
     # At rest the three paths are 0.5 m long with dL/dq = -0.24 m/rad.
     # Hill tension is isometric, and Euler uses the initial ReLU activation.
     tension = 30.0 * 0.3 + 12.0 * 0.5 + 20.0 * 0.2
-    np.testing.assert_allclose(after_plant.skeleton.qvel, [0.001 * 0.24 * tension / 0.2])
-    np.testing.assert_allclose(after_plant.muscles[0], [0.3])
-    assert after_plant.muscles[1].shape == (0,)
-    np.testing.assert_allclose(after_plant.muscles[2], [0.2 + 0.001 * (0.5 - 0.2) / 0.015])
+    np.testing.assert_allclose(plant.skeleton.qvel, [0.001 * 0.24 * tension / 0.2])
+    np.testing.assert_allclose(plant.muscles[0], [0.3])
+    assert plant.muscles[1].shape == (0,)
+    np.testing.assert_allclose(plant.muscles[2], [0.2 + 0.001 * (0.5 - 0.2) / 0.015])
 
-    physics = reloaded.nodes["physics"]
+    physics = graph.nodes["physics"]
     checkpoint = tmp_path / "state.eqx"
     physics.save_state(checkpoint, continuation)
-    resumed = physics.resume_state(checkpoint, reloaded.init_state(key=key))
-    continued, _ = reloaded({"excitation": excitation}, continuation, key=key)
-    restored, _ = reloaded({"excitation": excitation}, resumed, key=key)
+    resumed = physics.resume_state(checkpoint, graph.init_state(key=key))
+    continued, _ = graph({"excitation": excitation}, continuation, key=key)
+    restored, _ = graph({"excitation": excitation}, resumed, key=key)
     np.testing.assert_array_equal(
         restored["state"].plant.skeleton.qvel, continued["state"].plant.skeleton.qvel,
     )
 
-    payload = reloaded_document.model_dump(mode="json")
+    payload = document.model_dump(mode="json")
     payload["graph"]["subgraphs"]["physics"]["mujoco_asset"]["paths"]["instant"]["parameters"]["gain"] = 22.0
     edited, _ = step(compile_doc(GraphDocument.model_validate(payload)))
     np.testing.assert_allclose(
-        edited["state"].plant.skeleton.qvel - after_plant.skeleton.qvel,
+        edited["state"].plant.skeleton.qvel - plant.skeleton.qvel,
         [0.001 * 0.24 * (22.0 - 12.0) * 0.5 / 0.2],
     )

@@ -180,12 +180,6 @@ class ComponentParamContract:
             config if config is not None else self.require_effective(values), **context
         )
 
-    def extract(self, component: "ComponentOwner") -> BaseModel:
-        return component.configuration()
-
-    def dump(self, component: "Component") -> dict[str, Any]:
-        return self.extract(component).model_dump(mode="json", warnings="error")
-
 
 @dataclass(frozen=True)
 class ComponentDeclaration:

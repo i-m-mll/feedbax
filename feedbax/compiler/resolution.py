@@ -531,7 +531,7 @@ class _Completion:
                     return False
             from feedbax.compiler.serialization import _materialize_component_param_value
 
-            params = _materialize_component_param_value(node.params, declarations={}, path=())
+            params = _materialize_component_param_value(node.params)
             try:
                 outputs = fn(params, inputs)
             except MissingPrototypeInput as exc:

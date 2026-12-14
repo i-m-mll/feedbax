@@ -8,17 +8,11 @@ imports are listed here; regenerate that part from rlrmp3's imports when it chan
 from scripts.reachability.imports import ROOT, module_files, unreachable
 
 RLRMP3 = "imported by rlrmp3, which tracks the installed release"
-PYTHON_MODELS = "building a model in Python rather than as a document: owner decision [issue:67e0db5] item 1"
 REFERENCE_MECHANICS = "the pre-Studio mechanics stack: owner decision [issue:67e0db5] item 2"
 
 KEPT: dict[str, str] = {
     "feedbax.host.worker": "a Host worker role, which launcher.command loads by name",
     "feedbax.planner.compile_counts": "the compile's count hook, used by the count tests and scripts/compile_profile.py",
-    "feedbax.runtime.mapping": PYTHON_MODELS,
-    "feedbax.runtime.iteration": PYTHON_MODELS,
-    "feedbax.models.cde": PYTHON_MODELS,
-    "feedbax.models.controllers": PYTHON_MODELS,
-    "feedbax.models.feedback_impulse": PYTHON_MODELS,
     "feedbax.mechanics.mjx_plant": REFERENCE_MECHANICS,
     "feedbax.mechanics.templates": REFERENCE_MECHANICS,
     "feedbax.analysis.aligned": RLRMP3,

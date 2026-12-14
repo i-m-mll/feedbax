@@ -12,7 +12,7 @@ import pytest
 
 from feedbax.runtime._rollout import scan_rollout, select_step_inputs
 from feedbax.runtime.graph import Component, Graph, Wire, init_state_from_component
-from feedbax.runtime.iteration import iterate_component
+from tests.support.iteration import iterate_component
 
 
 class _Accumulate(Component):
