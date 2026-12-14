@@ -25,10 +25,6 @@ from feedbax.contracts.graph import (
     GraphSpec,
     WireSpec,
 )
-from feedbax.contracts.graph import (
-    AdditiveGraphChannelAdapterSpec,
-    AdditiveGraphChannelTargetSpec,
-)
 from feedbax.runtime.graph import init_state_from_component
 
 
@@ -184,43 +180,13 @@ def test_compile_graph_refuses_earlier_graph_schemas(version) -> None:
     assert version in diagnostic.observed_condition
 
 
-def test_compiler_generated_adapter_has_truthful_source_map_origin() -> None:
-    document = _document()
-    graph = document.graph.model_copy(
-        update={
-            "additive_channel_adapters": [
-                AdditiveGraphChannelAdapterSpec(
-                    label="disturbance",
-                    input_key="disturbance",
-                    target=AdditiveGraphChannelTargetSpec(
-                        kind="edge",
-                        source_node="source",
-                        source_port="output",
-                        target_node="gain",
-                        target_port="input",
-                    ),
-                    payload_shape=[],
-                )
-            ]
-        }
-    )
+def test_graph_reader_accepts_removed_keys_only_when_empty() -> None:
+    payload = _document().graph.model_dump(mode="json")
+    stored = {**payload, "additive_channel_adapters": [], "barnacles": None, "taps": None, "retained_observables": None}
+    assert GraphSpec.model_validate(stored) == GraphSpec.model_validate(payload)
 
-    compiled = compile_graph(
-        GraphDocument(graph=graph),
-        installed_component_registry(),
-    )
-
-    adapter_id, _ = compiled.resolved.graph.input_bindings["disturbance"]
-    entry = next(
-        item
-        for item in compiled.record.source_map.entries
-        if item.resolved_path == f"/graph/nodes/{adapter_id}"
-    )
-    assert entry.origin == "compiler-generated"
-    assert entry.authored_path == "/graph"
-    adapter = compiled.resolved.graph.nodes[adapter_id]
-    binding = compiled.graph.component_bindings[adapter_id]
-    assert adapter.revision == binding.revision == 1
+    with pytest.raises(ValidationError, match="taps"):
+        GraphSpec.model_validate({**payload, "taps": [{"id": "probe"}]})
 
 
 def test_graph_document_and_compiler_reject_presentation_state() -> None:

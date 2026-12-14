@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
   AddModelAttachmentSchema,
-  AdditiveGraphChannelTargetSpecSchema,
   ConstantArrayValueSpecSchema,
   ChangeModelAttachmentSchema,
   DocumentSchema,
@@ -173,13 +172,6 @@ describe('generated Studio constraint parity', () => {
   });
 
   it('runs the same registered cross-field refinements as Python', () => {
-    expect(
-      AdditiveGraphChannelTargetSpecSchema.safeParse({
-        kind: 'edge',
-        target_node: 'target',
-        target_port: 'input',
-      }).success,
-    ).toBe(false);
     expect(
       StudioValueEnumerableSpecSchema.safeParse({
         form: 'range',

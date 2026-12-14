@@ -37,7 +37,6 @@ from feedbax.compiler.resolution import (
     resolve_component_node,
     resolve_graph_parameters,
 )
-from feedbax.compiler.studio_taps import lower_studio_taps
 from feedbax.component_registry.declarations import ComponentParamValidationError
 from feedbax.compiler.serialization import (
     _instantiate_graph,
@@ -47,7 +46,6 @@ from feedbax.runtime._graph import instant_execution_order
 from feedbax.runtime._graph_key_schedule import KEY_SCHEDULE_ID
 from feedbax.runtime._signal_schedule import SignalSchedule, needs_signal_schedule, resolve_signal_schedule
 from feedbax.runtime.graph import Graph
-from feedbax.builtins.runtime.graph_channel_adapters import materialize_additive_channel_adapters
 from feedbax.runtime.parameter_constraints import apply_parameter_constraints
 
 from typing import TYPE_CHECKING
@@ -65,7 +63,6 @@ class CompilerPhase(StrEnum):
 
     STRUCTURAL_PARSING = "structural_parsing"
     TYPE_RESOLUTION = "type_resolution"
-    COMPOSITE_AND_ACAUSAL_LOWERING = "composite_and_acausal_lowering"
     CONSTRAINT_SOLVING = "constraint_solving"
     SEMANTIC_VALIDATION = "semantic_validation"
     SCHEDULING = "scheduling"
@@ -283,7 +280,6 @@ class GraphResolution:
     authored_graph: GraphSpec
     graph: GraphSpec
     parameters: GraphParameterResolution
-    tap_origins: dict[tuple[str, str], str]
     anchor: SemanticAnchor
     signal_schedule: SignalSchedule | None
     key_schedule: GraphKeySchedule
@@ -383,8 +379,6 @@ def _source_map(
     authored_graph: GraphSpec,
     graph: GraphSpec,
     document_sha256: str,
-    tap_origins: Mapping[tuple[str, str], str],
-    graph_path: str = "/graph",
 ) -> GraphSourceMap:
     authored_wires = [
         wire.model_dump(mode="json", exclude_none=True) for wire in authored_graph.wires
@@ -401,16 +395,12 @@ def _source_map(
             ),
         )
 
-    def tap_path(node_id: str) -> str | None:
-        origin = tap_origins.get((graph_path, node_id))
-        return "/graph" + origin.removeprefix(graph_path) if origin else None
-
     entries = [entry("/graph", "/graph", generated=False)]
     for node_id in sorted(graph.nodes):
         path = f"/graph/nodes/{_json_pointer_token(node_id)}"
         authored = node_id in authored_graph.nodes
         entries.append(
-            entry(path, path if authored else tap_path(node_id) or "/graph", generated=not authored)
+            entry(path, path if authored else "/graph", generated=not authored)
         )
     for index, wire in enumerate(graph.wires):
         wire_payload = wire.model_dump(mode="json", exclude_none=True)
@@ -420,7 +410,7 @@ def _source_map(
         authored_path = (
             f"/graph/wires/{authored_index}"
             if authored_index is not None
-            else tap_path(wire.source_node) or tap_path(wire.target_node) or "/graph"
+            else "/graph"
         )
         entries.append(
             entry(f"/graph/wires/{index}", authored_path, generated=authored_index is None)
@@ -435,8 +425,6 @@ def _source_map(
             authored_subgraph,
             subgraph,
             document_sha256,
-            tap_origins,
-            graph_path + prefix.removeprefix("/graph"),
         )
         for entry in nested_map.entries:
             authored_path = prefix + entry.authored_path.removeprefix("/graph")
@@ -598,37 +586,10 @@ def resolve_graph(
         operation=parse_graph,
     )
     resolved_inputs = dict(input_prototypes or {})
-    typed_graph = _map_component_nodes(
+    graph = _map_component_nodes(
         authored_graph,
         lambda _path, node: resolve_component_node(node, component_registry),
         document_sha256=document_sha256,
-    )
-
-    def lower_graph() -> tuple[GraphSpec, dict[tuple[str, str], str]]:
-        lowered, tap_origins = lower_studio_taps(typed_graph)
-        lowered = materialize_additive_channel_adapters(lowered)
-        if conflict := next(graph_input_driver_conflicts(lowered, "/graph"), None):
-            raise conflict
-        graph = _map_component_nodes(
-            lowered,
-            lambda _graph_path, node: (
-                resolve_component_node(node, component_registry)
-                if node.revision is None
-                else node
-            ),
-            document_sha256=document_sha256,
-        )
-
-        return graph, tap_origins
-
-    graph, tap_origins = _compile_phase(
-        phase=CompilerPhase.COMPOSITE_AND_ACAUSAL_LOWERING,
-        code="compiler.composite_and_acausal_lowering.invalid_lowering",
-        anchor=graph_anchor,
-        document_sha256=document_sha256,
-        expected="every authored lowering rule produces one valid literal semantic graph",
-        action="correct the authored composite, acausal, channel-adapter, or intervention tap declaration",
-        operation=lower_graph,
     )
 
     def solve_constraints() -> GraphParameterResolution:
@@ -658,7 +619,7 @@ def resolve_graph(
         code="compiler.semantic_validation.invalid_resolved_semantics",
         anchor=graph_anchor,
         document_sha256=document_sha256,
-        expected="the lowered graph satisfies every cross-reference and semantic invariant",
+        expected="the resolved graph satisfies every cross-reference and semantic invariant",
         action="correct the authored semantic reference named by the diagnostic",
         operation=validate_semantics,
     )
@@ -673,7 +634,7 @@ def resolve_graph(
         operation=lambda: resolve_graph_schedule(graph),
     )
     return GraphResolution(
-        document, component_registry, authored_graph, graph, resolution, tap_origins, graph_anchor,
+        document, component_registry, authored_graph, graph, resolution, graph_anchor,
         signal_schedule, key_schedule,
         migration.source_version, migration.target_version, len(migration.migration_records),
     )
@@ -755,7 +716,7 @@ def realize_graph(
 
     def emit_resolved_ir() -> tuple[ResolvedGraph, CompilationRecord]:
         source_map = _source_map(
-            resolved.document, resolved.authored_graph, graph, document_sha256, resolved.tap_origins,
+            resolved.document, resolved.authored_graph, graph, document_sha256,
         )
         resolved_sha256 = _resolved_digest(graph, source_map, key_schedule)
         evidence = ResolvedGraph(
