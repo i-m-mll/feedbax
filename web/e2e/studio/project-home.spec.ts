@@ -46,9 +46,9 @@ test('a listed project with a location opens there', async ({ page, request, stu
   await expect(page).toHaveURL(location);
 });
 
-// Catches a project window with no way back to the project list: its name in the title bar and Projects in the command
-// palette both open the start page.
-test('the project\'s name and the palette\'s Projects return to the start page', async ({ page, studio }) => {
+// Catches a project window with no way back to the project list: its name in the title bar (Open Project) and Close
+// Project in the command palette both show the start page.
+test('the project\'s name opens the project list and the palette\'s Close Project returns to it', async ({ page, studio }) => {
   const project: string = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.canonical_evaluate', 'seed', studio.home, 'switch'));
   const start = page.getByRole('dialog', { name: studioName('studio'), exact: true });
   const steps = page.getByRole('tree', { name: studioName('steps'), exact: true });
@@ -60,8 +60,9 @@ test('the project\'s name and the palette\'s Projects return to the start page',
   await page.goBack();
   await expect(steps).toBeVisible();
   await page.getByRole('button', { name: studioName('commandPalette'), exact: true }).click();
-  await page.getByRole('dialog', { name: studioName('commandPalette'), exact: true }).getByRole('combobox').fill('project');
-  await page.keyboard.press('Enter');
+  const palette = page.getByRole('dialog', { name: studioName('commandPalette'), exact: true });
+  await palette.getByRole('combobox').fill('close');
+  await palette.getByRole('option', { name: studioName('closeProject'), exact: true }).click();
   await expect(start.getByRole('table', { name: studioName('projects'), exact: true })).toBeVisible();
 });
 
