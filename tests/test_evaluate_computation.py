@@ -18,7 +18,7 @@ import pytest
 from feedbax._frozen_json import thaw_json
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import ComputationUnavailable
-from feedbax.contracts.computation_validity import ComputationDifferent, ComputationEqual, EvaluatePrefix
+from feedbax.contracts.computation_validity import EvaluatePrefix
 from feedbax.contracts.expression_values import CallValue, LiteralValue
 from feedbax.contracts.live_evaluate import (
     EVALUATE_DRIVER, REPLICATE, TRIAL, ScoredEvaluationPoint, block_slot, reduction_slot, require_evaluation_coverage,
@@ -37,11 +37,11 @@ from feedbax.host.delivery import Delivery, delivering
 from feedbax.host.evaluate_computation import EvaluationComputation, RolloutExecutables, lowered_program
 from feedbax.mapped_call import DoesNotFit, Ran, prepare as prepare_call
 from feedbax.host import evaluate_worker
-from feedbax.host.evaluate_worker import _prepare_initial_rollout, _record_rollouts, _rollouts, _scored_product
+from feedbax.host.evaluate_worker import _prepare_initial_rollout, _rollouts, _scored_product
 from feedbax.persistence.evidence import trace_files
 from feedbax.validity.admission import observe_files, observe_notice
 from feedbax.planner.project_plan import compile_project
-from feedbax.validity.computation import _walk_operations, compare_computation
+from feedbax.validity.computation import _walk_operations
 from feedbax.validity.recording import WorkerRecorder, numerical_work, record_computation
 from feedbax.validity.source import source_catalog
 from tests.support.trial_replay import trial_rows
@@ -365,7 +365,7 @@ def test_measures_share_post_step_velocity_and_record_its_origin_once(tmp_path):
                 np.testing.assert_allclose(term.values, oracle, atol=1e-7)
 
 
-def test_managed_rollout_relowers_without_compiling_and_detects_changed_scoring(initial_rollout, monkeypatch):
+def test_managed_rollout_records_its_lowered_computation_or_reports_it_unavailable(initial_rollout):
     store, params, prepare = initial_rollout
     execution = EvaluationComputation()
     result = _rollouts(
@@ -381,31 +381,6 @@ def test_managed_rollout_relowers_without_compiling_and_detects_changed_scoring(
     block = block_slot(None, {TRIAL: range(2)})
     assert tuple(output.slot for output in previous.prefix.outputs) == (block,)
     assert [start.slot for start in previous.starts] == [block, reduction_slot(None, "objective")]
-
-    def recheck():
-        prepared = prepare()
-        present = EvaluationComputation()
-        with monkeypatch.context() as probe:
-            def refuse_compile(*args, **kwargs):
-                pytest.fail("Validity check compiled the rollout")
-
-            probe.setattr(jax.stages.Lowered, "compile", refuse_compile)
-            _record_rollouts(prepared, present, None)
-        assert (current := present.snapshot()) is not None
-        return compare_computation(previous, current, read_blob=store.get_object)
-
-    assert isinstance(recheck(), ComputationEqual)
-    evaluate = TrialExecution.evaluate_trial
-
-    def changed_score(self, *args, **kwargs):
-        result = evaluate(self, *args, **kwargs)
-        return result._replace(retained=jax.tree.map(lambda value: value + 1, result.retained))
-
-    with monkeypatch.context() as probe:
-        probe.setattr(TrialExecution, "evaluate_trial", changed_score)
-        difference = recheck()
-    assert isinstance(difference, ComputationDifferent)
-    assert [(item.kind, item.slots) for item in difference.changes] == [("program", (block,))]
 
     class OpaqueStateView:
         def __call__(self, state):
@@ -565,10 +540,6 @@ def test_a_rollout_notice_places_a_scoring_edit_inside_and_a_product_wrapper_edi
             read_object=store.get_object,
         )
         assert not observe_files(trace_files(trace), catalog=source_catalog(project))
-        replay = EvaluationComputation()
-        _record_rollouts(prepare(), replay, None)
-        former, current = trace.computation, replay.snapshot()
-        assert isinstance(compare_computation(former, current), ComputationEqual)
         return notice
 
     def paths(differences):

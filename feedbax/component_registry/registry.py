@@ -4,7 +4,7 @@ from copy import copy, deepcopy
 from dataclasses import dataclass, replace
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Iterable, List, Mapping, Optional
 
 from pydantic import BaseModel
 
@@ -14,27 +14,20 @@ from feedbax.contracts.portable import ComponentOwner, GraphTemplate
 from feedbax.contracts.component import (
     ComponentDefinition,
     ComponentHeadline,
-    ComponentMigrationInfo,
     DynamicPortLayout,
     derive_dynamic_port_layout,
 )
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.domain import CAUSAL_DOMAIN_ID
-from feedbax.contracts.migrations import (
-    ComponentMigration,
-    MissingComponentOwner,
-    UnsupportedComponentMigration,
-)
+from feedbax.contracts.migrations import MissingComponentOwner, UnsupportedComponentMigration
 from feedbax.contracts.representation import validate_representation_against_component
 from feedbax.registry_errors import RegistryCollisionError
 from feedbax.plugins.declarations import (
     DeclarationRegistry, DistributionSource, ResolvedDeclaration, missing_declaration,
 )
 
-from .migration_routes import migration_route, source_endpoint, validate_migration_routes
 from .declarations import DeclaredComponent
 from .discovery import compile_owner, component_declaration_key, source_path
-from feedbax.contracts.component_history import History
 
 if TYPE_CHECKING:
     from feedbax.plugins.bootstrap import PackageDeclarations
@@ -43,13 +36,18 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def require_revision(value: Any) -> int:
+    if type(value) is not int or value < 1:
+        raise ValueError(f"Component revision must be a strictly positive integer: {value!r}")
+    return value
+
+
 @dataclass(frozen=True)
 class ComponentResolution:
     type_id: str
     params: dict[str, Any]
     revision: int
     meta: DeclaredComponent
-    migrations: tuple[ComponentMigrationInfo, ...] = ()
 
 
 
@@ -72,9 +70,6 @@ class ComponentRegistry:
         self, declarations: Iterable[tuple[type[ComponentOwner], DistributionSource]],
     ) -> None:
         self._components = DeclarationRegistry[DeclaredComponent]("component")
-        self._component_migrations: Dict[tuple[str, int | str | None], ComponentMigration] = {}
-        self._migration_owners: Dict[str, set[str]] = {}
-        self._history_names: dict[str, type] = {}
         self.register_declarations(declarations)
 
     def register_declarations(
@@ -83,31 +78,11 @@ class ComponentRegistry:
         """Compile all declarations before making any of them visible."""
         self._components.require_mutable()
         components = self._components.copy()
-        migrations = dict(self._component_migrations)
-        migration_owners = {owner: set(types) for owner, types in self._migration_owners.items()}
-        reserved_names = dict(self._history_names)
-        edges = []
         for owner, source in sorted(declarations, key=lambda item: issubclass(item[0], GraphTemplate)):
             key = component_declaration_key(owner, source)
-            namespace, _, local_name = key.rpartition(".")
-            history = vars(owner).get("component_history") or History()
-            identities = {identity for identity, _ in history.endpoints(namespace, local_name).values()}
-            for identity in sorted(identities):
-                if identity in reserved_names:
-                    raise RegistryCollisionError(
-                        f"Historical component identity {identity!r} is reserved by {reserved_names[identity]!r}"
-                    )
-                reserved_names[identity] = owner
             compilation = copy(self)
             compilation._components = components
-            compilation._component_migrations = {
-                **migrations,
-                **{(edge.source_type, edge.source_param_schema_version): edge for edge in edges},
-            }
-            meta, definition_sources, owner_edges = compile_owner(
-                owner, key=key, source=source, history=history, registry=compilation,
-            )
-            edges.extend(owner_edges)
+            meta, definition_sources = compile_owner(owner, key=key, source=source, registry=compilation)
             runtime_type = meta.params.runtime_type
             conflict = next(
                 (item for item in components.values() if item.params.runtime_type is runtime_type),
@@ -124,51 +99,14 @@ class ComponentRegistry:
                 replace(meta, source_paths=(*definition_sources, *_declared_source_paths(meta))),
             )
             register_owner_type(owner, key)
-        changed_targets = set(components.keys()) - set(self._components.keys())
-        for migration in edges:
-            if not migration.owner:
-                raise ValueError("Component migration owner must be non-empty")
-            key = (migration.source_type, migration.source_param_schema_version)
-            if key in migrations:
-                existing = migrations[key]
-                raise RegistryCollisionError(
-                    "Component migration already registered: "
-                    f"{key!r} ({existing.migration_id!r}, {migration.migration_id!r})"
-                )
-            migrations[key] = migration
-            migration_owners.setdefault(migration.owner, set()).add(migration.source_type)
-            changed_targets.add(migration.target_type)
-        validate_migration_routes(
-            migrations,
-            {name: meta.revision for name, meta in components.items()},
-        )
-        for target in changed_targets.intersection(components.keys()):
-            state = components.record(target).value
-            components.replace_value(
-                target, self._with_migrations(state, self._migration_infos_for_target(target, migrations.values())),
-            )
         self._components = components
-        self._component_migrations = migrations
-        self._migration_owners = migration_owners
-        self._history_names = reserved_names
 
     def component_source_paths(self, root: Path) -> dict[str, tuple[str, ...] | None]:
         """Project owner sources inside a checkout; None denotes incomplete coverage."""
         root = root.resolve()
         result: dict[str, tuple[str, ...] | None] = {}
-        migration_sources: dict[str, list[Path | None]] = {}
-        for edge in self._component_migrations.values():
-            if edge.migrate_params is not None:
-                origin = source_path(edge.migrate_params)
-                if (
-                    origin is None
-                    and getattr(edge.migrate_params, "__module__", None) == "builtins"
-                ):
-                    continue
-                for type_id in {edge.source_type, edge.target_type}:
-                    migration_sources.setdefault(type_id, []).append(origin)
         for name, meta in sorted(self._components.items()):
-            sources = (*meta.source_paths, *migration_sources.get(name, ()))
+            sources = meta.source_paths
             if not sources or any(
                 path is None or not path.is_absolute() or not path.is_relative_to(root)
                 for path in sources
@@ -183,11 +121,6 @@ class ComponentRegistry:
         return result
 
     def seal(self) -> None:
-        validate_migration_routes(
-            self._component_migrations,
-            {name: meta.revision for name, meta in self._components.items()},
-            require_current_terminal=True,
-        )
         self._components.seal()
 
     def declaration_record(self, key: str) -> ResolvedDeclaration[DeclaredComponent]:
@@ -204,91 +137,41 @@ class ComponentRegistry:
         type_id: str,
         params: Mapping[str, Any],
         *,
-        legacy_token: str | None = None,
         revision: int | None = None,
         complete_params: bool = True,
-        historical_unversioned: bool = False,
     ) -> ComponentResolution:
-        """Resolve migration edges before optionally completing the current contract."""
-        if legacy_token is not None and not isinstance(legacy_token, str):
-            raise ValueError(f"Legacy component version token must be a string: {legacy_token!r}")
+        """Resolve a node against its current declaration, optionally completing its parameters."""
         if revision is not None:
-            from feedbax.contracts.component_history import require_revision
-
             require_revision(revision)
-            if legacy_token is not None:
-                raise ValueError("Supply a canonical revision or a legacy token, never both")
-        endpoint = revision if revision is not None else legacy_token
-
-        def current_revision(name: str) -> int | None:
-            component = self._component(name)
-            return component.revision if component is not None else None
-
-        source = source_endpoint(
-            self._component_migrations,
-            current_revision,
-            type_id,
-            endpoint,
-            params,
-            historical_unversioned=historical_unversioned,
-        )
-        (resolved_type, resolved_version), chain = migration_route(
-            self._component_migrations, current_revision, source
-        )
-        meta = self._component(resolved_type)
-        if meta is None or resolved_version != meta.revision:
-            owner = self._owner_for_missing_type(resolved_type, meta)
+        meta = self._component(type_id)
+        if meta is None:
+            owner = self._owner_for_missing_type(type_id)
             if owner is not None and not self._has_owner(owner):
-                raise MissingComponentOwner(
-                    missing_declaration("component", resolved_type)
-                )
-            owner_context = f", owner={owner!r}" if owner is not None else ""
+                raise MissingComponentOwner(missing_declaration("component", type_id))
+            raise UnsupportedComponentMigration(f"Unknown component type {type_id!r}")
+        if revision is not None and revision != meta.revision:
             raise UnsupportedComponentMigration(
-                "No component migration registered to a current declaration: "
-                f"type={type_id!r}{owner_context}, "
-                f"source_legacy_token={legacy_token!r}, "
-                f"current_revision={current_revision(type_id)!r}, "
-                f"terminal={(resolved_type, resolved_version)!r}"
-            )
-        migrated = dict(params)
-        for edge in chain:
-            _, migrated, _ = edge.apply(
-                migrated, source_param_schema_version=edge.source_param_schema_version
+                f"Component {type_id!r} is written at revision {revision}; "
+                f"its current revision is {meta.revision}"
             )
         context = {
             name: value
-            for name, value in migrated.items()
+            for name, value in params.items()
             if name in meta.params.build_context_fields
         }
-        authored = {name: value for name, value in migrated.items() if name not in context}
+        authored = {name: value for name, value in params.items() if name not in context}
         effective = (
             meta.params.require(authored).model_dump(mode="json") if complete_params else authored
         )
         return ComponentResolution(
-            type_id=resolved_type,
+            type_id=type_id,
             params={**effective, **context},
             revision=meta.revision,
             meta=meta,
-            migrations=tuple(self._migration_info(edge) for edge in chain),
         )
 
-    def should_resolve_component_spec(
-        self,
-        type_id: str,
-        *,
-        legacy_token: str | None = None,
-        revision: int | None = None,
-    ) -> bool:
-        if type_id in self._components:
-            return True
-        if (
-            type_id,
-            revision if revision is not None else legacy_token,
-        ) in self._component_migrations:
-            return True
-        if legacy_token is not None:
-            return True
-        return "." in type_id
+    def should_resolve_component_spec(self, type_id: str) -> bool:
+        return type_id in self._components or "." in type_id
 
     def get(self, name: str) -> Optional[DeclaredComponent]:
         """Read the registered declaration. Its facets are shared with other readers."""
@@ -316,51 +199,6 @@ class ComponentRegistry:
             return None
         effective_params = meta.params.require(params).model_dump(mode="python")
         return derive_dynamic_port_layout(meta.dynamic_port_policy, effective_params)
-
-    def serialize_component(
-        self,
-        component: Any,
-        *,
-        type_id: str | None = None,
-        revision: int | None = None,
-    ) -> tuple[str, dict[str, Any], int]:
-        """Serialize one runtime leaf through the declaration that owns it."""
-
-        if revision is not None:
-            from feedbax.contracts.component_history import require_revision
-
-            require_revision(revision)
-        from feedbax.runtime.graph import Component
-
-        if not isinstance(component, Component):
-            raise ValueError(
-                f"GraphNode {type(component).__name__!r} executes in Python but has no portable Component contract"
-            )
-        if type_id is not None:
-            meta = self._component(type_id)
-            if meta is None:
-                raise ValueError(f"Unknown bound component type {type_id!r}")
-            if revision != meta.revision:
-                raise UnsupportedComponentMigration(
-                    "Runtime component binding has unsupported revision: "
-                    f"type={type_id!r}, bound={revision!r}, "
-                    f"current={meta.revision!r}"
-                )
-        else:
-            matches = [
-                candidate
-                for candidate in self._components.values()
-                if candidate.alias_of is None and type(component) is candidate.params.runtime_type
-            ]
-            if len(matches) != 1:
-                names = sorted(candidate.name for candidate in matches)
-                raise ValueError(
-                    "Programmatic graph component reverse resolution must match exactly one "
-                    f"registered runtime type; runtime={type(component).__name__!r}, "
-                    f"matches={names!r}"
-                )
-            meta = self.declaration_record(matches[0].name).value
-        return meta.name, meta.params.dump(component), meta.revision
 
     def names(self) -> List[str]:
         return list(self._components.keys())
@@ -467,14 +305,6 @@ class ComponentRegistry:
                 )
         return issues
 
-    @staticmethod
-    def _with_migrations(
-        meta: DeclaredComponent,
-        migrations: list[ComponentMigrationInfo],
-    ) -> DeclaredComponent:
-        serialization = replace(meta.serialization, migrations=tuple(migrations))
-        return replace(meta, serialization=serialization)
-
     def _to_definition(self, meta: DeclaredComponent) -> ComponentDefinition:
         from feedbax.compiler.normalization import stamp_component_versions
 
@@ -507,8 +337,6 @@ class ComponentRegistry:
             identity=meta.identity,
             owner=meta.owner,
             revision=meta.revision,
-            supported_revisions=meta.supported_revisions,
-            migrations=list(meta.migrations),
             trainable_by_default=meta.trainable_by_default,
             reset_outputs=list(meta.compiler.reset_outputs),
             representation=meta.representation,
@@ -529,54 +357,14 @@ class ComponentRegistry:
                 f"Invalid representation contract for component {meta.name!r}: {formatted}"
             )
 
-    def _migration_infos_for_target(
-        self, target_type: str, migrations: Iterable[ComponentMigration]
-    ) -> list[ComponentMigrationInfo]:
-        return [
-            self._migration_info(migration)
-            for migration in sorted(
-                migrations,
-                key=lambda item: (
-                    item.owner,
-                    item.source_type,
-                    str(item.source_param_schema_version or ""),
-                    item.target_type,
-                ),
-            )
-            if migration.target_type == target_type
-        ]
-
-    def _migration_info(self, migration: ComponentMigration) -> ComponentMigrationInfo:
-        return ComponentMigrationInfo(
-            migration_id=migration.migration_id,
-            owner=migration.owner,
-            source_type=migration.source_type,
-            target_type=migration.target_type,
-            source_revision=migration.source_param_schema_version
-            if type(migration.source_param_schema_version) is int
-            else None,
-            target_revision=migration.target_param_schema_version
-            if type(migration.target_param_schema_version) is int
-            else None,
-            source_token=migration.source_param_schema_version
-            if isinstance(migration.source_param_schema_version, str)
-            else None,
-            description=migration.description,
-        )
-
-    def _owner_for_missing_type(self, type_id: str, meta: DeclaredComponent | None) -> str | None:
-        if meta is not None:
-            return meta.owner
+    def _owner_for_missing_type(self, type_id: str) -> str | None:
         if "." in type_id:
             owner, _name = type_id.split(".", 1)
             return owner or None
         return None
 
     def _has_owner(self, owner: str) -> bool:
-        return (
-            any(meta.owner == owner for meta in self._components.values())
-            or owner in self._migration_owners
-        )
+        return any(meta.owner == owner for meta in self._components.values())
 
 
 def _declared_source_paths(meta: DeclaredComponent) -> tuple[Path | None, ...]:

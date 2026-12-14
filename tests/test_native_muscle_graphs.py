@@ -5,7 +5,6 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from feedbax.compiler.serialization import graph_to_spec
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.mechanics.geometry import PointMassRadialGeometry, TwoLinkArmMuscleGeometry
 from feedbax.builtins.mechanics.muscles.relu_muscle import ReluMuscle
@@ -44,11 +43,6 @@ def test_native_muscles_match_independent_actuator_steps(registry, custom, arm):
             portable = registry.get("feedbax.RigidTendonHillMuscleThelen").params.build({})
             assert portable.n_muscles == reference.n_muscles == 1
             assert portable.tendon_slack_length == reference.tendon_slack_length == 0.1
-            legacy = registry.resolve_component_spec(
-                "feedbax.RigidTendonHillMuscleThelen", {}, revision=1
-            )
-            assert legacy.params["n_muscles"] == 6
-            assert legacy.params["tendon_slack_length"] == 0.2
         output = "torques"
     else:
         if custom:
@@ -61,8 +55,6 @@ def test_native_muscles_match_independent_actuator_steps(registry, custom, arm):
 
     graph = compile_graph(GraphDocument(graph=template), application_registries().components).graph
     assert isinstance(graph, Graph)
-    spec = GraphSpec.model_validate_json(graph_to_spec(graph, registry).model_dump_json())
-    graph = spec_to_graph(spec, registry)
     graph_state = init_state_from_component(graph)
     count = geometry.n_muscles
     reference_states = [init_state_from_component(reference) for _ in range(count)]
@@ -131,20 +123,12 @@ def test_registry_muscle_template_executes_rewired_interior(registry, name, coun
         for wire in generator.wires
     ]})}})
     rewired = spec_to_graph(edited, registry)
-    restored_spec = GraphSpec.model_validate_json(
-        graph_to_spec(rewired, registry).model_dump_json()
-    )
-    restored = spec_to_graph(restored_spec, registry)
 
     key = jax.random.key(12)
     inputs = {"excitation": jnp.zeros(count).at[0].set(0.8)}
     before, _ = original(inputs, init_state_from_component(original), key=key)
     after, _ = rewired(inputs, init_state_from_component(rewired), key=key)
-    roundtripped, _ = restored(inputs, init_state_from_component(restored), key=key)
 
     assert before["activations"][0] > before["activations"][1]
     assert after["activations"][0] < after["activations"][1]
     assert not np.allclose(before[force_port], after[force_port])
-    assert restored_spec.nodes["generator"].params == {}
-    for port in original.output_ports:
-        np.testing.assert_array_equal(after[port], roundtripped[port])

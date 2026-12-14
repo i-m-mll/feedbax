@@ -14,7 +14,6 @@ from feedbax.builtins.templates.templates import (
     recurrent_controller_template_graph,
 )
 from feedbax.builtins.models.networks import (
-    LeakyRNNCell,
     POPULATION_STRUCTURE_SCHEMA_ID,
     PopulationStructure,
     lower_population_constraints,
@@ -22,15 +21,12 @@ from feedbax.builtins.models.networks import (
     population_readout_kernel_mask,
     population_structure_from_spec,
 )
-from feedbax.models.controllers import recurrent_controller
 from feedbax.builtins.runtime.components import Linear
-from feedbax.runtime.graph import Graph
 from feedbax.runtime.parameter_constraints import apply_parameter_constraints
-from feedbax.compiler.serialization import graph_to_spec
 from feedbax.compiler.trainability import model_trainability
 from feedbax.tasks.document import TaskParameters
 from feedbax.training.method_runtime import TrainingContext
-from tests.support.application_registry import application_registries, installed_component_registry
+from tests.support.application_registry import installed_component_registry
 from tests.support.graph_compiler_test_support import spec_to_graph
 
 
@@ -54,7 +50,7 @@ def _linear_constraint_spec(mask) -> GraphSpec:
     )
 
 
-def test_graphspec_parameter_constraints_materialize_and_round_trip() -> None:
+def test_graphspec_parameter_constraints_materialize() -> None:
     spec = _linear_constraint_spec([[1, 0], [0, 1]])
 
     graph = spec_to_graph(spec, installed_component_registry())
@@ -62,67 +58,6 @@ def test_graphspec_parameter_constraints_materialize_and_round_trip() -> None:
     weight = graph.nodes["readout"].layer.weight
     assert weight[0, 1] == 0.0
     assert weight[1, 0] == 0.0
-
-    roundtrip = graph_to_spec(graph, application_registries().components)
-    assert roundtrip.parameter_constraints == spec.parameter_constraints
-
-
-def test_remove_node_preserves_projection_for_surviving_nodes_across_round_trip() -> None:
-    registry = installed_component_registry()
-    linear = ComponentSpec(
-        type="feedbax.Linear",
-        params={"input_size": 1, "output_size": 1, "initialization": "zeros"},
-        input_ports=["input"],
-        output_ports=["output"],
-    )
-    child = GraphSpec(
-        nodes={"readout": linear},
-        parameter_constraints=[
-            ParameterConstraintSpec(node="readout", role="weight", mask=False, value=3.0)
-        ],
-    )
-    original = spec_to_graph(
-        GraphSpec(
-            nodes={
-                "readout": linear,
-                "readout_aux": linear,
-                "child": ComponentSpec(type="feedbax.Subgraph"),
-            },
-            subgraphs={"child": child},
-            parameter_constraints=[
-                ParameterConstraintSpec(node="readout", role="weight", mask=False, value=7.0),
-                ParameterConstraintSpec(node="readout_aux", role="weight", mask=False, value=5.0),
-            ],
-        ),
-        registry,
-    )
-    edited = original.remove_node("readout")
-    assert "readout" not in edited.nodes
-    edited = eqx.tree_at(
-        lambda graph: graph.get_node_attrs("readout_aux", "layer.weight")
-        + graph.get_node_attrs("child.readout", "layer.weight"),
-        edited,
-        (jnp.zeros((1, 1)), jnp.zeros((1, 1))),
-    )
-
-    projected = apply_parameter_constraints(edited)
-    serialized = graph_to_spec(edited, registry).model_dump_json()
-    restored = spec_to_graph(GraphSpec.model_validate_json(serialized), registry)
-    for graph in (projected, restored):
-        assert graph.get_node("readout_aux").layer.weight.item() == 5.0
-        assert graph.get_node("child.readout").layer.weight.item() == 3.0
-
-
-def test_same_name_replacement_keeps_its_initialized_weight() -> None:
-    original = Graph(
-        nodes={"readout": Linear(1, 1, key=jax.random.key(0))},
-        parameter_constraints=({"node": "readout", "role": "weight", "mask": False, "value": 7.0},),
-    )
-    fresh = Linear(1, 1, initialization="zeros", key=jax.random.key(1))
-    edited = original.remove_node("readout").add_node("readout", fresh)
-
-    assert apply_parameter_constraints(edited).get_node("readout").layer.weight.item() == 0.0
-    assert apply_parameter_constraints(original).get_node("readout").layer.weight.item() == 7.0
 
 
 def test_nested_parameter_constraints_survive_gradient_updates() -> None:
@@ -336,21 +271,22 @@ def test_network_template_population_constraints_materialize_without_recurrent_m
 
 @pytest.mark.parametrize(
     ("hidden_type", "gate_count"),
-    [(eqx.nn.GRUCell, 3), (eqx.nn.LSTMCell, 4), (LeakyRNNCell, 1)],
+    [("GRU", 3), ("LSTM", 4), ("LeakyRNNCell", 1)],
 )
 def test_recurrent_controller_enforces_population_masks_with_encoder(
     hidden_type, gate_count: int
 ) -> None:
     population = _fixed_population_structure()
-    network = recurrent_controller(
-        2,
-        4,
-        out_size=2,
-        encoding_size=3,
-        hidden_type=hidden_type,
-        population_structure=population,
-        key=jax.random.key(1),
-        components=application_registries().components,
+    network = spec_to_graph(
+        recurrent_controller_template_graph(
+            input_size=2,
+            hidden_size=4,
+            out_size=2,
+            encoding_size=3,
+            cell_type=hidden_type,
+            population_structure=population,
+        ),
+        installed_component_registry(),
     )
 
     input_mask = population_input_kernel_mask(population, 3, gate_count=gate_count).astype(bool)
@@ -363,8 +299,11 @@ def test_recurrent_controller_enforces_population_masks_with_encoder(
 
 
 def test_recurrent_controller_without_readout_only_constrains_cell():
-    network = recurrent_controller(
-        2, 4, population_structure=_fixed_population_structure(), key=jax.random.key(0), components=application_registries().components
+    network = spec_to_graph(
+        recurrent_controller_template_graph(
+            input_size=2, hidden_size=4, out_size=None, population_structure=_fixed_population_structure()
+        ),
+        installed_component_registry(),
     )
 
     assert set(network.nodes) == {"input_join", "cell"}

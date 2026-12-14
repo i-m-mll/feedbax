@@ -23,7 +23,6 @@ import jax.tree as jt
 from jaxtyping import PRNGKeyArray, PyTree
 
 from feedbax._frozen_json import thaw_json
-from feedbax.contracts.array_values import ArrayValueSpec
 from feedbax.contracts.model_values import ModelFacts, ModelValue, SignalLeafPath
 from feedbax.contracts.portable import ComponentOwner
 from feedbax.contracts._causal_inputs import input_driver_conflicts
@@ -40,7 +39,6 @@ from feedbax.runtime._rollout import scan_rollout, select_step_inputs
 from feedbax.runtime._signal_schedule import ScopedPort, SignalSchedule
 from feedbax.runtime._state_outputs import StateOutputProjection
 from feedbax.runtime.delay import DelayLayout
-from feedbax.runtime.selectors import Selection, select
 
 _NESTED_CYCLE_NODE = "__nested__"
 _MISSING_RESET_INPUT = object()
@@ -375,15 +373,6 @@ def signal_leaf_value(value: PyTree, path: SignalLeafPath) -> PyTree:
 
 
 @dataclasses.dataclass(frozen=True)
-class AuthoredArrayEncoding:
-    """An authored array encoding paired with its serialized construction value."""
-
-    path: tuple[str, ...]
-    declaration: ArrayValueSpec
-    baseline_sha256: bytes
-
-
-@dataclasses.dataclass(frozen=True)
 class SelectedValues:
     """Only these Model values of a component train."""
 
@@ -400,8 +389,6 @@ class ComponentBinding:
     type_id: str
     revision: int
     # Checkpoint slot fingerprints include the binding's repr via the PyTree definition.
-    trainable_override: bool | tuple[str, ...] | None = dataclasses.field(default=None, repr=False)
-    authored_arrays: tuple[AuthoredArrayEncoding, ...] = dataclasses.field(default=(), repr=False)
     owner_class: type[ComponentOwner] | None = dataclasses.field(default=None, compare=False, repr=False)
     training_mode: TrainingMode = dataclasses.field(default="frozen", repr=False)
 
@@ -2021,171 +2008,6 @@ class Graph(GraphNode):
 
         outputs, traces = output_seq if trace else (output_seq, {})
         return outputs, final_state, aux, traces
-
-    # ========== Graph Surgery API ==========
-
-    def add_node(self, name: str, component: Component) -> "Graph":
-        self._check_topology_edit()
-        if name in self.nodes:
-            raise ValueError(f"Node '{name}' already exists")
-        return eqx.tree_at(
-            lambda g: g.nodes,
-            self,
-            {**self.nodes, name: component},
-        )
-
-    def remove_node(self, name: str) -> "Graph":
-        """Remove a local node, its incident wires, bindings, and parameter constraints."""
-        from feedbax.runtime.parameter_constraints import normalize_parameter_constraints
-
-        self._check_topology_edit()
-        if name not in self.nodes:
-            raise ValueError(f"Node '{name}' does not exist")
-
-        new_nodes = {k: v for k, v in self.nodes.items() if k != name}
-        new_wires = tuple(w for w in self.wires if w.source_node != name and w.target_node != name)
-        new_input_bindings = {k: v for k, v in self.input_bindings.items() if v[0] != name}
-        new_output_bindings = {k: v for k, v in self.output_bindings.items() if v[0] != name}
-
-        graph = eqx.tree_at(
-            lambda g: (g.nodes, g.wires, g.input_bindings, g.output_bindings),
-            self,
-            (new_nodes, new_wires, new_input_bindings, new_output_bindings),
-        )
-        object.__setattr__(
-            graph,
-            "component_bindings",
-            {k: v for k, v in self.component_bindings.items() if k != name},
-        )
-        object.__setattr__(
-            graph,
-            "parameter_constraints",
-            tuple(
-                constraint
-                for constraint in normalize_parameter_constraints(self.parameter_constraints)
-                if constraint.node != name
-            ),
-        )
-        return graph
-
-    def _with_wires(self, wires: tuple[Wire, ...]) -> "Graph":
-        self._check_topology_edit()
-        graph = eqx.tree_at(lambda g: g.wires, self, wires)
-        graph._validate_graph()
-        return graph
-
-    def add_wire(self, wire: Wire) -> "Graph":
-        return self._with_wires(self.wires + (wire,))
-
-    def remove_wire(self, wire: Wire) -> "Graph":
-        self._check_topology_edit()
-        new_wires = tuple(w for w in self.wires if w != wire)
-        return eqx.tree_at(
-            lambda g: g.wires,
-            self,
-            new_wires,
-        )
-
-    def _check_topology_edit(self) -> None:
-        if self._scoped_schedule is not None:
-            raise ValueError("Edit the authored graph and recompile its interleaved schedule")
-
-    def insert_between(
-        self,
-        node_name: str,
-        component: Component,
-        source_node: str,
-        source_port: str,
-        target_node: str,
-        target_port: str,
-        *,
-        input_port: str = "input",
-        output_port: str = "output",
-    ) -> "Graph":
-        old_wire = next(
-            (
-                wire
-                for wire in self.wires
-                if (wire.source_node, wire.source_port, wire.target_node, wire.target_port)
-                == (source_node, source_port, target_node, target_port)
-            ),
-            None,
-        )
-        if old_wire is None:
-            raise ValueError(f"No wire {source_node}.{source_port} -> {target_node}.{target_port}")
-
-        from feedbax.contracts.graph import derived_wire_id
-
-        recurrent = old_wire.temporality == "recurrent"
-        # The new component receives the value previously delivered to the target,
-        # including any recurrent delay and reset value on that connection.
-        incoming = Wire(
-            source_node,
-            source_port,
-            node_name,
-            input_port,
-            old_wire.temporality,
-            old_wire.recurrent_initializer,
-            id=old_wire.id if recurrent else derived_wire_id(old_wire.id, node_name, "incoming"),
-            delay_layout=old_wire.delay_layout,
-        )
-        outgoing = Wire(
-            node_name, output_port, target_node, target_port,
-            id=derived_wire_id(old_wire.id, node_name, "outgoing") if recurrent else old_wire.id,
-        )
-        wires = tuple(wire for wire in self.wires if wire is not old_wire)
-        return self.add_node(node_name, component)._with_wires((*wires, incoming, outgoing))
-
-    # ========== Selection API ==========
-
-    def select(self) -> Selection["Graph"]:
-        """Create a Selection over this Graph.
-
-        Returns:
-            A Selection object for fluent selection and modification.
-
-        Example:
-            >>> graph.select().at_instances_of(jnp.ndarray).apply(jnp.zeros_like)
-        """
-        return select(self)
-
-    def select_node(self, name: str) -> Selection["Graph"]:
-        """Create a Selection targeting a specific node by name.
-
-        Args:
-            name: The name of the node to select.
-
-        Returns:
-            A Selection targeting the specified node.
-
-        Raises:
-            KeyError: If the node name does not exist.
-
-        Example:
-            >>> graph.select_node("encoder").apply(lambda n: modified_encoder)
-        """
-        if name not in self.nodes:
-            raise KeyError(f"Node '{name}' does not exist in graph")
-        return select(self).at(lambda g: g.nodes[name])
-
-    def select_nodes_of_type(self, *types: type) -> Selection["Graph"]:
-        """Create a Selection targeting all nodes of the given types.
-
-        Args:
-            *types: One or more Component types to match.
-
-        Returns:
-            A Selection targeting nodes that are instances of any of the types.
-
-        Example:
-            >>> graph.select_nodes_of_type(LinearLayer, MLPLayer).apply(reinit_fn)
-        """
-
-        # Build a filter spec for the nodes dict
-        def type_predicate(x: Component) -> bool:
-            return isinstance(x, types)
-
-        return select(self).at(lambda g: g.nodes).at_instances_of(*types)
 
 
 class _InterleavedGraph(Graph):

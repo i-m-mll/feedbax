@@ -12,8 +12,8 @@ import jax.numpy as jnp
 import jax.random as jr
 
 from feedbax.runtime.graph import init_state_from_component
-from feedbax.runtime.iteration import iterate_component
 from tests.support.acausal_mass import DrivenMass
+from tests.support.iteration import iterate_component
 
 
 pytestmark = pytest.mark.usefixtures("enable_jax_x64")

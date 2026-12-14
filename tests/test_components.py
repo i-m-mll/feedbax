@@ -7,27 +7,16 @@ import pytest
 
 import feedbax.builtins.components.equinox as graph_eqx
 import feedbax.builtins.runtime.components as runtime_components
-from feedbax.builtins.runtime.channel import Channel, ChannelSpec
+from feedbax.builtins.runtime.channel import Channel
 from feedbax.builtins.runtime.components import ElementwiseAffineModulator
 from feedbax.runtime.graph import init_state_from_component
-from feedbax.runtime.iteration import run_component
 from feedbax.runtime.state_indices import align_state_indices_like
-from feedbax.mechanics import Mechanics
-from feedbax.mechanics.plant import DirectForceInput
-from feedbax.mechanics.skeleton.pointmass import PointMass
-from feedbax.runtime.where_selectors import (
-    attr_str_tree_to_where_func,
-    where_func_to_attr_str_tree,
-)
-from feedbax.builtins.models.networks import LeakyRNNCell
-from feedbax.models.controllers import recurrent_controller
-from feedbax.models.feedback import SimpleFeedback
+from feedbax.builtins.templates.templates import recurrent_controller_template_graph
 from tests.support.application_registry import application_registries, installed_component_registry
 
 
-def test_generated_convolution_restores_checkpoint_from_exported_graph(tmp_path):
+def test_generated_convolution_restores_checkpoint(tmp_path):
     from feedbax.compiler import GraphDocument, compile_graph
-    from feedbax.compiler.serialization import graph_to_spec
     from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
 
     registry = installed_component_registry()
@@ -71,16 +60,9 @@ def test_generated_convolution_restores_checkpoint_from_exported_graph(tmp_path)
         graph,
         jnp.ones((1, 1, 2, 2)),
     )
-    exported = graph_to_spec(trained, registry)
-    assert exported.nodes["conv"].type == type_id
-    assert exported.nodes["conv"].revision == 1
-    assert exported.nodes["conv"].params["padding"] == [[1, 0], [0, 1]]
-    assert "weight" not in exported.nodes["conv"].params
     checkpoint = tmp_path / "learned.eqx"
     eqx.tree_serialise_leaves(checkpoint, trained)
-    restored = eqx.tree_deserialise_leaves(
-        checkpoint, build(GraphSpec.model_validate_json(exported.model_dump_json()))
-    )
+    restored = eqx.tree_deserialise_leaves(checkpoint, build(authored))
     outputs, _ = restored(
         {"image": image}, init_state_from_component(restored), key=jax.random.key(0)
     )
@@ -327,11 +309,27 @@ def test_runtime_linear_accepts_custom_activation_callable():
     assert jnp.allclose(outputs["output"], raw * raw)
 
 
+def _recurrent_controller(input_size, hidden_size, *, key, out_size=None, **template):
+    from feedbax.compiler import GraphDocument, compile_graph
+
+    spec = recurrent_controller_template_graph(
+        input_size=input_size,
+        hidden_size=hidden_size,
+        out_size=out_size,
+        readout_initialization="zero_bias",
+        **template,
+    )
+    keys = dict(zip(("cell", "encoder", "readout"), jax.random.split(key, 3), strict=True))
+    return compile_graph(
+        GraphDocument(graph=spec),
+        application_registries().components,
+        initialization_keys={name: keys[name] for name in keys if name in spec.nodes},
+    ).graph
+
+
 @pytest.mark.parametrize("out_size", [None, 1])
 def test_recurrent_controller_activates_output(out_size):
-    net = recurrent_controller(
-        2, 3, out_size=out_size, out_nonlinearity="sigmoid", key=jax.random.key(0), components=application_registries().components
-    )
+    net = _recurrent_controller(2, 3, out_size=out_size, out_nonlinearity="sigmoid", key=jax.random.key(0))
     outputs, _ = net(
         {"input": jnp.array([[1.0, -2.0]])},
         init_state_from_component(net),
@@ -347,7 +345,7 @@ def test_recurrent_controller_activates_output(out_size):
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_recurrent_controller_preserves_dtype_with_noisy_carry(dtype):
     with jax.enable_x64(True):
-        net = recurrent_controller(
+        net = _recurrent_controller(
             2,
             3,
             out_size=1,
@@ -355,7 +353,6 @@ def test_recurrent_controller_preserves_dtype_with_noisy_carry(dtype):
             hidden_nonlinearity="relu",
             dtype=dtype,
             key=jax.random.key(0),
-            components=application_registries().components,
         )
         hidden = jnp.arange(1, 4, dtype=dtype)
         state = net.nodes["cell"].replace_state_value(
@@ -374,20 +371,14 @@ def test_recurrent_controller_preserves_dtype_with_noisy_carry(dtype):
         assert outputs["hidden"].dtype == outputs["output"].dtype == dtype
 
 
-def test_recurrent_controller_rejects_unregistered_hidden_factory():
-    with pytest.raises(TypeError, match="built-in recurrent cell"):
-        recurrent_controller(2, 3, hidden_type=eqx.nn.Lambda, key=jax.random.key(0), components=application_registries().components)
-
-
 def test_recurrent_controller_threads_key_to_stochastic_hidden_cell():
-    net = recurrent_controller(
+    net = _recurrent_controller(
         2,
         3,
         out_size=1,
-        hidden_type=LeakyRNNCell,
+        cell_type="VanillaRNN",
         cell_params={"use_noise": True, "noise_strength": 0.1},
         key=jax.random.key(0),
-        components=application_registries().components,
     )
     state = init_state_from_component(net)
     inputs = {"input": jnp.ones((2, 2), dtype=jnp.float32)}
@@ -402,15 +393,14 @@ def test_recurrent_controller_threads_key_to_stochastic_hidden_cell():
 def test_recurrent_controller_lstm_matches_seeded_cell_encoder_and_readout():
     key = jax.random.key(0)
     key_cell, key_encoder, key_readout = jax.random.split(key, 3)
-    net = recurrent_controller(
+    net = _recurrent_controller(
         2,
         3,
         out_size=1,
         encoding_size=4,
-        hidden_type=eqx.nn.LSTMCell,
-        use_bias=False,
+        cell_type="LSTM",
+        cell_params={"use_bias": False},
         key=key,
-        components=application_registries().components,
     )
     cell = eqx.nn.LSTMCell(4, 3, use_bias=False, key=key_cell)
     encoder = eqx.nn.Linear(2, 4, key=key_encoder)
@@ -435,7 +425,7 @@ def test_recurrent_controller_lstm_matches_seeded_cell_encoder_and_readout():
 
 
 def test_recurrent_controller_steps_with_post_activation_carry():
-    graph = recurrent_controller(2, 3, hidden_nonlinearity="relu", key=jax.random.key(0), components=application_registries().components)
+    graph = _recurrent_controller(2, 3, hidden_nonlinearity="relu", key=jax.random.key(0))
     initial = jnp.arange(1, 4, dtype=jnp.float32)
     state = graph.nodes["cell"].replace_state_value(
         init_state_from_component(graph), ("hidden",), initial
@@ -557,26 +547,8 @@ def test_channel_delay():
         noise=None,
     )
     edited = eqx.tree_at(lambda node: node.state_index.init, channel, reset)
-    registry = installed_component_registry()
-    type_id, params, _ = registry.serialize_component(edited)
-    assert params["init_value"] == 2.0
-    assert params["input_shape"] == [3]
-    rebuilt = registry.get(type_id).params.build(params)
-    assert eqx.tree_equal(rebuilt.state_index.init, reset)
     reshaped = edited.change_input(jnp.zeros(4))
     assert jnp.array_equal(reshaped.state_index.init.output, jnp.full(4, 2.0))
-
-    mixed = Channel(
-        delay=1,
-        noise_func=None,
-        input_proto=(jnp.zeros(1, dtype=jnp.float16), jnp.zeros(1, dtype=jnp.bfloat16)),
-        init_value=0.10279028117656708,
-    )
-    _, params, _ = registry.serialize_component(mixed)
-    rebuilt = registry.get(type_id).params.build(
-        {**params, "resolved_input_proto": mixed.input_proto}
-    )
-    assert eqx.tree_equal(rebuilt.state_index.init, mixed.state_index.init)
 
     reset_gradient = jax.grad(
         lambda initial: Channel(
@@ -585,125 +557,4 @@ def test_channel_delay():
     )(jnp.asarray(0.5))
     assert reset_gradient == 2.0
 
-    inconsistent = eqx.tree_at(
-        lambda node: node.state_index.init.queue[0], edited, jnp.array([2.0, 3.0, 2.0])
-    )
-    with pytest.raises(ValueError, match="reset payload cannot be reconstructed"):
-        registry.serialize_component(inconsistent)
 
-    stripped, _ = eqx.nn.make_with_state(Channel)(delay=2, noise_func=None)
-    with pytest.raises(ValueError, match="reset payload was stripped by make_with_state"):
-        registry.serialize_component(stripped)
-
-
-def test_simplefeedback_runs():
-    key = jax.random.PRNGKey(0)
-    model = _make_simplefeedback(key)
-
-    n_steps = 5
-    inputs = {"input": jnp.zeros((n_steps, 1))}
-    state = init_state_from_component(model)
-
-    outputs, _, history = run_component(
-        model,
-        inputs,
-        state,
-        key=key,
-        n_steps=n_steps,
-    )
-
-    assert outputs["effector"].pos.shape == (n_steps, 2)
-    assert history.mechanics.effector.pos.shape == (n_steps + 1, 2)
-
-
-def _make_simplefeedback(key):
-    skeleton = PointMass(mass=1.0, damping=0.0)
-    plant = DirectForceInput(skeleton)
-    mechanics = Mechanics(plant, dt=0.1)
-
-    feedback_spec = ChannelSpec(
-        where=lambda state: state.effector.pos,
-        delay=0,
-        noise_func=None,
-    )
-
-    net = recurrent_controller(
-        input_size=3,  # 1 task input + 2 feedback
-        hidden_size=4,
-        out_size=2,
-        key=key,
-        components=application_registries().components,
-    )
-
-    model = SimpleFeedback(
-        net,
-        mechanics,
-        feedback_spec=feedback_spec,
-        motor_delay=0,
-        tau_rise=0.0,
-        tau_decay=0.0,
-        components=application_registries().components,
-    )
-
-    return model
-
-
-def test_simplefeedback_nodes_selector_round_trips_to_executable_graph_node():
-    model = _make_simplefeedback(jax.random.PRNGKey(0))
-    where_str = where_func_to_attr_str_tree(lambda model: model.nodes["net"])
-    where = attr_str_tree_to_where_func(where_str)
-
-    assert where_str == "nodes['net']"
-    assert where(model) is model.nodes["net"]
-
-
-def test_simplefeedback_model_net_update_replaces_executable_graph_node():
-    model = _make_simplefeedback(jax.random.PRNGKey(0))
-    replacement = recurrent_controller(
-        input_size=3,
-        hidden_size=4,
-        out_size=2,
-        key=jax.random.PRNGKey(1),
-        components=application_registries().components,
-    )
-
-    updated = eqx.tree_at(lambda item: item.net, model, replacement)
-
-    updated_leaves = [leaf for leaf in jax.tree.leaves(updated.net) if hasattr(leaf, "shape")]
-    replacement_leaves = [leaf for leaf in jax.tree.leaves(replacement) if hasattr(leaf, "shape")]
-
-    assert updated.net is updated.nodes["net"]
-    assert all(
-        jnp.array_equal(updated_leaf, replacement_leaf)
-        for updated_leaf, replacement_leaf in zip(updated_leaves, replacement_leaves)
-    )
-
-
-def test_transform_export_reads_edited_reset_payload_and_rejects_stripped_defaults():
-    from feedbax.builtins.runtime.signal_transforms import NetworkConstantInput, NetworkValueParams
-
-    registry = installed_component_registry()
-    original = NetworkConstantInput(
-        params=NetworkValueParams(active=True, scale=1.0, unit_spec=jnp.array([1.0, 2.0]))
-    )
-    edited = eqx.tree_at(
-        lambda node: (node.params_index.init.scale, node.params_index.init.unit_spec),
-        original,
-        (jnp.asarray(3.0), jnp.array([2.0, 4.0])),
-    )
-    type_id, values, revision = registry.serialize_component(edited)
-    assert type_id == "feedbax.NetworkConstantInput"
-    assert revision == 2
-    assert values["scale"] == 3.0
-    assert values["unit_spec"] == [2.0, 4.0]
-    restored = registry.get(type_id).params.build(values)
-    outputs, _ = restored(
-        {"input": jnp.array([1.0, -1.0])},
-        init_state_from_component(restored),
-        key=jax.random.PRNGKey(0),
-    )
-    assert jnp.array_equal(outputs["output"], jnp.array([7.0, 11.0]))
-
-    stripped, _ = eqx.nn.make_with_state(NetworkConstantInput)()
-    with pytest.raises(ValueError, match="reset payload was stripped by make_with_state"):
-        registry.serialize_component(stripped)

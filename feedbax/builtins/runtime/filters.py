@@ -19,7 +19,6 @@ from jaxtyping import Array, PRNGKeyArray, PyTree, Scalar
 from pydantic import BaseModel, ConfigDict
 from pydantic import Field as ConfigField
 
-from feedbax.contracts.component_history import Change, History
 from feedbax._ode import ode_init, ode_step
 from feedbax.contracts.component import PortType
 from feedbax.contracts.portable import ComponentOptions, Ports
@@ -184,7 +183,7 @@ class LowPassFilter(GraphNode):
 class FirstOrderFilter(LowPassFilter, Component):
     """First-order low-pass filter of a signal, integrated with Euler steps."""
 
-    component_history = History(Change(2, identity=True))
+    component_revision = 2
     ports: ClassVar = LowPassFilter.ports
 
     config: ClassVar[type[BaseModel]] = _FirstOrderFilterConfig

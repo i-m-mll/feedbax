@@ -504,7 +504,6 @@ def migrate_spec_payload(
     *,
     path: str = "spec",
     registry: Any | None = None,
-    component_registry: Any | None = None,
     assume_current: bool = False,
 ) -> SpecPayload:
     """Accept or migrate one manifest-embedded structured spec payload.
@@ -580,11 +579,9 @@ def migrate_spec_payload(
                 source_version=source_version,
                 path=path,
                 registry=active_registry,
-                component_registry=component_registry,
-                resolve_components=not assume_current or spec_payload_obj.kind == "AcausalGraphSpec",
             )
         else:
-            result = active_registry.migrate(
+            result = active_registry.check(
                 spec_payload_obj.kind,
                 spec_payload_obj.inline,
                 source_version=source_version,
@@ -699,20 +696,20 @@ def _is_spec_payload_data(value: Any) -> bool:
     return isinstance(value, dict) and "kind" in value and "inline" in value
 
 
-def _normalize_spec_payload_field(value: Any, *, path: str, component_registry: Any | None = None) -> Any:
+def _normalize_spec_payload_field(value: Any, *, path: str) -> Any:
     if value is None:
         return None
     if isinstance(value, list):
         return [
-            _normalize_spec_payload_field(item, path=f"{path}[{index}]", component_registry=component_registry)
+            _normalize_spec_payload_field(item, path=f"{path}[{index}]")
             for index, item in enumerate(value)
         ]
     if isinstance(value, SpecPayload) or _is_spec_payload_data(value):
-        return migrate_spec_payload(value, path=path, component_registry=component_registry)
+        return migrate_spec_payload(value, path=path)
     return value
 
 
-def _normalize_manifest_data_spec_payloads(data: dict[str, Any], *, component_registry: Any | None = None) -> dict[str, Any]:
+def _normalize_manifest_data_spec_payloads(data: dict[str, Any]) -> dict[str, Any]:
     raw_kind = data.get("kind")
     if not isinstance(raw_kind, str):
         return data
@@ -727,7 +724,6 @@ def _normalize_manifest_data_spec_payloads(data: dict[str, Any], *, component_re
         normalized[field_name] = _normalize_spec_payload_field(
             normalized[field_name],
             path=field_name,
-            component_registry=component_registry,
         )
     return normalized
 
@@ -815,10 +811,10 @@ def normalize_checkpoint_selection_lineage(
 SPEC_SCHEMA_IDENTITY_FIELDS: tuple[str, ...] = ("schema_id", "schema_version")
 
 
-def load_manifest_bytes(raw: bytes, *, component_registry: Any | None = None) -> AnyManifest:
+def load_manifest_bytes(raw: bytes) -> AnyManifest:
     """Parse one known Feedbax manifest from already-authenticated raw bytes."""
     data = strict_json_loads(raw, ref="manifest document")
-    data = _normalize_manifest_data_spec_payloads(data, component_registry=component_registry)
+    data = _normalize_manifest_data_spec_payloads(data)
     raw_kind = data.get("kind")
     if not isinstance(raw_kind, str):
         raise ValueError(f"Unknown Feedbax manifest kind: {raw_kind!r}")
@@ -829,9 +825,9 @@ def load_manifest_bytes(raw: bytes, *, component_registry: Any | None = None) ->
     return model.model_validate(data)  # type: ignore[return-value]
 
 
-def load_manifest(path: Path | str, *, component_registry: Any | None = None) -> AnyManifest:
+def load_manifest(path: Path | str) -> AnyManifest:
     """Load a known Feedbax manifest from disk."""
-    return load_manifest_bytes(Path(path).read_bytes(), component_registry=component_registry)
+    return load_manifest_bytes(Path(path).read_bytes())
 
 
 def training_run_manifest_id(job_id: Optional[str] = None) -> str:

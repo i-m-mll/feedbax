@@ -34,18 +34,11 @@ from feedbax.contracts.acausal_interface import (
     derive_acausal_interface,
     normalize_acausal_graph_interfaces,
 )
-from feedbax.contracts.component import (
-    COMPONENT_DEFINITION_PORT_KIND_MIGRATION_ID,
-    COMPONENT_DEFINITION_SCHEMA_ID,
-    COMPONENT_DEFINITION_SCHEMA_VERSION,
-    COMPONENT_DEFINITION_SCHEMA_VERSION_V1,
-    ComponentDefinition,
-)
+from feedbax.contracts.component import ComponentDefinition
 from feedbax.contracts.domain import ACAUSAL_DOMAIN_ID
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.compiler.builders import build_component
 from feedbax.compiler.normalization import normalize_graph_for_studio_authoring
-from feedbax.contracts.migrations import default_spec_registry
 from feedbax.web.app import create_app
 from tests.support.application_registry import installed_component_registry
 
@@ -158,30 +151,6 @@ def test_physical_owner_validation_and_domain_variants_share_scientific_storage(
         element.params["mass.mass"] = 3.0
         assert element.configuration().mass == 3.0
         assert element.ports["flange"].through_var == "force"
-
-
-def test_component_definition_v1_migration_defaults_legacy_ports_to_signal() -> None:
-    payload = {
-        "schema_id": COMPONENT_DEFINITION_SCHEMA_ID,
-        "schema_version": COMPONENT_DEFINITION_SCHEMA_VERSION_V1,
-        "name": "feedbax.Gain",
-        "category": "Math",
-        "input_ports": ["input"],
-        "output_ports": ["output"],
-        "port_types": {
-            "inputs": {"input": {"dtype": "vector"}},
-            "outputs": {"output": {"dtype": "vector"}},
-        },
-    }
-
-    result = default_spec_registry.migrate("ComponentDefinition", payload)
-    definition = ComponentDefinition.model_validate(result.payload)
-
-    assert result.migration_records[0].migration_id == COMPONENT_DEFINITION_PORT_KIND_MIGRATION_ID
-    assert definition.schema_version == COMPONENT_DEFINITION_SCHEMA_VERSION
-    assert definition.port_types is not None
-    assert definition.port_types.inputs["input"].kind == "signal"
-    assert definition.port_types.outputs["output"].kind == "signal"
 
 
 def test_derived_acausal_interface_orders_adapters_by_order_then_port_name() -> None:
