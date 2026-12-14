@@ -2,11 +2,11 @@ import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 import { installTitleBarDrag, shellHost } from '@window-shell/browser/titlebar';
 import type { StudioWindowAction } from './studioNativeMenu';
 
-async function windowAction(action: StudioWindowAction) {
+export async function windowAction(action: StudioWindowAction) {
   try {
     await window.__FEEDBAX_STUDIO_MENU__?.windowAction?.(action);
   } catch (error) {
-    console.error('Studio title bar action failed', error);
+    console.error('Studio window action failed', error);
   }
 }
 

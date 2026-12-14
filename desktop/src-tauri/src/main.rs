@@ -665,7 +665,7 @@ fn show_start(app: &AppHandle, ticket: &Ticket, storage_id: [u8; 16]) -> tauri::
     focus(&window)
 }
 
-fn open_start(app: &AppHandle) {
+pub fn open_start(app: &AppHandle) {
     match app.get_webview_window(START_LABEL) {
         Some(window) => {
             if let Err(error) = focus(&window) {
@@ -1458,9 +1458,7 @@ fn main() {
                     let _ = status(app, "Could not change Interface Notes.", &error.to_string());
                 }
             }
-            #[cfg(target_os = "macos")]
-            studio_menu::OPEN_PROJECT_ID => open_project(app),
-            studio_menu::NEW_PROJECT_ID => open_start(app),
+            studio_menu::OPEN_PROJECT_ID | studio_menu::NEW_PROJECT_ID => open_start(app),
             studio_menu::CLOSE_PROJECT_ID => {
                 if let Some(window) =
                     studio_menu::focused_webview(app).filter(|window| closable(window.label()))

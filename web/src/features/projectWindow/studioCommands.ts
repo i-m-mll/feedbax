@@ -56,6 +56,12 @@ const shortcuts = {
   removePastResults: primary('Backspace', { alt: true }),
 } satisfies Partial<Record<StudioNameId, Shortcut>>;
 
+/** Keys of the desktop app's File menu, which owns them; in a browser the browser owns them, so these have none. */
+export const nativeFileShortcuts = {
+  openProject: primary('O'),
+  closeProject: primary('W'),
+} satisfies Partial<Record<StudioNameId, Shortcut>>;
+
 const glyphs: Partial<Record<StudioCommandId, LucideIcon>> = {
   back: ArrowLeft,
   forward: ArrowRight,
@@ -81,7 +87,7 @@ export type StudioCommandId = keyof typeof shortcuts | ProjectWindowView | Appea
   'flip' | 'arrange' | 'enter' | 'collapseAll' | 'lock' | 'portTypes' | 'addDelay' | 'addHold' | 'addIntervention' | 'addProbe' | 'addWaypoint' | 'removeWaypoint' |
   'addText' | 'addFigure' | 'addTable' | 'editBlockRuns' | 'editRepeatLayout' | 'moveEarlier' | 'moveLater' | 'remove' |
   'isolateUpstream' | 'isolateDownstream' |
-  'fitView' | 'zoomIn' | 'zoomOut' | 'rename' | 'projects' | 'editHelp';
+  'fitView' | 'zoomIn' | 'zoomOut' | 'rename' | 'openProject' | 'closeProject' | 'editHelp';
 
 const selectionCommands = new Set<StudioCommandId>([
   'run', 'runAgain', 'runUntil', 'runWithChanges', 'promoteSideRun', 'dismissSideRun', 'keepResult', 'stopKeepingResult', 'removeKeptResult', 'recomputeResult', 'stop', 'forceStop', 'resume', 'resumeUntil', 'openRun', 'newStep', 'newSweep', 'useSet', 'useSetInTrials', 'pivot',
@@ -106,12 +112,16 @@ const viewCommands = new Set<StudioCommandId>([
 function commandShortcut(id: StudioCommandId): Shortcut | undefined {
   const viewPosition = projectWindowViews.indexOf(id as ProjectWindowView) + 1;
   return (shortcuts as Partial<Record<StudioCommandId, Shortcut>>)[id] ??
+    (globalThis.window?.__FEEDBAX_STUDIO_MENU__ ? (nativeFileShortcuts as Partial<Record<StudioCommandId, Shortcut>>)[id] : undefined) ??
     (viewPosition > 0 && viewPosition <= 9 ? primary(String(viewPosition)) : undefined);
 }
 
 /** Each command that has a key, by its shown name and key, once each: the views first, then the others. */
 export function studioShortcuts() {
-  const ids = [...projectWindowViews, ...Object.keys(shortcuts) as (keyof typeof shortcuts)[]];
+  const ids = [
+    ...projectWindowViews, ...Object.keys(shortcuts) as (keyof typeof shortcuts)[],
+    ...Object.keys(nativeFileShortcuts) as (keyof typeof nativeFileShortcuts)[],
+  ];
   const rows = new Map<string, ReturnType<typeof studioLabel> & { keys: string }>();
   for (const id of ids) {
     const shortcut = commandShortcut(id);
