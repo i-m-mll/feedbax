@@ -74,7 +74,7 @@ LAYERS: tuple[tuple[str, ...], ...] = (
     ("feedbax.jobs", "feedbax.host_evidence", "feedbax.job_status"),
     ("feedbax.orchestration",),
     ("feedbax.web",),
-    ("feedbax.bin", "feedbax.desktop", "feedbax.governance", "feedbax.testing"),
+    ("feedbax.bin", "feedbax.desktop", "feedbax.testing"),
     ("feedbax.__main__", "feedbax.cli"),
 )
 
