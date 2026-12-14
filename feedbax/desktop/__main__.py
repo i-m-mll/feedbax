@@ -399,7 +399,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     instance = parser.add_mutually_exclusive_group(required=True)
     instance.add_argument("--contents", type=Path, help="the installed release's Contents")
-    instance.add_argument("--home", type=Path, help="serve this home with this interpreter's own resources")
+    instance.add_argument("--home", type=Path, help="this home, with this interpreter's own resources: serve it, or ask its live sessions")
     parser.add_argument("action", choices=("serve", "paths", "live-sessions", "retire-host"))
     parser.add_argument("--frontend", type=Path, help="with --home, the built Studio to serve")
     parser.add_argument("--disposition", choices=("defer", "checkpoint", "force", "interrupt"), default="defer")
@@ -412,8 +412,8 @@ def main() -> None:
         parser.error("the interrupt disposition is reserved for runtime retirement")
     if args.wait is not None and args.action != "retire-host":
         parser.error("--wait is accepted only by retire-host")
-    if args.home is not None and args.action != "serve":
-        parser.error("--home serves without a release: it takes no other action")
+    if args.home is not None and args.action in ("paths", "retire-host"):
+        parser.error(f"{args.action} needs a release: --home takes serve and live-sessions")
     if args.frontend is not None and args.home is None:
         parser.error("--frontend is for --home; an installed release serves its own")
     os.umask(0o077)

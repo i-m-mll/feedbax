@@ -4,13 +4,17 @@ session is live or a window shows the machines."""
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 import json
+import os
 import sqlite3
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
 
+from feedbax.desktop.__main__ import main as desktop_main
+from feedbax.desktop.release import AppPaths
 from feedbax.contracts.effective_success import predecessor_data
 from feedbax.contracts.jobs import JobStatus
 from feedbax.contracts.project_resolution import RunKey
@@ -360,3 +364,36 @@ def test_an_earlier_release_records_with_live_sessions_are_upgraded_by_the_home_
     assert recorded_live_sessions(root) == current
     held = {item.attempt["id"] for item in recorded_held(root, PROJECT, store)}
     assert held == {attempt for attempt in ("changed", "interrupted") if not ended[attempt]}
+
+
+@pytest.fixture
+def in_process_main(monkeypatch):
+    """`feedbax.desktop.__main__.main` called in this process: its environment and umask changes are undone."""
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    umask = os.umask(0)
+    os.umask(umask)
+    yield
+    os.umask(umask)
+
+
+def _main(monkeypatch, *argv: str) -> None:
+    monkeypatch.setattr(sys, "argv", ["feedbax.desktop", *argv])
+    desktop_main()
+
+
+def test_live_sessions_are_asked_at_a_home_without_a_release_and_the_other_release_actions_are_refused(
+    tmp_path, monkeypatch, capsys, in_process_main,
+):
+    """Caught: `--home` refused `live-sessions` (a rehearsal over a copy's home could not ask the installer's question),
+    wrote to the records it read, or accepted `paths` or `retire-host`, which need a release."""
+    root = AppPaths.resolve(instance_root=tmp_path).runpod_controller
+    current, _, _ = _old_records(root, 1)
+    database = root / "sessions.sqlite3"
+    recorded = database.read_bytes()
+    _main(monkeypatch, "--home", str(tmp_path), "live-sessions")
+    assert sorted(json.loads(capsys.readouterr().out)["sessions"]) == sorted(str(live.request.id) for live in current)
+    assert database.read_bytes() == recorded
+    for action in ("paths", "retire-host"):
+        with pytest.raises(SystemExit) as refused:
+            _main(monkeypatch, "--home", str(tmp_path), action)
+        assert refused.value.code == 2
