@@ -128,25 +128,6 @@ export type AddValidationTrial = {
   "index"?: number | null;
 };
 
-export type AdditiveGraphChannelAdapterSpec = {
-  "label": string;
-  "input_key": string;
-  "target": AdditiveGraphChannelTargetSpec;
-  "adapter_node"?: string | null;
-  "payload_shape"?: Array<number> | null;
-  "payload_dtype"?: string | null;
-  "provenance_role"?: string | null;
-  "metadata"?: Record<string, JsonValue>;
-};
-
-export type AdditiveGraphChannelTargetSpec = {
-  "kind": "edge" | "input";
-  "target_node": string;
-  "target_port": string;
-  "source_node"?: string | null;
-  "source_port"?: string | null;
-};
-
 export type AddressNamesNothing = {
   "code": "address_names_nothing";
   "at"?: Place;
@@ -380,16 +361,6 @@ export type BandStyle = {
   "band_alpha"?: number;
 };
 
-export type BarnacleSpec = {
-  "id": string;
-  "kind": "probe" | "intervention";
-  "timing": "input" | "output";
-  "label": string;
-  "read_paths"?: Array<string>;
-  "write_paths"?: Array<string>;
-  "transform"?: string;
-};
-
 export type BarrierCheckpoint = {
   "barrier": string;
 };
@@ -609,8 +580,6 @@ export type ComponentDefinition = {
   "identity"?: ComponentIdentity | null;
   "owner"?: string | null;
   "revision"?: number;
-  "supported_revisions"?: Array<number>;
-  "migrations"?: Array<ComponentMigrationInfo>;
   "trainable_by_default"?: boolean;
   "reset_outputs"?: Array<string>;
   "representation"?: RepresentationSpec | null;
@@ -652,17 +621,6 @@ export type ComponentListResponse = {
   "schema_id"?: "feedbax.spec.studio.api_transport";
   "schema_version"?: "feedbax.spec.studio.api_transport.v3";
   "data": ComponentListPayload;
-};
-
-export type ComponentMigrationInfo = {
-  "migration_id": string;
-  "owner": string;
-  "source_type": string;
-  "target_type": string;
-  "source_revision"?: number | null;
-  "target_revision"?: number | null;
-  "source_token"?: string | null;
-  "description"?: string;
 };
 
 export type ComponentMissing = {
@@ -1409,17 +1367,13 @@ export type GraphSpec = {
   "step_seconds"?: number | null;
   "nodes"?: Record<string, ComponentSpec>;
   "wires"?: Array<WireSpec>;
-  "additive_channel_adapters"?: Array<AdditiveGraphChannelAdapterSpec>;
   "input_ports"?: Array<string>;
   "output_ports"?: Array<string>;
   "input_bindings"?: Record<string, [string, string]>;
   "output_bindings"?: Record<string, [string, string]>;
   "subgraphs"?: Record<string, GraphSpec | AcausalGraphSpec> | null;
   "derived_dimensions"?: Array<DerivedDimensionRuleSpec>;
-  "barnacles"?: Record<string, Array<BarnacleSpec>> | null;
   "user_ports"?: Record<string, UserPortSpec> | null;
-  "taps"?: Array<TapSpec> | null;
-  "retained_observables"?: Array<RetainedObservableSpec> | null;
   "parameter_constraints"?: Array<ParameterConstraintSpec>;
   "metadata"?: GraphMetadata | null;
 };
@@ -1429,7 +1383,6 @@ export type GraphUIState = {
   "node_states"?: Record<string, NodeUIState>;
   "edge_states"?: Record<string, EdgeUIState> | null;
   "subgraph_states"?: Record<string, GraphUIState> | null;
-  "tap_states"?: Record<string, TapUIState> | null;
   "assembly_view"?: AssemblyViewUIState | null;
 };
 
@@ -3355,35 +3308,6 @@ export type ResultsUnread = {
 export type RetainedAttemptElsewhere = {
   "code": "retained_attempt_elsewhere";
   "at"?: Place;
-};
-
-export type RetainedObservableSpec = {
-  "id"?: string;
-  "label"?: string | null;
-  "selector"?: string | null;
-  "target"?: RetainedObservableTargetSpec | null;
-  "retention"?: RetentionPolicySpec;
-  "value_schema"?: ValueSchema | null;
-  "metadata"?: Record<string, JsonValue>;
-};
-
-export type RetainedObservableTargetSpec = {
-  "kind": "port" | "edge" | "graph_output" | "recurrent_carry" | "state_path" | "task_data";
-  "selector": string;
-  "node_id"?: string | null;
-  "port"?: string | null;
-  "edge_id"?: string | null;
-  "path"?: string | null;
-  "timing"?: "input" | "output" | "step" | "initial" | "final" | null;
-  "metadata"?: Record<string, JsonValue>;
-};
-
-export type RetentionPolicySpec = {
-  "mode"?: "stream" | "window" | "trajectory";
-  "window_size"?: number | null;
-  "order"?: number | null;
-  "reason"?: string | null;
-  "metadata"?: Record<string, JsonValue>;
 };
 
 export type RetiredBeforeConversion = {
@@ -5377,20 +5301,6 @@ export type StudioInputBindingRequest = {
 export type StudioInputPlace = {
   "part": "input";
   "role": string;
-};
-
-export type StudioInterventionTransformSpec = {
-  "operation": string;
-  "target_selector"?: StudioSelectorRef | null;
-  "value"?: StudioValueSpec | null;
-  "bounds"?: StudioInterventionValueBounds | null;
-  "parameters"?: Record<string, JsonValue> | null;
-  "metadata"?: Record<string, JsonValue>;
-};
-
-export type StudioInterventionValueBounds = {
-  "min"?: JsonValue | null;
-  "max"?: JsonValue | null;
 };
 
 export type StudioJobEvent = {
@@ -7528,30 +7438,6 @@ export type TableProduct = {
 
 export type Takes = "all" | "one" | WholeDimensions;
 
-export type TapPositionSpec = {
-  "afterNode": string;
-  "targetNode"?: string | null;
-};
-
-export type TapSpec = {
-  "id": string;
-  "type": "probe" | "intervention";
-  "position": TapPositionSpec;
-  "paths"?: Record<string, string>;
-  "transform"?: TapTransform | null;
-};
-
-export type TapTransform = {
-  "type": string;
-  "params"?: Record<string, number | string | boolean | Array<JsonValue> | Record<string, JsonValue> | null>;
-  "intervention"?: StudioInterventionTransformSpec | null;
-};
-
-export type TapUIState = {
-  "position": CanvasPositionSpec;
-  "selected"?: boolean | null;
-};
-
 export type TargetOption = {
   "profile": LocalTargetProfile | SessionTargetProfile;
   "run_kinds": Array<"train" | "synthesize" | "evaluate" | "analyze" | "render" | "report">;
@@ -8159,20 +8045,6 @@ export type ValueNotOneOf = {
 export type ValueNotValid = {
   "code": "value_not_valid";
   "at"?: Place;
-};
-
-export type ValueSchema = {
-  "id": string;
-  "label": string;
-  "kind": string;
-  "dtype"?: string | null;
-  "shape"?: Array<JsonValue> | null;
-  "rank"?: number | null;
-  "quantity"?: string | null;
-  "units"?: string | null;
-  "frame"?: string | null;
-  "origin"?: "declared" | "inferred_static" | "runtime_sample" | "curated_fallback" | "unknown";
-  "metadata"?: Record<string, JsonValue>;
 };
 
 export type ValueType = {
@@ -10714,29 +10586,6 @@ export const AddValidationTrialSchema: z.ZodType<AddValidationTrial> = z.lazy(()
   }).strict()
 );
 
-export const AdditiveGraphChannelAdapterSpecSchema: z.ZodType<AdditiveGraphChannelAdapterSpec> = z.lazy(() =>
-  z.object({
-    "label": z.string(),
-    "input_key": z.string(),
-    "target": AdditiveGraphChannelTargetSpecSchema,
-    "adapter_node": z.union([z.string(), z.null()]).optional(),
-    "payload_shape": z.union([z.array(z.number().int().safe()), z.null()]).optional(),
-    "payload_dtype": z.union([z.string(), z.null()]).optional(),
-    "provenance_role": z.union([z.string(), z.null()]).optional(),
-    "metadata": z.record(z.string(), jsonValueSchema).optional(),
-  }).strict()
-);
-
-export const AdditiveGraphChannelTargetSpecSchema: z.ZodType<AdditiveGraphChannelTargetSpec> = z.lazy(() =>
-  z.object({
-    "kind": z.union([z.literal("edge"), z.literal("input")]),
-    "target_node": z.string(),
-    "target_port": z.string(),
-    "source_node": z.union([z.string(), z.null()]).optional(),
-    "source_port": z.union([z.string(), z.null()]).optional(),
-  }).strict().superRefine((value, ctx) => { if (value.kind === 'edge' && (value.source_node == null || value.source_port == null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "edge additive channel adapters require source_node and source_port" }); if (value.kind === 'input' && (value.source_node != null || value.source_port != null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "input additive channel adapters must not set source_node/source_port" }); })
-);
-
 export const AddressNamesNothingSchema: z.ZodType<AddressNamesNothing> = z.lazy(() =>
   z.object({
     "code": z.literal("address_names_nothing"),
@@ -11058,18 +10907,6 @@ export const BandStyleSchema: z.ZodType<BandStyle> = z.lazy(() =>
   }).strict()
 );
 
-export const BarnacleSpecSchema: z.ZodType<BarnacleSpec> = z.lazy(() =>
-  z.object({
-    "id": z.string(),
-    "kind": z.union([z.literal("probe"), z.literal("intervention")]),
-    "timing": z.union([z.literal("input"), z.literal("output")]),
-    "label": z.string(),
-    "read_paths": z.array(z.string()).optional(),
-    "write_paths": z.array(z.string()).optional(),
-    "transform": z.string().optional(),
-  }).strict()
-);
-
 export const BarrierCheckpointSchema: z.ZodType<BarrierCheckpoint> = z.lazy(() =>
   z.object({
     "barrier": z.string().min(1),
@@ -11362,8 +11199,6 @@ export const ComponentDefinitionSchema: z.ZodType<ComponentDefinition> = z.lazy(
     "identity": z.union([ComponentIdentitySchema, z.null()]).optional(),
     "owner": z.union([z.string(), z.null()]).optional(),
     "revision": z.number().int().safe().gt(0).optional(),
-    "supported_revisions": z.array(z.number().int().safe().gt(0)).optional(),
-    "migrations": z.array(ComponentMigrationInfoSchema).optional(),
     "trainable_by_default": z.boolean().optional(),
     "reset_outputs": z.array(z.string()).optional(),
     "representation": z.union([RepresentationSpecSchema, z.null()]).optional(),
@@ -11417,19 +11252,6 @@ export const ComponentListResponseSchema: z.ZodType<ComponentListResponse> = z.l
     "schema_id": z.literal("feedbax.spec.studio.api_transport").optional(),
     "schema_version": z.literal("feedbax.spec.studio.api_transport.v3").optional(),
     "data": ComponentListPayloadSchema,
-  }).strict()
-);
-
-export const ComponentMigrationInfoSchema: z.ZodType<ComponentMigrationInfo> = z.lazy(() =>
-  z.object({
-    "migration_id": z.string(),
-    "owner": z.string(),
-    "source_type": z.string(),
-    "target_type": z.string(),
-    "source_revision": z.union([z.number().int().safe().gt(0), z.null()]).optional(),
-    "target_revision": z.union([z.number().int().safe().gt(0), z.null()]).optional(),
-    "source_token": z.union([z.string(), z.null()]).optional(),
-    "description": z.string().optional(),
   }).strict()
 );
 
@@ -12428,20 +12250,16 @@ export const GraphSpecSchema: z.ZodType<GraphSpec> = z.lazy(() =>
     "step_seconds": z.union([z.number().finite().gt(0), z.null()]).optional(),
     "nodes": z.record(z.string(), ComponentSpecSchema).optional(),
     "wires": z.array(WireSpecSchema).optional(),
-    "additive_channel_adapters": z.array(AdditiveGraphChannelAdapterSpecSchema).optional(),
     "input_ports": z.array(z.string()).optional(),
     "output_ports": z.array(z.string()).optional(),
     "input_bindings": z.record(z.string(), z.tuple([z.string(), z.string()])).optional(),
     "output_bindings": z.record(z.string(), z.tuple([z.string(), z.string()])).optional(),
     "subgraphs": z.union([z.record(z.string(), z.union([GraphSpecSchema, AcausalGraphSpecSchema])), z.null()]).optional(),
     "derived_dimensions": z.array(DerivedDimensionRuleSpecSchema).optional(),
-    "barnacles": z.union([z.record(z.string(), z.array(BarnacleSpecSchema)), z.null()]).optional(),
     "user_ports": z.union([z.record(z.string(), UserPortSpecSchema), z.null()]).optional(),
-    "taps": z.union([z.array(TapSpecSchema), z.null()]).optional(),
-    "retained_observables": z.union([z.array(RetainedObservableSpecSchema), z.null()]).optional(),
     "parameter_constraints": z.array(ParameterConstraintSpecSchema).optional(),
     "metadata": z.union([GraphMetadataSchema, z.null()]).optional(),
-  }).strict().superRefine((input, ctx) => { const value = { ...{"schema_id": "feedbax.spec.graph", "schema_version": "feedbax.spec.graph.v6", "nodes": {}, "wires": [], "additive_channel_adapters": [], "input_ports": [], "output_ports": [], "input_bindings": {}, "output_bindings": {}, "derived_dimensions": [], "parameter_constraints": []}, ...input }; if (hasDuplicate((value.wires ?? []).flatMap((wire) => wire.id == null ? [] : [wire.id]))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Wire IDs must be unique within a graph" }); if (value.subgraphs != null && Object.values(value.subgraphs).some((subgraph) => subgraph.schema_id !== 'feedbax.spec.graph' && subgraph.schema_id !== 'feedbax.spec.acausal_graph')) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "GraphSpec subgraphs must use a supported graph schema identity" }); })
+  }).strict().superRefine((input, ctx) => { const value = { ...{"schema_id": "feedbax.spec.graph", "schema_version": "feedbax.spec.graph.v6", "nodes": {}, "wires": [], "input_ports": [], "output_ports": [], "input_bindings": {}, "output_bindings": {}, "derived_dimensions": [], "parameter_constraints": []}, ...input }; if (hasDuplicate((value.wires ?? []).flatMap((wire) => wire.id == null ? [] : [wire.id]))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Wire IDs must be unique within a graph" }); if (value.subgraphs != null && Object.values(value.subgraphs).some((subgraph) => subgraph.schema_id !== 'feedbax.spec.graph' && subgraph.schema_id !== 'feedbax.spec.acausal_graph')) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "GraphSpec subgraphs must use a supported graph schema identity" }); })
 );
 
 export const GraphUIStateSchema: z.ZodType<GraphUIState> = z.lazy(() =>
@@ -12450,7 +12268,6 @@ export const GraphUIStateSchema: z.ZodType<GraphUIState> = z.lazy(() =>
     "node_states": z.record(z.string(), NodeUIStateSchema).optional(),
     "edge_states": z.union([z.record(z.string(), EdgeUIStateSchema), z.null()]).optional(),
     "subgraph_states": z.union([z.record(z.string(), GraphUIStateSchema), z.null()]).optional(),
-    "tap_states": z.union([z.record(z.string(), TapUIStateSchema), z.null()]).optional(),
     "assembly_view": z.union([AssemblyViewUIStateSchema, z.null()]).optional(),
   }).strict()
 );
@@ -15022,41 +14839,6 @@ export const RetainedAttemptElsewhereSchema: z.ZodType<RetainedAttemptElsewhere>
   z.object({
     "code": z.literal("retained_attempt_elsewhere"),
     "at": PlaceSchema.optional(),
-  }).strict()
-);
-
-export const RetainedObservableSpecSchema: z.ZodType<RetainedObservableSpec> = z.lazy(() =>
-  z.object({
-    "id": z.string().optional(),
-    "label": z.union([z.string(), z.null()]).optional(),
-    "selector": z.union([z.string(), z.null()]).optional(),
-    "target": z.union([RetainedObservableTargetSpecSchema, z.null()]).optional(),
-    "retention": RetentionPolicySpecSchema.optional(),
-    "value_schema": z.union([ValueSchemaSchema, z.null()]).optional(),
-    "metadata": z.record(z.string(), jsonValueSchema).optional(),
-  }).strict()
-);
-
-export const RetainedObservableTargetSpecSchema: z.ZodType<RetainedObservableTargetSpec> = z.lazy(() =>
-  z.object({
-    "kind": z.union([z.literal("port"), z.literal("edge"), z.literal("graph_output"), z.literal("recurrent_carry"), z.literal("state_path"), z.literal("task_data")]),
-    "selector": z.string(),
-    "node_id": z.union([z.string(), z.null()]).optional(),
-    "port": z.union([z.string(), z.null()]).optional(),
-    "edge_id": z.union([z.string(), z.null()]).optional(),
-    "path": z.union([z.string(), z.null()]).optional(),
-    "timing": z.union([z.union([z.literal("input"), z.literal("output"), z.literal("step"), z.literal("initial"), z.literal("final")]), z.null()]).optional(),
-    "metadata": z.record(z.string(), jsonValueSchema).optional(),
-  }).strict()
-);
-
-export const RetentionPolicySpecSchema: z.ZodType<RetentionPolicySpec> = z.lazy(() =>
-  z.object({
-    "mode": z.union([z.literal("stream"), z.literal("window"), z.literal("trajectory")]).optional(),
-    "window_size": z.union([z.number().int().safe(), z.null()]).optional(),
-    "order": z.union([z.number().int().safe(), z.null()]).optional(),
-    "reason": z.union([z.string(), z.null()]).optional(),
-    "metadata": z.record(z.string(), jsonValueSchema).optional(),
   }).strict()
 );
 
@@ -17766,24 +17548,6 @@ export const StudioInputPlaceSchema: z.ZodType<StudioInputPlace> = z.lazy(() =>
   z.object({
     "part": z.literal("input"),
     "role": z.string(),
-  }).strict()
-);
-
-export const StudioInterventionTransformSpecSchema: z.ZodType<StudioInterventionTransformSpec> = z.lazy(() =>
-  z.object({
-    "operation": z.string(),
-    "target_selector": z.union([StudioSelectorRefSchema, z.null()]).optional(),
-    "value": z.union([StudioValueSpecSchema, z.null()]).optional(),
-    "bounds": z.union([StudioInterventionValueBoundsSchema, z.null()]).optional(),
-    "parameters": z.union([z.record(z.string(), jsonValueSchema), z.null()]).optional(),
-    "metadata": z.record(z.string(), jsonValueSchema).optional(),
-  }).strict()
-);
-
-export const StudioInterventionValueBoundsSchema: z.ZodType<StudioInterventionValueBounds> = z.lazy(() =>
-  z.object({
-    "min": z.union([jsonValueSchema, z.null()]).optional(),
-    "max": z.union([jsonValueSchema, z.null()]).optional(),
   }).strict()
 );
 
@@ -20508,38 +20272,6 @@ export const TakesSchema: z.ZodType<Takes> = z.lazy(() =>
   z.union([z.union([z.literal("all"), z.literal("one")]), WholeDimensionsSchema])
 );
 
-export const TapPositionSpecSchema: z.ZodType<TapPositionSpec> = z.lazy(() =>
-  z.object({
-    "afterNode": z.string(),
-    "targetNode": z.union([z.string(), z.null()]).optional(),
-  }).strict()
-);
-
-export const TapSpecSchema: z.ZodType<TapSpec> = z.lazy(() =>
-  z.object({
-    "id": z.string(),
-    "type": z.union([z.literal("probe"), z.literal("intervention")]),
-    "position": TapPositionSpecSchema,
-    "paths": z.record(z.string(), z.string()).optional(),
-    "transform": z.union([TapTransformSchema, z.null()]).optional(),
-  }).strict()
-);
-
-export const TapTransformSchema: z.ZodType<TapTransform> = z.lazy(() =>
-  z.object({
-    "type": z.string(),
-    "params": z.record(z.string(), z.union([z.number().int().safe(), z.number().finite(), z.string(), z.boolean(), z.array(jsonValueSchema), z.record(z.string(), jsonValueSchema), z.null()])).optional(),
-    "intervention": z.union([StudioInterventionTransformSpecSchema, z.null()]).optional(),
-  }).strict()
-);
-
-export const TapUIStateSchema: z.ZodType<TapUIState> = z.lazy(() =>
-  z.object({
-    "position": CanvasPositionSpecSchema,
-    "selected": z.union([z.boolean(), z.null()]).optional(),
-  }).strict()
-);
-
 export const TargetOptionSchema: z.ZodType<TargetOption> = z.lazy(() =>
   z.object({
     "profile": z.union([LocalTargetProfileSchema, SessionTargetProfileSchema]),
@@ -21345,22 +21077,6 @@ export const ValueNotValidSchema: z.ZodType<ValueNotValid> = z.lazy(() =>
   }).strict()
 );
 
-export const ValueSchemaSchema: z.ZodType<ValueSchema> = z.lazy(() =>
-  z.object({
-    "id": z.string(),
-    "label": z.string(),
-    "kind": z.string(),
-    "dtype": z.union([z.string(), z.null()]).optional(),
-    "shape": z.union([z.array(jsonValueSchema), z.null()]).optional(),
-    "rank": z.union([z.number().int().safe(), z.null()]).optional(),
-    "quantity": z.union([z.string(), z.null()]).optional(),
-    "units": z.union([z.string(), z.null()]).optional(),
-    "frame": z.union([z.string(), z.null()]).optional(),
-    "origin": z.union([z.literal("declared"), z.literal("inferred_static"), z.literal("runtime_sample"), z.literal("curated_fallback"), z.literal("unknown")]).optional(),
-    "metadata": z.record(z.string(), jsonValueSchema).optional(),
-  }).strict()
-);
-
 export const ValueTypeSchema: z.ZodType<ValueType> = z.lazy(() =>
   z.object({
     "base": ValueBaseSchema,
@@ -21647,8 +21363,6 @@ export interface ContractTypeMap {
   AddValidationColumn: AddValidationColumn;
   AddValidationIndexValue: AddValidationIndexValue;
   AddValidationTrial: AddValidationTrial;
-  AdditiveGraphChannelAdapterSpec: AdditiveGraphChannelAdapterSpec;
-  AdditiveGraphChannelTargetSpec: AdditiveGraphChannelTargetSpec;
   AddressNamesNothing: AddressNamesNothing;
   AdmissionChanged: AdmissionChanged;
   AdmissionLost: AdmissionLost;
@@ -21693,7 +21407,6 @@ export interface ContractTypeMap {
   BadReference: BadReference;
   BandEncodings: BandEncodings;
   BandStyle: BandStyle;
-  BarnacleSpec: BarnacleSpec;
   BarrierCheckpoint: BarrierCheckpoint;
   Base: Base;
   BaseRuns: BaseRuns;
@@ -21737,7 +21450,6 @@ export interface ContractTypeMap {
   ComponentIdentity: ComponentIdentity;
   ComponentListPayload: ComponentListPayload;
   ComponentListResponse: ComponentListResponse;
-  ComponentMigrationInfo: ComponentMigrationInfo;
   ComponentMissing: ComponentMissing;
   ComponentPortAddress: ComponentPortAddress;
   ComponentPortEnd: ComponentPortEnd;
@@ -22183,9 +21895,6 @@ export interface ContractTypeMap {
   Rest: Rest;
   ResultsUnread: ResultsUnread;
   RetainedAttemptElsewhere: RetainedAttemptElsewhere;
-  RetainedObservableSpec: RetainedObservableSpec;
-  RetainedObservableTargetSpec: RetainedObservableTargetSpec;
-  RetentionPolicySpec: RetentionPolicySpec;
   RetiredBeforeConversion: RetiredBeforeConversion;
   RetirementOfKept: RetirementOfKept;
   RetirementRefused: RetirementRefused;
@@ -22516,8 +22225,6 @@ export interface ContractTypeMap {
   StudioInputBindingEdit: StudioInputBindingEdit;
   StudioInputBindingRequest: StudioInputBindingRequest;
   StudioInputPlace: StudioInputPlace;
-  StudioInterventionTransformSpec: StudioInterventionTransformSpec;
-  StudioInterventionValueBounds: StudioInterventionValueBounds;
   StudioJobEvent: StudioJobEvent;
   StudioJobEventHistory: StudioJobEventHistory;
   StudioJobFrame: StudioJobFrame;
@@ -22811,10 +22518,6 @@ export interface ContractTypeMap {
   TableElement: TableElement;
   TableProduct: TableProduct;
   Takes: Takes;
-  TapPositionSpec: TapPositionSpec;
-  TapSpec: TapSpec;
-  TapTransform: TapTransform;
-  TapUIState: TapUIState;
   TargetOption: TargetOption;
   TargetRealization: TargetRealization;
   TaskDocument: TaskDocument;
@@ -22913,7 +22616,6 @@ export interface ContractTypeMap {
   ValueNotExpected: ValueNotExpected;
   ValueNotOneOf: ValueNotOneOf;
   ValueNotValid: ValueNotValid;
-  ValueSchema: ValueSchema;
   ValueType: ValueType;
   ValueWrongType: ValueWrongType;
   Variable: Variable;
@@ -22967,8 +22669,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   AddValidationColumn: AddValidationColumnSchema,
   AddValidationIndexValue: AddValidationIndexValueSchema,
   AddValidationTrial: AddValidationTrialSchema,
-  AdditiveGraphChannelAdapterSpec: AdditiveGraphChannelAdapterSpecSchema,
-  AdditiveGraphChannelTargetSpec: AdditiveGraphChannelTargetSpecSchema,
   AddressNamesNothing: AddressNamesNothingSchema,
   AdmissionChanged: AdmissionChangedSchema,
   AdmissionLost: AdmissionLostSchema,
@@ -23013,7 +22713,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   BadReference: BadReferenceSchema,
   BandEncodings: BandEncodingsSchema,
   BandStyle: BandStyleSchema,
-  BarnacleSpec: BarnacleSpecSchema,
   BarrierCheckpoint: BarrierCheckpointSchema,
   Base: BaseSchema,
   BaseRuns: BaseRunsSchema,
@@ -23057,7 +22756,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ComponentIdentity: ComponentIdentitySchema,
   ComponentListPayload: ComponentListPayloadSchema,
   ComponentListResponse: ComponentListResponseSchema,
-  ComponentMigrationInfo: ComponentMigrationInfoSchema,
   ComponentMissing: ComponentMissingSchema,
   ComponentPortAddress: ComponentPortAddressSchema,
   ComponentPortEnd: ComponentPortEndSchema,
@@ -23503,9 +23201,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   Rest: RestSchema,
   ResultsUnread: ResultsUnreadSchema,
   RetainedAttemptElsewhere: RetainedAttemptElsewhereSchema,
-  RetainedObservableSpec: RetainedObservableSpecSchema,
-  RetainedObservableTargetSpec: RetainedObservableTargetSpecSchema,
-  RetentionPolicySpec: RetentionPolicySpecSchema,
   RetiredBeforeConversion: RetiredBeforeConversionSchema,
   RetirementOfKept: RetirementOfKeptSchema,
   RetirementRefused: RetirementRefusedSchema,
@@ -23836,8 +23531,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioInputBindingEdit: StudioInputBindingEditSchema,
   StudioInputBindingRequest: StudioInputBindingRequestSchema,
   StudioInputPlace: StudioInputPlaceSchema,
-  StudioInterventionTransformSpec: StudioInterventionTransformSpecSchema,
-  StudioInterventionValueBounds: StudioInterventionValueBoundsSchema,
   StudioJobEvent: StudioJobEventSchema,
   StudioJobEventHistory: StudioJobEventHistorySchema,
   StudioJobFrame: StudioJobFrameSchema,
@@ -24131,10 +23824,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   TableElement: TableElementSchema,
   TableProduct: TableProductSchema,
   Takes: TakesSchema,
-  TapPositionSpec: TapPositionSpecSchema,
-  TapSpec: TapSpecSchema,
-  TapTransform: TapTransformSchema,
-  TapUIState: TapUIStateSchema,
   TargetOption: TargetOptionSchema,
   TargetRealization: TargetRealizationSchema,
   TaskDocument: TaskDocumentSchema,
@@ -24233,7 +23922,6 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ValueNotExpected: ValueNotExpectedSchema,
   ValueNotOneOf: ValueNotOneOfSchema,
   ValueNotValid: ValueNotValidSchema,
-  ValueSchema: ValueSchemaSchema,
   ValueType: ValueTypeSchema,
   ValueWrongType: ValueWrongTypeSchema,
   Variable: VariableSchema,
