@@ -310,13 +310,11 @@ def _require_version(family: str, value: str, current: str) -> str:
     return value
 
 
-def migrate_graph_spec(
-    payload: GraphSpec | Mapping[str, Any], *, component_registry: ComponentRegistry
-) -> Any:
+def migrate_graph_spec(payload: GraphSpec | Mapping[str, Any]) -> Any:
     """Call the public migration boundary without creating an import cycle."""
     from feedbax.contracts.migrations import migrate_graph_spec as migrate
 
-    return migrate(payload, component_registry=component_registry)
+    return migrate(payload)
 
 
 T = TypeVar("T")
@@ -572,7 +570,7 @@ def resolve_graph(
     )
 
     def parse_graph() -> tuple[Any, GraphSpec]:
-        migration = migrate_graph_spec(document.graph, component_registry=component_registry)
+        migration = migrate_graph_spec(document.graph)
         graph = GraphSpec.model_validate(migration.payload)
         if conflict := next(graph_input_driver_conflicts(graph, "/graph"), None):
             raise conflict
@@ -660,7 +658,6 @@ def _schedule_graph(
     initialization_key: PRNGKeyArray | None = None,
     initialization_keys: Mapping[str | tuple[str, ...], PRNGKeyArray] | None = None,
     artifact_provider: ArtifactBlobProvider | None = None,
-    capture_authored_arrays: bool = True,
 ) -> Graph:
     def build_schedule() -> Graph:
         leaf_keys = {}
@@ -677,7 +674,6 @@ def _schedule_graph(
             initialization_keys=leaf_keys,
             artifact_provider=artifact_provider,
             scoped_schedule=resolved.signal_schedule,
-            capture_authored_arrays=capture_authored_arrays,
         )
         return apply_parameter_constraints(instantiated).prepare()
 
@@ -697,7 +693,7 @@ def describe_graph_layout[T](
 ) -> T:
     """Read structure and array metadata during graph construction, without computing array values."""
     def inspect() -> T:
-        return describe(_schedule_graph(resolved, artifact_provider=artifact_provider, capture_authored_arrays=False))
+        return describe(_schedule_graph(resolved, artifact_provider=artifact_provider))
 
     return eqx.filter_eval_shape(inspect)
 

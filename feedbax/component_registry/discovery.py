@@ -12,8 +12,6 @@ from feedbax._real_path import real_path
 from feedbax.contracts.portable import ComponentOwner, GraphTemplate
 from feedbax.plugins.declarations import DistributionSource, declaration_key
 
-from feedbax.contracts.component_history import History
-
 
 def component_declaration_key(owner: type[ComponentOwner], source: DistributionSource) -> str:
     return declaration_key(owner.__name__, vars(owner).get("component_key"), source)
@@ -37,7 +35,6 @@ def compile_owner(
     *,
     key: str,
     source: DistributionSource,
-    history: History,
     registry,
 ):
     from feedbax.contracts.portable import (
@@ -51,7 +48,10 @@ def compile_owner(
         or inspect.isabstract(cls)
     ):
         raise TypeError(f"{cls!r} must be a concrete portable ComponentOwner")
-    namespace, _, local_name = key.rpartition(".")
+    namespace = key.rpartition(".")[0]
+    revision = vars(cls).get("component_revision", 1)
+    if type(revision) is not int or revision < 1:
+        raise ValueError(f"Component {key!r} revision must be a strictly positive integer: {revision!r}")
     options = (cls.component_options or ComponentOptions()).as_kwargs()
     configuration_paths(cls)
     model = configuration_model(cls)
@@ -119,7 +119,7 @@ def compile_owner(
     contract = ComponentParamContract(
         component_type=name,
         model=model,
-        revision=history.revision,
+        revision=revision,
         runtime_type=cls,
         build_context_fields=explicit_context | frozenset(prototype_bindings),
     )
@@ -142,7 +142,7 @@ def compile_owner(
     meta = DeclaredComponent(
         declaration=ComponentDeclaration(
             type_id=name,
-            revision=history.revision,
+            revision=revision,
             owner=namespace,
         ),
         params=contract,
@@ -156,7 +156,7 @@ def compile_owner(
             build_output_prototypes=prototype_bindings,
             **options,
         ),
-        serialization=ComponentSerializationFacet(history.revision),
+        serialization=ComponentSerializationFacet(revision),
         runtime=ComponentRuntimeFacet(contract.build),
         authoring=authoring,
         studio=studio,
@@ -179,7 +179,6 @@ def compile_owner(
             for binding in cls.config_bindings
             if binding.group is not None
         ),
-        *((history.source,) if history.source is not None else ()),
         *((studio.source,) if studio.source is not None else ()),
     )
-    return meta, sources, history.compile(namespace, local_name)
+    return meta, sources

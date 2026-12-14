@@ -20,7 +20,7 @@ from feedbax.mechanics.skeleton.arm_dae import TwoLinkArmDAE
 from feedbax.mechanics.skeleton.pointmass import PointMass
 from feedbax.runtime.state import CartesianState
 from feedbax.runtime.graph import init_state_from_component
-from feedbax.runtime.iteration import iterate_component
+from tests.support.iteration import iterate_component
 
 
 pytestmark = pytest.mark.usefixtures("enable_jax_x64")

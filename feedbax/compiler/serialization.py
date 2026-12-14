@@ -1,22 +1,17 @@
 from __future__ import annotations
 
-from dataclasses import replace
-from hashlib import sha256
 from typing import Any, Mapping, Sequence
 
 from jaxtyping import PRNGKeyArray
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.artifact_custody import ArtifactBlobProvider
-from feedbax.contracts.canonical_json import canonical_json_v1_bytes
 from feedbax.compiler.state_outputs import classify_state_outputs, has_state_sample_routes
 
-from feedbax.models.feedback import feedback_state_view
 from feedbax.runtime._graph_key_schedule import derive_key
 from feedbax.runtime._signal_schedule import SignalSchedule
+from feedbax.builtins.runtime.feedback import feedback_state_view
 from feedbax.builtins.runtime.trial_history import trial_history_plan
 from feedbax.runtime.graph import (
-    AuthoredArrayEncoding,
-    Component,
     ComponentBinding,
     Graph,
     GraphNode,
@@ -32,13 +27,10 @@ from feedbax.contracts.component import (
 from feedbax.contracts.graph import (
     ComponentSpec,
     GraphSpec,
-    GraphSubgraphSpec,
-    WireSpec,
     require_causal_subgraph,
     validate_subgraph_domain,
 )
 from feedbax.contracts.array_values import (
-    ArrayValueSpec,
     _parse_array_value_payload,
     materialize_array_value,
 )
@@ -69,218 +61,30 @@ if TYPE_CHECKING:
     from feedbax.component_registry.declarations import DeclaredComponent
 
 
-__all__ = ["graph_to_spec", "prototypes_from_task_bindings"]
+__all__ = ["prototypes_from_task_bindings"]
 
 
-def _materialize_component_param_value(
-    value: Any,
-    *,
-    declarations: dict[tuple[str, ...], ArrayValueSpec],
-    path: tuple[str, ...],
-) -> Any:
+def _materialize_component_param_value(value: Any) -> Any:
     declaration = _parse_array_value_payload(value)
     if declaration is not None:
-        declarations[path] = declaration
         return materialize_array_value(declaration)
     if isinstance(value, Mapping):
-        return {
-            key: _materialize_component_param_value(
-                item,
-                declarations=declarations,
-                path=(*path, str(key)),
-            )
-            for key, item in value.items()
-        }
+        return {key: _materialize_component_param_value(item) for key, item in value.items()}
     if isinstance(value, list):
-        return [
-            _materialize_component_param_value(
-                item,
-                declarations=declarations,
-                path=(*path, str(index)),
-            )
-            for index, item in enumerate(value)
-        ]
+        return [_materialize_component_param_value(item) for item in value]
     if isinstance(value, tuple):
-        return tuple(
-            _materialize_component_param_value(
-                item,
-                declarations=declarations,
-                path=(*path, str(index)),
-            )
-            for index, item in enumerate(value)
-        )
+        return tuple(_materialize_component_param_value(item) for item in value)
     return value
 
 
-def _materialize_graph_component_params(
-    spec: GraphSpec,
-) -> tuple[GraphSpec, dict[str, dict[tuple[str, ...], ArrayValueSpec]]]:
-    nodes: dict[str, ComponentSpec] = {}
-    declarations_by_node: dict[str, dict[tuple[str, ...], ArrayValueSpec]] = {}
-    for node_id, node in spec.nodes.items():
-        declarations: dict[tuple[str, ...], ArrayValueSpec] = {}
-        nodes[node_id] = node.model_copy(
-            update={
-                "params": {
-                    key: _materialize_component_param_value(
-                        value,
-                        declarations=declarations,
-                        path=(key,),
-                    )
-                    for key, value in node.params.items()
-                }
-            }
+def _materialize_graph_component_params(spec: GraphSpec) -> GraphSpec:
+    nodes = {
+        node_id: node.model_copy(
+            update={"params": {key: _materialize_component_param_value(value) for key, value in node.params.items()}}
         )
-        if declarations:
-            declarations_by_node[node_id] = declarations
-    return spec.model_copy(update={"nodes": nodes}), declarations_by_node
-
-
-def _array_encoding_slot(
-    params: dict[str, Any], path: tuple[str, ...]
-) -> tuple[Any, str | int] | None:
-    container: Any = params
-    for part in path[:-1]:
-        if isinstance(container, dict) and part in container:
-            container = container[part]
-        elif isinstance(container, list) and part.isdecimal() and int(part) < len(container):
-            container = container[int(part)]
-        else:
-            return None
-    part = path[-1]
-    if isinstance(container, dict) and part in container:
-        return container, part
-    if isinstance(container, list) and part.isdecimal() and int(part) < len(container):
-        return container, int(part)
-    return None
-
-
-def _serialized_value_digest(value: Any) -> bytes:
-    return sha256(canonical_json_v1_bytes(value)).digest()
-
-
-def _capture_authored_arrays(
-    params: dict[str, Any], declarations: Mapping[tuple[str, ...], ArrayValueSpec]
-) -> tuple[AuthoredArrayEncoding, ...]:
-    encodings = []
-    for path, declaration in sorted(declarations.items()):
-        if (slot := _array_encoding_slot(params, path)) is not None:
-            container, key = slot
-            encodings.append(
-                AuthoredArrayEncoding(path, declaration, _serialized_value_digest(container[key]))
-            )
-    return tuple(encodings)
-
-
-def _restore_authored_arrays(
-    params: dict[str, Any], encodings: tuple[AuthoredArrayEncoding, ...]
-) -> None:
-    for encoding in encodings:
-        if (slot := _array_encoding_slot(params, encoding.path)) is not None:
-            container, key = slot
-            if _serialized_value_digest(container[key]) == encoding.baseline_sha256:
-                container[key] = encoding.declaration.model_dump(mode="json")
-
-
-def graph_to_spec(graph: Any, component_registry: ComponentRegistry) -> GraphSpec:
-    """Serialize a runtime graph through its component declarations."""
-
-    if not isinstance(graph, Graph):
-        raise TypeError("graph_to_spec requires feedbax.runtime.graph.Graph")
-    registry = component_registry
-
-    from feedbax.mechanics.authored_mechanics import AuthoredMechanics
-
-    nodes: dict[str, ComponentSpec] = {}
-    subgraphs: dict[str, GraphSubgraphSpec] = {}
-    for name, component in graph.nodes.items():
-        binding = graph.component_bindings.get(name)
-        if isinstance(component, AuthoredMechanics):
-            type_id = binding.type_id if binding is not None else "feedbax.AcausalSystem"
-            revision = binding.revision if binding is not None else None
-            params = {}
-            subgraphs[name] = AcausalGraphSpec.model_validate_json(component.authored_json)
-        elif isinstance(component, Graph):
-            if binding is None:
-                raise ValueError(
-                    f"Programmatic composite node {name!r} has no declared component binding"
-                )
-            meta = registry.get(binding.type_id)
-            if meta is None or not meta.is_composite:
-                raise ValueError(
-                    f"Runtime Graph node {name!r} is not bound to a declared composite type"
-                )
-            if binding.revision != meta.revision:
-                raise ValueError(
-                    f"Composite node {name!r} has unsupported bound revision {binding.revision!r}"
-                )
-            type_id = binding.type_id
-            params = {}
-            revision = binding.revision
-            subgraphs[name] = graph_to_spec(component, registry)
-        else:
-            if not isinstance(component, Component):
-                raise ValueError(
-                    f"Graph node {name!r} ({type(component).__name__}) is Python-only: "
-                    "portable export requires a Component with a reconstructible configuration"
-                )
-            type_id, params, revision = registry.serialize_component(
-                component,
-                type_id=binding.type_id if binding is not None else None,
-                revision=(binding.revision if binding is not None else None),
-            )
-
-        layout = registry.dynamic_port_layout(type_id, params)
-        if layout is not None and (
-            tuple(component.input_ports) != tuple(layout.input_ports)
-            or tuple(component.output_ports) != tuple(layout.output_ports)
-        ):
-            raise DynamicPortPolicyError(
-                f"{type_id} node {name!r} runtime ports do not match the ports "
-                "derived from its declared parameter contract: "
-                f"runtime inputs={tuple(component.input_ports)!r}, "
-                f"outputs={tuple(component.output_ports)!r}; "
-                f"declared inputs={tuple(layout.input_ports)!r}, "
-                f"outputs={tuple(layout.output_ports)!r}"
-            )
-        if binding is not None:
-            _restore_authored_arrays(params, binding.authored_arrays)
-            if binding.trainable_override is not None:
-                override = binding.trainable_override
-                params = {**params, "trainable": list(override) if isinstance(override, tuple) else override}
-        nodes[name] = ComponentSpec(
-            type=type_id,
-            params=params,
-            revision=revision,
-            input_ports=list(component.input_ports),
-            output_ports=list(component.output_ports),
-        )
-
-    return GraphSpec(
-        step_seconds=graph.step_seconds,
-        nodes=nodes,
-        wires=[
-            WireSpec(
-                id=wire.id,
-                source_node=wire.source_node,
-                source_port=wire.source_port,
-                target_node=wire.target_node,
-                target_port=wire.target_port,
-                recurrent_initializer=(
-                    (wire.recurrent_initializer or {"kind": "state_output"})
-                    if wire.is_recurrent else None
-                ),
-            )
-            for wire in graph.wires
-        ],
-        input_ports=list(graph.input_ports),
-        output_ports=list(graph.output_ports),
-        input_bindings=dict(graph.input_bindings),
-        output_bindings=dict(graph.output_bindings),
-        subgraphs=subgraphs or None,
-        parameter_constraints=list(getattr(graph, "parameter_constraints", ())),
-        metadata=None,
-    )
+        for node_id, node in spec.nodes.items()
+    }
+    return spec.model_copy(update={"nodes": nodes})
 
 
 def _subgraph_leaf_keys(
@@ -321,7 +125,6 @@ def _instantiate_graph(
     artifact_provider: ArtifactBlobProvider | None = None,
     scoped_schedule: SignalSchedule | None = None,
     inherited_period: float | None = None,
-    capture_authored_arrays: bool = True,
 ) -> Graph:
     """Instantiate a resolved graph for the graph compiler."""
     period = spec.step_seconds if inherited_period is None else inherited_period
@@ -332,7 +135,7 @@ def _instantiate_graph(
         keys_by_node.setdefault(node_name, {})[tuple(path)] = key
     execution_registry = component_registry
     metadata_registry = component_registry
-    spec, authored_array_values = _materialize_graph_component_params(spec)
+    spec = _materialize_graph_component_params(spec)
 
     def nested(node_name: str, subgraph: GraphSpec, node_keys: dict[tuple[str, ...], PRNGKeyArray]) -> Graph:
         try:
@@ -344,7 +147,6 @@ def _instantiate_graph(
                 initialization_keys=_subgraph_leaf_keys(node_name, node_keys),
                 artifact_provider=artifact_provider,
                 inherited_period=period,
-                capture_authored_arrays=capture_authored_arrays,
             )
         except InitialOrderError as error:
             raise error.within(node_name) from error
@@ -354,7 +156,7 @@ def _instantiate_graph(
     for node_name, node_spec in spec.nodes.items():
         node_keys = keys_by_node.pop(node_name, {})
         node_type = node_spec.type
-        node_params, lowering_metadata = _split_lowering_metadata(node_spec, metadata_registry.get(node_type))
+        node_params, _ = _split_lowering_metadata(node_spec, metadata_registry.get(node_type))
         if node_spec.revision is not None:
             from feedbax.compiler.trainability import component_training_mode
 
@@ -362,10 +164,6 @@ def _instantiate_graph(
             component_bindings[node_name] = ComponentBinding(
                 type_id=node_type,
                 revision=node_spec.revision,
-                trainable_override=(
-                    tuple(trainable) if isinstance(trainable := lowering_metadata.get("trainable"), list | tuple)
-                    else trainable
-                ),
                 owner_class=declaration.owner_class if declaration is not None else None,
                 training_mode=component_training_mode(
                     node_spec, declaration, (spec.subgraphs or {}).get(node_name),
@@ -497,9 +295,7 @@ def _instantiate_graph(
                         raise ValueError(f"Period for {node_name!r} differs from the model root")
             config = config.model_copy(
                 update={
-                    name: _materialize_component_param_value(
-                        getattr(config, name), declarations={}, path=()
-                    )
+                    name: _materialize_component_param_value(getattr(config, name))
                     for name in type(config).model_fields
                 }
             )
@@ -525,13 +321,6 @@ def _instantiate_graph(
                     f"outputs={tuple(component.output_ports)!r}; "
                     f"spec inputs={declared_input_ports!r}, outputs={declared_output_ports!r}"
                 )
-        if capture_authored_arrays and (declarations := authored_array_values.get(node_name)):
-            binding = component_bindings[node_name]
-            assert meta is not None
-            component_bindings[node_name] = replace(
-                binding,
-                authored_arrays=_capture_authored_arrays(meta.params.dump(component), declarations),
-            )
         nodes[node_name] = component
 
     if keys_by_node:

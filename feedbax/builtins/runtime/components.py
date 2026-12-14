@@ -19,7 +19,6 @@ from jaxtyping import Array, PRNGKeyArray, PyTree
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, create_model, model_validator
 from pydantic import Field as ConfigField
 
-from feedbax.contracts.component_history import Change, History
 from feedbax.contracts.component import DynamicPortPolicy, PortType
 from feedbax.contracts.component_presentation import PresentationOverride
 from feedbax.contracts.model_values import ModelFacts, ModelValue, StateReset, StateValue
@@ -1243,7 +1242,7 @@ class _DelayLineConfig(BaseModel):
 class DelayLine(Component):
     """Discrete delay buffer."""
 
-    component_history = History(Change(2, identity=True))
+    component_revision = 2
     config: ClassVar[type[BaseModel]] = _DelayLineConfig
 
     ports: ClassVar[Ports] = Ports(
@@ -1381,7 +1380,7 @@ class Linear(LinearLayer, Component):
     """Affine layer followed by a named elementwise activation."""
 
     component_presentation = PresentationOverride(headline_field="output_size")
-    component_history = History(Change(2, migrate=lambda params: {**params, "initialization": "random"}))
+    component_revision = 2
     model_facts = ModelFacts(values=(
         ModelValue("kernel", "layer.weight", "parameter"),
         ModelValue("bias", "layer.bias", "parameter"),

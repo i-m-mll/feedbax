@@ -102,7 +102,7 @@ def resolve_component_node(
 ) -> ComponentSpec:
     declarations = {} if declarations is None else declarations
     declaration = _declaration(node.type, registry, declarations)
-    if registry.should_resolve_component_spec(node.type, revision=node.revision):
+    if registry.should_resolve_component_spec(node.type):
         params, lowering_metadata = split_lowering_metadata(node.type, node.params, declaration)
         resolution = registry.resolve_component_spec(
             node.type,
@@ -530,7 +530,7 @@ class _Completion:
                     return False
             from feedbax.compiler.serialization import _materialize_component_param_value
 
-            params = _materialize_component_param_value(node.params, declarations={}, path=())
+            params = _materialize_component_param_value(node.params)
             try:
                 outputs = fn(params, inputs)
             except MissingPrototypeInput as exc:

@@ -51,7 +51,6 @@ LAYERS: tuple[tuple[str, ...], ...] = (
     ("feedbax.builtins.models",),
     ("feedbax.builtins.templates",),
     ("feedbax.mechanics.templates",),
-    ("feedbax.models",),
     ("feedbax.tasks", "feedbax.trial_dataset_coordinates"),
     ("feedbax.objectives",),
     ("feedbax.execution",),
@@ -74,7 +73,7 @@ LAYERS: tuple[tuple[str, ...], ...] = (
     ("feedbax.jobs", "feedbax.host_evidence", "feedbax.job_status"),
     ("feedbax.orchestration",),
     ("feedbax.web",),
-    ("feedbax.bin", "feedbax.desktop", "feedbax.governance", "feedbax.testing"),
+    ("feedbax.bin", "feedbax.desktop"),
     ("feedbax.__main__", "feedbax.cli"),
 )
 
@@ -82,18 +81,11 @@ UPWARD: dict[tuple[str, str], str] = {
     ("feedbax/builtins/mechanics/direct_force_components.py", "feedbax.builtins.templates.mechanics_templates"): (
         "PointMass's default template is the point-mass template graph, which is built from PointMass"
     ),
-    ("feedbax/compiler/serialization.py", "feedbax.models.feedback"): (
-        "serialization recognizes the canonical feedback graph to expose its state view, which models defines"
-    ),
     ("feedbax/component_registry/registry.py", "feedbax.compiler.acausal_compiler"): (
         "the registry checks an acausal template graph by compiling it"
     ),
     ("feedbax/component_registry/registry.py", "feedbax.compiler.normalization"): (
         "a component definition is stamped with versions by the compiler's normalization"
-    ),
-    ("feedbax/contracts/component.py", "feedbax.application.composition"): (
-        "the v3 component-definition migration runs inside validation, which has no registry to pass, so it reads "
-        "the loaded application's component registry"
     ),
     ("feedbax/contracts/model_input.py", "feedbax.tasks.registry"): (
         "reading a stored Python task input resolves its selection through the task registry it is given"

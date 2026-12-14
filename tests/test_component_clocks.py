@@ -5,11 +5,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from feedbax.compiler.serialization import graph_to_spec
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.builtins.runtime.components import Constant, Pulse, Ramp, Sine
 from feedbax.runtime.graph import init_state_from_component
-from feedbax.runtime.iteration import run_component
+from tests.support.iteration import run_component
 from feedbax.compiler.trainability import compile_trainability
 from tests.support.graph_compiler_test_support import spec_to_graph
 from tests.support.application_registry import installed_component_registry
@@ -78,13 +77,7 @@ def test_waveforms_keep_their_own_clocks_across_scanned_rollouts(x64: bool) -> N
         )
         registry = installed_component_registry()
         graph = spec_to_graph(spec, registry)
-        serialized = graph_to_spec(graph, registry)
-        for name, node in nodes.items():
-            actual = serialized.nodes[name]
-            assert actual.type == node.type
-            assert {field: actual.params[field] for field in node.params} == node.params
-        graph = spec_to_graph(serialized, registry)
-        _, trainable_filter = compile_trainability(serialized, graph, registry)
+        _, trainable_filter = compile_trainability(spec, graph, registry)
         assert not jax.tree.leaves(eqx.filter(graph, trainable_filter))
 
         key = jax.random.key(0)

@@ -21,7 +21,6 @@ from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.domain import MECHANICS_DOMAIN_ID
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.compiler.acausal_compiler import compile_acausal_graph
-from feedbax.compiler.serialization import graph_to_spec
 from tests.support.application_registry import installed_component_registry
 from tests.support.graph_compiler_test_support import spec_to_graph
 from feedbax.mechanics.muscle_config import default_6muscle_2link_moment_arms
@@ -175,7 +174,6 @@ def test_analytical_musculoskeletal_plant_builds_and_steps_from_graph_spec() -> 
         key=jax.random.PRNGKey(1),
     )
     assert "effector" in outputs
-    assert graph_to_spec(graph, registry).nodes["plant"].type == "feedbax.AnalyticalMusculoskeletalPlant"
 
 
 def test_registered_analytical_plant_projects_integrated_activations() -> None:

@@ -1,4 +1,4 @@
-"""Iteration utilities for eager components.
+"""Iterate a component eagerly over steps, for tests.
 
 :copyright: Copyright 2024 by MLL <mll@mll.bio>.
 :license: Apache 2.0. See LICENSE for details.

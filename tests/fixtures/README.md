@@ -10,5 +10,4 @@ them into a fresh environment, and runs the fixture outside the source checkout.
 Its package and schema identities are independent of this directory's location.
 
 Reusable Python builders, fake projects, and test plugins live in
-`tests/support/`. The shipped `feedbax/testing/` package provides the public
-downstream testing API.
+`tests/support/`.

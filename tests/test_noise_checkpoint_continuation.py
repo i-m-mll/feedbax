@@ -11,7 +11,7 @@ import numpy as np
 
 from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
-from feedbax.runtime.iteration import iterate_component
+from tests.support.iteration import iterate_component
 from tests.support.application_registry import installed_component_registry
 from tests.support.hang import HANG_SECONDS
 

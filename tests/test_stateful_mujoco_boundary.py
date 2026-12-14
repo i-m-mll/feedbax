@@ -11,8 +11,7 @@ import numpy as np
 import pytest
 
 from feedbax.contracts.artifact_custody import PortableContentObjectRef
-from feedbax.compiler import GraphCompilationError, GraphDocument, compile_graph
-from feedbax.compiler.serialization import graph_to_spec
+from feedbax.compiler import GraphCompilationError, compile_graph
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.graph import ComponentSpec
 from feedbax.mechanics.body import default_3link_bounds, sample_preset
@@ -98,10 +97,7 @@ def test_spatial_native_wrench_and_checkpoint_match_continuation(tmp_path):
     mujoco.mj_jacSite(ref_model, native, jacobian, None, 0)
     np.testing.assert_allclose(out["effector"].vel, jacobian @ native.qvel, atol=2e-8)
 
-    reauthored = GraphDocument.model_validate_json(
-        GraphDocument(graph=graph_to_spec(graph, registry)).model_dump_json(),
-    )
-    resumed = compile_graph(reauthored, registry, artifact_provider=provider).graph
+    resumed = compile_graph(document, registry, artifact_provider=provider).graph
     resumed_node = resumed.nodes["physics"]
     reset = resumed.init_state(key=key)
     assert resumed_node.state_view(reset).plant.skeleton.time == 0
@@ -245,15 +241,10 @@ def planar_fixed_muscle_paths():
     return interior, lengths, points
 
 
-def _saved_path_graph(interior, provider=None):
-    registry = installed_component_registry()
-    original = compile_graph(_document(interior), registry, artifact_provider=provider).graph
-    saved = GraphDocument(graph=graph_to_spec(original, registry)).model_dump_json()
-    graph = compile_graph(
-        GraphDocument.model_validate_json(saved), registry, artifact_provider=provider,
+def _path_graph(interior, provider=None):
+    return compile_graph(
+        _document(interior), installed_component_registry(), artifact_provider=provider,
     ).graph
-    assert graph.nodes["physics"].descriptor.identity == original.nodes["physics"].descriptor.identity
-    return graph
 
 
 def _assert_path_stage(
@@ -304,7 +295,7 @@ def _assert_path_stage(
 
 def test_planar_fixed_guides_and_multijoint_shortening_force(planar_fixed_muscle_paths):
     interior, lengths, points = planar_fixed_muscle_paths
-    graph = _saved_path_graph(interior)
+    graph = _path_graph(interior)
     key = jax.random.PRNGKey(0)
     node = graph.nodes["physics"]
     skeleton = node.plant.skeleton
@@ -369,7 +360,7 @@ def test_spatial_overlay_transmits_through_quaternion_velocity_map(spatial_fixed
     from scipy.spatial.transform import Rotation
 
     interior, provider = spatial_fixed_muscle_path
-    graph = _saved_path_graph(interior, provider)
+    graph = _path_graph(interior, provider)
     key = jax.random.PRNGKey(0)
     node = graph.nodes["physics"]
     skeleton = node.plant.skeleton
@@ -436,7 +427,7 @@ def test_exterior_sphere_and_cylinder_wraps_match_native_and_tangency():
             },
         },
     })
-    graph = _saved_path_graph(interior)
+    graph = _path_graph(interior)
     node = graph.nodes["physics"]
     assert node.supports_reverse_mode
     skeleton = node.plant.skeleton
