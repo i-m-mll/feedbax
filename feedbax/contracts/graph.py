@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import uuid
 from collections.abc import Iterator, Mapping
 from types import UnionType
 from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union, get_args, get_origin
@@ -15,7 +14,6 @@ from feedbax.contracts.studio_refinements import validate_cross_field_refinement
 from feedbax.contracts.acausal import ACAUSAL_GRAPH_SCHEMA_ID, AcausalGraphSpec
 from feedbax.contracts._causal_inputs import InputDriverConflict, input_driver_conflicts
 from feedbax.contracts.array_values import _parse_array_value_payload
-from feedbax.contracts.value_schema import ValueSchema
 
 
 GRAPH_SPEC_SCHEMA_ID = "feedbax.spec.graph"
@@ -221,34 +219,6 @@ class WireSpec(SharedModel):
         return "wire-" + hashlib.sha256(canonical_json_v2_bytes(endpoints)).hexdigest()
 
 
-class AdditiveGraphChannelTargetSpec(SharedModel):
-    """Target for a named additive graph-channel adapter."""
-
-    kind: Literal["edge", "input"]
-    target_node: str
-    target_port: str
-    source_node: Optional[str] = None
-    source_port: Optional[str] = None
-
-    @model_validator(mode="after")
-    def validate_target(self) -> "AdditiveGraphChannelTargetSpec":
-        validate_cross_field_refinements(type(self).__name__, self)
-        return self
-
-
-class AdditiveGraphChannelAdapterSpec(SharedModel):
-    """Named external additive input to materialize into a graph."""
-
-    label: str
-    input_key: str
-    target: AdditiveGraphChannelTargetSpec
-    adapter_node: Optional[str] = None
-    payload_shape: Optional[List[int]] = None
-    payload_dtype: Optional[str] = None
-    provenance_role: Optional[str] = None
-    metadata: Dict[str, Any] = Field(default_factory=dict)
-
-
 class DerivedDimensionRuleSpec(SharedModel):
     """Rule that derives one node builder parameter from resolved graph shapes."""
 
@@ -287,91 +257,6 @@ class CanvasViewportSpec(CanvasPositionSpec):
     zoom: float
 
 
-class TapPositionSpec(SharedModel):
-    """Tap placement relative to graph nodes."""
-
-    afterNode: str
-    targetNode: Optional[str] = None
-
-
-class TapTransform(SharedModel):
-    """Transform applied by a tap."""
-
-    type: str
-    params: Dict[str, ParamValue] = Field(default_factory=dict)
-    intervention: Optional["StudioInterventionTransformSpec"] = None
-
-
-class TapSpec(SharedModel):
-    """Specification for a tap (probe or intervention point)."""
-
-    id: str
-    type: Literal["probe", "intervention"]
-    position: TapPositionSpec
-    paths: Dict[str, str] = Field(default_factory=dict)
-    transform: Optional[TapTransform] = None
-
-
-class BarnacleSpec(SharedModel):
-    """Specification for a barnacle (attached probe/intervention)."""
-
-    id: str
-    kind: Literal["probe", "intervention"]
-    timing: Literal["input", "output"]
-    label: str
-    read_paths: List[str] = Field(default_factory=list)
-    write_paths: List[str] = Field(default_factory=list)
-    transform: str = ""
-
-
-class RetentionPolicySpec(SharedModel):
-    """How long a selected observable must be retained during execution."""
-
-    mode: Literal["stream", "window", "trajectory"] = "trajectory"
-    window_size: Optional[int] = None
-    order: Optional[int] = None
-    reason: Optional[str] = None
-    metadata: Dict[str, Any] = Field(default_factory=dict)
-
-
-class RetainedObservableTargetSpec(SharedModel):
-    """Target of a retained observable/probe."""
-
-    kind: Literal[
-        "port",
-        "edge",
-        "graph_output",
-        "recurrent_carry",
-        "state_path",
-        "task_data",
-    ]
-    selector: str
-    node_id: Optional[str] = None
-    port: Optional[str] = None
-    edge_id: Optional[str] = None
-    path: Optional[str] = None
-    timing: Optional[Literal["input", "output", "step", "initial", "final"]] = None
-    metadata: Dict[str, Any] = Field(default_factory=dict)
-
-
-class RetainedObservableSpec(SharedModel):
-    """Declarative probe/data-retention request.
-
-    This replaces treating probes as default graph nodes. A retained
-    observable may attach to a port, edge, graph output, recurrent carry,
-    state path, or task data selector, and can be consumed by losses,
-    rollout artifacts, Studio Data projection, or analysis.
-    """
-
-    id: str = Field(default_factory=lambda: f"observable:{uuid.uuid4().hex}")
-    label: Optional[str] = None
-    selector: Optional[str] = None
-    target: Optional[RetainedObservableTargetSpec] = None
-    retention: RetentionPolicySpec = Field(default_factory=RetentionPolicySpec)
-    value_schema: Optional[ValueSchema] = None
-    metadata: Dict[str, Any] = Field(default_factory=dict)
-
-
 class AnalysisInputConsumerSpec(BaseModel):
     """Studio consumer metadata for an analysis input requirement."""
 
@@ -400,6 +285,10 @@ class GraphMetadata(SharedModel):
     tags: Optional[List[str]] = None
 
 
+_REMOVED_GRAPH_FIELDS = frozenset({"additive_channel_adapters", "barnacles", "retained_observables", "taps"})
+"""Keys that stored graphs written before their removal carry, always empty."""
+
+
 class GraphSpec(SharedModel):
     """Complete specification for a computation graph."""
 
@@ -416,19 +305,24 @@ class GraphSpec(SharedModel):
     )
     nodes: Dict[str, ComponentSpec] = Field(default_factory=dict)
     wires: List[WireSpec] = Field(default_factory=list)
-    additive_channel_adapters: List[AdditiveGraphChannelAdapterSpec] = Field(default_factory=list)
     input_ports: List[str] = Field(default_factory=list)
     output_ports: List[str] = Field(default_factory=list)
     input_bindings: Dict[str, Tuple[str, str]] = Field(default_factory=dict)
     output_bindings: Dict[str, Tuple[str, str]] = Field(default_factory=dict)
     subgraphs: Optional[Dict[str, "GraphSubgraphSpec"]] = None
     derived_dimensions: List[DerivedDimensionRuleSpec] = Field(default_factory=list)
-    barnacles: Optional[Dict[str, List[BarnacleSpec]]] = None
     user_ports: Optional[Dict[str, UserPortSpec]] = None
-    taps: Optional[List[TapSpec]] = None
-    retained_observables: Optional[List[RetainedObservableSpec]] = None
     parameter_constraints: List[ParameterConstraintSpec] = Field(default_factory=list)
     metadata: Optional[GraphMetadata] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_removed_empty_fields(cls, value: Any) -> Any:
+        if not isinstance(value, Mapping) or not _REMOVED_GRAPH_FIELDS & value.keys():
+            return value
+        if authored := sorted(name for name in _REMOVED_GRAPH_FIELDS if value.get(name)):
+            raise ValueError(f"GraphSpec no longer supports {', '.join(authored)}")
+        return {name: item for name, item in value.items() if name not in _REMOVED_GRAPH_FIELDS}
 
     @model_validator(mode="after")
     def _unique_wire_ids(self) -> "GraphSpec":
@@ -575,13 +469,6 @@ class NodeUIState(BaseModel):
     size: Optional[CanvasSizeSpec] = None
 
 
-class TapUIState(BaseModel):
-    """UI state for a tap."""
-
-    position: CanvasPositionSpec
-    selected: Optional[bool] = None
-
-
 class AssemblyViewUIState(BaseModel):
     """Optional mechanics assembly-view UI state.
 
@@ -604,7 +491,6 @@ class GraphUIState(BaseModel):
     node_states: Dict[str, NodeUIState] = Field(default_factory=dict)
     edge_states: Optional[Dict[str, EdgeUIState]] = None
     subgraph_states: Optional[Dict[str, "GraphUIState"]] = None
-    tap_states: Optional[Dict[str, TapUIState]] = None
     assembly_view: Optional[AssemblyViewUIState] = None
 
 
@@ -788,24 +674,6 @@ class StudioValueSpec(BaseModel):
     def validate_value_variation(self) -> "StudioValueSpec":
         validate_cross_field_refinements(type(self).__name__, self)
         return self
-
-
-class StudioInterventionValueBounds(BaseModel):
-    """Optional lower and upper bounds for clamp-style interventions."""
-
-    min: Optional[Any] = None
-    max: Optional[Any] = None
-
-
-class StudioInterventionTransformSpec(BaseModel):
-    """Narrow Studio-authored intervention semantics for graph taps."""
-
-    operation: str
-    target_selector: Optional[StudioSelectorRef] = None
-    value: Optional[StudioValueSpec] = None
-    bounds: Optional[StudioInterventionValueBounds] = None
-    parameters: Optional[Dict[str, Any]] = None
-    metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
 class StudioTaskDataSpec(BaseModel):

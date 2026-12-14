@@ -45,7 +45,6 @@ from feedbax.compiler.prototypes import (
     subgraph_input_prototypes,
     validate_or_add_input_shape,
 )
-from feedbax.builtins.runtime.graph_channel_adapters import materialize_additive_channel_adapters
 
 
 class ParameterResolutionError(ValueError):
@@ -718,8 +717,7 @@ def resolve_graph_parameters(
         jax.config.jax_enable_x64,
     )
     if (kept := RESOLUTIONS.get(key)) is None:
-        resolved = graph if identities_resolved else materialize_additive_channel_adapters(graph)
-        state = _Completion(resolved, registry, "/graph", identities_resolved)
+        state = _Completion(graph, registry, "/graph", identities_resolved)
         while state.advance(input_prototypes):
             pass
         kept = registry, state.finish()

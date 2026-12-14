@@ -278,7 +278,6 @@ def graph_to_spec(graph: Any, component_registry: ComponentRegistry) -> GraphSpe
         input_bindings=dict(graph.input_bindings),
         output_bindings=dict(graph.output_bindings),
         subgraphs=subgraphs or None,
-        retained_observables=getattr(graph, "retained_observables", None),
         parameter_constraints=list(getattr(graph, "parameter_constraints", ())),
         metadata=None,
     )

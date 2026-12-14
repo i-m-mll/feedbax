@@ -25,7 +25,6 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes, validate_c
 from feedbax.contracts.graph import (
     ComponentSpec,
     GraphSpec,
-    RetainedObservableSpec,
 )
 from feedbax.contracts.objective_document import ObjectiveTerm
 from feedbax.contracts.request_identity_guard import (
@@ -41,7 +40,6 @@ _WIRE_FIELDS = frozenset({"schema_id", "schema_version"})
 _FAMILY = "$family"
 _OPAQUE = "$json"
 _PRESENTATION = {(GraphSpec, "metadata"), (AcausalGraphSpec, "metadata"), (ObjectiveTerm, "name"), (Variable, "marker")}
-_REQUIRED_STORED = {(RetainedObservableSpec, "id")}
 
 
 def _annotation(annotation: Any) -> Any:
@@ -511,7 +509,7 @@ def describe_models(roots: Iterable[type[BaseModel]]) -> dict[str, Any]:
                 row["untagged_family"] = _family(untagged)
             if values := _enumerated_values(member):
                 row["values"] = sorted(values, key=canonical_json_v2_bytes)
-            if not field.is_required() and (annotation, name) not in _REQUIRED_STORED:
+            if not field.is_required():
                 encoding_field = _encoding_field(annotation, name)
                 absence = next(
                     (item for item in field.metadata if isinstance(item, IdentityAbsent)), None

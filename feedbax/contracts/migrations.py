@@ -1002,28 +1002,10 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
             description="Discoverable component metadata and port typing contract.",
         ),
         _family(
-            "AdditiveGraphChannelAdapterSpec",
-            "feedbax.spec.graph.additive_channel_adapter",
-            GRAPH_SPEC_SCHEMA_VERSION,
-            description="Graph-embedded external additive channel adapter.",
-        ),
-        _family(
-            "AdditiveGraphChannelTargetSpec",
-            "feedbax.spec.graph.additive_channel_target",
-            GRAPH_SPEC_SCHEMA_VERSION,
-            description="Target address for an additive graph-channel adapter.",
-        ),
-        _family(
             "PopulationStructureSpec",
             "feedbax.spec.population_structure",
             "feedbax.spec.population_structure.v1",
             description="Reusable nested spec for hidden-unit population assignments.",
-        ),
-        _family(
-            "RetainedObservableSpec",
-            "feedbax.spec.graph.retained_observable",
-            "feedbax.spec.graph.retained_observable.v1",
-            description="Graph-embedded retained-observable request.",
         ),
         _family(
             "DomainCompileReport",
