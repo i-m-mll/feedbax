@@ -34,6 +34,7 @@ def _until(read, seconds: float, what: str):
 
 
 FIXTURE = "deploy"
+"""`deploy.ACCEPTANCE_FIXTURE`, whose state folders a deploy keeps."""
 ROOT = Path(__file__).resolve().parents[1]
 CHANGED = {
     "python": "feedbax/desktop/__init__.py",
@@ -134,7 +135,8 @@ def _clone(source: Path, checkout: Path, commit: str) -> None:
 def _install_old_flow(deploy, seal, folder: Path) -> None:
     """Build develop as fixture `deploy` with develop's own packaging, and install it from its archive.
 
-    A release built so is kept and reused: it stands for any release of the earlier schema.
+    A release built so is kept and reused: it stands for any release of the earlier schema. The checkout it was built
+    from is removed once it is built.
     """
     commit = subprocess.check_output(["git", "rev-parse", "refs/heads/develop"], cwd=ROOT, text=True).strip()
     checkout, release = folder / "checkout", folder / "release"
@@ -155,6 +157,7 @@ def _install_old_flow(deploy, seal, folder: Path) -> None:
              *inputs.arguments()],
             cwd=checkout, check=True, timeout=deploy.BUILD_LIMIT,
         )
+        deploy.discard(checkout)
     unpacked = folder / "unpacked"
     if unpacked.exists():
         deploy.discard(unpacked)

@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from scripts.develop_run import Commit, Origin, Refused, RunRecord, Started, Told, develop_run
+from scripts.develop_run import KEPT_RUNS, Commit, Origin, Refused, RunRecord, Started, Told, develop_run, new_run_folder
 from scripts import post_merge
 from scripts.post_merge import Job, Run, trigger
 from tests.support.git_fixtures import run_fixture_git
@@ -281,3 +281,13 @@ def test_merges_to_develop_run_in_the_private_checkout_and_one_run_follows_those
     assert run_fixture_git(state / "checkout", "rev-parse", "HEAD").strip() == third
     assert run_fixture_git(repo, "status", "--porcelain") == root_before
 
+
+
+def test_a_new_run_folder_past_the_bound_removes_the_oldest(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    names = [f"20261201T{hour:02d}0000Z-abc" for hour in range(KEPT_RUNS)]
+    for name in names:
+        (runs / name).mkdir(parents=True)
+        (runs / name / "pytest.log").write_text("log")
+    new_run_folder(runs, "20261202T000000Z-def")
+    assert sorted(entry.name for entry in runs.iterdir()) == [*names[1:], "20261202T000000Z-def"]

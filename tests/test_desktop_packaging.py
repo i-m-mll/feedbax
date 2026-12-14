@@ -561,3 +561,15 @@ def test_a_component_whose_inputs_move_during_the_build_is_built_again(staged_bu
 
 def seal_module():
     return importlib.import_module("seal")
+
+
+def test_staging_the_numerical_wheels_removes_those_of_other_locks(desktop_package, tmp_path):
+    cache = tmp_path / "wheels"
+    current = cache / desktop_package.sha256(desktop_package.ROOT / "uv.lock")
+    for entry in (current, cache / "earlier-lock"):
+        entry.mkdir(parents=True)
+        (entry / "manifest.json").write_text("{}")
+    staging = cache / ".stage-concurrent"
+    staging.mkdir()
+    assert desktop_package.stage_numerical_wheels(cache) == current / "manifest.json"
+    assert sorted(entry.name for entry in cache.iterdir()) == [".stage-concurrent", current.name]
