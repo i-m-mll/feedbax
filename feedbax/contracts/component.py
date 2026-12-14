@@ -286,19 +286,6 @@ class ComponentIdentity(BaseModel):
     stable: bool = False
 
 
-class ComponentMigrationInfo(BaseModel):
-    """Discoverable component ID or parameter-schema migration edge."""
-
-    migration_id: str
-    owner: str
-    source_type: str
-    target_type: str
-    source_revision: Optional[Annotated[StrictInt, Field(gt=0)]] = None
-    target_revision: Optional[Annotated[StrictInt, Field(gt=0)]] = None
-    source_token: Optional[str] = None
-    description: str = ""
-
-
 class ComponentHeadline(BaseModel):
     """The type name and, where useful, the authored field shown on its Model card."""
 
@@ -350,10 +337,6 @@ class ComponentDefinition(BaseModel):
     identity: Optional[ComponentIdentity] = None
     owner: Optional[str] = None
     revision: Annotated[StrictInt, Field(gt=0)] = 1
-    supported_revisions: List[Annotated[StrictInt, Field(gt=0)]] = Field(
-        default_factory=lambda: [1]
-    )
-    migrations: List[ComponentMigrationInfo] = Field(default_factory=list)
     trainable_by_default: bool = False
     reset_outputs: list[str] = Field(default_factory=list)
     representation: Optional[RepresentationSpec] = None

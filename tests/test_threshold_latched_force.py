@@ -388,33 +388,15 @@ def test_compiled_activation_rejects_degenerate_trial_frame(
         run(positions[None], targets[None], jnp.array([[active_at_start, True, True]]))
 
 
-def test_revision_one_fixed_selector_migrates_to_current() -> None:
-    raw = _graph_spec(revision=1).model_dump(mode="json")
-    node = raw["nodes"]["load"]
-    node["params"]["label"] = "historical label"
-    node["params"].pop("lateral_force")
-    node["params"]["state_selector"] = {"path": ["pos", 0]}
-    node["input_ports"].remove("target")
-    raw["input_ports"].remove("target")
-    del raw["input_bindings"]["target"]
-    spec = GraphSpec.model_validate(raw)
-
-    registry = installed_component_registry()
-    graph = spec_to_graph(spec, registry)
-
-    assert graph.nodes["load"].state_selector == StateSelector(("pos", 0))
-    migrated = graph_to_spec(graph, registry).nodes["load"]
-    assert migrated.revision == REVISION
-    assert migrated.params["state_selector"] == {"kind": "fixed", "path": ["pos", 0]}
-    assert migrated.params["lateral_force"] == pytest.approx(0.0)
-
-
-def test_unknown_parameter_schema_version_is_rejected_without_a_migration() -> None:
+def test_older_revision_is_refused_with_both_revisions() -> None:
     registry = installed_component_registry()
 
-    with pytest.raises(GraphCompilationError, match="No component migration registered") as exc:
+    with pytest.raises(
+        GraphCompilationError,
+        match=r"'feedbax\.ThresholdLatchedForce' is written at revision 1; its current revision is 3",
+    ) as exc:
         spec_to_graph(
-            _graph_spec(revision=99),
+            _graph_spec(revision=1),
             component_registry=registry,
         )
 
@@ -433,7 +415,7 @@ def test_python_and_registry_share_positive_finite_timestep(dt) -> None:
         registry.resolve_component_spec("feedbax.ThresholdLatchedForce", {"dt": dt})
 
 
-def test_portable_defaults_reset_edits_and_legacy_evidence_share_contract() -> None:
+def test_portable_defaults_and_reset_edits_share_contract() -> None:
     from feedbax.builtins.mechanics.force_fields import CurlField
 
     registry = installed_component_registry()
@@ -444,9 +426,6 @@ def test_portable_defaults_reset_edits_and_legacy_evidence_share_contract() -> N
     changed = eqx.tree_at(lambda item: item.params_index.init.threshold, direct, jnp.array(0.75))
     assert registry.serialize_component(changed)[1]["threshold"] == pytest.approx(0.75)
     assert direct.input_ports == ("state", "target", "force", "params_override")
-    curl = registry.resolve_component_spec("feedbax.CurlField", {"label": "legacy"}, revision=1)
-    assert (curl.type_id, curl.revision) == ("feedbax.CurlField", 2)
-    assert "label" not in curl.params
     assert registry.serialize_component(CurlField())[0] == "feedbax.CurlField"
     stripped, _ = eqx.nn.make_with_state(ThresholdLatchedForce)()
     with pytest.raises(ValueError, match="stripped by make_with_state"):

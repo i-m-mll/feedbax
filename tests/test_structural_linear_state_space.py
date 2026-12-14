@@ -265,62 +265,6 @@ def test_sparse_graphspec_round_trip_preserves_canonical_entry_identity() -> Non
     )
 
 
-def test_nested_component_revision_migration_preserves_sparse_precision() -> None:
-    high_precision = 1.0000000000000002
-    nested_delta = {
-        "schema_id": ARRAY_VALUE_SCHEMA_ID,
-        "schema_version": ARRAY_VALUE_SCHEMA_VERSION,
-        "encoding": "sparse_coo",
-        "shape": [2, 2],
-        "dtype": "float64",
-        "nonfinite": "forbid",
-        "fill": 0.0,
-        "entries": [{"coordinate": [0, 1], "value": high_precision}],
-    }
-    spec = GraphSpec(
-        nodes={"wrapper": ComponentSpec(type="feedbax.Subgraph")},
-        subgraphs={
-            "wrapper": GraphSpec(
-                nodes={
-                    "plant": ComponentSpec(
-                        type="feedbax.StructuralLinearStateSpace",
-                        revision=2,
-                        params={
-                            "A": [[1.0, 0.0], [0.0, 1.0]],
-                            "B": [[0.0], [0.0]],
-                            "B_w": [[0.0], [0.0]],
-                            "delta_A": nested_delta,
-                            "initial_state": [0.0, 0.0],
-                            "pos_slice": [0, 1],
-                            "vel_slice": [1, 2],
-                        },
-                        input_ports=["force", "epsilon"],
-                        output_ports=["effector", "state"],
-                    )
-                }
-            )
-        },
-    )
-    registry = installed_component_registry()
-    with jax.enable_x64(True):
-        graph = spec_to_graph(spec, registry)
-        component = graph.nodes["wrapper"].nodes["plant"]
-
-    assert (
-        float(
-            init_state_from_component(component)
-            .get(component.structural_params_index)
-            .delta_A[0, 1]
-        )
-        == high_precision
-    )
-    round_tripped = graph_to_spec(graph, registry)
-    node = round_tripped.subgraphs["wrapper"].nodes["plant"]
-    assert node.revision == 3
-    assert node.params["delta_A"] == nested_delta
-    assert node.params["dt"] == 0.01
-
-
 @pytest.mark.parametrize(
     ("delta_A", "match"),
     [

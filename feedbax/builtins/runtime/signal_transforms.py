@@ -16,7 +16,6 @@ from equinox.nn import State, StateIndex
 from jaxtyping import Array, PRNGKeyArray, PyTree
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
-from feedbax.contracts.component_history import Change, History
 from feedbax.contracts.component import PortType, PortTypeSpec
 from feedbax.contracts.model_values import ModelFacts
 from feedbax.contracts.portable import (
@@ -307,14 +306,10 @@ _VECTOR_PORT_TYPES = PortTypeSpec(
 )
 
 
-def _drop_clamp_scale(params):
-    return {name: value for name, value in params.items() if name != "scale"}
-
-
 class NetworkClamp(Component):
     """Clamps units to specified values (NaN means unchanged)."""
 
-    component_history = History(Change(2, migrate=_drop_clamp_scale))
+    component_revision = 2
     ports: ClassVar[Ports] = Ports(
         inputs=_VECTOR_PORT_TYPES.inputs, outputs=_VECTOR_PORT_TYPES.outputs
     )
@@ -372,7 +367,7 @@ class NetworkClamp(Component):
 class NetworkConstantInput(Component):
     """Adds a constant input to a signal."""
 
-    component_history = History(Change(2, identity=True))
+    component_revision = 2
     ports: ClassVar[Ports] = Ports(
         inputs=_VECTOR_PORT_TYPES.inputs, outputs=_VECTOR_PORT_TYPES.outputs
     )
@@ -466,7 +461,7 @@ class ConstantInput(ConstantInputTransform, Component):
     """Adds a constant array to a signal."""
 
     model_facts = ModelFacts(configuration_slots=("params_index",))
-    component_history = History(Change(2, identity=True))
+    component_revision = 2
     ports: ClassVar[Ports] = Ports(
         inputs=_VECTOR_PORT_TYPES.inputs, outputs=_VECTOR_PORT_TYPES.outputs
     )

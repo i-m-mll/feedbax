@@ -34,9 +34,7 @@ from feedbax.contracts.acausal_interface import (
     derive_acausal_interface,
     normalize_acausal_graph_interfaces,
 )
-from feedbax.contracts.component import (
-    ComponentDefinition,
-)
+from feedbax.contracts.component import ComponentDefinition
 from feedbax.contracts.domain import ACAUSAL_DOMAIN_ID
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.compiler.builders import build_component

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -85,7 +85,6 @@ TRAINING_DIAGNOSTICS_SCHEMA_ID = "feedbax.manifest.training_diagnostics"
 TRAINING_DIAGNOSTICS_SCHEMA_VERSION = "feedbax.manifest.training_diagnostics.v4"
 
 MigrationPayload = Mapping[str, Any]
-ComponentParamMigrationFn = Callable[[dict[str, Any]], dict[str, Any]]
 
 
 class MigrationError(ValueError):
@@ -106,46 +105,6 @@ class UnsupportedComponentMigration(MigrationError):
 
 class MissingComponentOwner(UnsupportedComponentMigration):
     """Raised when a durable component ID does not name a loadable owner."""
-
-
-@dataclass(frozen=True)
-class ComponentMigration:
-    """One deterministic component type or parameter-schema migration edge."""
-
-    source_type: str
-    target_type: str
-    migration_id: str
-    owner: str
-    target_param_schema_version: str
-    source_param_schema_version: str | None = None
-    migrate_params: ComponentParamMigrationFn | None = None
-    description: str = ""
-    matches_unversioned: Callable[[Mapping[str, Any]], bool] | None = None
-
-    def __post_init__(self) -> None:
-        if not self.target_param_schema_version:
-            raise ValueError("Component migration requires an explicit target parameter version")
-
-    def apply(
-        self,
-        params: Mapping[str, Any],
-        *,
-        source_param_schema_version: str | None = None,
-    ) -> tuple[str, dict[str, Any], str]:
-        """Apply this component edge to a parameter payload."""
-        if source_param_schema_version != self.source_param_schema_version:
-            raise UnsupportedComponentMigration(
-                "Unsupported component parameter schema version: "
-                f"type={self.source_type!r}, owner={self.owner!r}, "
-                f"source_version={source_param_schema_version!r}, "
-                f"expected_source_version={self.source_param_schema_version!r}, "
-                f"target_type={self.target_type!r}, "
-                f"target_version={self.target_param_schema_version!r}"
-            )
-        migrated = dict(params)
-        if self.migrate_params is not None:
-            migrated = self.migrate_params(migrated)
-        return self.target_type, migrated, self.target_param_schema_version
 
 
 @dataclass(frozen=True)
@@ -296,30 +255,6 @@ def _record_with_graph_path(record: ArtifactMigrationRecord, path: str) -> Artif
     )
 
 
-def _resolve_graph_component_revisions(
-    payload: dict[str, Any], component_registry: Any | None,
-) -> dict[str, Any]:
-    nodes = payload.get("nodes")
-    if component_registry is None or not isinstance(nodes, Mapping):
-        return payload
-    decoded = {}
-    for name, raw_node in nodes.items():
-        if not isinstance(raw_node, Mapping):
-            decoded[name] = raw_node
-            continue
-        resolution = component_registry.resolve_component_spec(
-            raw_node["type"],
-            raw_node.get("params", {}),
-            revision=raw_node.get("revision"),
-            complete_params=False,
-        )
-        decoded[name] = {
-            **raw_node,
-            "type": resolution.type_id, "params": resolution.params, "revision": resolution.revision,
-        }
-    return {**payload, "nodes": decoded}
-
-
 def migrate_graph_spec(
     payload: Mapping[str, Any] | GraphSpec,
     *,
@@ -327,18 +262,14 @@ def migrate_graph_spec(
     target_version: str | None = None,
     path: str = "graph",
     registry: SpecSchemaRegistry | None = None,
-    component_registry: Any | None = None,
-    resolve_components: bool = False,
 ) -> SpecMigrationResult:
-    """Read a causal graph and optionally apply registered component revision histories."""
+    """Read a causal graph at its schema's current version."""
     return _read_graph_spec(
         payload,
         source_version=source_version,
         target_version=target_version,
         path=path,
         registry=registry or default_spec_registry,
-        component_registry=component_registry,
-        resolve_components=resolve_components,
         acausal=False,
     )
 
@@ -350,18 +281,14 @@ def migrate_acausal_graph_spec(
     target_version: str | None = None,
     path: str = "graph",
     registry: SpecSchemaRegistry | None = None,
-    component_registry: Any | None = None,
-    resolve_components: bool = True,
 ) -> SpecMigrationResult:
-    """Read an acausal graph and apply its registered component revision histories."""
+    """Read an acausal graph at its schema's current version."""
     return _read_graph_spec(
         payload,
         source_version=source_version,
         target_version=target_version,
         path=path,
         registry=registry or default_spec_registry,
-        component_registry=component_registry,
-        resolve_components=resolve_components,
         acausal=True,
     )
 
@@ -373,8 +300,6 @@ def _read_graph_spec(
     target_version: str | None,
     path: str,
     registry: SpecSchemaRegistry,
-    component_registry: Any | None,
-    resolve_components: bool,
     acausal: bool,
 ) -> SpecMigrationResult:
     kind = "AcausalGraphSpec" if acausal else "GraphSpec"
@@ -390,10 +315,7 @@ def _read_graph_spec(
         kind, payload_dict, source_version=source_version, target_version=target_version,
         assume_current=True,
     )
-    current = ACAUSAL_GRAPH_SCHEMA_VERSION if acausal else GRAPH_SPEC_SCHEMA_VERSION
     migrated = dict(result.payload)
-    if resolve_components and result.target_version == current:
-        migrated = _resolve_graph_component_revisions(migrated, component_registry)
     migrated.setdefault("schema_id", schema)
     migrated.setdefault("schema_version", result.target_version)
     records = [_record_with_graph_path(record, path) for record in result.migration_records]
@@ -414,8 +336,6 @@ def _read_graph_spec(
                 target_version=None if nested_acausal != acausal else target_version,
                 path=f"{path}.subgraphs[{node_id!r}]",
                 registry=registry,
-                component_registry=component_registry,
-                resolve_components=resolve_components or nested_acausal,
                 acausal=nested_acausal,
             )
             children[node_id] = nested.payload
