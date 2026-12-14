@@ -12,7 +12,6 @@ import { appTip } from '@window-shell/browser/tooltip';
 import { HelpEditor } from '@/help/HelpEditor';
 import { helpEditing, installStudioTooltips, setHelpEditing, useStudioHelp } from '@/help/studioHelp';
 import { installShortcuts } from '@window-shell/browser/commands';
-import { shellHost } from '@window-shell/browser/titlebar';
 import { CommandPalette } from '@window-shell/react/palette';
 import { CanvasStrip } from '@/components/canvas/CanvasStrip';
 import type { CanvasViewportCommand } from '@/components/canvas/StudioCanvas';
@@ -43,7 +42,7 @@ import {
   type StudioCommand,
 } from './studioCommands';
 import { nativeOwnsShortcut, useStudioNativeMenu } from './studioNativeMenu';
-import { useStudioTitleBar } from './studioTitleBar';
+import { useStudioTitleBar, windowAction } from './studioTitleBar';
 import { appearanceCommands } from '@/appearance/appearanceCommands';
 import './projectWindow.css';
 import { StudioName, studioLabel, studioTip } from '@/help/StudioName';
@@ -386,9 +385,13 @@ export function ProjectWindow({
   });
   const settings = bindStudioCommand('settings', toggleSettings);
   const editHelp = useStudioHelp().editable ? bindStudioCommand('editHelp', () => setHelpEditing(!helpEditing())) : undefined;
-  /** In a browser the start page is the project list; the desktop app opens projects from its own start window. */
-  const projects = projectName && shellHost() !== 'native'
-    ? bindStudioCommand('projects', () => window.location.assign(window.location.pathname)) : undefined;
+  /** The desktop app shows the project list in its own window; a browser tab shows it in place of the project. */
+  const nativeWindow = !!window.__FEEDBAX_STUDIO_MENU__?.windowAction;
+  const projectList = () => window.location.assign(window.location.pathname);
+  const openProject = bindStudioCommand('openProject',
+    nativeWindow ? () => void windowAction({ kind: 'openProject' }) : projectList);
+  const closeProject = bindStudioCommand('closeProject',
+    nativeWindow ? () => void windowAction({ kind: 'closeProject' }) : projectList);
   const viewportIds = new Set<StudioCommand['id']>(mapCommands?.map(({ id }) => id));
   const separator = mode === 'map' ? '100%' : `${mode === 'both' ? fit.mapHeight.size : compactMapHeight}px`;
   const viewportCommands = fullMapVisible && (mapHasFocus || !commands.some(({ id }) => viewportIds.has(id)))
@@ -399,7 +402,7 @@ export function ProjectWindow({
     back, forward, ...tabCommands,
     bindStudioCommand('nextRegion', () => cycleRegion(1)),
     bindStudioCommand('previousRegion', () => cycleRegion(-1)),
-    settings, ...projects ? [projects] : [], ...editHelp ? [editHelp] : [], ...appearanceCommands(),
+    settings, openProject, closeProject, ...editHelp ? [editHelp] : [], ...appearanceCommands(),
   ];
   const shortcutCommands = useRef({ palette, paletteCommands, paletteScope });
   shortcutCommands.current = { palette, paletteCommands, paletteScope };
@@ -480,8 +483,8 @@ export function ProjectWindow({
         </div>
         <div className="shell-frame__cell studio-window-bar__project" data-separated="">
           <h1 className="min-w-0 truncate text-base font-normal">
-            {projects
-              ? <Button variant="ghost" className="max-w-full px-1 text-base" {...commandTip(projects)} onClick={projects.run}>
+            {!nativeWindow
+              ? <Button variant="ghost" className="max-w-full px-1 text-base" {...commandTip(openProject)} onClick={openProject.run}>
                 <span className="truncate">{projectName}</span>
               </Button>
               : projectName}

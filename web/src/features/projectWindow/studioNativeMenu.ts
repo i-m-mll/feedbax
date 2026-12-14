@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef } from 'react';
 import { projectWindowViews } from './projectWindowState';
 import {
-  commandInContext, studioCommandContext, type StudioCommand, type StudioCommandId, unboundStudioCommand,
+  commandInContext, nativeFileShortcuts, studioCommandContext, type StudioCommand, type StudioCommandId,
+  unboundStudioCommand,
 } from './studioCommands';
 
 const groups = {
@@ -39,8 +40,9 @@ function accelerator(command: StudioCommand) {
 }
 
 export function nativeOwnsShortcut(command: StudioCommand, event: KeyboardEvent) {
-  return !!window.__FEEDBAX_STUDIO_MENU__ && menuIds.has(command.id) && !!accelerator(command) &&
-    (!command.shortcut?.primary || event.metaKey);
+  if (!window.__FEEDBAX_STUDIO_MENU__) return false;
+  if (command.id in nativeFileShortcuts) return true;
+  return menuIds.has(command.id) && !!accelerator(command) && (!command.shortcut?.primary || event.metaKey);
 }
 
 export function studioMenuPresentation(commands: readonly StudioCommand[], context: Context, composing = false) {
@@ -64,7 +66,7 @@ export function studioMenuPresentation(commands: readonly StudioCommand[], conte
 }
 
 type Snapshot = ReturnType<typeof studioMenuPresentation> & { scope: string };
-export type StudioWindowAction = { kind: 'drag' | 'zoom' } | { kind: 'title'; title: string };
+export type StudioWindowAction = { kind: 'drag' | 'zoom' | 'openProject' | 'closeProject' } | { kind: 'title'; title: string };
 interface NativeMenuHost {
   publish(snapshot: Snapshot | null): Promise<void>;
   windowAction?(action: StudioWindowAction): Promise<void>;
