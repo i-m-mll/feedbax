@@ -496,6 +496,10 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
         "--not-kept", nargs="?", const="", metavar="ADDRESS",
         help="Release each kept output now marked not kept, or those of ADDRESS.",
     )
+    retire.add_argument(
+        "--set-aside", action="store_true",
+        help="Retire every result the Store's conversion of request ids set aside.",
+    )
     retire.add_argument("--apply", metavar="PLAN_ID", help="Remove what the plan with this id lists.")
     retire.add_argument("--reason", help="Why the results are retired; required with --apply.")
     json_argument(retire)

@@ -35,7 +35,7 @@ file that states it, or names one of its records, moves under `SET_ASIDE` in the
 results looks, and every object of those results is held by the closure ref `SET_ASIDE_REF`, a plain list that the
 Store's liveness walk reads without decoding a request. A Train attempt's checkpoint directory moves whole. What was
 restated and set aside, and why, is recorded in the Store, under `RECORD_REF`. A set-aside result stays until the owner
-retires it.
+retires it, with every other result set aside (`feedbax store retire --set-aside`).
 
 The pass is deterministic, so a conversion stopped part way is run again from the start: what it wrote is written
 again with the same bytes, and a ref it already moved names records that state no old id.
@@ -74,7 +74,7 @@ from feedbax.persistence.trash import TRASH
 
 REQUEST_ID = re.compile(r"(train|evaluate|analyze|synthesize|render|report):[0-9a-f]{64}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
-_ATTEMPT = re.compile(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])")
+ATTEMPT_ID = re.compile(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])")
 """An attempt id, as a ref's name or an attempt file's path states it."""
 STEP_LABEL_VALUE = re.compile(r"members-[0-9a-f]{64}(-[0-9]+)?")
 """A step label's value, which digests the references of the members it names (`store_format._request_id_rule`)."""
@@ -549,7 +549,7 @@ class _Pass:
         attempt, is left. A ref that names records of several results would otherwise take those restated out of
         readers' reach."""
         owners = {found[0] for found in REQUEST_ID.finditer(name)}
-        owners.update(self.attempts[found] for found in _ATTEMPT.findall(name) if found in self.attempts)
+        owners.update(self.attempts[found] for found in ATTEMPT_ID.findall(name) if found in self.attempts)
         if not owners:
             named = [self.records[text].value for value in values for text in _strings(value) if text in self.records]
             for value in (*values, *named):

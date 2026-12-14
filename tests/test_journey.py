@@ -97,6 +97,7 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     ((FRESH, "run until", "format 3 Store"), "resume"),
     ((FRESH, "run until", "format 4 Store"), "resume converted"),
     ((FRESH, "run until", "add set-aside reader", "retire and side run", "format 4 Store and Host"), "status converted"),
+    ((FRESH, "run until", "add set-aside reader", "retire and side run", "format 4 Store and Host"), "retire set aside"),
     ((FRESH, "run until", "resume", "format 3 Store"), "collect"),
     (("format 3 Store",), "collect"),
     (("format 3 Store",), "add reader of an intermediate update"),
