@@ -11,6 +11,7 @@ import hashlib
 import shutil
 import json
 import re
+import uuid
 from pathlib import Path
 
 import pytest
@@ -355,16 +356,81 @@ BEFORE = {"blocked-before-conversion": "blocked", "queued-before-conversion": "q
 """The rows `format 4 Store and Host` adds, by id, with their states."""
 
 
+REACHED = {
+    "unreached-before-conversion": ("blocked", "project"),
+    "copy-queued": ("queued", "copy"),
+    "copy-interrupted": ("interrupted", "copy"),
+    "absent-blocked": ("blocked", "absent"),
+    "later-blocked": ("blocked", "later"),
+}
+"""The rows `format 4 Store and Host` adds of Stores the Host reaches only through them, by id, with their states and
+the Store each names (`_reached_roots`)."""
+
+
+def _reached_roots(journey: Journey) -> dict[str, Path]:
+    """The Stores `REACHED` names: the project's, a copy of it, a path with nothing at it, and one a later release
+    wrote."""
+    return {
+        "project": journey.folder / "results", "copy": journey.root / "copied-results",
+        "absent": journey.root / "absent-results", "later": journey.root / "later-results",
+    }
+
+
+def _reached_columns(columns: list[str], job: str, root: Path) -> tuple[str, list[str]]:
+    """The expressions of ``columns`` that copy a finished row as `REACHED`'s ``job`` of the Store at ``root``, and
+    their parameters. A row of another Store is of another project."""
+    state, store = REACHED[job]
+    bound = {
+        "id": job, "state": state, "launch": str(root),
+        "request": hashlib.sha256(job.encode()).hexdigest() if store == "project" else None,
+        "project": None if store == "project" else f"other-{store}",
+        "outcome": json.dumps({"outcome": "blocked", "error": {
+            "code": "dependency_ended", "message": "A prerequisite ended before satisfying this job.",
+        }}) if state == "blocked" else None,
+    }
+    templates = {
+        "launch": "json_set(launch, '$.payload.manifest_root', ?)", "request": "substr(request, 1, instr(request, ':')) || ?",
+    }
+    fixed = {
+        "checkpoint": "NULL", "worker_pid": "NULL", "worker_token": "NULL", "unsatisfied_edges": "0", "store_id": "NULL",
+        "outcome": "NULL", "ended_at_ms": "ended_at_ms" if state == "blocked" else "NULL",
+    }
+    expressions, parameters = [], []
+    for name in columns:
+        if bound.get(name) is not None:
+            expressions.append(templates.get(name, "?"))
+            parameters.append(bound[name])
+        else:
+            expressions.append(fixed.get(name, name))
+    return ", ".join(expressions), parameters
+
+
+def _store_bytes(root: Path) -> dict[str, bytes]:
+    """The bytes of the Store at ``root``'s ``store.json`` and refs, which a conversion rewrites."""
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in [root / "store.json", *sorted((root / "refs").rglob("*"))] if path.is_file()
+    }
+
+
 def _format_four_with_host(journey: Journey) -> None:
     """Rewrite the Store as format 4 wrote it and the Host's rows as the release that wrote it left them: each row
     states its request's id and object as format 4 does. Two more rows are from before as well: a copy of an Evaluate
     blocked when a prerequisite ended, and a copy of an Analyze queued with nothing to wait for, whose request the
     Host's scheduler would decode. The stacked Analyze's summary, which a Train reads, is released as that release
-    could (`release_product`). The Store converts when the Host next opens it."""
+    could (`release_product`). The Host also holds rows of other Stores (`REACHED`): unfinished rows of a copy of the
+    Store at another path, and a blocked row each of a Store path with nothing at it and of a Store a later release
+    wrote; and a blocked row of the Store whose request no ref reaches. The Host starts and converts no Store: it ends
+    every unfinished row of the two format 4 Stores as admitted by an earlier release and leaves the other two rows.
+    The project's Store converts on the first call from its project. Caught: the Host converts a Store reached through
+    a job row; a row of a Store below the format, whose request no record lists, is left unfinished; a Store it cannot
+    read stops the Host."""
     import sqlite3
 
+    from feedbax.contracts.refusal import AdmittedByEarlierRelease
+    from feedbax.persistence.artifact_custody import _encode_store_document
+
     journey.stop()
-    held = _train_refs(journey.store)
     done = format_four(journey.store)
     release_product(journey.store, SUMMARY["product"])
     earlier = {new: old for new, old in (done.strings | done.ids).items() if new != old}
@@ -404,13 +470,27 @@ def _format_four_with_host(journey: Journey) -> None:
                     "code": "dependency_ended", "message": "A prerequisite ended before satisfying this job.",
                 }}) if ended else None, source),
             )
-    artifact_custody._opened.discard(journey.store.root.resolve())
+        roots = _reached_roots(journey)
+        shutil.copytree(roots["project"], roots["copy"])
+        roots["later"].mkdir()
+        (roots["later"] / "store.json").write_bytes(_encode_store_document({"format": 99, "id": str(uuid.uuid4())}))
+        source = database.execute("SELECT id FROM jobs WHERE state='succeeded' ORDER BY seq").fetchone()[0]
+        for job, (_, store) in REACHED.items():
+            selected, parameters = _reached_columns(columns, job, roots[store])
+            database.execute(
+                f"INSERT INTO jobs ({', '.join(columns)}) SELECT {selected} FROM jobs WHERE id=?", (*parameters, source),
+            )
+    held_bytes = {root: _store_bytes(path) for root, path in roots.items()}
+    artifact_custody._opened.discard(roots["project"].resolve())
     journey.serve("host")
-    after, aside = _train_refs(journey.store), journey.store.root / SET_ASIDE / "refs"
-    assert held and not (moved := [
-        name for name, value in held.items() if after.get(name) != value and not (aside / name).is_file()
-    ]), (moved, sorted(path.relative_to(aside).as_posix() for path in aside.rglob('*')) if aside.exists() else None)
-    assert after.keys() <= held.keys(), after.keys() - held.keys()
+    assert {root: _store_bytes(path) for root, path in roots.items()} == held_bytes
+    rows = {job["id"]: job for job in journey.jobs() if job["id"] in REACHED.keys() | BEFORE.keys()}
+    admitted = ("failed", AdmittedByEarlierRelease().code)
+    assert {job: (row["state"], row["outcome"]["error"]["code"]) for job, row in rows.items()} == {
+        job: ("blocked", "dependency_ended") if REACHED.get(job, (None, "project"))[1] in ("absent", "later")
+        else admitted for job in REACHED.keys() | BEFORE.keys()
+    }, rows
+    journey.failed |= BEFORE.keys() | {job for job, (_, store) in REACHED.items() if store == "project"}
 
 
 def _set_aside_reader(definition: dict) -> None:
@@ -456,8 +536,8 @@ def retire_and_side_run(journey: Journey) -> None:
 
 
 def status_converted(journey: Journey) -> None:
-    """Read the status and the jobs of a project whose Store converted while the Host held rows from before: every
-    command answers, the blocked and the queued row read as ended by an earlier release, and Resume continues the Train
+    """Read the status and the jobs of a project whose Store converts on this first call from its project, while the Host
+    holds rows from before: the Store converts, every command answers, the blocked and the queued row read as ended by an earlier release, and Resume continues the Train
     Run Until stopped before the conversion. The conversion set aside a figure and a Train that reads a summary not
     kept, and a collection of everything older than its grace removes none of their objects, before Resume. Caught: the Host decodes a
     request from before the conversion, in a read or in its scheduler, or Resume continues the row in place of the
@@ -470,8 +550,11 @@ def status_converted(journey: Journey) -> None:
     from feedbax.contracts.refusal import AdmittedByEarlierRelease
     from feedbax.persistence.request_restatement import read_conversion
 
+    from feedbax.persistence.store_format import STORE_FORMAT
+
     code, out, err = journey.command("status", ".")
     assert code == 0, (out, err)
+    assert json.loads((journey.folder / "results" / "store.json").read_text())["format"] == STORE_FORMAT
     _history_and_side_runs_converted(journey)
     with journey.api() as client:
         listed = client.get("/api/jobs", params={"project": project_id(journey.folder)})
@@ -479,7 +562,6 @@ def status_converted(journey: Journey) -> None:
     assert BEFORE.keys() <= {job["job_id"] for job in listed.json()["jobs"]}, listed.json()["jobs"]
     ended = {job["id"]: (job["state"], job["outcome"]["error"]["code"]) for job in journey.jobs() if job["id"] in BEFORE}
     assert ended == dict.fromkeys(BEFORE, ("failed", AdmittedByEarlierRelease().code)), ended
-    journey.failed |= BEFORE.keys()
     conversion = read_conversion(journey.store)
     aside = journey.succeeds("store", "converted", ".")["set_aside"]
     assert {"train", "render"} <= {item["request"].partition(":")[0] for item in aside}, aside

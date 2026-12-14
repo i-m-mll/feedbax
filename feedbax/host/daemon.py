@@ -234,6 +234,7 @@ class Host:
         self.executor = executor if executor is not None else ProcessExecutor(self.cache)
         self.database = root / "host.sqlite"
         self.writer = ThreadPoolExecutor(1, thread_name_prefix="feedbax-host-writer")
+        self.unreadable_stores: set[str] = set()
         try:
             self.store = self.writer.submit(self._open_store).result()
         except BaseException:
@@ -294,8 +295,7 @@ class Host:
                 _log.warning("Host database was made at another place: ended %d jobs that might still run there.", ended)
             # The record of each converted Store's conversion the Host has settled, by the Store's key.
             self.conversions = conversions.settled(store.db)
-            for root in conversions.unfinished_roots(store.db):
-                self._settle(store.db, root)
+            self._settle_reached(store.db, conversions.UNFINISHED)
             self._settle_custody(store)
             if self.session is not None:
                 self._bind_session_stream(store, self.session.state.session_id)
@@ -980,8 +980,7 @@ class Host:
                 self._host_line(row, error)
 
     def _tick(self, *, recovering: bool = False) -> None:
-        for root in conversions.unfinished_roots(self.store.db, ("queued",)):
-            self._settle(self.store.db, root)
+        self._settle_reached(self.store.db, ("queued",))
         for stopped in self.store.db.execute(
             """SELECT DISTINCT j.* FROM jobs j JOIN live_evaluations d ON j.id=d.evaluation
                JOIN jobs p ON p.id=d.producer WHERE j.stop_mode IS NOT NULL
@@ -1292,7 +1291,24 @@ class Host:
 
     def _settle(self, db: sqlite3.Connection, root: str) -> None:
         """Settle the conversion of the Store at ``root``, on the writer thread."""
-        ended = conversions.settle_conversion(db, root)
+        self._settled(db, root, conversions.settle_conversion(db, root))
+
+    def _settle_reached(self, db: sqlite3.Connection, states: tuple[str, ...]) -> None:
+        """Settle each Store a job in ``states`` names, without converting it, on the writer thread. A Store this
+        release cannot read is logged once and its rows are left."""
+        for root in conversions.unfinished_roots(db, states):
+            ended = conversions.settle_reached(db, root)
+            if isinstance(ended, conversions.StoreUnreadable):
+                if root not in self.unreadable_stores:
+                    self.unreadable_stores.add(root)
+                    _log.warning(
+                        "Host database: left the jobs of the Store at %s, which is unreadable: %s",
+                        root, ended.reason,
+                    )
+                continue
+            self._settled(db, root, ended)
+
+    def _settled(self, db: sqlite3.Connection, root: str, ended: int | None) -> None:
         if ended is None:
             return
         self.conversions = conversions.settled(db)
