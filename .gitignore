@@ -11,10 +11,6 @@ web/pnpm-lock.yaml
 codebase.md
 .playwright-mcp/page-*.yml
 
-# Markdown copies of example notebooks
-# (They are meant to make search-replace easier)
-examples/markdown/
-
 # saved models
 models/
 !feedbax/models/
@@ -131,9 +127,6 @@ instance/
 # Scrapy stuff:
 .scrapy
 
-# Sphinx documentation
-docs/_build/
-
 # PyBuilder
 target/
 
@@ -177,9 +170,6 @@ venv.bak/
 
 # Rope project settings
 .ropeproject
-
-# mkdocs documentation
-/site
 
 # mypy
 .mypy_cache/

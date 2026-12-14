@@ -97,7 +97,6 @@ feedbax = "feedbax.builtins"
 
 [project.urls]
 repository = "https://github.com/i-m-mll/feedbax"
-documentation = "https://docs.lprt.ca/feedbax"
 
 [tool.uv]
 config-settings = { editable-mode = "compat" }
