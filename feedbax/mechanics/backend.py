@@ -337,11 +337,6 @@ class MJXBackend(Module):
         self.control_dt = float(control_dt)
         self.sub_dt = self.control_dt / count
 
-    def __setstate__(self, state: dict) -> None:
-        # Older checkpoints stored a separate count that could override the schedule.
-        _substep_count(state["control_dt"], state["sub_dt"], state.pop("n_substeps", None))
-        self.__dict__.update(state)
-
     @property
     def n_substeps(self) -> int:
         """Number of MuJoCo steps per control step."""
@@ -401,27 +396,18 @@ class MJXBackend(Module):
     ) -> PhysicsState:
         """One discrete MJX substep.
 
-        Converts muscle activations to joint torques via the plant's
-        ``_muscle_activations_to_joint_torques`` method, then calls
-        ``MJXSkeleton.step()`` for native MuJoCo integration.
+        Calls ``MJXSkeleton.step()`` for native MuJoCo integration.
 
         Args:
-            plant: The plant model (must be an ``MJXPlant``).
+            plant: The plant model.
             state: Current physics state.
-            action: Muscle activations or control input.
+            action: Actuator control input.
 
         Returns:
             Updated PhysicsState.
         """
-        # Convert muscle activations to joint torques if the plant
-        # provides such a mapping (MJXPlant does).
-        if hasattr(plant, '_muscle_activations_to_joint_torques'):
-            ctrl = plant._muscle_activations_to_joint_torques(action)
-        else:
-            ctrl = action
-
         skeleton_state = self._check_model_timestep(plant, state.plant.skeleton)
-        new_skeleton = plant.skeleton.step(skeleton_state, ctrl)
+        new_skeleton = plant.skeleton.step(skeleton_state, action)
         new_plant = eqx.tree_at(
             lambda s: s.skeleton, state.plant, new_skeleton
         )

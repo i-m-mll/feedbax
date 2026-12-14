@@ -13,9 +13,9 @@ from feedbax.mechanics import DiffraxBackend, Mechanics
 from feedbax.mechanics.dae import DAEComponent
 from feedbax.mechanics.plant import DirectForceInput
 from feedbax.mechanics.skeleton.pointmass import PointMass
-from feedbax.mechanics.skeleton.pointmass_dae import PointMassDAE
 from feedbax.builtins.runtime.filters import LowPassFilter
 from feedbax.runtime.state import CartesianState
+from tests.support.acausal_mass import DrivenMass
 pytestmark = pytest.mark.usefixtures("enable_jax_x64")
 
 
@@ -71,15 +71,6 @@ def test_filter_sampled_response_and_reset(solver_type, mixed):
         np.testing.assert_array_equal(value, jnp.full_like(prototype[name], 2))
 
 
-class MixedPointMassDAE(PointMassDAE):
-    def init_system_state(self, *, key):
-        return CartesianState(
-            pos=jnp.zeros(2, dtype=jnp.float32),
-            vel=jnp.zeros(2, dtype=jnp.float64),
-            force=jnp.zeros(2, dtype=jnp.float32),
-        )
-
-
 class MixedPointMass(PointMass):
     def init(self, *, key):
         return CartesianState(
@@ -87,22 +78,6 @@ class MixedPointMass(PointMass):
             vel=jnp.zeros(2, dtype=jnp.float64),
             force=jnp.zeros(2, dtype=jnp.float32),
         )
-
-
-@pytest.mark.parametrize("solver_type", [dfx.Euler, dfx.Heun, dfx.Tsit5])
-def test_dae_mixed_storage_and_changed_force(solver_type):
-    model = MixedPointMassDAE(dt=0.1, solver_type=solver_type).prepare()
-    state = model.init_state(key=jax.random.PRNGKey(0))
-    step = eqx.filter_jit(model)
-    for force in [0.0, 1.0, -1.0]:
-        output, state = step({"force": jnp.full(2, force)}, state, key=jax.random.PRNGKey(0))
-        physical = output["state"]
-        assert physical.pos.dtype == jnp.float32
-        assert physical.vel.dtype == jnp.float64
-        assert physical.force.dtype == jnp.float32
-        np.testing.assert_allclose(physical.vel, 0.1 if force == 1 else 0, atol=1e-12)
-    if solver_type is not dfx.Euler:
-        np.testing.assert_allclose(physical.pos, 0.01, atol=1e-8)
 
 
 @pytest.mark.parametrize("backend", ["legacy", "single", "substeps", "remat"])
@@ -206,15 +181,15 @@ def test_homogeneous_f32_filter_scan(x64, solver_type):
 
 
 def test_stateful_solver_observes_external_state_edit():
-    model = PointMassDAE(dt=0.1, damping=1.0, solver_type=dfx.Tsit5).prepare()
+    model = DrivenMass(damping=1.0, dt=0.1, solver_type=dfx.Tsit5).prepare()
     state = model.init_state(key=jax.random.PRNGKey(0))
-    _, state = model({"force": jnp.zeros(2)}, state, key=jax.random.PRNGKey(0))
+    _, state = model({"force": jnp.zeros(())}, state, key=jax.random.PRNGKey(0))
     physical = state.get(model.state_index)
-    edited = eqx.tree_at(lambda s: s.system.vel, physical, jnp.ones(2))
+    edited = eqx.tree_at(lambda s: s.system.y, physical, physical.system.y.at[model.velocity_index()].set(1.0))
     state = state.set(model.state_index, edited)
-    outputs, _ = eqx.filter_jit(model)({"force": jnp.zeros(2)}, state, key=jax.random.PRNGKey(0))
-    np.testing.assert_allclose(outputs["state"].vel, np.exp(-0.1), atol=1e-9)
-    np.testing.assert_allclose(outputs["state"].pos, 1 - np.exp(-0.1), atol=1e-9)
+    outputs, _ = eqx.filter_jit(model)({"force": jnp.zeros(())}, state, key=jax.random.PRNGKey(0))
+    np.testing.assert_allclose(outputs["velocity"], np.exp(-0.1), atol=1e-9)
+    np.testing.assert_allclose(outputs["position"], 1 - np.exp(-0.1), atol=1e-9)
 
 
 @pytest.mark.parametrize("solver_type", [dfx.Euler, dfx.Heun])

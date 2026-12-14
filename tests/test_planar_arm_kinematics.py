@@ -4,12 +4,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from feedbax.mechanics.musculoskeletal import (
-    CompliantTendonMusculoskeletalArm,
-    RigidTendonMusculoskeletalArm,
-)
 from feedbax.mechanics.skeleton.arm import TwoLinkArm, TwoLinkArmState
-from feedbax.mechanics.skeleton.arm_dae import TwoLinkArmDAE
 
 
 @pytest.fixture
@@ -24,17 +19,8 @@ def _position_derivative(cartesian, state):
     return (cartesian(ahead).pos - cartesian(behind).pos) / (2 * step)
 
 
-@pytest.mark.parametrize(
-    ("arm_type", "cartesian_method"),
-    [
-        (TwoLinkArm, "forward_kinematics"),
-        (TwoLinkArmDAE, "forward_kinematics"),
-        (RigidTendonMusculoskeletalArm, "_effector"),
-        (CompliantTendonMusculoskeletalArm, "_effector"),
-    ],
-)
-def test_cartesian_velocity_tracks_position(arm_type, cartesian_method, moving_arm):
-    cartesian = getattr(arm_type(), cartesian_method)
+def test_cartesian_velocity_tracks_position(moving_arm):
+    cartesian = TwoLinkArm().forward_kinematics
 
     np.testing.assert_allclose(
         cartesian(moving_arm).vel,
@@ -44,9 +30,8 @@ def test_cartesian_velocity_tracks_position(arm_type, cartesian_method, moving_a
     )
 
 
-@pytest.mark.parametrize("arm_type", [TwoLinkArm, TwoLinkArmDAE])
-def test_effector_force_preserves_virtual_work(arm_type, moving_arm):
-    arm = arm_type()
+def test_effector_force_preserves_virtual_work(moving_arm):
+    arm = TwoLinkArm()
     force = jnp.array([2.1, -3.7])
     torque = arm.effector_force_to_torques(moving_arm.angle, force)
     effector_motion = _position_derivative(arm.effector, moving_arm)

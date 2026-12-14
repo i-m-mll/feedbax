@@ -50,7 +50,6 @@ LAYERS: tuple[tuple[str, ...], ...] = (
     ("feedbax.compiler",),
     ("feedbax.builtins.models",),
     ("feedbax.builtins.templates",),
-    ("feedbax.mechanics.templates",),
     ("feedbax.tasks", "feedbax.trial_dataset_coordinates"),
     ("feedbax.objectives",),
     ("feedbax.execution",),
