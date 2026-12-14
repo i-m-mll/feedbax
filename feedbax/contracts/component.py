@@ -15,14 +15,7 @@ from feedbax.contracts.representation import RepresentationSpec
 
 
 COMPONENT_DEFINITION_SCHEMA_ID = "feedbax.spec.component_definition"
-COMPONENT_DEFINITION_SCHEMA_VERSION_V1 = "feedbax.spec.component_definition.v1"
-COMPONENT_DEFINITION_SCHEMA_VERSION_V2 = "feedbax.spec.component_definition.v2"
-COMPONENT_DEFINITION_SCHEMA_VERSION_V3 = "feedbax.spec.component_definition.v3"
 COMPONENT_DEFINITION_SCHEMA_VERSION = "feedbax.spec.component_definition.v4"
-COMPONENT_DEFINITION_PORT_KIND_MIGRATION_ID = "component-definition-v1-to-v2-port-kind"
-COMPONENT_DEFINITION_DYNAMIC_PORT_POLICY_MIGRATION_ID = (
-    "component-definition-v2-to-v3-dynamic-port-policy"
-)
 
 
 def _migrate_port_type_payload(payload: Any) -> Any:
@@ -31,64 +24,6 @@ def _migrate_port_type_payload(payload: Any) -> Any:
     if "kind" in payload:
         return payload
     return {**payload, "kind": "signal"}
-
-
-def migrate_component_definition_v1_to_v2_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Migrate legacy component definitions to explicit port kinds."""
-
-    schema_version = payload.get("schema_version")
-    if schema_version not in {None, COMPONENT_DEFINITION_SCHEMA_VERSION_V1}:
-        return dict(payload)
-    migrated = dict(payload)
-    migrated.setdefault("schema_id", COMPONENT_DEFINITION_SCHEMA_ID)
-    migrated["schema_version"] = COMPONENT_DEFINITION_SCHEMA_VERSION_V2
-    port_types = migrated.get("port_types")
-    if isinstance(port_types, dict):
-        migrated["port_types"] = {
-            **port_types,
-            "inputs": {
-                key: _migrate_port_type_payload(value)
-                for key, value in dict(port_types.get("inputs") or {}).items()
-            },
-            "outputs": {
-                key: _migrate_port_type_payload(value)
-                for key, value in dict(port_types.get("outputs") or {}).items()
-            },
-        }
-    return migrated
-
-
-def migrate_component_definition_v2_to_v3_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Add the optional declarative dynamic-port policy field."""
-
-    if payload.get("schema_version") != COMPONENT_DEFINITION_SCHEMA_VERSION_V2:
-        return dict(payload)
-    migrated = dict(payload)
-    migrated["schema_version"] = COMPONENT_DEFINITION_SCHEMA_VERSION_V3
-    migrated.setdefault("dynamic_port_policy", None)
-    return migrated
-
-
-def migrate_component_definition_v3_to_v4_payload(
-    payload: Dict[str, Any], *, component_registry=None
-) -> Dict[str, Any]:
-    """Refuse v3 definitions: their revisions were resolved through histories that no longer exist."""
-    if payload.get("schema_version") != COMPONENT_DEFINITION_SCHEMA_VERSION_V3:
-        return dict(payload)
-    raise ValueError(
-        f"Component definition {payload.get('name')!r} is written at "
-        f"{COMPONENT_DEFINITION_SCHEMA_VERSION_V3}; only {COMPONENT_DEFINITION_SCHEMA_VERSION} is read"
-    )
-
-
-def migrate_component_definition_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Migrate legacy component definitions to the current schema."""
-
-    if payload.get("schema_version") is None and "revision" in payload:
-        return {**payload, "schema_version": COMPONENT_DEFINITION_SCHEMA_VERSION}
-    migrated = migrate_component_definition_v1_to_v2_payload(payload)
-    migrated = migrate_component_definition_v2_to_v3_payload(migrated)
-    return migrate_component_definition_v3_to_v4_payload(migrated)
 
 
 class PortType(BaseModel):
@@ -405,13 +340,3 @@ class ComponentDefinition(BaseModel):
     trainable_by_default: bool = False
     reset_outputs: list[str] = Field(default_factory=list)
     representation: Optional[RepresentationSpec] = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def migrate_legacy_definition(cls, data: Any) -> Any:
-        if not isinstance(data, dict) or "name" not in data:
-            return data
-        migrated = migrate_component_definition_payload(data)
-        if "headline" not in migrated and isinstance(migrated["name"], str):
-            migrated = {**migrated, "headline": ComponentHeadline.for_type(migrated["name"])}
-        return migrated

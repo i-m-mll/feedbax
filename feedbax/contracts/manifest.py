@@ -581,7 +581,7 @@ def migrate_spec_payload(
                 registry=active_registry,
             )
         else:
-            result = active_registry.migrate(
+            result = active_registry.check(
                 spec_payload_obj.kind,
                 spec_payload_obj.inline,
                 source_version=source_version,

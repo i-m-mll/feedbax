@@ -129,8 +129,9 @@ def test_older_acausal_graph_versions_are_refused_in_nested_graphs(version) -> N
         )
 
     message = str(excinfo.value)
-    assert "family='AcausalGraphSpec'" in message
-    assert f"source_version={version!r}" in message
+    assert "kind='AcausalGraphSpec'" in message
+    assert f"found_version={version!r}" in message
+    assert f"expected_version={ACAUSAL_GRAPH_SCHEMA_VERSION!r}" in message
 
 
 def test_nested_acausal_subgraphs_validate_recursively() -> None:
