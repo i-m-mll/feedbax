@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from collections import deque
 from collections.abc import Callable, Mapping
-from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -17,16 +15,8 @@ from feedbax.contracts.artifact_custody import (
     CONTENT_TREE_SCHEMA_VERSION,
 )
 from feedbax.contracts.component import (
-    COMPONENT_DEFINITION_DYNAMIC_PORT_POLICY_MIGRATION_ID,
-    COMPONENT_DEFINITION_PORT_KIND_MIGRATION_ID,
     COMPONENT_DEFINITION_SCHEMA_ID,
     COMPONENT_DEFINITION_SCHEMA_VERSION,
-    COMPONENT_DEFINITION_SCHEMA_VERSION_V1,
-    COMPONENT_DEFINITION_SCHEMA_VERSION_V2,
-    COMPONENT_DEFINITION_SCHEMA_VERSION_V3,
-    migrate_component_definition_v1_to_v2_payload,
-    migrate_component_definition_v2_to_v3_payload,
-    migrate_component_definition_v3_to_v4_payload,
 )
 from feedbax.contracts.expressions import (
     PATH_EXPRESSION_SCHEMA_ID,
@@ -53,16 +43,8 @@ from feedbax.contracts.acausal import (
 from feedbax.contracts.representation import (
     REPRESENTATION_SCHEMA_ID,
     REPRESENTATION_SCHEMA_VERSION,
-    REPRESENTATION_SCHEMA_VERSION_V4,
-    REPRESENTATION_SCHEMA_VERSION_V3,
-    REPRESENTATION_SCHEMA_VERSION_V2,
-    REPRESENTATION_SCHEMA_VERSION_V1,
 )
-from feedbax.contracts.base import (
-    ArtifactMigrationRecord,
-    canonical_json_bytes,
-    sha256_bytes,
-)
+from feedbax.contracts.base import ArtifactMigrationRecord
 from feedbax.contracts.manifest import (
     EVALUATION_RUN_SPEC_SCHEMA_ID,
     EVALUATION_RUN_SPEC_SCHEMA_VERSION,
@@ -92,41 +74,22 @@ from feedbax.contracts.scientific_compiler_schema import (
 )
 
 RUN_CONFORMANCE_SCHEMA_ID = "feedbax.run_conformance"
-RUN_CONFORMANCE_SCHEMA_VERSION_V1 = "feedbax.run_conformance.v1"
 RUN_CONFORMANCE_SCHEMA_VERSION = "feedbax.run_conformance.v2"
 REALIZED_DEPLOYMENT_RECORD_SCHEMA_ID = "feedbax.manifest.realized_deployment"
 REALIZED_DEPLOYMENT_RECORD_SCHEMA_VERSION = "feedbax.manifest.realized_deployment.v1"
 RUN_ASSEMBLY_REQUEST_SCHEMA_ID = "feedbax.spec.run_assembly_request"
-RUN_ASSEMBLY_REQUEST_SCHEMA_VERSION_V1 = "feedbax.spec.run_assembly_request.v1"
-RUN_ASSEMBLY_REQUEST_SCHEMA_VERSION_V2 = "feedbax.spec.run_assembly_request.v2"
-RUN_ASSEMBLY_REQUEST_SCHEMA_VERSION_V3 = "feedbax.spec.run_assembly_request.v3"
-RUN_ASSEMBLY_REQUEST_SCHEMA_VERSION_V4 = "feedbax.spec.run_assembly_request.v4"
-RUN_ASSEMBLY_REQUEST_SCHEMA_VERSION_V5 = "feedbax.spec.run_assembly_request.v5"
-RUN_ASSEMBLY_REQUEST_SCHEMA_VERSION_V6 = "feedbax.spec.run_assembly_request.v6"
-RUN_ASSEMBLY_REQUEST_SCHEMA_VERSION_V7 = "feedbax.spec.run_assembly_request.v7"
-RUN_ASSEMBLY_REQUEST_SCHEMA_VERSION_V8 = "feedbax.spec.run_assembly_request.v8"
 RUN_ASSEMBLY_REQUEST_SCHEMA_VERSION = "feedbax.spec.run_assembly_request.v9"
 STUDIO_TRAINING_ASSEMBLY_SCHEMA_ID = "feedbax.spec.studio.training_assembly"
 STUDIO_TRAINING_ASSEMBLY_SCHEMA_VERSION = "feedbax.spec.studio.training_assembly.v1"
 TRAINING_DIAGNOSTICS_SCHEMA_ID = "feedbax.manifest.training_diagnostics"
-TRAINING_DIAGNOSTICS_SCHEMA_VERSION_V1 = "feedbax.manifest.training_diagnostics.v1"
-TRAINING_DIAGNOSTICS_SCHEMA_VERSION_V2 = "feedbax.manifest.training_diagnostics.v2"
-TRAINING_DIAGNOSTICS_SCHEMA_VERSION_V3 = "feedbax.manifest.training_diagnostics.v3"
 TRAINING_DIAGNOSTICS_SCHEMA_VERSION = "feedbax.manifest.training_diagnostics.v4"
 
 MigrationPayload = Mapping[str, Any]
-MigrationFn = Callable[[dict[str, Any]], dict[str, Any]]
-MigrationRecordMetadataFn = Callable[[MigrationPayload], Mapping[str, Any]]
 ComponentParamMigrationFn = Callable[[dict[str, Any]], dict[str, Any]]
-_SCHEMA_MIGRATION_RESERVED_METADATA_KEYS = frozenset({"description"})
 
 
 class MigrationError(ValueError):
     """Base class for Feedbax artifact migration failures."""
-
-
-class UnsupportedMigrationPath(MigrationError):
-    """Raised when no deterministic schema migration path is registered."""
 
 
 class UnknownSpecFamily(MigrationError):
@@ -143,43 +106,6 @@ class UnsupportedComponentMigration(MigrationError):
 
 class MissingComponentOwner(UnsupportedComponentMigration):
     """Raised when a durable component ID does not name a loadable owner."""
-
-
-STUDIO_TASK_BINDING_LEGACY_V1 = "feedbax.studio.task_bindings.v1"
-
-
-@dataclass(frozen=True)
-class SchemaMigration:
-    """One deterministic migration edge between schema versions."""
-
-    source_version: str
-    target_version: str
-    migration_id: str
-    migrate: MigrationFn
-    description: str = ""
-    record_metadata: MigrationRecordMetadataFn | None = None
-
-    def apply(self, payload: MigrationPayload) -> tuple[dict[str, Any], ArtifactMigrationRecord]:
-        """Apply this migration edge and return the migrated payload plus record."""
-        source_payload = deepcopy(dict(payload))
-        metadata = {"description": self.description} if self.description else {}
-        if self.record_metadata is not None:
-            record_metadata = dict(self.record_metadata(deepcopy(source_payload)))
-            reserved = sorted(_SCHEMA_MIGRATION_RESERVED_METADATA_KEYS & record_metadata.keys())
-            if reserved:
-                raise ValueError(
-                    f"SchemaMigration record_metadata returned reserved metadata keys: {reserved!r}"
-                )
-            metadata.update(record_metadata)
-        migrated = self.migrate(deepcopy(source_payload))
-        migrated["schema_version"] = self.target_version
-        record = ArtifactMigrationRecord(
-            migration_id=self.migration_id,
-            source_schema_version=self.source_version,
-            target_schema_version=self.target_version,
-            metadata=metadata,
-        )
-        return migrated, record
 
 
 @dataclass(frozen=True)
@@ -222,76 +148,6 @@ class ComponentMigration:
         return self.target_type, migrated, self.target_param_schema_version
 
 
-class MigrationRegistry:
-    """Small deterministic registry for schema-to-schema migration paths."""
-
-    def __init__(self) -> None:
-        self._edges: dict[tuple[str, str], SchemaMigration] = {}
-
-    def register(self, migration: SchemaMigration) -> None:
-        """Register a migration edge.
-
-        Raises:
-            ValueError: If an edge for the same source/target pair already exists.
-        """
-        key = (migration.source_version, migration.target_version)
-        if key in self._edges:
-            raise ValueError(
-                "Migration edge already registered: "
-                f"{migration.source_version!r} -> {migration.target_version!r}"
-            )
-        self._edges[key] = migration
-
-    def edges(self) -> tuple[SchemaMigration, ...]:
-        """Return registered migration edges sorted by source/target."""
-        return tuple(self._edges[key] for key in sorted(self._edges))
-
-    def path(self, source_version: str, target_version: str) -> list[SchemaMigration]:
-        """Return the shortest deterministic migration path."""
-        if source_version == target_version:
-            return []
-
-        adjacency: dict[str, list[SchemaMigration]] = {}
-        for (source, _target), migration in sorted(self._edges.items()):
-            adjacency.setdefault(source, []).append(migration)
-
-        queue: deque[tuple[str, list[SchemaMigration]]] = deque([(source_version, [])])
-        visited = {source_version}
-        while queue:
-            version, path = queue.popleft()
-            for migration in adjacency.get(version, []):
-                if migration.target_version in visited:
-                    continue
-                next_path = [*path, migration]
-                if migration.target_version == target_version:
-                    return next_path
-                visited.add(migration.target_version)
-                queue.append((migration.target_version, next_path))
-
-        known_sources = sorted({source for source, _target in self._edges})
-        known_targets = sorted({target for _source, target in self._edges})
-        raise UnsupportedMigrationPath(
-            "No Feedbax schema migration path registered: "
-            f"{source_version!r} -> {target_version!r}; "
-            f"known_sources={known_sources}, known_targets={known_targets}"
-        )
-
-    def migrate(
-        self,
-        payload: MigrationPayload,
-        *,
-        source_version: str,
-        target_version: str,
-    ) -> tuple[dict[str, Any], list[ArtifactMigrationRecord]]:
-        """Migrate a payload through a registered deterministic schema path."""
-        migrated = dict(payload)
-        records: list[ArtifactMigrationRecord] = []
-        for migration in self.path(source_version, target_version):
-            migrated, record = migration.apply(migrated)
-            records.append(record)
-        return migrated, records
-
-
 @dataclass(frozen=True)
 class SpecSchemaFamily:
     """Identity and current schema version for one structured spec family.
@@ -317,18 +173,8 @@ class SpecSchemaFamily:
 
 
 @dataclass(frozen=True)
-class UnsupportedSpecVersionPolicy:
-    """Explicit rejection policy for an unsupported old structured spec version."""
-
-    kind: str
-    version: str
-    reason: str
-    migration_intentionally_absent: bool = True
-
-
-@dataclass(frozen=True)
 class SpecMigrationResult:
-    """Result from accepting or migrating one structured spec payload."""
+    """A structured spec payload accepted at its current version."""
 
     kind: str
     schema_id: str
@@ -337,26 +183,12 @@ class SpecMigrationResult:
     payload: dict[str, Any]
     migration_records: list[ArtifactMigrationRecord]
 
-    @property
-    def migrated(self) -> bool:
-        """Whether any migration edge was applied."""
-        return bool(self.migration_records)
-
 
 class SpecSchemaRegistry:
-    """Registry for structured spec schema identity and migration policy.
-
-    This registry is family-scoped: migration edges for one spec kind are not
-    considered for another kind even if their version strings happen to match.
-    Current payloads are accepted as no-ops. Old payloads either follow a
-    registered migration path or fail through an explicit unsupported-version
-    policy or a clear missing-path diagnostic.
-    """
+    """Schema identity and current version of each structured spec family."""
 
     def __init__(self) -> None:
         self._families: dict[str, SpecSchemaFamily] = {}
-        self._migrations: dict[str, MigrationRegistry] = {}
-        self._unsupported_versions: dict[tuple[str, str], UnsupportedSpecVersionPolicy] = {}
 
     def register_family(self, family: SpecSchemaFamily) -> None:
         """Register one structured spec family.
@@ -400,44 +232,7 @@ class SpecSchemaRegistry:
         """Return the current version registered for a structured spec kind."""
         return self.resolve(kind).current_version
 
-    def register_migration(self, kind: str, migration: SchemaMigration) -> None:
-        """Register one migration edge for a structured spec family."""
-        self.resolve(kind)
-        self._migrations.setdefault(kind, MigrationRegistry()).register(migration)
-
-    def available_migrations(self, kind: str) -> tuple[SchemaMigration, ...]:
-        """Return registered migrations for ``kind`` sorted by source/target."""
-        self.resolve(kind)
-        registry = self._migrations.get(kind)
-        return () if registry is None else registry.edges()
-
-    def reject_version(
-        self,
-        kind: str,
-        version: str,
-        *,
-        reason: str,
-        migration_intentionally_absent: bool = True,
-    ) -> None:
-        """Register an explicit unsupported-version rejection policy."""
-        self.resolve(kind)
-        if not version:
-            raise ValueError("Unsupported structured spec version must be non-empty")
-        if not reason:
-            raise ValueError("Unsupported structured spec version reason must be non-empty")
-        key = (kind, version)
-        if key in self._unsupported_versions:
-            raise ValueError(
-                f"Unsupported structured spec version already registered: {kind!r} {version!r}"
-            )
-        self._unsupported_versions[key] = UnsupportedSpecVersionPolicy(
-            kind=kind,
-            version=version,
-            reason=reason,
-            migration_intentionally_absent=migration_intentionally_absent,
-        )
-
-    def migrate(
+    def check(
         self,
         kind: str,
         payload: MigrationPayload,
@@ -446,109 +241,47 @@ class SpecSchemaRegistry:
         target_version: str | None = None,
         assume_current: bool = False,
     ) -> SpecMigrationResult:
-        """Accept or migrate a structured spec payload for ``kind``.
+        """Accept a structured spec payload at the expected version, or refuse it.
 
-        Versionless payloads fail closed unless ``assume_current`` is set by a
-        caller that is deliberately stamping a new current spec payload.
+        The expected version is ``target_version`` or the family's current
+        version. A payload with no ``schema_version`` is refused unless
+        ``assume_current`` is set by a caller that is deliberately stamping a
+        new current spec payload.
+
+        Raises:
+            UnsupportedSpecVersion: If the version found is not the one expected.
         """
         family = self.resolve(kind)
         payload_dict = dict(payload)
-        resolved_target = target_version or family.current_version
-        resolved_source = source_version or _payload_schema_version(payload_dict)
-        if resolved_source is None:
+        expected = target_version or family.current_version
+        found = source_version or _payload_schema_version(payload_dict)
+        if found is None:
             if not assume_current:
                 raise UnsupportedSpecVersion(
                     "Structured spec payload is missing schema_version: "
                     f"kind={family.kind!r}, schema_id={family.identity!r}, "
-                    f"target_version={resolved_target!r}"
+                    f"expected_version={expected!r}"
                 )
-            resolved_source = family.current_version
-
-        if resolved_source == resolved_target:
-            return SpecMigrationResult(
-                kind=family.kind,
-                schema_id=family.identity,
-                source_version=resolved_source,
-                target_version=resolved_target,
-                payload=payload_dict,
-                migration_records=[],
-            )
-
-        policy = self._unsupported_versions.get((kind, resolved_source))
-        if policy is not None:
+            found = family.current_version
+        if found != expected:
             raise UnsupportedSpecVersion(
-                _unsupported_version_message(family, policy, resolved_target)
+                "Unsupported Feedbax structured spec version: "
+                f"kind={family.kind!r}, schema_id={family.identity!r}, "
+                f"found_version={found!r}, expected_version={expected!r}"
             )
-
-        registry = self._migrations.get(kind)
-        if registry is None:
-            raise UnsupportedSpecVersion(
-                _missing_path_message(family, resolved_source, resolved_target, ())
-            )
-
-        try:
-            migrated, records = registry.migrate(
-                payload_dict,
-                source_version=resolved_source,
-                target_version=resolved_target,
-            )
-        except UnsupportedMigrationPath as exc:
-            raise UnsupportedSpecVersion(
-                _missing_path_message(
-                    family,
-                    resolved_source,
-                    resolved_target,
-                    registry.edges(),
-                )
-            ) from exc
-
         return SpecMigrationResult(
             kind=family.kind,
             schema_id=family.identity,
-            source_version=resolved_source,
-            target_version=resolved_target,
-            payload=migrated,
-            migration_records=records,
+            source_version=found,
+            target_version=expected,
+            payload=payload_dict,
+            migration_records=[],
         )
 
 
 def _payload_schema_version(payload: Mapping[str, Any]) -> str | None:
     schema_version = payload.get("schema_version")
     return schema_version if isinstance(schema_version, str) and schema_version else None
-
-
-def _unsupported_version_message(
-    family: SpecSchemaFamily,
-    policy: UnsupportedSpecVersionPolicy,
-    target_version: str,
-) -> str:
-    absent = "yes" if policy.migration_intentionally_absent else "no"
-    return (
-        "Unsupported Feedbax structured spec version: "
-        f"family={family.kind!r}, schema_id={family.identity!r}, "
-        f"source_version={policy.version!r}, current_version={target_version!r}, "
-        f"migration_intentionally_absent={absent}; reason: {policy.reason}"
-    )
-
-
-def _missing_path_message(
-    family: SpecSchemaFamily,
-    source_version: str,
-    target_version: str,
-    available_migrations: tuple[SchemaMigration, ...],
-) -> str:
-    available = [
-        f"{migration.source_version}->{migration.target_version} ({migration.migration_id})"
-        for migration in available_migrations
-    ]
-    available_text = ", ".join(available) if available else "<none>"
-    return (
-        "No Feedbax structured spec migration path registered: "
-        f"family={family.kind!r}, schema_id={family.identity!r}, "
-        f"source_version={source_version!r}, current_version={target_version!r}; "
-        "no explicit unsupported-version policy is registered for this source version; "
-        f"available_migrations=[{available_text}]"
-    )
 
 
 def _mapping_payload(payload: Mapping[str, Any] | GraphSpec) -> dict[str, Any]:
@@ -561,142 +294,6 @@ def _record_with_graph_path(record: ArtifactMigrationRecord, path: str) -> Artif
     return record.model_copy(
         update={"metadata": {**record.metadata, "graph_path": path}},
     )
-
-
-def _record_with_spec_path(record: ArtifactMigrationRecord, path: str) -> ArtifactMigrationRecord:
-    return record.model_copy(
-        update={"metadata": {**record.metadata, "spec_path": path}},
-    )
-
-
-def _migrate_studio_task_binding_v1_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    migrated = dict(payload)
-    if "exposed_outputs" in migrated and "exposed_data" not in migrated:
-        migrated["exposed_data"] = migrated.pop("exposed_outputs")
-    else:
-        migrated.pop("exposed_outputs", None)
-
-    bindings: list[Any] = []
-    for raw_binding in list(migrated.get("bindings") or []):
-        if not isinstance(raw_binding, Mapping):
-            bindings.append(raw_binding)
-            continue
-        binding = dict(raw_binding)
-        if "source_output_id" in binding and "source_data_id" not in binding:
-            binding["source_data_id"] = binding.pop("source_output_id")
-        else:
-            binding.pop("source_output_id", None)
-        bindings.append(binding)
-    migrated["bindings"] = bindings
-    return migrated
-
-
-def _migrate_studio_task_binding_v2_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Translate legacy task data already routed to a concrete graph input."""
-
-    source_data = payload.get("exposed_data") or []
-    data_by_id = {data["id"]: data for data in source_data}
-    bindings = []
-    for raw_binding in payload.get("bindings") or []:
-        binding = dict(raw_binding)
-        data = data_by_id.get(binding.get("source_data_id"), {})
-        metadata = data.get("metadata") or {}
-        role = binding.get("role") or data.get("role") or metadata.get("task_data_role")
-        if role == "component_parameter":
-            temporal = metadata.get("temporality") or metadata.get("temporal_support")
-            temporal = temporal if isinstance(temporal, str) else None
-            shape = data.get("expected_shape")
-            if shape is None:
-                shape = (data.get("value_spec") or {}).get("shape")
-            time_varying = temporal in {
-                "trajectory",
-                "materialized_trajectory",
-                "epoch_masked_signal",
-                "time_varying",
-                "per_step",
-            } or (
-                temporal not in {"constant", "trial_constant", "initial", "per_trial"}
-                and isinstance(shape, (list, tuple))
-                and bool(shape)
-                and shape[0] == "time"
-            )
-            if not time_varying:
-                raise ValueError(
-                    f"Legacy constant task binding {binding['id']!r} selected a global "
-                    "state label. Open it in the original producer to identify the "
-                    "owning component, then reauthor it for that component's input."
-                )
-            binding["role"] = "graph_input"
-            binding["metadata"] = dict(binding.get("metadata", {}))
-            binding["metadata"].pop("task_parameter_label", None)
-        bindings.append(binding)
-
-    exposed_data = []
-    for raw_data in source_data:
-        data = dict(raw_data)
-        if (
-            data.get("kind") == "intervention"
-            and data.get("id") == "intervene"
-            and data.get("path") == "intervene"
-            and not data.get("bindable")
-        ):
-            continue
-        metadata = dict(data.get("metadata", {}))
-        role = data.get("role") or metadata.get("task_data_role")
-        if role == "component_parameter" or data.get("kind") == "intervention":
-            if data.get("bindable"):
-                data.update(role="graph_input", kind="signal")
-            else:
-                data.update(role="protocol_value", kind="protocol_value")
-            path = data.get("path", "")
-            if path.startswith("intervene."):
-                data["path"] = f"inputs.{data['id']}"
-            metadata.pop("task_parameter_label", None)
-            if "task_data_role" in metadata:
-                metadata["task_data_role"] = data["role"]
-            data["metadata"] = metadata
-        exposed_data.append(data)
-    return {**payload, "exposed_data": exposed_data, "bindings": bindings}
-
-
-def _migrate_studio_value_spec_v1_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Migrate legacy Studio ValueSpec v1 payloads to the v2 envelope."""
-    from feedbax.contracts.graph import StudioValueSpec
-
-    return StudioValueSpec.model_validate(payload).model_dump(mode="json", exclude_none=True)
-
-
-def _migrate_representation_spec_v1_to_v2_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Promote v1 representations to the capability-aware v2 envelope."""
-    migrated = dict(payload)
-    migrated.setdefault("schema_id", REPRESENTATION_SCHEMA_ID)
-    return migrated
-
-
-def _migrate_representation_spec_v2_to_v3_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Promote v2 representations to graph-bound muscle-path topology."""
-    migrated = dict(payload)
-    migrated.setdefault("schema_id", REPRESENTATION_SCHEMA_ID)
-    geometry = migrated.get("muscle_path_geometry")
-    if isinstance(geometry, Mapping):
-        migrated["muscle_path_geometry"] = {
-            key: value for key, value in geometry.items() if key != "frames"
-        }
-    return migrated
-
-
-def _migrate_representation_spec_v3_to_v4_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Promote v3 representations to same-entity frame-provider support."""
-    migrated = dict(payload)
-    migrated.setdefault("schema_id", REPRESENTATION_SCHEMA_ID)
-    return migrated
-
-
-def _migrate_representation_spec_v4_to_v5_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Promote v4 representations to provider-declared reference poses."""
-    migrated = dict(payload)
-    migrated.setdefault("schema_id", REPRESENTATION_SCHEMA_ID)
-    return migrated
 
 
 def _resolve_graph_component_revisions(
@@ -789,7 +386,7 @@ def _read_graph_spec(
             f"Unsupported Feedbax {kind} schema identity: "
             f"path={path!r}, schema_id={schema_id!r}, expected={schema!r}"
         )
-    result = registry.migrate(
+    result = registry.check(
         kind, payload_dict, source_version=source_version, target_version=target_version,
         assume_current=True,
     )
@@ -826,85 +423,6 @@ def _read_graph_spec(
         migrated["subgraphs"] = children
 
     return replace(result, payload=migrated, migration_records=records)
-
-
-def migrate_studio_task_binding_spec(
-    payload: Mapping[str, Any],
-    *,
-    source_version: str | None = None,
-    target_version: str | None = None,
-    path: str = "task_binding_spec",
-    registry: SpecSchemaRegistry | None = None,
-) -> SpecMigrationResult:
-    """Migrate a Studio task-binding payload through the public schema path."""
-    registry = registry or default_spec_registry
-    result = registry.migrate(
-        "StudioTaskBindingSpec",
-        payload,
-        source_version=source_version,
-        target_version=target_version,
-    )
-    return SpecMigrationResult(
-        kind=result.kind,
-        schema_id=result.schema_id,
-        source_version=result.source_version,
-        target_version=result.target_version,
-        payload=result.payload,
-        migration_records=[
-            _record_with_spec_path(record, path) for record in result.migration_records
-        ],
-    )
-
-
-def migrate_structured_spec_payload(
-    kind: str,
-    payload: Mapping[str, Any],
-    *,
-    source_version: str | None = None,
-    target_version: str | None = None,
-    assume_current: bool = False,
-    path: str = "spec",
-    registry: SpecSchemaRegistry | None = None,
-    component_registry: Any | None = None,
-) -> SpecMigrationResult:
-    """Migrate or explicitly reject one registered structured spec payload."""
-    registry = registry or default_spec_registry
-    if kind in {"GraphSpec", "AcausalGraphSpec"}:
-        migrate_graph = migrate_graph_spec if kind == "GraphSpec" else migrate_acausal_graph_spec
-        return migrate_graph(
-            payload,
-            source_version=source_version,
-            target_version=target_version,
-            path=path,
-            registry=registry,
-            component_registry=component_registry,
-            resolve_components=not assume_current or kind == "AcausalGraphSpec",
-        )
-    if kind == "StudioTaskBindingSpec":
-        return migrate_studio_task_binding_spec(
-            payload,
-            source_version=source_version,
-            target_version=target_version,
-            path=path,
-            registry=registry,
-        )
-    result = registry.migrate(
-        kind,
-        payload,
-        source_version=source_version,
-        target_version=target_version,
-        assume_current=assume_current,
-    )
-    return SpecMigrationResult(
-        kind=result.kind,
-        schema_id=result.schema_id,
-        source_version=result.source_version,
-        target_version=result.target_version,
-        payload=result.payload,
-        migration_records=[
-            _record_with_spec_path(record, path) for record in result.migration_records
-        ],
-    )
 
 
 def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
@@ -1186,162 +704,6 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
     for family in families:
         registry.register_family(family)
 
-    rejected_old_versions = {
-        "ResolvedGraph": ("1", "2", "3", "4", "5"),
-        "CompilationRecord": ("1", "2", "3", "4", "5", "6"),
-        "PopulationStructureSpec": ("feedbax.population_structure.v1",),
-    }
-    for kind, old_versions in rejected_old_versions.items():
-        for old_version in old_versions:
-            if kind in {"ResolvedGraph", "CompilationRecord"}:
-                reason = (
-                    "Historical compiler evidence cannot establish current resolved "
-                    "semantics; recompile the authored GraphDocument."
-                )
-            else:
-                reason = (
-                    f"{kind} has no registered migration from {old_version!r}; "
-                    "current-version recreation or an explicit new migration is required."
-                )
-            registry.reject_version(kind, old_version, reason=reason)
-
-
-def _parameter_free_acknowledgement_v2(payload: Mapping[str, Any]) -> dict[str, Any]:
-    migrated = deepcopy(dict(payload))
-    migrated.setdefault("parameters", {})
-    parameters_sha256 = sha256_bytes(canonical_json_bytes(migrated["parameters"]))
-    for field_name in ("fragment", "merge_state"):
-        artifact = migrated.get(field_name)
-        if isinstance(artifact, dict):
-            metadata = dict(artifact.get("metadata", {}))
-            metadata.setdefault("consumer_parameters", migrated["parameters"])
-            metadata.setdefault("consumer_parameters_sha256", parameters_sha256)
-            artifact["metadata"] = metadata
-    return migrated
-
 
 default_spec_registry = SpecSchemaRegistry()
 _register_default_spec_families(default_spec_registry)
-default_spec_registry.register_migration(
-    "RepresentationSpec",
-    SchemaMigration(
-        source_version=REPRESENTATION_SCHEMA_VERSION_V1,
-        target_version=REPRESENTATION_SCHEMA_VERSION_V2,
-        migration_id="representation-spec-v1-to-v2-reachability-capability",
-        migrate=_migrate_representation_spec_v1_to_v2_payload,
-        description="Add the optional provider-declared reachability capability envelope.",
-    ),
-)
-default_spec_registry.register_migration(
-    "RepresentationSpec",
-    SchemaMigration(
-        source_version=REPRESENTATION_SCHEMA_VERSION_V2,
-        target_version=REPRESENTATION_SCHEMA_VERSION_V3,
-        migration_id="representation-spec-v2-to-v3-muscle-path-geometry",
-        migrate=_migrate_representation_spec_v2_to_v3_payload,
-        description=(
-            "Add provider-owned muscle-path topology; frame transforms are resolved from graph "
-            "wiring and are never persisted in the geometry payload."
-        ),
-    ),
-)
-default_spec_registry.register_migration(
-    "RepresentationSpec",
-    SchemaMigration(
-        source_version=REPRESENTATION_SCHEMA_VERSION_V3,
-        target_version=REPRESENTATION_SCHEMA_VERSION_V4,
-        migration_id="representation-spec-v3-to-v4-same-entity-frame-provider",
-        migrate=_migrate_representation_spec_v3_to_v4_payload,
-        description=(
-            "Add typed same-entity planar-chain frame providers for self-contained components."
-        ),
-    ),
-)
-default_spec_registry.register_migration(
-    "RepresentationSpec",
-    SchemaMigration(
-        source_version=REPRESENTATION_SCHEMA_VERSION_V4,
-        target_version=REPRESENTATION_SCHEMA_VERSION,
-        migration_id="representation-spec-v4-to-v5-reference-pose",
-        migrate=_migrate_representation_spec_v4_to_v5_payload,
-        description=(
-            "Add optional provider-declared planar-chain reference poses in configuration "
-            "coordinates."
-        ),
-    ),
-)
-default_spec_registry.register_migration(
-    "ComponentDefinition",
-    SchemaMigration(
-        source_version=COMPONENT_DEFINITION_SCHEMA_VERSION_V1,
-        target_version=COMPONENT_DEFINITION_SCHEMA_VERSION_V2,
-        migration_id=COMPONENT_DEFINITION_PORT_KIND_MIGRATION_ID,
-        migrate=migrate_component_definition_v1_to_v2_payload,
-        description="Default legacy component port metadata to explicit signal ports.",
-    ),
-)
-default_spec_registry.register_migration(
-    "ComponentDefinition",
-    SchemaMigration(
-        source_version=COMPONENT_DEFINITION_SCHEMA_VERSION_V2,
-        target_version=COMPONENT_DEFINITION_SCHEMA_VERSION_V3,
-        migration_id=COMPONENT_DEFINITION_DYNAMIC_PORT_POLICY_MIGRATION_ID,
-        migrate=migrate_component_definition_v2_to_v3_payload,
-        description="Add the optional declarative dynamic-port policy field.",
-    ),
-)
-default_spec_registry.register_migration(
-    "ComponentDefinition",
-    SchemaMigration(
-        source_version=COMPONENT_DEFINITION_SCHEMA_VERSION_V3,
-        target_version=COMPONENT_DEFINITION_SCHEMA_VERSION,
-        migration_id="component-definition-v3-to-v4-component-revisions",
-        migrate=migrate_component_definition_v3_to_v4_payload,
-        description="Resolve exact historical component tokens to canonical revisions.",
-    ),
-)
-
-
-default_spec_registry.register_migration(
-    "StudioTaskBindingSpec",
-    SchemaMigration(
-        source_version=STUDIO_TASK_BINDING_LEGACY_V1,
-        target_version="feedbax.spec.studio.task_bindings.v2",
-        migration_id="studio-task-bindings-v1-to-v2",
-        migrate=_migrate_studio_task_binding_v1_payload,
-        description=(
-            "Rename exposed_outputs to exposed_data and source_output_id to "
-            "source_data_id for scenario-owned task data bindings."
-        ),
-    ),
-)
-default_spec_registry.register_migration(
-    "StudioTaskBindingSpec",
-    SchemaMigration(
-        source_version="feedbax.spec.studio.task_bindings.v2",
-        target_version="feedbax.spec.studio.task_bindings.v3",
-        migration_id="studio-task-bindings-v2-to-v3",
-        migrate=_migrate_studio_task_binding_v2_payload,
-        description="Bind task controls directly to graph input ports.",
-    ),
-)
-default_spec_registry.register_migration(
-    "StudioValueSpec",
-    SchemaMigration(
-        source_version="feedbax.spec.studio.value.v1",
-        target_version="feedbax.spec.studio.value.v2",
-        migration_id="studio-value-spec-v1-to-v2",
-        migrate=_migrate_studio_value_spec_v1_payload,
-        description="Split legacy mode/sampling_scope into value_form and variation.",
-    ),
-)
-default_spec_registry.register_migration(
-    "StudioValueSpec",
-    SchemaMigration(
-        source_version="feedbax.studio.value.v1",
-        target_version="feedbax.spec.studio.value.v2",
-        migration_id="studio-value-spec-frontend-v1-to-v2",
-        migrate=_migrate_studio_value_spec_v1_payload,
-        description="Normalize frontend-emitted legacy ValueSpec v1 spelling.",
-    ),
-)
