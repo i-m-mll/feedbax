@@ -6,13 +6,13 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import time
 import tomllib
 
 import pytest
 
 from tests.support.git_fixtures import git_repository, isolate_git, run_fixture_git
 from tests.support.hang import HANG_SECONDS
+from tests.support.host import wait_until
 
 
 def load_full_suite_module():
@@ -241,9 +241,9 @@ def test_a_killed_run_leaves_no_root_once_admit_reaps_its_lease(tmp_path: Path) 
             sys.executable, "-c",
             "import sys; sys.path.insert(0, 'scripts'); import full_suite, pathlib, time;"
             "root = full_suite.lease_root(); (root / 'fixture.bin').write_bytes(b'x' * 4096);"
-            "print(root, flush=True); time.sleep(600)",
+            "print(root, flush=True); sys.stdin.read()",
         ],
-        cwd=Path(__file__).resolve().parents[1], env=environment, stdout=subprocess.PIPE, text=True,
+        cwd=Path(__file__).resolve().parents[1], env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
     )
     try:
         root = Path(controller.stdout.readline().strip())
@@ -253,10 +253,7 @@ def test_a_killed_run_leaves_no_root_once_admit_reaps_its_lease(tmp_path: Path) 
         controller.wait()
 
     subprocess.run(["admit", "status"], env=environment, capture_output=True, timeout=HANG_SECONDS, check=True)
-    deadline = time.monotonic() + HANG_SECONDS
-    while root.exists() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert not root.exists()
+    wait_until(lambda: not root.exists())
 
 
 def test_auto_workers_and_native_threads_have_explicit_budgets(monkeypatch) -> None:
