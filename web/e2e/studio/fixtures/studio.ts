@@ -7,7 +7,6 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
-import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +20,7 @@ import {
   type ComponentListResponse, type StudioSavedTrainRuns, type StudioStepTrials,
 } from '../../../src/generated/studioContracts';
 import { studioName } from '../../../src/components/activity/studioVocabulary';
+import { serviceTicket } from '../../../studio-window';
 
 export const repo = fileURLToPath(new URL('../../../../', import.meta.url));
 
@@ -86,30 +86,6 @@ globalThis.fetch = async (input, init) => {
   }
   return unauthenticatedFetch(request);
 };
-
-type TicketState = { state: 'ready'; origin: string; ticket: string } | { state: 'refused'; fault: string } | { state: string };
-
-/** Asks the Service on `control` for a ticket for `body`, as the native client does, and returns its ready state. */
-function ticket(control: string, body: object) {
-  return new Promise<{ origin: string; ticket: string }>((resolve, reject) => {
-    const call = httpRequest({
-      socketPath: control, method: 'POST', path: '/_desktop/ticket', host: 'localhost',
-      headers: { 'content-type': 'application/json' },
-    }, (response) => {
-      let text = '';
-      response.setEncoding('utf8');
-      response.on('data', (chunk: string) => { text += chunk; });
-      response.on('error', reject);
-      response.on('end', () => {
-        const last = JSON.parse(text.trim().split('\n').at(-1) ?? 'null') as TicketState | null;
-        if (last !== null && last.state === 'ready' && 'ticket' in last) resolve(last);
-        else reject(new Error(`The Studio Service gave no ticket for ${JSON.stringify(body)}: ${text.trim()}`));
-      });
-    });
-    call.on('error', reject);
-    call.end(JSON.stringify(body));
-  });
-}
 
 async function loopbackPort() {
   const server = createServer();
@@ -202,7 +178,7 @@ export async function launchStudio(backend: StudioBackend, frontend: StudioFront
     for await (const chunk of service.stdio[3] as Readable) ready += chunk;
     if (!ready) throw new Error(`The Studio Service ended before it was ready\n${log()}`);
     const { control } = JSON.parse(ready) as { control: string };
-    const start = await ticket(control, {});
+    const start = await serviceTicket(control, {});
     let origin = start.origin;
     if (frontend === 'dev') {
       const { VITE_FEEDBAX_E2E: _, ...viteEnvironment } = process.env;
@@ -292,7 +268,7 @@ async function connect(context: BrowserContext, studio: Studio, control: string,
   await context.exposeBinding('__feedbaxChooseFolder', async () => {
     const folder = await readFile(folderChoice(studio.home), 'utf8').catch(() => undefined);
     if (folder === undefined) return null;
-    const opened = await ticket(control, { project_folder: folder.trim() });
+    const opened = await serviceTicket(control, { project_folder: folder.trim() });
     return `${opened.origin === backend ? studio.origin : opened.origin}/_desktop/connect#${opened.ticket}`;
   });
   await context.addInitScript(() => {

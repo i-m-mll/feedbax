@@ -10,6 +10,7 @@ import { buildSync } from 'esbuild';
 import { appearanceBootEntry } from './entries';
 import { mandibleInterfaceNotes } from './mandible-notes';
 import { sourceStamps } from './source-stamps';
+import { studioWindow } from './studio-window';
 
 const isE2E = process.env.VITE_FEEDBAX_E2E === '1';
 const isDesktop = process.env.VITE_FEEDBAX_DESKTOP === '1';
@@ -18,7 +19,10 @@ const isDesktop = process.env.VITE_FEEDBAX_DESKTOP === '1';
  * pages load Mandible's notes toolbar. Every other build and server, the tests' included, has neither.
  */
 const isWalkthrough = process.env.FEEDBAX_WALKTHROUGH === '1';
-const apiAddress = `127.0.0.1:${process.env.VITE_FEEDBAX_API_PORT ?? 8000}`;
+const apiPort = process.env.VITE_FEEDBAX_API_PORT ?? '8000';
+const apiAddress = `127.0.0.1:${apiPort}`;
+/** The Studio Service's control socket, which `scripts/dev.sh` names, and the window it asks for. */
+const studioControl = process.env.FEEDBAX_STUDIO_CONTROL;
 
 /**
  * Vite in front of a Studio backend's port. The page's origin is Vite's, and the backend accepts a page's requests and
@@ -135,6 +139,7 @@ export default defineConfig({
     react(isWalkthrough ? { babel: { plugins: [sourceStamps] } } : {}),
     isWalkthrough ? mandibleInterfaceNotes() : [],
     isDesktop ? desktopResources() : [],
+    studioControl ? studioWindow(studioControl, JSON.parse(process.env.FEEDBAX_STUDIO_WINDOW ?? '{}'), apiPort) : [],
   ],
   resolve: {
     alias: {

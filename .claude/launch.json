@@ -10,7 +10,7 @@
     {
       "name": "Studio production preview",
       "runtimeExecutable": "bash",
-      "runtimeArgs": ["scripts/dev.sh", "--preview", "--backend-port", "8001"],
+      "runtimeArgs": ["scripts/dev.sh", "--preview"],
       "port": 3009
     }
   ]

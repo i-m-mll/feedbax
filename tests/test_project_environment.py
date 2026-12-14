@@ -1,16 +1,17 @@
 """A project's code comes from the environment of the uv project around its folder, and its absence is one Problem."""
 
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
 
 from fastapi.testclient import TestClient
 
-from feedbax.desktop.release import AppPaths
+from feedbax.host.source import host_source
+from feedbax.project_environment import EnvironmentFailure, StudioFeedbax, project_environment
 from feedbax.project_location import ProjectFolderLocation
 from feedbax.web.app import create_app
-from scripts.studio_dev import backend_runtime
 from tests.support.checked_runs import whole_train_runs
 from tests.support.environment_project import (
     OPERATION, PACKAGE_SOURCE, authored_model_project, environment_project, rollout_project, trained_project,
@@ -102,8 +103,10 @@ def test_a_stale_lock_stops_the_launch_with_uvs_reason(tmp_path):
     pyproject = tmp_path / "repository" / "pyproject.toml"
     pyproject.write_text(pyproject.read_text().replace('dependencies = ["feedbax[web]"]', 'dependencies = ["feedbax[web]", "idna"]'))
     lock = (tmp_path / "repository" / "uv.lock").read_bytes()
-    refusal = backend_runtime(folder, AppPaths.resolve(instance_root=tmp_path / "home"))
-    assert isinstance(refusal, str) and "--check" in refusal and "uv lock" in refusal, refusal
+    refusal = project_environment(
+        folder, uv=shutil.which("uv"), feedbax=StudioFeedbax(host_source(), Path(__file__).resolve().parents[1]), store=tmp_path / "bytecode",
+    )
+    assert isinstance(refusal, EnvironmentFailure) and "--check" in str(refusal) and "uv lock" in str(refusal), refusal
     assert (tmp_path / "repository" / "uv.lock").read_bytes() == lock
     assert not (tmp_path / "repository" / ".venv").exists()
 

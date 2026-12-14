@@ -1,458 +1,126 @@
-"""Run Studio from a checkout against its own loopback backend and data home."""
+"""Run Studio from a checkout: the Studio Service at a data home, and Vite in front of the backend of its window.
+
+Vite serves the source modules, or with ``--preview`` a production build for a walkthrough, whose elements say where
+they are written and whose pages load the notes toolbar. A page that has no session at the backend is connected as the
+native client connects a window, with a ticket from the Service.
+"""
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
-import shlex
 import shutil
 import signal
-import socket
-import socketserver
 import subprocess
 import sys
-from collections.abc import Sequence
 from contextlib import ExitStack
-from dataclasses import dataclass
-from hashlib import sha256
 from pathlib import Path
-from queue import SimpleQueue
 from tempfile import mkdtemp
-from threading import Lock, Thread
-from typing import NamedTuple
-from urllib.parse import urlencode
+from urllib.parse import urlsplit
 
-from feedbax.backends import BackendProcess, BackendSupervisor, rules_process, stop_process
+from feedbax.backends import stop_process
 from feedbax.contracts.refusal import Refused
-from feedbax.desktop.release import AppPaths
-from feedbax.help import PENDING_FILE as HELP_PENDING_FILE
-from feedbax.help import PENDING_VARIABLE as HELP_PENDING
-from feedbax.host import HostClient, require_matching_host
-from feedbax.host.io import OWNER_ENV
-from feedbax.host.platform import end_with
-from feedbax.host.python import python_argv
-from feedbax.host.source import host_source
-from feedbax.project_environment import (
-    ENVIRONMENT_VARIABLE,
-    EnvironmentFailure,
-    StudioFeedbax,
-    StudioRuntime,
-    environment_root,
-    project_environment,
-)
+from feedbax.desktop.control import held_ticket
+from feedbax.desktop.release import addressed_home
+from feedbax.desktop.service import service_at
+from feedbax.help import PENDING_FILE, PENDING_VARIABLE
 from feedbax.project_location import ProjectFolderLocation
-from feedbax.web import launcher
-from feedbax.web.origin import frontend_origins
-from feedbax.web.serve import STUDIO_APP
 from tests.support.home_service import end_service
 from web.e2e.studio.fixtures.studio_service import claimed_home
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
 HOST = "127.0.0.1"
+CLIENT = "scripts/dev.sh"
+SILENCE_SECONDS = 60
+"""How long the Service may say nothing about the window before the launch is reported as failed."""
 
 
-_held: list[int] | None = None
-
-
-def exit_on_signal(signum: int, _frame: object) -> None:
-    if _held is not None:
-        _held.append(signum)
-        return
-    raise SystemExit(128 + signum)
-
-
-def spawn(scope: ExitStack, command: list[str], **options) -> subprocess.Popen:
-    """Start a child that `scope` stops; a signal that arrives meanwhile ends the launcher once it is registered."""
-    global _held
-    _held = []
-    try:
-        process = subprocess.Popen(command, **options)
-        scope.callback(stop_process, process)
-    finally:
-        held, _held = _held, None
-    if held:
-        raise SystemExit(128 + held[0])
-    return process
-
-
-def stop_isolated_host(root: Path) -> None:
-    if root.exists():
-        HostClient(root, interpreter=None).shutdown("force")
-
-
-class Runtime(NamedTuple):
-    """The interpreter, working directory and environment of a backend."""
-
-    interpreter: Path
-    cwd: Path
-    environment: dict[str, str]
-
-
-STUDIO_RUNTIME = Runtime(Path(sys.executable), ROOT, {})
-
-
-def backend_runtime(folder: Path | None, paths: AppPaths) -> Runtime | str:
-    """The runtime of the backend that serves ``folder``, or why there is none."""
-    if folder is None:
-        return STUDIO_RUNTIME
-    environment = project_environment(
-        folder, uv=shutil.which("uv"), feedbax=StudioFeedbax(host_source(), ROOT), store=paths.cache / "bytecode",
+def vite(args: argparse.Namespace, cache: Path, *, backend: int, control: Path, window: dict) -> subprocess.Popen:
+    """Start Vite on ``args.port``: the dev server, or a preview of the build in ``cache``."""
+    environment = os.environ | {
+        "VITE_FEEDBAX_API_PORT": str(backend),
+        "FEEDBAX_VITE_CACHE_DIR": str(cache / "vite" / str(args.port)),
+        "FEEDBAX_STUDIO_CONTROL": str(control),
+        "FEEDBAX_STUDIO_WINDOW": json.dumps(window),
+    }
+    environment.pop("VITE_FEEDBAX_E2E", None)
+    mode = []
+    if args.preview:
+        built = cache / "dist"
+        environment["FEEDBAX_WALKTHROUGH"] = "1"
+        build = ["bun", "--bun", "vite", "build", "--outDir", str(built), "--emptyOutDir"]
+        if code := subprocess.run(build, cwd=WEB, env=environment).returncode:
+            raise SystemExit(code)
+        mode = ["preview", "--outDir", str(built)]
+    return subprocess.Popen(
+        ["bun", "--bun", "vite", *mode, "--host", HOST, "--port", str(args.port), "--strictPort"],
+        cwd=WEB, env=environment,
     )
-    if isinstance(environment, EnvironmentFailure):
-        return str(environment)
-    if isinstance(environment, StudioRuntime):
-        return STUDIO_RUNTIME
-    return Runtime(environment.interpreter, environment.root, {ENVIRONMENT_VARIABLE: str(environment.root)})
 
 
-def project_location(port: int, project_id: str) -> str:
-    return f"http://{HOST}:{port}/?{urlencode({'project': project_id})}"
-
-
-@dataclass
-class BrowserBackend:
-    scope: ExitStack
-    path: Path
-    record: launcher.BrowserBackendRecord
-    lock: Lock
-
-    def remember(self, folder: launcher.BrowserFolder) -> None:
-        with self.lock:
-            entries = {entry.path: entry for entry in self.record.folders}
-            if entries.get(folder.path) != folder:
-                entries[folder.path] = folder
-                updated = self.record.model_copy(update={"folders": tuple(entries.values())})
-                updated.write(self.path)
-                self.record = updated
-
-    def close(self) -> None:
-        self.scope.close()
-
-
-def bind(scope: ExitStack, port: int) -> socket.socket:
-    listener = scope.enter_context(socket.socket())
-    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    try:
-        listener.bind((HOST, port))
-    except OSError as error:
-        raise OSError(f"Could not bind Studio port {port}: {error.strerror}") from error
-    listener.listen()
-    return listener
-
-
-class BrowserBackends:
-    def __init__(self, paths: AppPaths, frontend: Path | None, app: str, channel: Path) -> None:
-        self.paths, self.frontend, self.app, self.channel = paths, frontend, app, channel
-        self.exits: SimpleQueue[int | Exception] = SimpleQueue()
-        self.supervisor = BackendSupervisor[BrowserBackend](self.exits.put)
-        self.records = paths.config / "browser-backends"
-        self.records.mkdir(mode=0o700, exist_ok=True)
-        records = map(launcher.BrowserBackendRecord.read, sorted(self.records.glob("*.json")))
-        self.saved = {record.root: record for record in records}
-
-    def restore(self, selected: Path | None, runtime: Runtime, port: int, backend_port: int) -> str:
-        primary = self.start(runtime, (port, backend_port))
-        address = (
-            self.open(selected, listed=True, running=primary) if selected is not None else f"http://{HOST}:{primary.record.port}/"
-        )
-        for root, record in self.saved.items():
-            if root == primary.record.root or not record.folders:
-                continue
-            runtime = backend_runtime(root, self.paths)
-            if isinstance(runtime, str):
-                print(runtime, file=sys.stderr, flush=True)
-            else:
-                self.start(runtime)
-        self.start(STUDIO_RUNTIME)
-        return address
-
-    def start(self, runtime: Runtime, ports: tuple[int, int] | None = None) -> BrowserBackend:
-        root = runtime.cwd if ENVIRONMENT_VARIABLE in runtime.environment else None
-        backend = self.supervisor.serve(root, lambda: self._start(root, runtime, ports))
-        if backend is None:
-            raise RuntimeError("Studio's launcher is stopping")
-        return backend
-
-    def _start(self, root: Path | None, runtime: Runtime, ports: tuple[int, int] | None) -> BrowserBackend:
-        saved = self.saved.get(root)
-        port, backend_port = ports or (0, 0)
-        if saved is not None:
-            port, backend_port = saved.port, saved.backend_port
-        with ExitStack() as scope:
-            if self.frontend is None:
-                if not port:
-                    with ExitStack() as reservation:
-                        port = bind(reservation, 0).getsockname()[1]
-                listener = bind(scope, backend_port if backend_port != port else 0)
-                second = None
-                backend_port = listener.getsockname()[1]
-                vite = subprocess.Popen(
-                    ["bun", "--bun", "vite", "--host", HOST, "--port", str(port), "--strictPort"],
-                    cwd=WEB, env=os.environ | {
-                        "VITE_FEEDBAX_API_PORT": str(backend_port),
-                        "FEEDBAX_VITE_CACHE_DIR": str(self.paths.cache / "vite" / str(port)),
-                    },
-                )
-                scope.callback(stop_process, vite)
-                Thread(target=lambda: self.exits.put(vite.wait()), name=f"studio-frontend-{port}", daemon=True).start()
-            else:
-                listener = bind(scope, port)
-                port = listener.getsockname()[1]
-                second = bind(scope, backend_port) if backend_port and backend_port != port else None
-                backend_port = second.getsockname()[1] if second is not None else port
-
-            rules = scope.enter_context(rules_process(frontend_origins(port)))
-            name = sha256(os.fsencode(root)).hexdigest() if root is not None else "studio"
-            path = self.records / f"{name}.json"
-            record = launcher.BrowserBackendRecord(
-                root=root, port=port, backend_port=backend_port, frontend=self.frontend,
-                folders=saved.folders if saved is not None else (),
-            )
-            record.write(path)
-            fd = listener.fileno()
-            command = python_argv(
-                str(runtime.interpreter), "-m", "feedbax.web.serve", "--owner", str(os.getpid()),
-                "--app", self.app, "--frontend-port", str(port), "--launcher", str(self.channel),
-                "--rules", rules, "--browser-record", str(path), "--fd", str(fd),
-            )
-            fds = (fd,)
-            if second is not None:
-                command.extend(("--also-fd", str(second.fileno())))
-                fds = (fd, second.fileno())
-            pid_file = self.paths.cache / ("backend.pid" if ports is not None else f"backend-{port}.pid")
-            scope.callback(pid_file.unlink, missing_ok=True)
-
-            def start() -> subprocess.Popen:
-                process = subprocess.Popen(
-                    command, cwd=runtime.cwd, pass_fds=fds, env=os.environ | runtime.environment, process_group=0,
-                )
-                pid_file.write_text(f"{process.pid}\n")
-                return process
-
-            process = BackendProcess(start, str(root) if root is not None else "Studio")
-            scope.callback(process.close)
-            self.supervisor.watch(root, process, f"studio-backend-{port}")
-            return BrowserBackend(scope.pop_all(), path, record, Lock())
-
-    def open(self, folder: Path, *, listed: bool, running: BrowserBackend | None = None) -> str:
-        location = ProjectFolderLocation.selected(folder)
-        location.verify_declaration()
-        with self.supervisor.gate(environment_root(location.path)):
-            if running is None:
-                runtime = backend_runtime(location.path, self.paths)
-                if isinstance(runtime, str):
-                    raise ValueError(runtime)
-                running = self.start(runtime)
-            running.remember(launcher.BrowserFolder(path=location.path, inode=location.inode, listed=listed))
-        return project_location(running.record.port, location.project_id)
-
-    def remove(self, folder: Path) -> None:
-        for backend in self.supervisor.active():
-            for entry in backend.record.folders:
-                if entry.path == folder:
-                    backend.remember(entry.model_copy(update={"listed": False}))
-
-    def folders(self, *, dialog: bool) -> launcher.OpenedFolders:
-        opened: list[Path] = []
-        locations: dict[str, str] = {}
-        for backend in self.supervisor.active():
-            record = backend.record
-            for item in record.folders:
-                if item.listed:
-                    opened.append(item.path)
-                project_id = item.location.project_id
-                locations[project_id] = project_location(record.port, project_id)
-        return launcher.OpenedFolders(folders=sorted(opened), dialog=dialog, locations=locations)
-
-    def wait(self) -> int:
-        result = self.exits.get()
-        if isinstance(result, Exception):
-            raise result
-        return result
-
-
-FOLDER_DIALOG = (
-    "osascript", "-e", "try", "-e", "activate", "-e", "POSIX path of (choose folder)",
-    "-e", "on error number -128", "-e", 'return ""', "-e", "end try",
-)
-
-
-class FolderLauncher:
-    """The private channel through which the backends ask the launcher to show dialogs and open folders."""
-
-    def __init__(self, picker: Sequence[str] | None) -> None:
-        self.backends: BrowserBackends
-        self.picker = picker
-        self.dialog = Lock()
-
-    def answer(self, request: launcher.Folders | launcher.Choose | launcher.Add | launcher.Remove):
-        match request:
-            case launcher.Folders():
-                return self.backends.folders(dialog=self.picker is not None)
-            case launcher.Choose():
-                return self.choose()
-            case launcher.Add(folder=folder, listed=listed):
-                try:
-                    return launcher.Opened(location=self.backends.open(folder, listed=listed))
-                except (OSError, ValueError) as error:
-                    return launcher.Refused(reason=str(error))
-            case launcher.Remove(folder=folder):
-                self.backends.remove(folder)
-                return launcher.Done()
-
-    def choose(self) -> launcher.Chosen | launcher.Refused:
-        if self.picker is None:
-            return launcher.Refused(reason="This Studio cannot show a folder dialog.")
-        if not self.dialog.acquire(blocking=False):
-            return launcher.Refused(reason="A folder dialog is already open.", busy=True)
-        try:
-            picked = subprocess.run(self.picker, capture_output=True, text=True, check=False)
-        finally:
-            self.dialog.release()
-        if picked.returncode:
-            reason = picked.stderr.strip() or f"The folder dialog exited with {picked.returncode}."
-            return launcher.Refused(reason=reason)
-        chosen = picked.stdout.strip()
-        return launcher.Chosen(folder=Path(chosen) if chosen else None)
-
-    def serve(self, scope: ExitStack) -> Path:
-        """Answer the backend on a socket in a new owner-only directory, until ``scope`` closes; return its path."""
-        directory = Path(mkdtemp(prefix="feedbax-launcher-", dir="/tmp"))
-        scope.callback(shutil.rmtree, directory, ignore_errors=True)
-        path = directory / "channel.sock"
-        answer = self.answer
-
-        class Handler(socketserver.StreamRequestHandler):
-            def handle(self) -> None:
-                reply = answer(launcher.LauncherRequest.validate_json(self.rfile.read()))
-                self.wfile.write(reply.model_dump_json().encode())
-
-        server = socketserver.ThreadingUnixStreamServer(str(path), Handler)
-        server.daemon_threads = True
-        scope.callback(server.server_close)
-        scope.callback(server.shutdown)
-        Thread(target=server.serve_forever, name="launcher-channel", daemon=True).start()
-        return path
-
-
-def claim_test_home(home: Path, args: argparse.Namespace, scope: ExitStack) -> None:
-    scope.enter_context(claimed_home(home, jax_cache=args.jax_cache, remove=args.remove_test_home))
-
-
-def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: str) -> int:
+def serve(home: Path, args: argparse.Namespace, scope: ExitStack) -> int:
+    window: dict = {}
     if args.project is not None:
         try:
             ProjectFolderLocation.selected(args.project).verify_declaration()
         except (OSError, ValueError) as error:
             raise SystemExit(str(error)) from error
-    paths = AppPaths.resolve(instance_root=home)
-    runtime = backend_runtime(args.project, paths)
-    if isinstance(runtime, str):
-        raise SystemExit(runtime)
-    port = args.port or (3009 if args.preview or args.preview_from else 3008)
-    backend_port = args.backend_port or (0 if args.preview or args.preview_from else port + 5000)
-    if args.owner is not None:
-        claim_test_home(home, args, scope)
-    folders = FolderLauncher(args.folder_picker)
-    channel = folders.serve(scope)
-    paths.configure_studio()
-    os.environ.update(
-        {HELP_PENDING: str(paths.state / HELP_PENDING_FILE)},
-        XDG_CACHE_HOME=str(paths.cache),
-    )
-    os.environ.pop("VITE_FEEDBAX_E2E", None)
+        window = {"project_folder": str(args.project)}
+    addressed = addressed_home(home)
+    paths = addressed.paths
+    # The Service started here passes this to each backend, which then saves help edited in Studio for `feedbax help apply`.
+    os.environ[PENDING_VARIABLE] = str(paths.state / PENDING_FILE)
     print(f"Studio data home: {home}", flush=True)
-    # Saved-project reads observe the host without starting it, so the launcher starts it.
     try:
-        require_matching_host(HostClient(paths.host, interpreter=Path(sys.executable)), host_source())
-    except Refused as error:
-        raise SystemExit(str(error)) from error
-
-    frontend = None
-    if args.preview_from:
-        if not (args.preview_from / "index.html").is_file():
-            raise ValueError(f"No Studio preview built at {args.preview_from}")
-        frontend = args.preview_from.resolve()
-    if args.preview:
-        frontend = paths.cache / "dist"
-        # A walkthrough: its build stamps each element with where it is written, and its pages load the notes toolbar.
-        os.environ["FEEDBAX_WALKTHROUGH"] = "1"
-        build = spawn(
-            scope, ["bun", "--bun", "vite", "build", "--outDir", str(frontend), "--emptyOutDir"], cwd=WEB,
-        )
-        build_code = build.wait()
-        if build_code:
-            return build_code
-    backends = BrowserBackends(paths, frontend, backend_app, channel)
-    folders.backends = backends
-    scope.callback(backends.supervisor.close)
-    location = backends.restore(args.project, runtime, port, backend_port)
-    print(f"Studio: {location}", flush=True)
-    return backends.wait()
+        service = service_at(addressed)
+        ready = scope.enter_context(held_ticket(
+            service.control, window, client=CLIENT, timeout=SILENCE_SECONDS,
+            on_state=lambda state: print(f"Studio: {state.replace('_', ' ')}", flush=True),
+        ))
+    except Refused as refused:
+        raise SystemExit(str(refused)) from refused
+    process = vite(args, paths.cache, backend=urlsplit(ready["origin"]).port, control=service.control, window=window)
+    scope.callback(stop_process, process)
+    print(f"Studio: http://{HOST}:{args.port}/", flush=True)
+    return process.wait()
 
 
-def main(*, backend_app: str = STUDIO_APP) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--home", type=Path, help="keep Studio data in this directory")
-    parser.add_argument("--port", type=int, help="frontend port (default: 3008 or 3009 with --preview)")
-    parser.add_argument("--backend-port", type=int, help="API listener for development or local test tooling")
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--home", type=Path, help="keep Studio data in this directory (default: a new one, removed on exit)")
+    parser.add_argument("--port", type=int, help="Vite's port (default: 3008, or 3009 with --preview)")
     parser.add_argument(
         "--project", type=Path,
         help="open this project folder in place, with the backend in the environment of the uv project containing it",
     )
-    parser.add_argument(
-        "--folder-picker", type=shlex.split, default=FOLDER_DIALOG if sys.platform == "darwin" else None,
-        help="the command that shows the folder dialog and prints the chosen folder, or nothing when cancelled",
-    )
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--preview", action="store_true",
-                      help="build and serve the production frontend for a walkthrough: source-stamped, with the notes toolbar")
-    mode.add_argument("--preview-from", type=Path, help="serve the existing production frontend build")
-    parser.add_argument(
-        "--remove-test-home", action="store_true", help="remove a new test home after its jobs settle"
-    )
-    parser.add_argument(
-        "--jax-cache",
-        type=Path,
-        help="seed a new test home's JAX compilation cache from this directory and add its new entries back",
-    )
+    parser.add_argument("--preview", action="store_true", help="build and serve the production frontend for a walkthrough")
     args = parser.parse_args()
+    if args.port is None:
+        args.port = 3009 if args.preview else 3008
     if args.project is not None:
         args.project = args.project.expanduser().resolve()
-    raw_owner = os.environ.get(OWNER_ENV)
-    args.owner = None
-    if raw_owner is not None:
-        if not raw_owner.isdecimal() or int(raw_owner) <= 1:
-            parser.error(f"{OWNER_ENV} must identify a test runner process")
-        args.owner = int(raw_owner)
-    if args.owner is not None and args.home is None:
-        parser.error("a test runner requires --home")
-    if args.remove_test_home and args.owner is None:
-        parser.error("--remove-test-home requires the main test launcher")
-    if args.jax_cache is not None and (args.owner is None or not args.jax_cache.is_dir()):
-        parser.error("--jax-cache requires the main test launcher and an existing directory")
 
-    signal.signal(signal.SIGINT, exit_on_signal)
-    signal.signal(signal.SIGTERM, exit_on_signal)
-    if args.owner is not None:
-        end_with(args.owner)
+    def stop(signum: int, _frame: object) -> None:
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGINT, stop)
+    signal.signal(signal.SIGTERM, stop)
     with ExitStack() as scope:
         if args.home is None:
-            # Retain the home if cleanup fails and a detached worker may still need it.
-            home = Path(mkdtemp(prefix="feedbax-studio-")).resolve()
+            scratch = Path(mkdtemp(prefix="feedbax-studio-")).resolve()
+            scope.callback(shutil.rmtree, scratch, ignore_errors=True)
+            home = scratch / "home"
+            scope.enter_context(claimed_home(home, jax_cache=None, remove=True))
         else:
             home = args.home.expanduser().resolve()
+            scope.callback(end_service, addressed_home(home).paths)
         try:
-            return serve(home, args, scope, backend_app)
+            return serve(home, args, scope)
         finally:
             # A repeated interrupt does not cut the cleanup short; SIGTERM does.
             signal.signal(signal.SIGINT, signal.SIG_IGN)
-            scope.close()
-            if args.home is None:
-                end_service(AppPaths.resolve(instance_root=home))
-                stop_isolated_host(AppPaths.resolve(instance_root=home).host)
-                shutil.rmtree(home)
 
 
 if __name__ == "__main__":
