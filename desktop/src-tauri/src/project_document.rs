@@ -164,17 +164,19 @@ fn belongs_to(path: &Path, folder: &Folder) -> bool {
         && path.extension().is_some_and(|ext| ext == "feedbax")
 }
 
-fn resolve(client: &Client, target: &Target) -> Option<PathBuf> {
+/// The project's declaration as the Service reports it, or `None` when the Service did not answer, which leaves the
+/// window's represented document as it is.
+fn resolve(client: &Client, target: &Target) -> Option<Option<PathBuf>> {
     #[derive(Deserialize)]
     struct Reply {
         declaration: Option<PathBuf>,
     }
-    client.post(ROUTE)
+    let reply = client.post(ROUTE)
         .json(&json!({
             "project_id": target.project, "folder_inode": target.folder.inode, "generation": target.generation,
         }))
-        .send().ok()?.error_for_status().ok()?.json::<Reply>().ok()?
-        .declaration.filter(|path| belongs_to(path, &target.folder))
+        .send().ok()?.error_for_status().ok()?.json::<Reply>().ok()?;
+    Some(reply.declaration.filter(|path| belongs_to(path, &target.folder)))
 }
 
 fn observe(app: &AppHandle, client: &Client) -> tauri::Result<()> {
@@ -191,7 +193,9 @@ fn observe(app: &AppHandle, client: &Client) -> tauri::Result<()> {
         let Some((request, target)) = state.documents.lock().unwrap().request(&label) else {
             continue;
         };
-        let declaration = resolve(client, &target);
+        let Some(declaration) = resolve(client, &target) else {
+            continue;
+        };
         let target_app = app.clone();
         app.run_on_main_thread(move || {
             if let Err(error) = publish(&target_app, &label, request, declaration) {
