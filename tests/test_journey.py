@@ -19,6 +19,7 @@ import shutil
 from typing import Any, cast
 
 import pytest
+from _pytest.faulthandler import fault_handler_stderr_fd_key
 from fastapi.testclient import TestClient
 
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
@@ -41,8 +42,10 @@ HANG_SECONDS = 150
 
 
 @pytest.fixture(autouse=True)
-def _dump_stacks_on_hang():
-    faulthandler.dump_traceback_later(HANG_SECONDS)
+def _dump_stacks_on_hang(request):
+    """Into the process's stderr as pytest held it before capturing, as the captured stderr of a test that never ends
+    is never shown."""
+    faulthandler.dump_traceback_later(HANG_SECONDS, file=request.config.stash[fault_handler_stderr_fd_key])
     yield
     faulthandler.cancel_dump_traceback_later()
 

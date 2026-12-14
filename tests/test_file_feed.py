@@ -8,7 +8,7 @@ import os
 from collections import Counter
 from pathlib import Path
 from queue import Empty, SimpleQueue
-from threading import Event, Lock
+from threading import Event, Lock, Thread
 
 import pytest
 
@@ -189,6 +189,31 @@ def test_what_a_reader_watched_leaves_with_it(tmp_path):
             cursor = feed.journal.cursor
             again.read([shared])
             assert feed.journal.cursor == cursor, "a name read after it left is a new name, not a change"
+
+
+def test_a_reader_released_while_the_source_is_changing_leaves_after_the_change(tmp_path):
+    """The garbage collector runs a reader's finalizer at any allocation, also on a thread inside the source's lock
+    (a journey row hung there, [issue:5f999b6]); here the watcher factory, which the source calls inside its lock,
+    closes the other reader. Caught: the thread waits on the lock it holds, or the released reader stays watched."""
+    [held] = _files(tmp_path / "held", 1)
+    (tmp_path / "followed").mkdir()
+    watchers = _Watchers()
+    feed = FileFeed(watcher=watchers)
+    released = feed.handle()
+    released.read([held])
+    reader = feed.handle()
+
+    def closing(directory: str, recursive: bool) -> Watcher:
+        released.close()
+        return _Made(directory, recursive, None)
+
+    watchers.make = closing
+    followed = Thread(target=reader.follow, args=([str(tmp_path / "followed")],), daemon=True)
+    followed.start()
+    followed.join(HANG_SECONDS)
+    assert not followed.is_alive(), "the thread inside the source's lock waits on it"
+    with feed, reader:
+        assert feed.watches() == {os.path.realpath(tmp_path / "followed")}
 
 
 def test_a_watcher_starts_before_the_first_stat_it_covers(tmp_path, monkeypatch):
