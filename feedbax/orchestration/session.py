@@ -713,6 +713,11 @@ class SessionDriver:
             return self._close(state, "")
 
     def close(self, session_id: UUID) -> CloseEvidence:
+        """Remove what the session owns at its provider and record it closed, with evidence from the inventory.
+
+        The Host of a machine the provider still lists is first asked to give the session up, unless the provider
+        reports that machine off: it runs nothing again, and `SessionProvider.remove` compares the intent that proves
+        ownership."""
         with self._exclusive(session_id):
             control = self._require(session_id)
             return self._close(control.session, control.token.get_secret_value())
@@ -765,7 +770,7 @@ class SessionDriver:
             )
             if unopened is not None:
                 claimed = unopened
-            elif current_venue is not None:
+            elif current_venue is not None and self.provider.machine_observation(current_venue).state != "off":
                 access = SessionAccess(str(session_id), state.epoch, token)
                 claim = self.provider.client(current_venue, access).claim_session_close()
                 if (

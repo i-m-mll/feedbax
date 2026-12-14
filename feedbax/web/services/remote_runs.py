@@ -129,6 +129,7 @@ class SpendingApproval(Protocol):
 
 _BILL_TOLERANCE_MS = 60_000
 """How much of a machine's run its bill may leave out and still be taken as the machine's cost."""
+_SETTLE_RETRY_MAX_SECONDS = 600
 
 
 def estimated_cost_microusd(start_ms: int, end_ms: int, cutoff_ms: int, hourly_microusd: int) -> int:
@@ -563,6 +564,8 @@ class StudioRemoteRuns:
         self._awaiting_ack: set[UUID] = set()
         self._visible_openings: tuple[ApprovedRunVisibility, ...] = ()
         self._unreachable: dict[str, _ProviderOutage] = {}
+        self._settle_retries: dict[UUID, tuple[float, float]] = {}
+        """For a session `_settle` could not close yet: when to try again, and the wait that preceded it."""
         self._catalog_version = 0
         self._version = 0
         self._transfer_progress: dict[tuple[UUID, str], StoreTransferProgress] = {}
@@ -664,14 +667,9 @@ class StudioRemoteRuns:
 
     def live_sessions(self, target: str | None = None) -> tuple[UUID, ...]:
         """The sessions on ``target``, or on any venue, that are being approved, approved and not yet opened, opening,
-        open or closing, except open sessions whose machine was last seen off.
-
-        A session being opened or closed counts whatever was last seen of its machine: an opening is observed only
-        when its record changes, so one off reading during boot would otherwise hide a machine that is billing.
-        """
+        open or closing, as recorded: `observe` closes a session whose machine the provider reports off."""
         roots = self.controllers
         with self._lock:
-            observations = dict(self._observations)
             pending = tuple(self._quotes.values())
         live = [
             LiveSession(item.request, "approved") for item in pending
@@ -679,17 +677,8 @@ class StudioRemoteRuns:
         ]
         for root in roots:
             live.extend(recorded_live_sessions(root, now_ms()))
-
-        def open_and_seen_off(session: LiveSession) -> bool:
-            observation = observations.get(session.request.id)
-            return (
-                session.phase == "open" and observation is not None and observation.provider is not None
-                and observation.provider.state == "off"
-            )
-
         return tuple(dict.fromkeys(
-            session.request.id for session in live
-            if (target is None or session.request.target == target) and not open_and_seen_off(session)
+            session.request.id for session in live if target is None or session.request.target == target
         ))
 
     def send_runpod_email_code(self, body: RunPodEmailCode) -> RunPodEmailCodeSent | RunPodAccountProblem:
@@ -977,6 +966,43 @@ class StudioRemoteRuns:
             self._provider_response(record.launch.request)
             return result
 
+    def _settle(
+        self, driver: SessionDriver, record: SessionRecord, previous: _VenueObservation | None,
+    ) -> tuple[SessionRecord, ProviderMachineObservation | None]:
+        """Close an open or closing session whose machine the provider reports off; return its record as it now is
+        and what was read of its machine.
+
+        An open session's machine is read on every pass; a closing one's, and a close that failed, only when its
+        retry is due, each failure doubling the wait up to `_SETTLE_RETRY_MAX_SECONDS`."""
+        session_id = record.launch.request.id
+        if record.phase not in ("open", "closing"):
+            self._settle_retries.pop(session_id, None)
+            return record, None
+        retry = self._settle_retries.get(session_id)
+        due = retry is None or retry[0] <= monotonic()
+        if record.phase == "closing" and not due:
+            return record, None
+        provider = self._provider_state(driver, record, previous)
+        if provider is None or provider.state != "off":
+            if record.phase == "closing":
+                self._defer_settle(session_id)
+            return record, provider
+        if not due:
+            return record, provider
+        try:
+            driver.close(session_id)
+        except (OSError, SessionError, Refused) as error:
+            self._defer_settle(session_id)
+            log.warning("Could not close session %s, whose machine is off: %s", session_id, error)
+            return driver.record(session_id), provider
+        self._settle_retries.pop(session_id, None)
+        return driver.record(session_id), provider
+
+    def _defer_settle(self, session_id: UUID) -> None:
+        retry = self._settle_retries.get(session_id)
+        wait = min(2 * retry[1], _SETTLE_RETRY_MAX_SECONDS) if retry is not None else self._provider_retry_seconds
+        self._settle_retries[session_id] = monotonic() + wait, wait
+
     def _archived(
         self, local: JobService, record: SessionRecord, provider: ProviderMachineObservation | None,
     ) -> _VenueObservation:
@@ -1049,21 +1075,21 @@ class StudioRemoteRuns:
             records = {entry.launch.request.id: entry for entry in venue.driver.records()}
             visible_openings.extend(openings.visibility(records))
             for record in records.values():
-                if (
-                    record.launch.request.target != venue.driver.provider.target
-                    or record.launch.request.profile not in self._labels
-                ):
+                if record.launch.request.target != venue.driver.provider.target:
                     continue
                 session_id = record.launch.request.id
                 with self._lock:
                     previous = self._observations.get(session_id)
+                record, provider = self._settle(venue.driver, record, previous)
+                if record.launch.request.profile not in self._labels:
+                    continue
                 if record.phase != "open":
                     self._forget_session(session_id)
                     if previous is None or record != previous.record:
-                        provider = self._provider_state(venue.driver, record, previous) if record.phase == "opening" else None
+                        if record.phase == "opening":
+                            provider = self._provider_state(venue.driver, record, previous)
                         self._publish(self._archived(local_jobs, record, provider))
                     continue
-                provider = self._provider_state(venue.driver, record, previous)
                 if provider is not None and provider.state == "off":
                     self._forget_session(session_id)
                     self._publish(self._archived(local_jobs, record, provider))

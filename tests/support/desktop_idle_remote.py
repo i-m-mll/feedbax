@@ -58,12 +58,20 @@ class Controller:
         self.target = self.provider.target
 
     def record(
-        self, phase: Literal["opening", "open", "closing", "closed"], *, gone: bool = False, ends_in_ms: int | None = None,
+        self, phase: Literal["opening", "open", "closing", "closed"], *,
+        machine: Literal["on", "exited", "gone"] | None = None, ends_in_ms: int | None = None,
     ) -> UUID:
-        """``gone``: the session has a machine that its provider no longer has, which reads as off. ``ends_in_ms``: see
+        """``machine``: the session has a machine that its provider lists running (``on``), lists stopped for good
+        (``exited``), or no longer has (``gone``); the last two read as off. No Host runs on it. ``ends_in_ms``: see
         `_launch`."""
         launch = _launch(self.target, ends_in_ms)
-        venue = ProviderResource(id=f"gone-{launch.request.id.hex}", intent=launch.intent, kind="venue") if gone else None
+        venue = ProviderResource(id=launch.request.id.hex, intent=launch.intent, kind="venue") if machine else None
+        if venue is not None and machine != "gone":
+            self.provider._write_resource(venue)
+            if machine == "on":
+                (self.provider.directory(venue) / "realization.json").touch()
+            else:
+                self.provider.exited(venue)
         record = SessionRecord(launch=launch, phase=phase, venue=venue)
         self.write(record)
         return record.launch.request.id
