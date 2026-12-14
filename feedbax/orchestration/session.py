@@ -246,7 +246,7 @@ def _capability_digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def _now_ms() -> int:
+def now_ms() -> int:
     return time.time_ns() // 1_000_000
 
 
@@ -363,17 +363,21 @@ def recorded_columns(db: sqlite3.Connection, table: str) -> set[str]:
     return {name for (_, name, *_rest) in db.execute(f"PRAGMA table_info({table})")}
 
 
-def recorded_live_sessions(root: Path) -> tuple[LiveSession, ...]:
-    """The sessions recorded at the controller ``root`` that are approved and not yet opened, opening, open or
-    closing, read without writing or taking ownership of them, whichever process recorded them. The read follows the
-    live sessions, not the closed ones."""
+def recorded_live_sessions(root: Path, at_ms: int) -> tuple[LiveSession, ...]:
+    """The sessions recorded at the controller ``root`` that are approved and not yet opened, or opening, open or
+    closing and not past their authorized end at ``at_ms``, read without writing or taking ownership of them,
+    whichever process recorded them. The read follows the live sessions, not the closed ones."""
     with recorded_db(root) as db:
-        return live_sessions(db) if db is not None else ()
+        return live_sessions(db, at_ms) if db is not None else ()
 
 
-def live_sessions(db: sqlite3.Connection) -> tuple[LiveSession, ...]:
-    """The live sessions the controller database ``db``, at `RECORDS_VERSION`, records (`recorded_live_sessions`)."""
+def live_sessions(db: sqlite3.Connection, at_ms: int) -> tuple[LiveSession, ...]:
+    """The live sessions the controller database ``db``, at `RECORDS_VERSION`, records at ``at_ms``
+    (`recorded_live_sessions`). A recorded session is live only until its launch's authorized end, whatever its phase:
+    its venue enforces that end without the controller, so afterwards nothing computes or holds anything a release
+    could collect. An approved opening with no record has no end yet."""
     live: dict[UUID, LiveSession] = {}
+    recorded: set[UUID] = set()
     tables = recorded_tables(db)
     if "sessions" in tables:
         for (state,) in db.execute(
@@ -381,11 +385,14 @@ def live_sessions(db: sqlite3.Connection) -> tuple[LiveSession, ...]:
             " ORDER BY rowid", LIVE_PHASES,
         ):
             record = strict_model_validate_json(SessionRecord, state)
-            live[record.launch.request.id] = LiveSession(record.launch.request, record.phase)
+            recorded.add(record.launch.request.id)
+            if record.launch.ends_at_ms > at_ms:
+                live[record.launch.request.id] = LiveSession(record.launch.request, record.phase)
     if {"session_openings", "session_delegations"} <= tables:
         for (_, request) in db.execute(UNSETTLED_OPENINGS):
             approved = strict_model_validate_json(SessionRequest, request)
-            live.setdefault(approved.id, LiveSession(approved, "approved"))
+            if approved.id not in recorded:
+                live.setdefault(approved.id, LiveSession(approved, "approved"))
     return tuple(live.values())
 
 
@@ -440,7 +447,7 @@ class SessionDriver:
     def __init__(
         self, root: Path, provider: SessionProvider, *,
         verify_authorization: Callable[[SessionAuthorization], None],
-        clock_ms: Callable[[], int] = _now_ms,
+        clock_ms: Callable[[], int] = now_ms,
     ):
         self.root = private_directory(root.resolve())
         self.provider = provider

@@ -17,7 +17,7 @@ from feedbax.desktop.release import ServiceRuntime
 from feedbax.desktop.remote_control import register_remote_runs_control
 from feedbax.desktop.transport import ScriptedWindows
 from feedbax.host import HostClient
-from feedbax.orchestration.session import SessionAuthorization, SessionDriver
+from feedbax.orchestration.session import SessionAuthorization, SessionDriver, recorded_live_sessions
 from feedbax.web.app import create_app
 from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider
@@ -39,6 +39,33 @@ def test_live_sessions_are_read_from_the_recorded_state_without_a_composed_venue
     controller.opening(submitted=True)
     controller.opening(failure="The machine refused initialization.")
     assert set(remote.live_sessions()) == live
+
+
+@pytest.mark.parametrize("phase", ["opening", "open", "closing"])
+def test_a_recorded_session_past_its_authorized_end_is_not_live(tmp_path, phase):
+    """Mistake: a session whose machine its venue removed at its end stays live in the records for good, so every
+    install and stop of Studio waits for it, or one before its end stops holding them."""
+    root = tmp_path / "controller"
+    controller = Controller(root)
+    remote = StudioRemoteRuns((), (), attest=lambda *_: pytest.fail("nothing is approved"), controllers=(root,))
+    before = controller.record(phase, ends_in_ms=60_000)
+    controller.opening(recorded_ending_in_ms=-1)
+    controller.record(phase, ends_in_ms=-1)
+    controller.record(phase, ends_in_ms=-1, gone=True)
+    assert set(remote.live_sessions()) == {before}, "past its end, a session is not live, nor is its unopened approval"
+
+
+@pytest.mark.parametrize("phase", ["opening", "open", "closing"])
+def test_a_recorded_session_is_live_up_to_its_authorized_end_at_the_time_asked(tmp_path, phase):
+    """Mistake: the end is read from the present instead of the time the reader supplies, so a reader that asks about
+    another time (an installer's staged release, a test) gets the present's answer."""
+    root = tmp_path / "controller"
+    controller = Controller(root)
+    session = controller.record(phase, ends_in_ms=60_000)
+    (record,) = controller.driver.records()
+    end = record.launch.ends_at_ms
+    assert [live.request.id for live in recorded_live_sessions(root, end - 1)] == [session]
+    assert recorded_live_sessions(root, end) == ()
 
 
 def test_a_machine_being_approved_is_live(tmp_path):

@@ -19,7 +19,7 @@ from feedbax.contracts.effective_success import predecessor_data
 from feedbax.contracts.jobs import JobStatus
 from feedbax.contracts.project_resolution import RunKey
 import feedbax.orchestration.session as session_module
-from feedbax.orchestration.session import RECORDS_VERSION, recorded_held, recorded_live_sessions
+from feedbax.orchestration.session import RECORDS_VERSION, now_ms, recorded_held, recorded_live_sessions
 from feedbax.orchestration.session_jobs import recorded_failed_openings
 from feedbax.orchestration.venue_history import VenueHistory, staged_live_sessions
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -179,7 +179,7 @@ def test_a_plan_check_with_a_live_session_asks_once_and_follows_until_none_is(tm
     owner.document = owner.document.model_copy(update={"openings": [opening(JobStatus.STARTING)]})
     remote = ProjectRemoteRuns(owner)
     reviewed = SimpleNamespace(project_id=PROJECT, store_path=tmp_path / "store", plan=SimpleNamespace(runs=()))
-    monkeypatch.setattr(module, "recorded_live_sessions", lambda root: (object(),))
+    monkeypatch.setattr(module, "recorded_live_sessions", lambda root, at_ms: (object(),))
     monkeypatch.setattr(module, "remote_facts", lambda state, held=(), failed=(): {})
     remote.plan_facts(reviewed)
     wait_until(lambda: remote.followed_version == 0 or None)
@@ -326,7 +326,7 @@ def _old_records(root: Path, version: int):
         history.record_custody(
             session, interrupted(attempt) | {"state": state, "outcome": outcome}, store=store, sha256="0" * 64,
         )
-    current = recorded_live_sessions(root)
+    current = recorded_live_sessions(root, now_ms())
     database = root / "sessions.sqlite3"
     as_release(database, version)
     with closing(sqlite3.connect(database)) as db, db:
@@ -345,7 +345,7 @@ def test_an_earlier_release_records_with_live_sessions_are_read_by_the_installer
     assert sorted(live.phase for live in current) == ["approved", "closing", "open"]
     database = tmp_path / "controller" / "sessions.sqlite3"
     recorded = database.read_bytes()
-    assert staged_live_sessions(tmp_path / "controller") == current
+    assert staged_live_sessions(tmp_path / "controller", now_ms()) == current
     assert database.read_bytes() == recorded
 
 
@@ -361,7 +361,7 @@ def test_an_earlier_release_records_with_live_sessions_are_upgraded_by_the_home_
         assert db.execute("PRAGMA user_version").fetchone()[0] == RECORDS_VERSION
         assert dict(db.execute("SELECT attempt, ended FROM session_custody")) == ended
         assert db.execute("SELECT count(*) FROM session_openings WHERE close_reason IS NOT NULL").fetchone()[0] == 0
-    assert recorded_live_sessions(root) == current
+    assert recorded_live_sessions(root, now_ms()) == current
     held = {item.attempt["id"] for item in recorded_held(root, PROJECT, store)}
     assert held == {attempt for attempt in ("changed", "interrupted") if not ended[attempt]}
 

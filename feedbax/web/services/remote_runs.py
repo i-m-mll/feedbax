@@ -50,7 +50,7 @@ from feedbax.jobs import (
 )
 from feedbax.orchestration.session import (
     HeldAttempt, LiveSession, ProviderMachineObservation, SessionAuthorization, SessionDriver, SessionError,
-    RecordsBehind, SessionRecord, SessionRequest, recorded_held, recorded_live_sessions,
+    RecordsBehind, SessionRecord, SessionRequest, now_ms, recorded_held, recorded_live_sessions,
 )
 from feedbax.orchestration.session_jobs import (
     ApprovedRowStatus, ApprovedRunClosed, ApprovedRunVisibility, ApprovedSessionRuns, Delegation,
@@ -678,7 +678,7 @@ class StudioRemoteRuns:
             if item.authorization is not None or item.lock.locked()
         ]
         for root in roots:
-            live.extend(recorded_live_sessions(root))
+            live.extend(recorded_live_sessions(root, now_ms()))
 
         def open_and_seen_off(session: LiveSession) -> bool:
             observation = observations.get(session.request.id)
@@ -1555,7 +1555,7 @@ class ProjectRemoteRuns:
         )
         with self._lock:
             current = self._state
-        if current is None and self._records(recorded_live_sessions):
+        if current is None and self._records(lambda root: recorded_live_sessions(root, now_ms())):
             latest = self.owner.state()
             assert latest is not None
             current = latest, remote_facts(latest)
