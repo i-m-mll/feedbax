@@ -584,7 +584,7 @@ def migrate_spec_payload(
                 resolve_components=not assume_current or spec_payload_obj.kind == "AcausalGraphSpec",
             )
         else:
-            result = active_registry.migrate(
+            result = active_registry.check(
                 spec_payload_obj.kind,
                 spec_payload_obj.inline,
                 source_version=source_version,

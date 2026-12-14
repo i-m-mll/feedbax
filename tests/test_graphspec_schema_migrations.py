@@ -26,8 +26,8 @@ from feedbax.contracts.array_values import (
 )
 from feedbax.contracts.migrations import (
     UnsupportedSpecVersion,
+    migrate_acausal_graph_spec,
     migrate_graph_spec,
-    migrate_structured_spec_payload,
 )
 from tests.support.application_registry import installed_component_registry, registry_bundle_fixture as registry_bundle_fixture
 
@@ -153,9 +153,7 @@ def test_nested_acausal_reader_preserves_component_revisions_through_containers(
         "nodes": {"owner": physical_node, "child": {"type": "feedbax.AcausalSystem"}},
         "subgraphs": {"child": inner},
     }
-    direct = migrate_structured_spec_payload(
-        "AcausalGraphSpec", acausal, component_registry=registry
-    )
+    direct = migrate_acausal_graph_spec(acausal, component_registry=registry)
     expected = {"type": "reader.ReaderMass", "params": {"value": 1}, "revision": 2}
     graph = direct.payload
     assert graph["schema_version"] == ACAUSAL_GRAPH_SCHEMA_VERSION
@@ -181,8 +179,9 @@ def test_older_acausal_graph_versions_are_refused_in_nested_graphs(version) -> N
         )
 
     message = str(excinfo.value)
-    assert "family='AcausalGraphSpec'" in message
-    assert f"source_version={version!r}" in message
+    assert "kind='AcausalGraphSpec'" in message
+    assert f"found_version={version!r}" in message
+    assert f"expected_version={ACAUSAL_GRAPH_SCHEMA_VERSION!r}" in message
 
 
 def test_nested_acausal_subgraphs_validate_recursively() -> None:
