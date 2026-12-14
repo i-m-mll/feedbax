@@ -17,14 +17,18 @@ Compactness does not move work into a rollout, a training step or a keystroke. A
 
 Never edit a receipt, a trace or a source list in the Store. A result leaves a Store only whole, through `feedbax store retire`, which records what it removed and why. Running it on a project's Store takes the owner's approval. The output alone of a result now marked not kept is released by `feedbax store retire --not-kept` or Studio's Remove Kept Result; a release leaves a receipt that records what the output was, and is recorded as a retirement is. An output marked not kept is never written to the Store; its receipt records what it was.
 
+The one exception is a conversion of the Store's format when the rule for request ids changes. It restates under its new id each result it can restate whole, changes nothing in an output but a value made from a request id that the output's header states, and records each result it restated, with its old and new id, and each it set aside, with the reason. A result it cannot restate is set aside whole, where only `feedbax store converted` reads it, and the next Run makes it again.
+
+A Store is known outside itself by its id and its path together, and a Host's record belongs to the place it was made. A copy of a Store is another Store, and a copy of a Host's record is another Host's history: the jobs it left unfinished are ended there, and none of them runs. A read that reaches a Store through a record changes nothing in it. A Store's stored form changes only when the Store is opened for its own project or for a job admitted for it.
+
 ## Processes
 
 - For each project environment, two kinds of process import the project's packages: the project's backend, which answers every read, plan, check and admission, and the Host's job workers, which compute. The Service alone prepares an environment and starts a backend.
 - Everything else is a client: a Studio window, every `feedbax` command, a script, an agent. A client asks the Service for the project's backend. A window makes its calls; a `feedbax` command sends its arguments to the backend's command route and prints what returns. It imports no project package, loads no registry, compiles no plan and runs no `uv`.
-- A client starts nothing that is already running. With no Service at the installed home it says Studio is not running; at any other home it starts that home's Service and ends it when it exits. A Host is not ended with the Service or the command that started it: admitted jobs run to their end.
-- A backend that no window, command or job uses ends after ten minutes, and the next request for its environment starts another.
+- A client starts nothing that is already running. With no Service at the installed home it says Studio is not running; at any other home it starts that home's Service, which outlives the command. That Service ends when nothing has used it for ten minutes, or, once its code has changed, as soon as no window is held; it does not cut off a command. A Host is not ended with the Service or the command that started it: admitted jobs run to their end.
+- A backend that no window, command, job or live remote session uses ends after ten minutes, and the next request for its environment starts another.
 - A new command or entry adds a call to the backend, never a second way to load a project.
-- A process that is starting or busy is waited on by its state. A deadline bounds silence, never work.
+- A process that is starting, busy or stopping is waited on by its state, which a client reads from its lock and its answer; it is never reported absent or failed while it works. A deadline bounds silence, never work. Silence is a request for a process's state that gets no answer in time, including one the process accepted. The only limit on work is one a third party sets, such as launchd's after it signals the Service.
 - A project that tracks the installed Studio locks the Feedbax project in the installed release. No project environment reads a checkout that merges move.
 
 ## Speed
