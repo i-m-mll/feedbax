@@ -1,4 +1,4 @@
-import { ApiRequestError, asApiRequestError, requestJson, requestResponse, sentBody } from '@/api/request';
+import { ApiRequestError, asApiRequestError, requestDone, requestJson, requestResponse, sentBody } from '@/api/request';
 import {
   parseContract,
   type ContractTypeMap,
@@ -70,7 +70,7 @@ export async function listProjectExamples(signal?: AbortSignal) {
 export async function deleteProjectFolder(id: string, signal?: AbortSignal) {
   const path = projectPath(id);
   try {
-    await requestResponse(path, { method: 'DELETE', signal });
+    await requestDone(path, { method: 'DELETE', signal });
   } catch (error) {
     throw asApiRequestError(error, path);
   }
@@ -92,7 +92,7 @@ export async function openFolderInPlace(signal?: AbortSignal) {
 export async function removeFromList(id: string, signal?: AbortSignal) {
   const path = `${projectPath(id)}/listing`;
   try {
-    await requestResponse(path, { method: 'DELETE', signal });
+    await requestDone(path, { method: 'DELETE', signal });
   } catch (error) {
     throw asApiRequestError(error, path);
   }

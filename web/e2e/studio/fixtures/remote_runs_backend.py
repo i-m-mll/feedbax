@@ -1,25 +1,24 @@
-"""Run the real Studio backend with a disposable venue and test attester."""
+"""Run the real Studio with a disposable venue and test attester."""
 
+import os
+import sys
 from contextlib import asynccontextmanager
 from functools import partial
-import os
 from pathlib import Path
-import sys
 from time import monotonic, sleep
 
 from feedbax.contracts.execution_target import KeepOpen, SessionTargetProfile
-from feedbax.desktop.release import AppPaths
 from feedbax.contracts.refusal import ProviderNotAnswering, Refused
+from feedbax.desktop.release import AppPaths
 from feedbax.orchestration.session import ProviderBill, SessionDriver, SessionOpeningFailed
 from feedbax.orchestration.session_jobs import SessionJobs
 from feedbax.orchestration.venue_jobs import VenueJobs
-from feedbax.web.app import create_app
-from feedbax.web.serve import RULES_VARIABLE
 from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
-from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, verify_authorization
 from tests.support.browser_seed_actions import NonSeed
-from tests.support.store_transport import loopback_store
 from tests.support.session_rehearsal import ISSUER_KEY, _authorization
+from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, verify_authorization
+from tests.support.store_transport import loopback_store
+from web.e2e.studio.fixtures.studio_service import run
 
 
 class RehearsalVenue(LocalVenueProvider):
@@ -57,9 +56,12 @@ class RehearsalVenue(LocalVenueProvider):
         return observation
 
 
-def __getattr__(name: str):
-    if name != "app":
-        raise AttributeError(name)
+ENTRY = "web.e2e.studio.fixtures.remote_runs_backend"
+
+
+def desktop_app():
+    from web.e2e.studio.fixtures.studio_service import desktop_app
+
     home = Path(os.environ["FEEDBAX_STUDIO_TEST_HOME"]).resolve()
     root = AppPaths.resolve(instance_root=home).state / "studio-e2e-remote"
     provider = RehearsalVenue(root / "venues")
@@ -83,10 +85,11 @@ def __getattr__(name: str):
     def attest(quote, request):
         return _authorization(request, expires_at_ms=quote.expires_at_ms, ceiling_microusd=quote.ceiling_microusd)
 
-    app = create_app(remote_runs=StudioRemoteRuns(
+    transport = desktop_app(remote_runs=StudioRemoteRuns(
         (profile,), (StudioVenue(driver, ENVIRONMENT, jobs, 90, provider.review_quote),), attest=attest,
         refresh_seconds=.05, provider_retry_seconds=.5,
-    ), rules=os.environ[RULES_VARIABLE])
+    ))
+    app = transport.app
     application = app.router.lifespan_context
 
     @asynccontextmanager
@@ -111,19 +114,11 @@ def __getattr__(name: str):
                 provider.remove(resource)
 
     app.router.lifespan_context = lifespan
-    return app
+    return transport
 
 
-def serve() -> int:
-    from scripts.studio_dev import main
-
-    if "FEEDBAX_OWNER_PID" not in os.environ:
-        raise SystemExit("The machine fixture requires an owning test runner.")
-    return main(backend_app="web.e2e.studio.fixtures.remote_runs_backend:app")
-
-
-ACTIONS = {"serve": NonSeed(serve, "starts the isolated remote-run Studio backend")}
+ACTIONS = {"service": NonSeed(lambda: run(ENTRY), "starts a Studio whose remote runs use an isolated venue")}
 
 
 if __name__ == "__main__":
-    raise SystemExit(ACTIONS["serve"].command())
+    run(ENTRY)

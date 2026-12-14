@@ -1,6 +1,6 @@
 import { studioReason } from '@/components/activity/studioVocabulary';
 import { parseContract, type JsonValue, type StudioErrorReport } from '@/generated/studioContracts';
-import { ApiRequestError, requestResponse } from './request';
+import { ApiRequestError, requestDone } from './request';
 
 /**
  * Every error Studio shows passes through here once: it gets a ref, its whole record goes to the console and the
@@ -43,7 +43,7 @@ function noteError(error: unknown, text: (ref: string) => string, extra: Partial
   if (refs.size > keptRefs) refs.delete(refs.keys().next().value!);
   const report = errorReport(ref, error, extra);
   console.error(`Studio error ${ref}`, report, error);
-  void requestResponse('/api/studio/errors', {
+  void requestDone('/api/studio/errors', {
     method: 'POST', body: JSON.stringify(parseContract('StudioErrorReport', report)), keepalive: true,
   }).catch((failure: unknown) => console.error(`Studio error ${ref} could not reach the service log`, failure));
   return shown;

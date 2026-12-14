@@ -303,15 +303,16 @@ def _register_remote_runs(app, backends: Backends) -> None:
     app.add_route(REMOTE_RUNS_ROUTE + "/{action:path}", remote_runs, methods=["GET", "POST"], include_in_schema=False)
 
 
-async def _serve(service: ServiceRuntime, paths: AppPaths) -> None:
+async def _serve(service: ServiceRuntime, paths: AppPaths, entry: str | None) -> None:
     """Serve the control socket until stopped; at a home other than the installed one, also until `_Unused` ends it.
-    The Service builds no application: every window is a backend's, the home backend's when it has no environment."""
+    The Service builds no application: every window is a backend's, the home backend's when it has no environment, and
+    each backend runs the module ``entry``, by default `BACKEND_ENTRY`."""
     import uvicorn
     from fastapi import FastAPI
     from fastapi.exceptions import RequestValidationError
 
     from feedbax.desktop.activity import register_activity
-    from feedbax.desktop.backends import Backends
+    from feedbax.desktop.backends import BACKEND_ENTRY, Backends
     from feedbax.desktop.transport import ControlRouter, ScriptedWindows
     from feedbax.process_state import Use
     from feedbax.project_location import ProjectLocations
@@ -324,7 +325,7 @@ async def _serve(service: ServiceRuntime, paths: AppPaths) -> None:
     app = FastAPI(exception_handlers={RequestValidationError: request_failed_contract})
     app.add_middleware(RefusalBoundary)
     windows = ScriptedWindows()
-    backends = Backends(paths, service, holds_window=windows.holds)
+    backends = Backends(paths, service, holds_window=windows.holds, entry=entry or BACKEND_ENTRY)
     transport = ControlRouter(app, use=Use(backends.idle_seconds))
 
     class Server(uvicorn.Server):
@@ -395,7 +396,9 @@ async def _serve(service: ServiceRuntime, paths: AppPaths) -> None:
                 loop.remove_signal_handler(signum)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None, *, backend_entry: str | None = None) -> None:
+    """Run the Service's command line; a browser test's Service names its stand-in for each backend's module in
+    ``backend_entry``."""
     parser = argparse.ArgumentParser()
     instance = parser.add_mutually_exclusive_group(required=True)
     instance.add_argument("--contents", type=Path, help="the installed release's Contents")
@@ -407,7 +410,7 @@ def main() -> None:
     parser.add_argument(
         "--wait", type=float, help="with retire-host after launchd's SIGTERM: launchd's bound on the job's exit",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.disposition == "interrupt" and args.action != "retire-host":
         parser.error("the interrupt disposition is reserved for runtime retirement")
     if args.wait is not None and args.action != "retire-host":
@@ -457,7 +460,7 @@ def main() -> None:
     os.environ["FEEDBAX_DESKTOP_RELEASE_ROOT"] = str(service.root)
     os.chdir(paths.workspace)
     with _service_lock(paths.control, args.owner_fd):
-        asyncio.run(_serve(service, paths))
+        asyncio.run(_serve(service, paths, backend_entry))
 
 
 if __name__ == "__main__":

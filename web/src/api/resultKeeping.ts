@@ -1,4 +1,4 @@
-import { asApiRequestError, requestJson, requestResponse, sentBody } from '@/api/request';
+import { asApiRequestError, requestDone, requestJson, sentBody } from '@/api/request';
 import {
   parseContract, type ContractName, type ContractTypeMap, type StudioResultKeepHeldRequest,
   type StudioRemoveKeptRequest, type StudioResultKeepRequest, type StudioResultRecomputeRequest, type StudioRunOutputsRequest, type StudioPlannedOutputsRequest,
@@ -50,7 +50,7 @@ export function resultOutputs(project: string, body: StudioRunOutputsRequest) {
 export async function holdResults(project: string, requests: readonly string[]) {
   const path = keepingPath(project, 'holds');
   try {
-    await requestResponse(path, {
+    await requestDone(path, {
       method: 'POST', body: sentBody('StudioResultHoldRequest', { request_ids: [...requests] }, path),
     });
   } catch (error) {
