@@ -39,7 +39,7 @@ from feedbax.host.launcher import record_terminal
 from feedbax.host.protocol import MANAGED_ENTRYPOINTS
 from feedbax.host.source_roster import SourceRoster
 from feedbax.host.worker import serve
-from tests.support.hang import HANG_SECONDS
+from tests.support.reach import reached
 
 _deliveries = threading.Lock()
 _hosts: dict[Path, "InlineHost"] = {}
@@ -219,9 +219,14 @@ class InlineHost:
     `executor` makes the Host's executor; `None` gives the product's, whose workers are processes.
     """
 
-    def __init__(self, root: Path, *, executor: Callable[[], Executor] | None = InlineExecutor):
+    def __init__(
+        self, root: Path, *, executor: Callable[[], Executor] | None = InlineExecutor, lock: int | None = None,
+    ):
+        """`lock` is a descriptor of the root's `host.lock` taken for the first Host, as a client that starts one
+        takes it."""
         self.root = root
         self._executor = executor
+        self._lock = lock
         self._start()
         _hosts[Path(root).resolve()] = self
 
@@ -235,26 +240,15 @@ class InlineHost:
         self._started.wait()
         if self._error is not None:
             raise self._error
-        client = HostClient(self.root, interpreter=None)
-        client.prohibit_start()
-        deadline = time.monotonic() + HANG_SECONDS
-        while True:
-            try:
-                client.ping()
-                return
-            except Refused as error:
-                if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
-                    return
-                if not self.running() or time.monotonic() >= deadline:
-                    raise
-            time.sleep(0.005)
+        reached(HostClient(self.root, interpreter=None).kind(), start=None)
 
     async def _run(self) -> None:
         self._loop = asyncio.get_running_loop()
         self._task = asyncio.current_task()
         try:
             executor = self._executor() if self._executor is not None else None
-            host = Host(self.root, idle_exit_seconds=math.inf, executor=executor)
+            lock, self._lock = self._lock, None
+            host = Host(self.root, idle_exit_seconds=math.inf, executor=executor, lock=lock)
         except BaseException as error:
             self._error = error
             raise
@@ -279,9 +273,11 @@ class InlineHost:
         if _hosts.get(Path(self.root).resolve()) is self:
             del _hosts[Path(self.root).resolve()]
 
-    def restart(self) -> None:
-        """End the Host as `stop` does and serve a new one at the same root, which reads only what the first stored."""
+    def restart(self, while_down: Callable[[], object] = lambda: None) -> None:
+        """End the Host as `stop` does, call `while_down`, and serve a new one at the same root, which reads only what
+        the first stored."""
         self._end()
+        while_down()
         self._start()
 
 

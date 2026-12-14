@@ -9,7 +9,7 @@ from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.project_resolution import diagnostic_refusal
 from feedbax.contracts.model_edit import AxisValueRuns, ListedRuns
-from feedbax.contracts.project import Project, RemoveProjectValue, StepBase
+from feedbax.contracts.project import Project, RemoveProjectValue, step_lineage
 from feedbax.contracts.project_io import project_declaration_name
 from feedbax.contracts.project_inputs import InputBinding, StepReference, document_subject, stored_checkpoint_rule
 from feedbax.planner.project_plan import BlockedRow, PlannedRun, PlanSourceIndex, ProjectPlan, RunKey
@@ -24,7 +24,8 @@ from feedbax.contracts.studio_scope import StudioStoreChoice
 from feedbax.studio.selection import StoredEdit
 from feedbax.web.services.authored_scope import choose_authored_store, choose_prepared_edit, preview_plan
 from feedbax.web.services.axis_values import axis_values
-from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService, preview_authored_files
+from feedbax.web.services.project_folder import ProjectFolderService, preview_authored_files
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.web.services.store_choice import EditStore
 from feedbax.web.services.trial_scope import file_value, reached_steps, row_exception_file, variant_file
 
@@ -54,17 +55,6 @@ class _CheckpointSource:
         })
 
 
-def _ancestors(project: Project, step: str):
-    seen = set()
-    while step not in seen and step in project.steps:
-        seen.add(step)
-        yield step, project.steps[step]
-        base = project.steps[step].base
-        if not isinstance(base, StepBase):
-            break
-        step = base.step
-
-
 def _subject_index(plan: ProjectPlan, key: RunKey, subjects: list[StepReference]) -> int | None:
     row = plan.row(key)
     subject = (
@@ -84,7 +74,7 @@ def _subject_index(plan: ProjectPlan, key: RunKey, subjects: list[StepReference]
 
 
 def _step_source(
-    project: Project, variant_project: Project, plan: ProjectPlan, key: RunKey, subject: InputBinding | None,
+    project: Project, plan: ProjectPlan, key: RunKey, subject: InputBinding | None, author: str | None,
 ) -> _CheckpointSource | None:
     parts = ("inputs", "subject")
     if document_subject(subject):
@@ -97,21 +87,19 @@ def _step_source(
     elif not isinstance(subject, StepReference):
         return None
     parts = (*parts, "checkpoint")
-    for name, step in _ancestors(variant_project, key.step):
-        if "subject" not in step.inputs:
-            continue
-        path = ("steps", name, *parts)
-        authored = authored_row(project.sweep, key.variant)
-        if authored is not None:
-            for length in range(len(path), 2, -1):
-                origin = authored.patch_origins.get(".".join(path[:length]))
-                if origin is not None and origin[0] == "row":
-                    return _CheckpointSource("variant", origin[1], path)
-        local = project.steps[name].inputs.get("subject")
-        if (isinstance(local, StepReference) and len(parts) == 3
-                or isinstance(local, list) and len(parts) == 4 and int(parts[2]) < len(local)):
-            return _CheckpointSource("step", name, parts)
-        break
+    if author is None:
+        return None
+    path = ("steps", author, *parts)
+    authored = authored_row(project.sweep, key.variant)
+    if authored is not None:
+        for length in range(len(path), 2, -1):
+            origin = authored.patch_origins.get(".".join(path[:length]))
+            if origin is not None and origin[0] == "row":
+                return _CheckpointSource("variant", origin[1], path)
+    local = project.steps[author].inputs.get("subject") if author in project.steps else None
+    if (isinstance(local, StepReference) and len(parts) == 3
+            or isinstance(local, list) and len(parts) == 4 and int(parts[2]) < len(local)):
+        return _CheckpointSource("step", author, parts)
     return None
 
 
@@ -129,7 +117,9 @@ def _checkpoint_sources(project: Project, plan: ProjectPlan) -> dict[RunKey, _Ch
         owner = expansion.patch_authors.get(SUBJECT_CHECKPOINT, key.step)
         source = None
         if origin is None:
-            source = _step_source(project, plan.variant_projects[key.variant], plan, key, template.inputs.get("subject"))
+            source = _step_source(
+                project, plan, key, template.inputs.get("subject"), template.input_authors.get("subject"),
+            )
         elif origin[0] == "sweep_value":
             _, axis, value = origin
             sweep = project.steps[owner].sweep
@@ -144,7 +134,8 @@ def _checkpoint_sources(project: Project, plan: ProjectPlan) -> dict[RunKey, _Ch
 
 
 def _named_source(project: Project, step: str, scope: AxisValueRuns) -> _CheckpointSource | None:
-    for name, candidate in _ancestors(project, step):
+    for name in step_lineage(project.steps, step):
+        candidate = project.steps[name]
         axis = candidate.sweep.axes.get(scope.axis) if candidate.sweep else None
         if isinstance(axis, NamedAxis) and axis.values.get(scope.value) is not None:
             return _CheckpointSource("sweep_value", name, ("sweep", "axes", scope.axis, "values", scope.value))

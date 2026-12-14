@@ -21,13 +21,12 @@ from typing import Literal
 from pydantic import JsonValue
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.effective_success import NotKeptProduct
 from feedbax.contracts.figure_document import FigureDocument
 from feedbax.contracts.jobs import StudioJobSubmission, StudioSubmissionActor
 from feedbax.contracts.outputs import EVALUATE_STATES, SUMMARY, Custody, custody, marked_entry
 from feedbax.contracts.project import (
-    DocumentReference, Project, ProjectValueEdit, RemoveProjectValue, SetProjectValue, Step, StepBase, member_name, restated_keep,
-    step_keep, step_kept_outputs,
+    DocumentReference, Project, ProjectValueEdit, RemoveProjectValue, SetProjectValue, Step, member_name, restated_keep,
+    step_keep, step_kept_outputs, step_lineage,
 )
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.refusal import NotAnOperation, Place, ReadByHeavyStep, Refusal, Refused, ReleaseRefused, UnknownResult
@@ -36,10 +35,11 @@ from feedbax.contracts.result_keeping import StudioKeptResults, StudioPlannedOut
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch, StudioProjectPatchBatch
 from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document
 from feedbax.contracts.stored_regions import StoredRegionResolver
-from feedbax.jobs import JobService, host_absent, run_label
+from feedbax.jobs import JobService, run_label
+from feedbax.job_status import host_absent
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.persistence.outputs import HostFacts, attempts_of, listed_outputs
+from feedbax.persistence.outputs import HostFacts, read_result
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
 from feedbax.persistence.retirement import Release, Released, RetirementRecord, kept_outputs
 from feedbax.planner.project_plan import (
@@ -62,8 +62,7 @@ class MarkedNotKept:
     key: ElementKey | RunKey
     request: str
     outputs: Mapping[str, int]
-    """Each output a release of it drops, by name, with the bytes it drops: the result's own and those of the earlier
-    results it covers."""
+    """Each output marked not kept that the result keeps, by name, with the bytes the result keeps of it."""
     label: str
     """Its step and node or run, as Studio shows them."""
     receipt: str
@@ -228,15 +227,10 @@ class _Node:
 
 def analysis_document(project: Project, step: str) -> str | None:
     """The Analysis document an Analyze step reads: its own, else that of the step it is based on."""
-    seen = set()
-    while step in project.steps and step not in seen:
-        seen.add(step)
-        base = project.steps[step].base
-        if isinstance(base, DocumentReference):
-            return None if base.unresolved or base.pointer else base.document
-        if not isinstance(base, StepBase) or base.unresolved:
-            return None
-        step = base.step
+    lineage = step_lineage(project.steps, step)
+    base = project.steps[lineage[-1]].base if lineage else None
+    if isinstance(base, DocumentReference):
+        return None if base.unresolved or base.pointer else base.document
     return None
 
 
@@ -559,26 +553,16 @@ class ResultKeeping:
         return tuple(request for request, outputs in chosen.items() if self._keep_held_outputs(store, request, outputs))
 
     def _keep_held_outputs(self, store: ImmutableArtifactBlobProvider, request: str, chosen: Chosen) -> bool:
-        """Copy the ``chosen`` outputs of ``request``'s current result that its attempts made not kept, and that the
-        Host still holds, into the Store, verified; then publish, for each attempt that made one, its newest receipt
-        with them kept, named as its job's success, which ends the hold placed for the copy. Whether one was kept. The
-        held objects fall to the release rule, so a reader that bound a not-kept receipt goes on reading them."""
+        """Copy the ``chosen`` outputs of ``request``'s current result that it does not keep, and that the Host still
+        holds, into the Store, verified; then publish its newest receipt with them kept, named as its job's success,
+        which ends the hold placed for the copy. Whether one was kept. The held objects fall to the release rule, so a
+        reader that bound a not-kept receipt goes on reading them."""
         view = SuccessView(store)
         ref = view.authored_ref(request)
         if ref is None:
             return False
-        seen: set[str] = set()
-        made: dict[str, dict[tuple[str, str], NotKeptProduct]] = {}
-        newest: dict[str, ContentObjectRef] = {}
-        for holder, receipt in attempts_of(view, ref, view.read_receipt(ref)):
-            newest.setdefault(receipt.attempt, holder)
-            for role, members in receipt.products.items():
-                for product in members:
-                    if product.name in seen:
-                        continue
-                    seen.add(product.name)
-                    if isinstance(product, NotKeptProduct) and chosen(product.name):
-                        made.setdefault(receipt.attempt, {})[role, product.name] = product
+        reading = read_result(view, ref)
+        made = [item for item in reading.items() if item.state != "kept" and chosen(item.product.name)]
         if not made:
             return False
         try:
@@ -587,24 +571,22 @@ class ResultKeeping:
             if host_absent(error):
                 return False
             raise
-        kept = False
-        for attempt, products in made.items():
-            names = set()
-            for (role, name), product in products.items():
-                content = product.recorded
-                if not store.object_path(ContentObjectRef((content.sha256, content.size))).exists():
-                    if (path := held.get(role, {}).get(name)) is None:
-                        continue
-                    try:
-                        store.store_file(Path(path), sha256=content.sha256, size_bytes=content.size)
-                    except FileNotFoundError:
-                        continue
-                names.add(name)
-            if names:
-                published = view.keep(newest[attempt], names)
-                self.jobs.host.keep_success(attempt, published.ref.model_dump(mode="json"))
-                kept = True
-        return kept
+        names = set()
+        for item in made:
+            content = item.product.recorded
+            if not store.object_path(ContentObjectRef((content.sha256, content.size))).exists():
+                if (path := held.get(item.role, {}).get(item.product.name)) is None:
+                    continue
+                try:
+                    store.store_file(Path(path), sha256=content.sha256, size_bytes=content.size)
+                except FileNotFoundError:
+                    continue
+            names.add(item.product.name)
+        if not names:
+            return False
+        published = view.keep(reading.ref, names)
+        self.jobs.host.keep_success(reading.receipt.attempt, published.ref.model_dump(mode="json"))
+        return True
 
     def hold(self, project_id: str, requests: Iterable[str], *, start_host: bool = False) -> None:
         """Place or renew a viewer's hold on the outputs of ``requests``. With no Host running, nothing is held and
@@ -743,12 +725,11 @@ class ResultKeeping:
             outputs: list[StudioResultOutput] = []
             if (ref := current.get(node.request_id)) is not None:
                 reads = _reads(plan, key)
-                for item in listed_outputs(view, ref, facts):
-                    readers = {
-                        step for role, names, step in reads if role == item.role and (not names or item.name in names)
-                    }
+                for item in read_result(view, ref, facts).items():
+                    name = item.product.name
+                    readers = {step for role, names, step in reads if role == item.role and (not names or name in names)}
                     outputs.append(StudioResultOutput(
-                        role=item.role, name=item.name, size_bytes=item.size, custody=item.custody,
+                        role=item.role, name=name, size_bytes=item.product.recorded.size, custody=item.state,
                         read_by=sorted(readers),
                     ))
             found.append(ResultOutputs(key, node.request_id, tuple(outputs)))

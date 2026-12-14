@@ -51,10 +51,13 @@ def store_files(directory: Path) -> Iterator[Path]:
 
 
 def ref_files(store: ImmutableArtifactBlobProvider) -> Iterator[tuple[str, Path]]:
-    """Every ref of the Store, by name."""
+    """Every ref of the Store, by name: every file under its refs but a dot-file, such as an atomic write's, or one
+    under a dot-folder, which are no refs."""
     root = store.root / "refs"
     for path in store_files(root):
-        yield path.relative_to(root).as_posix(), path
+        name = path.relative_to(root).as_posix()
+        if not any(part.startswith(".") for part in name.split("/")):
+            yield name, path
 
 
 def read_ref_file(store: ImmutableArtifactBlobProvider, name: str, path: Path) -> tuple[bytes, dict]:

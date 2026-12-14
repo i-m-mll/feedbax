@@ -30,7 +30,9 @@ from feedbax.orchestration.session import (
 from feedbax.orchestration.session_jobs import ApprovedSessionRuns, SessionJobs, freeze_saved_delegation
 from feedbax.orchestration.venue_jobs import VenueJobs
 from feedbax.persistence.store_sync import SSHStoreConnection
+from feedbax.process_state import Launched
 from tests.support.hang import HANG_SECONDS
+from tests.support.reach import reached
 
 
 ENVIRONMENT = hashlib.sha256(f"{sys.executable}:{sys.version}".encode()).hexdigest()
@@ -149,19 +151,23 @@ class LocalVenueProvider:
         host_token = secrets.token_hex(24)
         # A venue runs what its lock installs, as a provisioned machine does: the controller's search path stays here.
         environment = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
-        with (directory / "host.log").open("ab") as log:
-            process = subprocess.Popen(
-                [sys.executable, "-m", "feedbax.host", "--root", str(directory / "host")],
-                stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
-                env=environment | self.host_environment | {TOKEN_ENV: host_token},
-            )
-        threading.Thread(target=process.wait, daemon=True).start()
-        write_json(directory / "host-process.json", {"pid": process.pid, "token": host_token})
-        deadline = time.monotonic() + HANG_SECONDS
-        while not socket_path((directory / "host").resolve()).exists():
-            if process.poll() is not None or time.monotonic() >= deadline:
-                raise SessionError(f"Local venue Host did not start. See {directory / 'host.log'}.")
-            time.sleep(.02)
+        root = directory / "host"
+
+        def start(lock: int) -> Launched:
+            with (directory / "host.log").open("ab") as log:
+                process = subprocess.Popen(
+                    [sys.executable, "-m", "feedbax.host", "--root", str(root), "--lock-fd", str(lock)],
+                    stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, pass_fds=(lock,),
+                    env=environment | self.host_environment | {TOKEN_ENV: host_token},
+                )
+            threading.Thread(target=process.wait, daemon=True).start()
+            write_json(directory / "host-process.json", {"pid": process.pid, "token": host_token})
+            return Launched(process.poll, directory / "host.log")
+
+        try:
+            reached(HostClient(root, interpreter=None).kind(), start=start, log=directory / "host.log")
+        except AssertionError as error:
+            raise SessionError(f"Local venue Host did not start. See {directory / 'host.log'}.") from error
         realized = SessionRealization(
             launch=launch, environment=ENVIRONMENT, probe={"python": sys.executable, "placement": {"device": "cpu"}},
         )

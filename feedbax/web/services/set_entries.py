@@ -24,7 +24,7 @@ from feedbax.contracts.studio_sets import (
 )
 from feedbax.project_members import allocate_member_name
 from feedbax.studio.selection import StoredEdit
-from feedbax.web.services.project_folder import ProjectFolderInvalid
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.web.services.trial_scope import _composed, content_edits, set_document_write, set_readers
 
 type EntryCommand = (

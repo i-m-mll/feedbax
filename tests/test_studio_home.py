@@ -15,13 +15,15 @@ import pytest
 
 from feedbax.contracts.refusal import Refused
 from feedbax.cli import main
-from feedbax.desktop import control
 from feedbax.desktop.control import call_control
 from feedbax.desktop.release import AppPaths, addressed_home
 from feedbax.desktop.service import StudioNotRunning, service_at
 from feedbax.home import HOME_VARIABLE
 from feedbax.host import HostClient
+from feedbax import process_state
+from feedbax.process_state import held
 from tests.support.hang import HANG_SECONDS
+from tests.support.home_service import end_service
 from tests.support.host import wait_until
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.saved_project import save_project
@@ -95,7 +97,7 @@ def test_a_busy_installed_service_is_waited_for_and_reported_once(tmp_path, monk
     busy, done = threading.Event(), threading.Event()
     stderr = _Stderr(busy)
     monkeypatch.setattr(sys, "stderr", stderr)
-    monkeypatch.setattr(control, "WAIT_NOTICE_SECONDS", 0)
+    monkeypatch.setattr(process_state, "WAIT_NOTICE_SECONDS", 0)
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     listener.bind(str(address))
     listener.listen()
@@ -203,8 +205,8 @@ def test_a_command_that_finds_studio_installing_waits_for_the_new_service(tmp_pa
 
 def test_a_missing_installed_service_is_reported_and_nothing_is_started(tmp_path, monkeypatch):
     owner = _owner_home(tmp_path, monkeypatch)
-    with pytest.raises(StudioNotRunning, match="Studio is not running at"), service_at(addressed_home(None)):
-        pass
+    with pytest.raises(StudioNotRunning, match="Studio is not running at"):
+        service_at(addressed_home(None))
     assert not (owner / ".feedbax").exists()
 
 
@@ -238,11 +240,13 @@ def test_a_host_a_backend_starts_ends_when_the_backend_is_killed(tmp_path):
     finally:
         backend.send_signal(signal.SIGKILL)
         backend.wait(HANG_SECONDS)
-    wait_until(lambda: not HostClient(root, interpreter=None)._host_lock_held())
+    wait_until(lambda: not held(root / "host.lock"))
 
 
-@pytest.mark.real_process("`feedbax run` must start a real Host in a named home that keeps running after it exits.")
-def test_run_starts_a_host_in_a_named_home_that_outlives_it(tmp_path):
+@pytest.mark.real_process(
+    "`feedbax run` must start a real Service and a real Host in a named home that keep running after it exits."
+)
+def test_run_starts_a_service_and_a_host_in_a_named_home_that_outlive_it(tmp_path):
     home = tmp_path / "home"
     declaration = _write_project(tmp_path / "project")
     env = {key: value for key, value in os.environ.items() if key != HOME_VARIABLE}
@@ -254,10 +258,11 @@ def test_run_starts_a_host_in_a_named_home_that_outlives_it(tmp_path):
     root = paths.host
     try:
         assert result.returncode == 0, result.stderr
-        with pytest.raises(OSError):
-            call_control(paths.service_socket, "health", timeout=HANG_SECONDS)
+        assert call_control(paths.service_socket, "health", timeout=HANG_SECONDS)["status"] == "ready"
+        end_service(paths)
         host = HostClient(root, interpreter=None)
-        assert host.jobs(), "the Host that outlived the command holds its jobs"
+        assert host.jobs(), "the Host that outlived the command and the Service holds its jobs"
     finally:
+        end_service(paths)
         if _answering(root):
             HostClient(root, interpreter=None).shutdown("force")

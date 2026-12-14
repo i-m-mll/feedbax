@@ -244,13 +244,13 @@ class _Check:
         for attempt, ref in committed.attempt_refs().items():
             try:
                 self.record(ref)
-                closure.receipt_for_attempt(attempt)
-                for receipt in (ref, *closure.earlier_receipts(ref)):
+                _, newest = closure.receipt_for_attempt(attempt)
+                for receipt in closure.custody_receipts(ref, newest):
                     closure.walk(StoreClosureRef(roots=(ReceiptRoot(receipt=receipt),), include_ancestry=True))
             except (ValueError, OSError, KeyError) as error:
                 self.incomplete(f"successful attempt {attempt}", str(error))
         for name, path in ref_files(self.store):
-            if name.startswith(f"{ATTEMPT_REFS}/") or any(part.startswith(".") for part in name.split("/")):
+            if name.startswith(f"{ATTEMPT_REFS}/"):
                 continue
             try:
                 self.ref(closure, name, read_ref_file(self.store, name, path)[1])

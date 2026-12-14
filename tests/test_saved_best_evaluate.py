@@ -52,10 +52,10 @@ def test_best_preserves_each_producers_task_when_applying_the_same_keyed_edit():
         parameters = RolloutParameters.model_validate(decoded.spec.params)
         rank = decoded.inputs["subject"][0].reference
         assert isinstance(rank, BestRank)
-        assert set(parameters.best_variant_tasks) == {candidate.key for candidate in rank.candidates}
+        assert set(parameters.best_variant_tasks) == {candidate.request_id for candidate in rank.candidates}
         chances = []
         for candidate in rank.candidates:
-            replacement, = parameters.for_best_candidate(candidate.key).variation
+            replacement, = parameters.for_best_candidate(candidate.request_id).variation
             assert replacement.path == "task"
             cue = next(epoch for epoch in replacement.value["epochs"] if epoch["id"] == "cue")
             assert cue["end"]["max_steps"] == 22

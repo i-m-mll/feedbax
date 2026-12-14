@@ -432,7 +432,6 @@ def test_managed_train_stores_only_scientific_model_names(authored):
     from tests.support.application_registry import new_application_registry_bundle
     from feedbax.compiler.model_document import complete_model_fields
     from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-    from feedbax.contracts.request_identity import request_id
 
     components = new_application_registry_bundle().components
     plan = compile_project(Project.model_validate(document_project(authored)), application_registries(components=components))
@@ -452,7 +451,6 @@ def test_managed_train_stores_only_scientific_model_names(authored):
     effective = complete_model_fields(authored[1], components)
     assert restored.scientific_projection(keyed_root_ports=True) == effective.scientific_projection(keyed_root_ports=True)
     assert encode_request(decoded.spec, decoded.inputs).data == data
-    assert identity != request_id("train", stored["spec"], decoded.inputs)
 
     for previous_schema in ("feedbax.request.train.documents.v2", "feedbax.request.train.documents.v3"):
         previous = stored | {"schema": previous_schema}

@@ -8,7 +8,7 @@ import pytest
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import CheckpointSeriesValue, success_content_ref
-from feedbax.host.light_jobs import dataset_member
+from feedbax.persistence.dataset import dataset_member
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView

@@ -1,22 +1,28 @@
-"""The app's one owner of remote runs, served to environment backends over the app's control socket."""
+"""The app's one owner of remote runs, which the home backend keeps and serves on its control socket to the project
+backends and the Service."""
 
 from __future__ import annotations
 
 import http.client
 import json
+import socket
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import suppress
 from pathlib import Path
-from threading import Lock
+from threading import Event, Thread
 from time import monotonic
 from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import FastAPI, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.concurrency import run_in_threadpool
 from pydantic import TypeAdapter
 
 from feedbax.contracts.base import StrictModel
+from feedbax.contracts.project_resolution import RunKey
+from feedbax.contracts.request_refs import RequestId
 from feedbax.contracts.train_guard import Guard
 from feedbax.contracts.jobs import (
     RemoteQuoteRequest, RemoteRunsState, StopMode, StudioActivityJob, StudioJobEventHistory, StudioJobStopItem,
@@ -25,7 +31,9 @@ from feedbax.contracts.jobs import (
     RunPodConnectMethod, RunPodEmailCode, RunPodEmailCodeSent, RunPodKeyMethod, RunPodMachine, RunPodMachineAdded,
     RunPodMachineOffers, RunPodNoAccount,
 )
-from feedbax.desktop.control import CONTROL_ROUTE, _LocalConnection
+from feedbax.desktop.control import (
+    REMOTE_RUNS_ROUTE as ROUTE, STREAM_REPEAT_SECONDS, STREAM_SILENCE_SECONDS, _LocalConnection,
+)
 from feedbax.contracts.refusal import AnyRefusal, Refused
 from feedbax.host.logs import LogPart
 from feedbax.host.protocol import JsonObject
@@ -36,7 +44,6 @@ from feedbax.orchestration.session_jobs import Delegation
 from feedbax.web.families import family_refused
 from feedbax.web.services.remote_runs import RemoteRunsOwner
 
-ROUTE = CONTROL_ROUTE + "/remote-runs"
 _Fault = Literal["refused"]
 
 
@@ -75,6 +82,12 @@ class _Close(StrictModel):
     session_id: UUID
 
 
+class _DismissOpening(StrictModel):
+    project: str
+    store: Path
+    key: RunKey
+
+
 class _Spending(StrictModel):
     change: StudioSpendingChange
 
@@ -104,7 +117,7 @@ def _fault(error: Exception) -> dict:
 
 
 def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Callable[[], JobService]) -> None:
-    """Serve ``owner``'s commands on the control socket; ``local`` is the app backend's own Jobs."""
+    """Serve ``owner``'s commands on the control socket; ``local`` is the home backend's own Jobs."""
 
     def answer(command: Callable[[], Any]) -> Any:
         try:
@@ -113,9 +126,26 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
             return JSONResponse(_fault(error), status_code=409)
 
     @app.get(ROUTE + "/state", include_in_schema=False)
-    def state(after: int | None = None):
-        document = owner.state(after)
+    def state(after: int | None = None, wait: float = 0):
+        document = owner.state(after, min(wait, STREAM_REPEAT_SECONDS))
         return Response(status_code=204) if document is None else document
+
+    @app.get(ROUTE + "/states", include_in_schema=False)
+    async def states():
+        """The document and then each new one, a JSON line each; while none follows for `STREAM_REPEAT_SECONDS`, a
+        ``{"seconds": n}`` line, so that a follower limits the owner's silence."""
+
+        async def lines() -> AsyncIterator[bytes]:
+            after, since = None, monotonic()
+            while True:
+                document = await run_in_threadpool(owner.state, after, STREAM_REPEAT_SECONDS)
+                if document is None:
+                    yield (json.dumps({"seconds": round(monotonic() - since)}) + "\n").encode()
+                    continue
+                after, since = document.version, monotonic()
+                yield document.model_dump_json().encode() + b"\n"
+
+        return StreamingResponse(lines(), media_type="application/x-ndjson")
 
     @app.post(ROUTE + "/quote", include_in_schema=False)
     def quote(body: RemoteQuoteRequest):
@@ -151,6 +181,10 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
     def acknowledge(body: _Job):
         return answer(lambda: owner.acknowledge(local(), body.job_id))
 
+    @app.post(ROUTE + "/dismiss-opening", include_in_schema=False)
+    def dismiss_opening(body: _DismissOpening):
+        return answer(lambda: list(owner.dismiss_opening(body.project, body.store, body.key)))
+
     @app.post(ROUTE + "/close", include_in_schema=False)
     def close(body: _Close):
         return answer(lambda: owner.close(body.session_id))
@@ -158,6 +192,10 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
     @app.post(ROUTE + "/spending", include_in_schema=False)
     def change_spending(body: _Spending):
         return answer(lambda: owner.change_spending(body.change))
+
+    @app.get(ROUTE + "/live-sessions", include_in_schema=False)
+    def live_sessions():
+        return {"sessions": [str(session) for session in owner.live_sessions()]}
 
     @app.get(ROUTE + "/runpod-account", include_in_schema=False)
     def runpod_account():
@@ -204,6 +242,10 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
         ))
 
 
+_FOLLOW_PAUSE = 0.5
+_FOLLOW_PAUSE_LIMIT = 30.0
+"""The pauses before a lost stream of the owner's documents is opened again: the first, and the longest."""
+
 _RAISE: dict[_Fault, Callable[[dict], Exception]] = {
     "refused": lambda reply: Refused(*_REFUSALS.validate_python(reply["refusals"])),
 }
@@ -215,14 +257,11 @@ _OFFERS = TypeAdapter(RunPodMachineOffers | RunPodNoAccount)
 
 
 class RemoteRunsClient:
-    """The app's owner of remote runs, as an environment backend reaches it."""
+    """The app's owner of remote runs, as a project backend reaches it."""
 
-    def __init__(self, control: Path, *, refresh_seconds: float = 0.75) -> None:
+    def __init__(self, control: Path, controllers: tuple[Path, ...] = ()) -> None:
         self.control = control
-        self.refresh_seconds = refresh_seconds
-        self._lock = Lock()
-        self._state: RemoteRunsState | None = None
-        self._fetched = float("-inf")
+        self.controllers = controllers
 
     def _call(self, action: str, body: StrictModel | str | None = None, *, timeout: float = 30) -> Any:
         """``body`` is sent as JSON in UTF-8; a string is sent as it is, for a body that carries a secret."""
@@ -253,18 +292,60 @@ class RemoteRunsClient:
             raise SessionError("Studio's machines refused this project's request.")
         return reply
 
-    def state(self, after: int | None = None) -> RemoteRunsState | None:
-        with self._lock:
-            current, fetched = self._state, self._fetched
-        if current is None or monotonic() - fetched >= self.refresh_seconds / 2:
-            known = current.version if current is not None else None
-            raw = self._call(f"state?after={known}" if known is not None else "state")
-            if raw is not None:
-                current = RemoteRunsState.model_validate(raw)
-            assert current is not None
-            with self._lock:
-                self._state, self._fetched = current, monotonic()
-        return None if current.version == after else current
+    def state(self, after: int | None = None, wait: float = 0) -> RemoteRunsState | None:
+        query = "&".join(
+            part for part in (f"after={after}" if after is not None else "", f"wait={wait}" if wait else "") if part
+        )
+        raw = self._call(f"state?{query}" if query else "state", timeout=wait + 30)
+        return RemoteRunsState.model_validate(raw) if raw is not None else None
+
+    def follow(self, receive: Callable[[RemoteRunsState | None], None]) -> Callable[[], None]:
+        """Follow the owner's documents on one stream through the Service; a stream that ends or falls silent for
+        `STREAM_SILENCE_SECONDS` is opened again after a growing pause."""
+        stopped = Event()
+        held: list[socket.socket] = []
+
+        def connected(sock: socket.socket) -> None:
+            held.append(sock)
+            if stopped.is_set():
+                sock.shutdown(socket.SHUT_RDWR)
+
+        def read() -> None:
+            pause = _FOLLOW_PAUSE
+            while not stopped.is_set():
+                connection = _LocalConnection(self.control, timeout=STREAM_SILENCE_SECONDS, connected=connected)
+                try:
+                    connection.request("GET", f"{ROUTE}/states")
+                    with connection.getresponse() as response:
+                        if response.status != 200:
+                            raise http.client.HTTPException(f"HTTP {response.status}")
+                        for line in response:
+                            if stopped.is_set():
+                                return
+                            if line.startswith(b'{"seconds"'):
+                                continue
+                            receive(RemoteRunsState.model_validate_json(line))
+                            pause = _FOLLOW_PAUSE
+                except (OSError, http.client.HTTPException, ValueError) as error:
+                    if not stopped.is_set():
+                        print(f"Studio's machines stopped answering this project: {error}", file=sys.stderr, flush=True)
+                finally:
+                    connection.close()
+                    held.clear()
+                if stopped.is_set():
+                    return
+                receive(None)
+                stopped.wait(pause)
+                pause = min(pause * 2, _FOLLOW_PAUSE_LIMIT)
+
+        def stop() -> None:
+            stopped.set()
+            for sock in tuple(held):
+                with suppress(OSError):
+                    sock.shutdown(socket.SHUT_RDWR)
+
+        Thread(target=read, name="remote-runs-follow", daemon=True).start()
+        return stop
 
     def quote_machine(self, body: RemoteQuoteRequest) -> StudioMachineQuote:
         return StudioMachineQuote.model_validate(self._call("quote", body, timeout=120))
@@ -297,6 +378,9 @@ class RemoteRunsClient:
     def acknowledge(self, local: JobService, job_id: str) -> StudioActivityJob | None:
         raw = self._call("acknowledge", _Job(job_id=job_id))
         return StudioActivityJob.model_validate(raw) if raw is not None else None
+
+    def dismiss_opening(self, project: str, store: Path, key: RunKey) -> tuple[RequestId, ...]:
+        return tuple(self._call("dismiss-opening", _DismissOpening(project=project, store=store, key=key)))
 
     def close(self, session_id: UUID) -> None:
         self._call("close", _Close(session_id=session_id), timeout=120)
@@ -345,15 +429,5 @@ class RemoteRunsClient:
     def venue_log(self, job_id: str, *, start: int | None, limit: int, wait: float) -> LogPart | None:
         return self._call("log", _Log(job_id=job_id, start=start, limit=limit, wait=wait), timeout=wait + 30)["log"]
 
-    def advance_openings(self) -> None:
-        """The owner advances its openings in the app's backend."""
-
-    def observe(self, local_jobs: JobService) -> None:
-        """The owner observes its machines in the app's backend."""
-
-    def stop_collection(self) -> None:
-        """The owner collects in the app's backend."""
-
     def live_sessions(self) -> tuple[UUID, ...]:
-        """The owner answers whether Studio is idle in the app's backend."""
-        return ()
+        return tuple(UUID(session) for session in self._call("live-sessions")["sessions"])

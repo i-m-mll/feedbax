@@ -5,11 +5,13 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 from pydantic import JsonValue
 
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
+from feedbax.contracts.expression_values import DrawValue, Level, ValueBase
 from feedbax.contracts.rollout import CannotRun
 from feedbax.contracts.trial_clock import (
     TrialBoundarySummary,
@@ -25,6 +27,25 @@ from feedbax.contracts.trial_clock import (
     TrialSeriesSummary,
 )
 from feedbax.contracts.trial_record import TaskTimelineCue, TrialRecord
+
+if TYPE_CHECKING:
+    from feedbax.contracts.task_document import TaskDocument
+    from feedbax.tasks.document import TrialSource
+
+
+def discrete_trial_variables(task: TrialSource, document: TaskDocument | None) -> tuple[str, ...]:
+    """The Task variables a trial clock groups by: those with one value per trial that take a finite set of values, a
+    discrete type or one the evaluation's validation trials or Set axes assign."""
+    choices = {
+        variable.id for variable in document.variables
+        if isinstance(variable.value, DrawValue) and variable.value.family == "choice"
+    } if document is not None else set()
+    if document is not None:
+        choices.update(document.validation_trials[0].variables, document.validation_set_axes)
+    return tuple(
+        value.id for value in task.interface.variables
+        if value.level < Level.STEP and (value.type.base != ValueBase.REAL or value.id in choices)
+    )
 
 
 @dataclass(frozen=True)
@@ -75,8 +96,9 @@ def align_trials(
     for record in records:
         time = record.state_time
         reached = [cue for cue in record.timeline if cue.start >= 0]
-        if not len(time) or any(not cue.start <= cue.end < len(time) for cue in reached):
-            raise ValueError("Recorded epoch boundaries fall outside the trial's state samples.")
+        assert len(time) and all(cue.start <= cue.end < len(time) for cue in reached), (
+            f"Recorded epoch boundaries of trial {record.id!r} fall outside its state samples."
+        )
         end = max((cue.end for cue in reached), default=len(time) - 1)
         origin = trial_origin(record, selection.align)
         alignment = TrialClockAlignment(

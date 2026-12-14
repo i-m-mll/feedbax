@@ -20,8 +20,8 @@ from fastapi.testclient import TestClient
 import pytest
 
 from feedbax.desktop.__main__ import _register_stop
-from feedbax.desktop.control import Endpoint, call_control
-from feedbax.desktop.transport import DesktopTransport, ScriptedWindows
+from feedbax.desktop.control import call_control
+from feedbax.desktop.transport import ControlRouter, ScriptedWindows
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
 from tests.support.uvicorn_thread import serving
@@ -44,27 +44,38 @@ class Runtime:
         self.hold = hold
         self.deciding = threading.Event()
 
-    def snapshot(self) -> dict:
-        return {"accepting": True}
-
     async def stop(self, disposition: str) -> dict:
         self.deciding.set()
         if self.hold is not None:
             assert await asyncio.to_thread(self.hold.wait, HANG_SECONDS)
-        return {"status": "ready_to_stop", "disposition": disposition, "jobs": self.snapshot()}
+        return {"status": "ready_to_stop", "disposition": disposition}
 
 
-def _service(runtime: Runtime, windows: ScriptedWindows) -> tuple[DesktopTransport, SimpleNamespace]:
+class _HomeBackend:
+    """Backends whose every window is served at once by the home backend."""
+
+    def ticket(self, window, *, preparing, starting, routed) -> dict:
+        routed(None)
+        return {"state": "ready", "origin": "http://127.0.0.1:41235", "generation": "g", "ticket": "t"}
+
+    def location(self, project_id):
+        return None
+
+
+def _service(
+    runtime: Runtime, windows: ScriptedWindows, locations: Any = None,
+) -> tuple[ControlRouter, SimpleNamespace]:
     app = FastAPI()
-    app.state.desktop_jobs = runtime
-    transport = DesktopTransport(app, Endpoint.create(41235))
+    transport = ControlRouter(app)
     server = SimpleNamespace(should_exit=False)
-    transport.register_ticket_route(lambda: server.should_exit, windows=windows)
-    _register_stop(app, server, windows)
+    transport.register_ticket_route(
+        lambda: server.should_exit, backends=_HomeBackend(), locations=locations, windows=windows,
+    )
+    _register_stop(app, server, windows, runtime)
     return transport, server
 
 
-def _control(transport: DesktopTransport) -> TestClient:
+def _control(transport: ControlRouter) -> TestClient:
     async def unix_socket(scope, receive, send):
         await transport({**scope, "server": None}, receive, send)
 
@@ -72,7 +83,7 @@ def _control(transport: DesktopTransport) -> TestClient:
 
 
 @contextmanager
-def _served(transport: DesktopTransport) -> Iterator[Path]:
+def _served(transport: ControlRouter) -> Iterator[Path]:
     with TemporaryDirectory(prefix="fbx-", dir="/tmp") as short, \
             socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
         path = Path(short) / "service.sock"
@@ -109,11 +120,10 @@ def test_a_killed_scripts_window_stops_deferring_the_stop(tmp_path):
 def test_a_scripted_ticket_that_does_not_open_leaves_no_window(tmp_path, opening):
     """Mistake: a script whose window was refused, or whose opening raised, still defers every deploy."""
     windows = ScriptedWindows()
-    transport, _ = _service(Runtime(), windows)
-    folders = SimpleNamespace(select_native_folder=lambda *_: (_ for _ in ()).throw(
+    locations = SimpleNamespace(folder=lambda *_: (_ for _ in ()).throw(
         FileNotFoundError("gone") if opening == "refused" else RuntimeError("defect"),
     ))
-    transport.app.state.project_folders = folders
+    transport, _ = _service(Runtime(), windows, locations)
     body = {"project_folder": str(tmp_path / "missing"), "client": {"name": "script.py", "pid": 4242}}
     with _control(transport) as control:
         if opening == "refused":

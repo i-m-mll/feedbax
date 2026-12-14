@@ -59,6 +59,7 @@ const statuses: [StatusMarkStatus, string][] = [
   ['not_run', 'Not run'], ['starting', 'Starting'], ['stopping', 'Stopping'], ['collecting', 'Downloading'],
   ['awaiting_authorization', 'Needs approval'], ['blocked', 'Blocked'], ['stopped', 'Stopped'],
   ['interrupted', 'Interrupted'], ['corrupt', 'Damaged'], ['removed', 'Result removed'],
+  ['not_known', 'Not known'],
 ];
 
 const seenStatuses: [SeenRun['status'], string][] = [

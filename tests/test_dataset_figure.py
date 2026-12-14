@@ -16,6 +16,7 @@ from feedbax.analysis.report_document import (
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, FieldDescriptor, TrialFigureTime
 from feedbax.contracts.effective_success import BoundMember, success_content_ref
 from feedbax.contracts.figure_document import (
+    PLOTLY_MEDIA_TYPE,
     FigureBindingError,
     FigureDocument,
     FigureLayerOmission,
@@ -26,7 +27,7 @@ from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember
 from feedbax.contracts.report_document import ReportDocument
 from feedbax.contracts.request_identity import decode_request, encode_request
-from feedbax.contracts.request_refs import ContentRef, InputMember, ProductRef
+from feedbax.contracts.request_refs import ALONE_KEY, ContentRef, InputMember, ProductRef
 from feedbax.contracts.request_specs import RenderRequestSpec
 from feedbax.contracts.rollout import STATES_SCHEMA
 from feedbax.contracts.studio_figure import FigureNames, FigureProduct
@@ -165,12 +166,12 @@ def test_published_speed_figure_keeps_trial_order_and_checkpoint_samples(tmp_pat
     encoded = encode_request(
         RenderRequestSpec(document=document, names=names),
         {"speed": (InputMember(
-            key="speed", reference=ProductRef(request_id="analyze:" + "a" * 64, role="speed"),
+            reference=ProductRef(request_id="analyze:" + "a" * 64, role="speed"),
         ),)},
     )
     request = decode_request(encoded.data, encoded.documents.__getitem__)
     bindings = {"speed": (BoundMember(
-        key="speed", content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
+        key=ALONE_KEY, content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
         descriptor={"descriptor_sha256": ref.descriptor_sha256},
     ),)}
     saved = _compute(store, request, bindings, "render-attempt", *validate_light_request(request, registry=operation_application()))
@@ -257,12 +258,12 @@ def test_velocity_report_references_the_saved_band_with_condition_order_and_phys
     encoded = encode_request(
         RenderRequestSpec(document=document),
         {"summary": (InputMember(
-            key="summary", reference=ProductRef(request_id="analyze:" + "a" * 64, role="summary"),
+            reference=ProductRef(request_id="analyze:" + "a" * 64, role="summary"),
         ),)},
     )
     request = decode_request(encoded.data, encoded.documents.__getitem__)
     bindings = {"summary": (BoundMember(
-        key="summary",
+        key=ALONE_KEY,
         content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
         descriptor={"descriptor_sha256": ref.descriptor_sha256},
     ),)}
@@ -302,7 +303,7 @@ def test_report_shares_repeated_figure_content_and_checks_omissions_before_rende
             ],
         }
     )
-    content = ContentRef(sha256="a" * 64, size=100, media_type="application/json")
+    content = ContentRef(sha256="a" * 64, size=100, media_type=PLOTLY_MEDIA_TYPE)
     figures = {
         "velocity": (FigureView(PlotlyFigureProduct(content=content), 450),),
         "comparison": (FigureView(PlotlyFigureProduct(
@@ -733,7 +734,7 @@ def test_report_repeats_a_view_once_per_run():
 
     def figure(letter: str) -> PlotlyFigureProduct:
         return PlotlyFigureProduct(
-            content=ContentRef(sha256=letter * 64, size=1, media_type="application/json"),
+            content=ContentRef(sha256=letter * 64, size=1, media_type=PLOTLY_MEDIA_TYPE),
         )
 
     def table(cell: str) -> TableContent:

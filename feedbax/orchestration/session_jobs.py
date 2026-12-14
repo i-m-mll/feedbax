@@ -4,25 +4,27 @@ from __future__ import annotations
 
 from base64 import b64encode
 import json
-import sqlite3
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import closing
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+import sqlite3
 from secrets import token_urlsafe
+import time
 from typing import TYPE_CHECKING, Literal, NamedTuple, Never
 from uuid import UUID
 
-from pydantic import Field, JsonValue
+from pydantic import Field, JsonValue, TypeAdapter
 
-from feedbax.contracts.refusal import Refused
-from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
+from feedbax.contracts.refusal import AdmissionLost, OutputUnreadable, ProducerHasNoResult, Refusal, Refused
+from feedbax.host.protocol import HostDefect
+from feedbax.contracts.artifact_custody import ContentBinding, ContentObjectRef, StoreTransferProgress
+from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
 from feedbax.contracts.execution_target import SESSION_RUN_KINDS, OpeningStep, SessionTarget, TargetId
 from feedbax.contracts.jobs import JobStatus, StudioJobSubmission
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_refs import RequestId
-from feedbax.contracts.strict_json import strict_model_validate_json
+from feedbax.contracts.strict_json import strict_json_loads, strict_model_validate_json, strict_validate_json
 from feedbax.host.plan_history import plan_run_key
 from feedbax.host import logs as host_logs
 from feedbax.host.protocol import LIVE_STATES, EventPage, HostCursor, StopMode
@@ -30,22 +32,32 @@ from feedbax.host.records import JobsSnapshot
 from feedbax.jobs import JobConflict, JobService, attempt_evidence, resumed_run, take_custody
 from feedbax.orchestration.session import (
     Digest, Nonnegative, SessionAuthorization, SessionDriver, SessionError, SessionModel,
-    SessionOpeningFailed, SessionOpeningRejected, SessionRecord, SessionRequest,
+    SessionOpeningFailed, SessionOpeningRejected, SessionRecord, SessionRequest, DELEGATION_SHOWN, JOURNAL_INDEXES,
+    UNSETTLED_OPENINGS, recorded_db, recorded_tables,
 )
-from feedbax.orchestration.venue_history import VenueHistory
+from feedbax.orchestration.venue_history import RESULT_CHANGED_HERE, VenueHistory
 from feedbax.project_folder import ProjectFolder, SavedProjectPlans, SettledProjectPlan
 from feedbax.contracts.request_refs import ProductRef
 from feedbax.contracts.store_closure import StoreClosureRef
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.contracts.effective_success import last_checkpoint
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.method_checkpoint import checkpoint_content_ref
 from feedbax.persistence.ssh_store import RemoteStore
 from feedbax.persistence.store_sync import deliver_success, deliver_train_job, sync_store
+from feedbax.persistence.outputs import Last, Names, Read, checkpoint_read, resolve
 from feedbax.persistence.train_start import last_checkpoint_content
-from feedbax.planner.project_plan import planned_input_groups
+from feedbax.planner.project_plan import PlannedRun, planned_input_groups
 
 if TYPE_CHECKING:
     from feedbax.orchestration.venue_jobs import VenueJobs
+
+
+_ROWS = TypeAdapter(tuple[RunKey, ...])
+"""Rows as a delegation records them: its `run_keys` and its `ended_rows`."""
+
+_REPLY_INTERVAL = 1.0
+"""Seconds between reads of a venue admission that is still running."""
 
 
 class Delegation(SessionModel):
@@ -65,10 +77,12 @@ class Delegation(SessionModel):
     until: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
     """The update each delegated Train attempt stops at; none runs it to the end."""
     continues: tuple[dict[str, JsonValue], ...] = Field(default=(), exclude_if=lambda value: not value)
-    """For a Resume: the attempt the one delegated Train continues, last, after the attempts it continues in turn.
-
-    Each names its entry in this Mac's Store, which is shipped to the venue's Store (``continued_attempts``).
-    """
+    """For a Resume: the attempt the one delegated Train continues, last, naming its newest publication in this Mac's
+    Store, which is shipped to the venue's Store with what the venue lacks of the attempts it continues
+    (``continued_attempts``). A delegation saved before publications were chained also names those attempts first."""
+    predecessors: dict[RequestId, ContentObjectRef] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """The receipt here of each delegated row's current result when it was approved. The machine's Store has none of
+    it, so the row runs there, and its attempt names that receipt as the result it supersedes."""
 
     @property
     def resumed(self) -> str | None:
@@ -77,50 +91,91 @@ class Delegation(SessionModel):
 
 
 def continued_attempts(store: ImmutableArtifactBlobProvider, request: RequestId, job_id: str) -> tuple[dict[str, JsonValue], ...]:
-    """Train attempt ``job_id`` and those it continues, earliest first, as entries in ``store`` name them: what a
-    machine needs to resume it."""
-    from feedbax.persistence.train_job import held_train_job_ref, train_lineage
+    """Train attempt ``job_id`` with its newest publication in ``store``: what a machine needs to resume it, since its
+    publications' chain reaches those of the attempts it continues."""
+    from feedbax.persistence.train_job import read_named_train_job
 
-    lineage = train_lineage(store, request, job_id)
-    if not lineage or lineage[0].attempt != job_id:
+    job = read_named_train_job(store, job_id)
+    if job is None:
         raise JobConflict("This run has no checkpoint to resume.")
-    chain = []
-    for entry in reversed(lineage):
-        ref = held_train_job_ref(store, entry.attempt)
-        assert ref is not None, "an entry train_lineage read is named in the Store"
-        chain.append({"id": entry.attempt, "request": request, "train_entry": ref.model_dump(mode="json")})
-    return tuple(chain)
+    if job.request.id != request:
+        raise ValueError("A Train attempt's publication names a different request")
+    return ({"id": job_id, "request": request, "train_entry": job.ref.model_dump(mode="json")},)
 
 
-def _ship_upstream(source: ImmutableArtifactBlobProvider, destination: RemoteStore, requests: Sequence[RequestId]) -> None:
-    """Admit at ``destination`` the committed result of each request in ``source``, and each Train's last checkpoint
-    as ``source`` holds it, named for its transaction.
+class _Shipped(NamedTuple):
+    request: RequestId
+    receipt: ContentObjectRef
+    attempt: str
+    checkpoint: tuple[CheckpointLatestPointer, ContentBinding] | None
+    """A Train's last checkpoint, as the Store names it for its transaction; None for any other result."""
 
-    A request with no committed result here, or a Train whose last checkpoint ``source`` does not hold, is left for
-    the venue's admission to refuse.
+
+def _shipment(view: SuccessView, delegated: Delegation) -> tuple[_Shipped, ...]:
+    """What ``delegated`` ships to a machine: each upstream request's result, with a Train's last checkpoint.
+
+    Raises Refused when an upstream result or its last checkpoint is absent.
     """
-    view = SuccessView(source)
-    for request in requests:
+    shipped = []
+    for request in delegated.upstream:
         if (receipt := view.authored_ref(request)) is None:
-            continue
+            raise Refused(ProducerHasNoResult(producer=request))
         success = view.read_receipt(receipt)
-        deliver_success(source, destination, receipt, attempt=success.attempt, request_id=request)
-        if success.continuation is None:
-            continue
-        try:
-            pointer, content = last_checkpoint_content(view, success, request)
-        except ValueError:
-            continue
-        sync_store(
-            source, destination, StoreClosureRef(roots=(content.tree,)),
-            destination_ref=checkpoint_content_ref(pointer.transaction_id),
-        )
+        checkpoint = None
+        if last_checkpoint(success) is not None:
+            try:
+                checkpoint = last_checkpoint_content(view, success, request)
+            except ValueError:
+                raise Refused(OutputUnreadable(producer=request, output="checkpoint")) from None
+        shipped.append(_Shipped(request, receipt, success.attempt, checkpoint))
+    return tuple(shipped)
+
+
+def _ship(source: ImmutableArtifactBlobProvider, destination: RemoteStore, shipment: Sequence[_Shipped]) -> None:
+    """Admit at ``destination`` each shipped result, and each shipped checkpoint named for its transaction."""
+    for item in shipment:
+        deliver_success(source, destination, item.receipt, attempt=item.attempt, request_id=item.request)
+        if item.checkpoint is not None:
+            pointer, content = item.checkpoint
+            sync_store(
+                source, destination, StoreClosureRef(roots=(content.tree,)),
+                destination_ref=checkpoint_content_ref(pointer.transaction_id),
+            )
+
+
+def _refuse_unshippable(store: ImmutableArtifactBlobProvider, runs: Sequence[PlannedRun], delegated: Delegation) -> None:
+    """Raise Refused when anything ``delegated`` must ship is absent from ``store``: an upstream result, the outputs
+    of it ``runs`` read, as a machine reads them (from the Store, never this Mac's scratch), or a Train's last
+    checkpoint."""
+    view = SuccessView(store)
+    upstream = set(delegated.upstream)
+    refusals: list[Refusal] = []
+    for run in runs:
+        for bindings in planned_input_groups(run).values():
+            for binding in bindings:
+                reference = binding.member.reference
+                if not isinstance(reference, ProductRef) or reference.request_id not in upstream:
+                    continue
+                for result in resolve(_read(reference, binding.items), view):
+                    if isinstance(result, Refusal) and result not in refusals:
+                        refusals.append(result)
+    if refusals:
+        raise Refused(*refusals)
+    _shipment(view, delegated)
+
+
+def _read(reference: ProductRef, items: Sequence[str]) -> Read:
+    """The read a delegated row makes of ``reference``."""
+    if (read := checkpoint_read(reference)) is not None:
+        return read
+    return Read(reference.request_id, reference.role, Names(tuple(items)) if items else Last())
 
 
 def _ship_continued(
     source: ImmutableArtifactBlobProvider, destination: RemoteStore, attempts: Sequence[Mapping[str, JsonValue]],
 ) -> None:
-    """Admit at ``destination`` each resumed attempt's entry, as ``source`` holds it."""
+    """Admit at ``destination`` each resumed attempt's newest publication, as ``source`` holds it, sending what
+    ``destination`` lacks."""
     for attempt in attempts:
         deliver_train_job(
             source, destination, ContentObjectRef.model_validate(attempt["train_entry"]),
@@ -155,28 +210,35 @@ def freeze_saved_delegation(
         if isinstance(binding.member.reference, ProductRef)
     }
     text = folders.read_authored_snapshot(reviewed.project_id, revision=reviewed.revision, exact=True)
-    return Delegation(
+    store = ImmutableArtifactBlobProvider(reviewed.store_path)
+    view = SuccessView(store)
+    delegated = Delegation(
         project=reviewed.project_id, revision=reviewed.revision, semantic_root=reviewed.semantic_root,
         run_keys=tuple(run_keys), request_ids=requests,
         files={name: b64encode(data).decode("ascii") for name, data in text.files.items()},
         local_store=str(reviewed.store_path), project_root=str(reviewed.project_root),
         environment=str(environment) if environment is not None else None,
         upstream=tuple(sorted(read - set(requests))), until=until, continues=tuple(continues),
+        predecessors={request: ref for request in requests if (ref := view.authored_ref(request)) is not None},
     )
+    _refuse_unshippable(store, [selected[key] for key in run_keys], delegated)
+    return delegated
 
 
 def _create_journal(driver: SessionDriver) -> None:
+    # The controller database is brought to `RECORDS_VERSION` before its journal is read.
+    VenueHistory(driver)
     with driver.connection() as db:
         db.executescript(
-            """
+            f"""
             CREATE TABLE IF NOT EXISTS session_delegations(
-                session TEXT NOT NULL, token TEXT NOT NULL, request TEXT NOT NULL, submission TEXT,
-                PRIMARY KEY(session, token)
+                session TEXT NOT NULL, token TEXT NOT NULL, request TEXT NOT NULL, submission TEXT, failure TEXT,
+                ended_rows TEXT NOT NULL DEFAULT '[]', PRIMARY KEY(session, token)
             );
             CREATE TABLE IF NOT EXISTS session_openings(
-                session TEXT PRIMARY KEY, approval TEXT NOT NULL, adoption_token TEXT NOT NULL,
-                close_reason TEXT, failure TEXT
+                session TEXT PRIMARY KEY, approval TEXT NOT NULL, adoption_token TEXT NOT NULL, close_reason TEXT
             );
+            {JOURNAL_INDEXES}
             CREATE TABLE IF NOT EXISTS session_stops(
                 session TEXT NOT NULL, job TEXT NOT NULL, mode TEXT NOT NULL, reply TEXT,
                 PRIMARY KEY(session, job, mode)
@@ -202,39 +264,6 @@ _SNAPSHOT_ENDS = f"""UPDATE session_delegations SET request=json_remove(request,
     )"""
 """Remove the project snapshot of each delegation of a session whose every admitted run has ended and been collected.
 The session's close removes the rest (the `session_closed_snapshots` trigger)."""
-
-
-_UNSETTLED_OPENINGS = """FROM session_openings a
-    JOIN session_delegations d ON d.session=a.session AND d.token=a.session
-    WHERE a.failure IS NULL AND (d.submission IS NULL OR a.close_reason IS NOT NULL) ORDER BY a.rowid"""
-"""Approved openings that have not yet delivered their runs, or are closing after they could not."""
-
-
-class LiveSession(NamedTuple):
-    request: SessionRequest
-    phase: Literal["approved", "opening", "open", "closing"]
-    """``approved``: an approved opening with no session record yet."""
-
-
-def recorded_live_sessions(root: Path) -> tuple[LiveSession, ...]:
-    """The sessions recorded at the controller ``root`` that are approved and not yet opened, opening, open or
-    closing, read without writing or taking ownership of them, whichever process recorded them."""
-    database = root / "sessions.sqlite3"
-    if not database.exists():
-        return ()
-    live: dict[UUID, LiveSession] = {}
-    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
-        tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "sessions" in tables:
-            for (state,) in db.execute("SELECT state FROM sessions ORDER BY rowid"):
-                record = strict_model_validate_json(SessionRecord, state)
-                if record.phase != "closed":
-                    live[record.launch.request.id] = LiveSession(record.launch.request, record.phase)
-        if {"session_openings", "session_delegations"} <= tables:
-            for (request,) in db.execute(f"SELECT json_extract(a.approval,'$.request') {_UNSETTLED_OPENINGS}"):
-                approved = strict_model_validate_json(SessionRequest, request)
-                live.setdefault(approved.id, LiveSession(approved, "approved"))
-    return tuple(live.values())
 
 
 def queue_session_stops(driver: SessionDriver, session_id: UUID, job_ids: Sequence[str], mode: StopMode) -> None:
@@ -279,6 +308,75 @@ class ApprovedRunVisibility:
     continues: str | None = None
 
 
+_STAGED_COLUMNS = """a.session, json_extract(a.approval,'$.request'),
+    json_extract(a.approval,'$.authorization.expires_at_ms'), json_extract(a.approval,'$.hourly_microusd'),
+    d.failure, a.close_reason, json_remove(d.request,'$.files'), d.submission, d.ended_rows"""
+_STAGED_FROM = "FROM session_openings a JOIN session_delegations d ON d.session=a.session AND d.token=a.session"
+
+
+def _visible(
+    _session: str, request_json: str, expiry: int, rate: int, failure: str | None, close_reason: str | None,
+    delegation_json: str, submission_json: str | None, ended_json: str, record: SessionRecord | None,
+) -> ApprovedRunVisibility:
+    """An approved opening's rows that have not ended, as its staged delegation, its submission and its session's
+    record say."""
+    request = strict_model_validate_json(SessionRequest, request_json)
+    delegated = strict_model_validate_json(Delegation, delegation_json)
+    assert delegated.local_store is not None and delegated.request_ids is not None
+    failure = failure or close_reason or (record.opening_failure if record is not None else None)
+    events = record.opening_observations if record is not None else ()
+    step = events[-1].step if events else None
+    if failure is not None:
+        status, reason = JobStatus.FAILED, failure
+    elif record is None:
+        status, reason = JobStatus.QUEUED, "Waiting for the machine to open."
+    elif record.phase == "open":
+        status, reason, step = JobStatus.STARTING, "Sending runs to the machine.", None
+    else:
+        status, reason = JobStatus.STARTING, None if step else "Opening the machine."
+    items = {}
+    if submission_json is not None:
+        submission = strict_model_validate_json(StudioJobSubmission, submission_json)
+        items = {item.run_key: item for item in submission.items}
+    ended = set(strict_validate_json(_ROWS, ended_json))
+    rows = []
+    for key, request_id in zip(delegated.run_keys, delegated.request_ids, strict=True):
+        if key in ended:
+            continue
+        item = items.get(plan_run_key(key.variant, key.step, key.row))
+        if item is not None and item.disposition == "rejected":
+            rows.append(ApprovedRowStatus(key, request_id, JobStatus.FAILED, item.reason or failure, step))
+        else:
+            rows.append(ApprovedRowStatus(key, request_id, status, reason, step, item.job_id if item else None))
+    return ApprovedRunVisibility(
+        request, delegated.project, Path(delegated.local_store), expiry, rate, tuple(rows), delegated.resumed,
+    )
+
+
+_FAILED = """(d.failure IS NOT NULL OR a.close_reason IS NOT NULL
+    OR json_extract(s.state, '$.opening_failure') IS NOT NULL)"""
+"""Whether an approved opening failed or closed before its runs reached a machine, or its session failed to open."""
+
+_FAILED_OF_PROJECT = f"""SELECT s.state, {_STAGED_COLUMNS} {_STAGED_FROM} LEFT JOIN sessions s ON s.id=a.session
+    WHERE json_extract(d.request, '$.project')=? AND json_extract(d.request, '$.local_store')=? AND {DELEGATION_SHOWN}
+    AND d.token=d.session AND {_FAILED}"""
+"""The failed openings of a project for a Store with a row not ended, read through `session_delegations_project`."""
+
+
+def recorded_failed_openings(root: Path, project: str, store: Path) -> tuple[ApprovedRunVisibility, ...]:
+    """The approved openings of ``project`` for ``store`` that the controller ``root`` recorded as failed (`_FAILED`),
+    each with its rows not ended, in the order they were approved. Read without writing, and only this project's
+    openings for this Store that have a row not ended."""
+    with recorded_db(root) as db:
+        if db is None or not {"session_openings", "session_delegations", "sessions"} <= recorded_tables(db):
+            return ()
+        rows = db.execute(f"{_FAILED_OF_PROJECT} ORDER BY a.rowid", (project, str(store))).fetchall()
+    return tuple(
+        _visible(*row, strict_model_validate_json(SessionRecord, state) if state is not None else None)
+        for state, *row in rows
+    )
+
+
 class ApprovedSessionRuns:
     """Stage a saved delegation before acquiring its machine, then advance it by session ID."""
 
@@ -315,11 +413,48 @@ class ApprovedSessionRuns:
                     "INSERT INTO session_openings(session, approval, adoption_token) VALUES (?, ?, ?)",
                     (identity, approval.model_dump_json(), token_urlsafe()),
                 )
+                self._end_rows(db, delegated.project, delegated.local_store, delegated.run_keys, keeping=identity)
             elif (
                 strict_model_validate_json(_OpeningApproval, prior[0]) != approval
                 or strict_model_validate_json(Delegation, prior[1]) != delegated
             ):
                 raise SessionError("This approval belongs to a different saved delegation.")
+
+    @staticmethod
+    def _end_rows(
+        db: sqlite3.Connection, project: str, store: str, keys: Collection[RunKey], *, keeping: str | None = None,
+    ) -> tuple[RequestId, ...]:
+        """End ``keys`` among the rows of the failed openings of ``project`` for ``store``, except those of the opening
+        ``keeping``; the requests of the rows ended."""
+        rows = db.execute(
+            f"""SELECT d.session, json_extract(d.request, '$.run_keys'), json_extract(d.request, '$.request_ids'),
+                d.ended_rows FROM ({_FAILED_OF_PROJECT}) AS failed
+                JOIN session_delegations d ON d.session=failed.session AND d.token=d.session
+                WHERE failed.session IS NOT ?""",
+            (project, store, keeping),
+        ).fetchall()
+        requests: list[RequestId] = []
+        for failed, run_keys, request_ids, ended_json in rows:
+            ended = strict_validate_json(_ROWS, ended_json)
+            more = [
+                (key, request)
+                for key, request in zip(strict_validate_json(_ROWS, run_keys), strict_json_loads(request_ids), strict=True)
+                if key in keys and key not in ended
+            ]
+            if more:
+                db.execute(
+                    "UPDATE session_delegations SET ended_rows=? WHERE session=? AND token=session",
+                    (_ROWS.dump_json((*ended, *(key for key, _ in more))).decode(), failed),
+                )
+                requests.extend(request for _, request in more)
+        return tuple(requests)
+
+    def dismiss(self, project: str, store: Path, key: RunKey) -> tuple[RequestId, ...]:
+        """End the row ``key`` of each failed opening of ``project`` for ``store``, which the person dismissed; the
+        requests of the rows ended, none when no failed opening shows that row."""
+        with self.driver.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            return self._end_rows(db, project, str(store), (key,))
 
     def staged(self, session_id: UUID, *, project: str) -> bool:
         with self.driver.connection() as db:
@@ -333,21 +468,24 @@ class ApprovedSessionRuns:
     def opening(self, session_id: UUID) -> Literal["staged", "failed"] | None:
         """Whether ``session_id`` is an approved opening, and whether it failed; None when it is not one."""
         with self.driver.connection() as db:
-            row = db.execute("SELECT failure FROM session_openings WHERE session=?", (str(session_id),)).fetchone()
+            row = db.execute(
+                "SELECT failure FROM session_delegations WHERE session=? AND token=session", (str(session_id),),
+            ).fetchone()
         return None if row is None else "staged" if row[0] is None else "failed"
 
-    def continuing(self, attempt: str) -> bool:
-        """Whether an approved Resume of ``attempt`` may still admit its continuation."""
+    def continuing(self, attempt: str, unpublished: Collection[str] = ()) -> bool:
+        """Whether an approved Resume of ``attempt`` may still admit its continuation; a job in ``unpublished`` ended
+        without success and has nothing to resume, so it is no continuation."""
         with self.driver.connection() as db:
             staged = db.execute(
                 """SELECT d.submission FROM session_openings a
                    JOIN session_delegations d ON d.session=a.session AND d.token=a.session
-                   WHERE a.failure IS NULL AND json_extract(d.request, '$.continues[#-1].id')=?""",
+                   WHERE d.failure IS NULL AND json_extract(d.request, '$.continues[#-1].id')=?""",
                 (attempt,),
             ).fetchall()
         return any(
             submission is None or any(
-                item.disposition != "rejected"
+                item.disposition != "rejected" and item.job_id not in unpublished
                 for item in strict_model_validate_json(StudioJobSubmission, submission).items
             )
             for (submission,) in staged
@@ -355,55 +493,23 @@ class ApprovedSessionRuns:
 
     def pending(self) -> tuple[UUID, ...]:
         with self.driver.connection() as db:
-            return tuple(UUID(session) for (session,) in db.execute(f"SELECT a.session {_UNSETTLED_OPENINGS}"))
+            return tuple(UUID(session) for (session, _) in db.execute(UNSETTLED_OPENINGS))
 
     def visibility(self, records: Mapping[UUID, SessionRecord]) -> tuple[ApprovedRunVisibility, ...]:
         """Read approved row state from the staged delegation, before a Host attempt is visible."""
         with self.driver.connection() as db:
             staged = db.execute(
-                """SELECT json_extract(a.approval,'$.request'),
-                          json_extract(a.approval,'$.authorization.expires_at_ms'),
-                          json_extract(a.approval,'$.hourly_microusd'), a.failure, a.close_reason,
-                          json_remove(d.request,'$.files'), d.submission
-                   FROM session_openings a JOIN session_delegations d ON d.session=a.session AND d.token=a.session
-                   ORDER BY a.rowid""",
+                f"SELECT {_STAGED_COLUMNS} {_STAGED_FROM} WHERE {DELEGATION_SHOWN} ORDER BY a.rowid",
             ).fetchall()
-        visible = []
-        for request_json, expiry, rate, failure, close_reason, delegation_json, submission_json in staged:
-            request = strict_model_validate_json(SessionRequest, request_json)
-            delegated = strict_model_validate_json(Delegation, delegation_json)
-            assert delegated.local_store is not None and delegated.request_ids is not None
-            record = records.get(request.id)
-            failure = failure or close_reason or (record.opening_failure if record is not None else None)
-            events = record.opening_observations if record is not None else ()
-            step = events[-1].step if events else None
-            if failure is not None:
-                status, reason = JobStatus.FAILED, failure
-            elif record is None:
-                status, reason = JobStatus.QUEUED, "Waiting for the machine to open."
-            elif record.phase == "open":
-                status, reason, step = JobStatus.STARTING, "Sending runs to the machine.", None
-            else:
-                status, reason = JobStatus.STARTING, None if step else "Opening the machine."
-            items = {}
-            if submission_json is not None:
-                submission = strict_model_validate_json(StudioJobSubmission, submission_json)
-                items = {item.run_key: item for item in submission.items}
-            rows = []
-            for key, request_id in zip(delegated.run_keys, delegated.request_ids, strict=True):
-                item = items.get(plan_run_key(key.variant, key.step, key.row))
-                if item is not None and item.disposition == "rejected":
-                    rows.append(ApprovedRowStatus(key, request_id, JobStatus.FAILED, item.reason or failure, step))
-                else:
-                    rows.append(ApprovedRowStatus(key, request_id, status, reason, step, item.job_id if item else None))
-            visible.append(ApprovedRunVisibility(
-                request, delegated.project, Path(delegated.local_store), expiry, rate, tuple(rows), delegated.resumed,
-            ))
-        return tuple(visible)
+        return tuple(_visible(*row, records.get(UUID(row[0]))) for row in staged)
 
     def _reject(self, session_id: UUID, message: str) -> Never:
         with self.driver.connection() as db:
-            db.execute("UPDATE session_openings SET failure=? WHERE session=?", (message, str(session_id)))
+            db.execute(
+                "UPDATE session_delegations SET failure=? WHERE session=? AND token=session", (message, str(session_id)),
+            )
+            # Closing has ended: the opening failed.
+            db.execute("UPDATE session_openings SET close_reason=NULL WHERE session=?", (str(session_id),))
         raise ApprovedRunClosed(message)
 
     def _close(self, session_id: UUID, reason: str) -> Never:
@@ -440,7 +546,7 @@ class ApprovedSessionRuns:
         with self.driver._exclusive(session_id, approval=True):
             with self.driver.connection() as db:
                 staged = db.execute(
-                    """SELECT a.approval, a.adoption_token, a.failure, a.close_reason, d.request, d.submission
+                    """SELECT a.approval, a.adoption_token, d.failure, a.close_reason, d.request, d.submission
                        FROM session_openings a
                        JOIN session_delegations d ON d.session=a.session AND d.token=a.session
                        WHERE a.session=?""",
@@ -473,7 +579,7 @@ class ApprovedSessionRuns:
                 if record.phase == "open" and launch.ends_at_ms <= self.driver._clock_ms():
                     try:
                         session = self._attach(self.driver, session_id)
-                        recovered = session._recover_submission(identity, delegated)
+                        recovered = session._recover_submission(identity)
                     except (OSError, SessionError, Refused):
                         if any(resource.kind == "venue" and (
                             resource == record.venue or resource.intent == launch.intent
@@ -501,8 +607,13 @@ class ApprovedSessionRuns:
             if opened.phase != "open":
                 raise SessionError("The approved machine is closing.")
             session = self._attach(self.driver, session_id)
-            recovered = session._recover_submission(identity, delegated) if record is not None else None
-            submission = recovered if recovered is not None else session._deliver(identity, delegated)
+            try:
+                recovered = session._recover_submission(identity) if record is not None else None
+                submission = recovered if recovered is not None else session._deliver(identity, delegated)
+            except Refused as refused:
+                if isinstance(refused.refusals[0], AdmissionLost):
+                    self._close(session_id, refused.refusals[0].text())
+                raise
             return self._complete(session, session_id, submission)
 
 
@@ -520,11 +631,13 @@ def admit_saved_delegation(
     if (resumed := request.resumed) is None:
         return jobs.admit_plan(
             folders, reviewed, run_keys=request.run_keys, token=token, placement=placement, until=request.until,
+            predecessors=request.predecessors,
         )
     (key,) = request.run_keys
     return jobs.resume_submission(
         resumed_run(reviewed, key), resumed, token, placement=placement, until=request.until,
         guards=reviewed.plan.steps[key.variant, key.step].guards,
+        over=request.predecessors.get(actual[key]),
     )
 
 
@@ -553,28 +666,38 @@ class SessionJobs:
     def _deliver(self, token: str, request: Delegation) -> StudioJobSubmission:
         assert request.local_store is not None
         local, venue = ImmutableArtifactBlobProvider(Path(request.local_store)), self._venue_jobs.store(request.project)
-        _ship_upstream(local, venue, request.upstream)
+        _ship(local, venue, _shipment(SuccessView(local), request))
         _ship_continued(local, venue, request.continues)
-        submission = self._venue_jobs.admit(
-            request.model_copy(update={"local_store": None, "project_root": None, "environment": None}), token=token,
-            access=self._access, placement=self.placement,
-        )
-        if submission.target != self.placement or submission.token != token:
-            raise SessionError("The venue admission returned a different realized target.")
-        return submission
+        admitted = request.model_copy(update={"local_store": None, "project_root": None, "environment": None})
+        self._venue_jobs.start(admitted, token=token, access=self._access, placement=self.placement)
+        reply = self._await_reply(token)
+        if reply == "lost":
+            self._venue_jobs.start(admitted, token=token, access=self._access, placement=self.placement)
+            reply = self._await_reply(token)
+        return self._submitted(token, reply)
 
-    def _recover_submission(self, token: str, delegated: Delegation) -> StudioJobSubmission | None:
-        assert delegated.request_ids is not None
+    def _recover_submission(self, token: str) -> StudioJobSubmission | None:
+        """The submission an earlier delivery of ``token`` recorded, once its admission ends; None when it was refused
+        or ended without a reply, so the runs are delivered again."""
         try:
-            return JobService.recover_saved_submission(
-                self.host, token=token, project=delegated.project, revision=delegated.revision,
-                semantic_root=delegated.semantic_root, store=str(self._venue_jobs.store(delegated.project).root),
-                run_keys=delegated.run_keys,
-                request_ids=delegated.request_ids, placement=self.placement, continues=delegated.resumed,
-                until=delegated.until,
-            )
-        except JobConflict as error:
-            raise SessionError(str(error)) from error
+            reply = self._await_reply(token)
+        except (Refused, HostDefect):
+            return None
+        return None if reply == "lost" else self._submitted(token, reply)
+
+    def _await_reply(self, token: str) -> StudioJobSubmission | Literal["lost", "failed"]:
+        """The reply of the venue's admission of ``token``, read while it runs."""
+        while (reply := self._venue_jobs.reply(token)) == "running":
+            time.sleep(_REPLY_INTERVAL)
+        return reply
+
+    def _submitted(self, token: str, reply: StudioJobSubmission | Literal["lost", "failed"]) -> StudioJobSubmission:
+        """The submission ``reply`` gives; an admission started again that ended without a reply is refused."""
+        if isinstance(reply, str):
+            raise Refused(AdmissionLost())
+        if reply.target != self.placement or reply.token != token:
+            raise SessionError("The venue admission returned a different realized target.")
+        return reply
 
     def _record_submission(self, submission: StudioJobSubmission) -> StudioJobSubmission:
         with self.driver.connection() as db:
@@ -678,11 +801,17 @@ class SessionJobs:
                 assert progress is not None
                 progress(job, update)
 
-            ref = take_custody(
+            custody = take_custody(
                 source, attempt, project=project, store=store,
                 progress=transferred if progress is not None else None,
             )
-            taken = attempt if attempt["state"] == "succeeded" else attempt | {"train_entry": ref.model_dump(mode="json")}
+            ref = custody.ref
+            if attempt["state"] != "succeeded":
+                taken = attempt | {"train_entry": ref.model_dump(mode="json")}
+            elif custody.held_beside:
+                taken = attempt | {"outcome": (attempt.get("outcome") or {}) | {"error": RESULT_CHANGED_HERE}}
+            else:
+                taken = attempt
             self.history.record_custody(self.session_id, taken, store=store, sha256=ref.sha256)
             live = state in LIVE_STATES
             if not live and ref.sha256 != observed_ref.sha256:
@@ -692,4 +821,5 @@ class SessionJobs:
             collected.append(CollectedAttempt(str(attempt["id"]), ref.sha256))
         with self.driver.connection() as db:
             db.execute(_SNAPSHOT_ENDS, (self.session_id,))
+        self.history.end_resulted(project, store)
         return tuple(collected)

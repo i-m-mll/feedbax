@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Callable, Iterable
+from contextlib import ExitStack
 from typing import TYPE_CHECKING, Annotated
 from uuid import UUID
 
@@ -12,6 +14,7 @@ from fastapi import APIRouter, BackgroundTasks, Header, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import State
 
 from feedbax.contracts.base import sent_json
 from feedbax.feeds import Cursor, ReadAgain
@@ -43,6 +46,7 @@ from feedbax.contracts.jobs import (
     StudioSavedEvaluationRead,
     StudioSavedEvaluationReplayRequest,
     StudioSavedMachineQuoteRequest,
+    StudioSavedTrainKey,
     StudioSavedTrainRunRequest,
     StudioPlanCheckFailed,
     StudioPlanStepChecked,
@@ -77,6 +81,7 @@ from feedbax.contracts.studio_figure import StudioFigureMean
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.host import logs
+from feedbax.host.client import HostClient
 from feedbax.contracts.refusal import (
     MachineApprovalUnavailable, MachineQuoteUnapproved, Place, PlanHasNoRun, ReplayStartAfterBoundary, Refused,
     StoreRefused,
@@ -86,7 +91,7 @@ from feedbax.web.api.projects import _project_response
 from feedbax.web.services.job_activity import HostEvent, JobActivity, studio_cursor
 from feedbax.web.services.plan_step_events import PlanStepEvent
 from feedbax.web.services.project_plan import (
-    admit_run_selection, saved_step_guards,
+    MACHINES, VenuesMoved, admit_run_selection, saved_step_guards,
 )
 from feedbax.web.services.remote_runs import ProjectRemoteRuns
 from feedbax.web.services.result_keeping import ResultKeeping, kept_results
@@ -117,7 +122,6 @@ router = APIRouter(prefix="/api", tags=["jobs"])
 MAX_JOB_LOG_WAIT = 30.0
 """The longest a log read waits for the log to grow, in seconds; each waiting read holds a request thread."""
 _JOURNAL_WAIT = 5.0
-_VENUE_WAIT = 0.75
 def _jobs(request: Request) -> JobService:
     return request.app.state.job_service
 
@@ -558,10 +562,17 @@ def saved_evaluation_objective(
 
 
 @router.get("/jobs")
-def list_jobs(request: Request, project: str | None = None) -> StudioJobSnapshot:
+def list_jobs(request: Request, project: str | None = None, machines: bool = False) -> StudioJobSnapshot:
+    """The Activity of this Mac, and with ``machines`` that of the machines, which a window asks for only while it
+    shows them."""
     snapshot = _activity(request).snapshot(project=project)
-    remote = request.app.state.remote_runs
+    remote = request.app.state.remote_runs if machines else None
     return remote.snapshot(snapshot, project=project) if remote is not None else snapshot
+
+
+def _on_machine(request: Request, job_id: str) -> bool:
+    """Whether ``job_id`` is not a job of this Mac's Host, so a machine may have run it."""
+    return request.app.state.remote_runs is not None and not _jobs(request).host.jobs(job_id=job_id)
 
 
 @router.get("/jobs/{job_id}/training-metrics", response_model=StudioTrainMetricHistory)
@@ -579,13 +590,25 @@ def train_metric_history(
     return Response(orjson.dumps(history, option=orjson.OPT_SERIALIZE_NUMPY), media_type="application/json")
 
 
+def _machine_attempt(host: HostClient, job_id: str) -> str | None:
+    """The attempt that `job_id` is or continues, back through this Host's rows, that has no row here, so a machine
+    may have run it; None when the lineage ends at a row of this Host."""
+    attempt = job_id
+    while rows := host.jobs(job_id=attempt):
+        if (attempt := rows[0]["continues"]) is None:
+            return None
+    return attempt
+
+
 @router.get("/jobs/{job_id}/frame", response_model=StudioRunFrame)
 def job_frame(job_id: str, request: Request) -> Response:
-    """The latest frame of a job, from this Mac's Host or, for a job a machine ran, as last observed there."""
+    """The latest frame of a job: its own or its lineage's, from this Mac's Host; with none, that of the attempt a
+    machine ran that it continues, as last observed there."""
+    host = _jobs(request).host
     remote = request.app.state.remote_runs
-    frame = _jobs(request).host.job_frame(job_id)
-    if frame is None and remote is not None:
-        frame = remote.venue_frame(job_id)
+    frame = host.job_frame(job_id)
+    if frame is None and remote is not None and (attempt := _machine_attempt(host, job_id)) is not None:
+        frame = remote.venue_frame(attempt)
     return Response(orjson.dumps({"frame": frame}), media_type="application/json")
 
 
@@ -599,8 +622,10 @@ def job_log(
 ) -> Response:
     """At most `limit` bytes of a job's log: its last lines, or with `start` those after it, waiting up to `wait`
     seconds for them. A job a machine ran is answered from its log as kept here, a job of this Mac by its Host."""
-    remote = request.app.state.remote_runs
-    part = remote.venue_log(job_id, start=start, limit=limit, wait=wait) if remote is not None else None
+    part = (
+        request.app.state.remote_runs.venue_log(job_id, start=start, limit=limit, wait=wait)
+        if _on_machine(request, job_id) else None
+    )
     if part is None:
         part = _jobs(request).host.job_log(job_id, start=start, limit=limit, wait=wait)
     return Response(orjson.dumps(part), media_type="application/json")
@@ -637,15 +662,34 @@ def resume_job(project_id: ProjectName, job_id: str, body: StudioJobResumeReques
     return resumed
 
 
+def dismissed_job(state: State, job_id: str) -> StudioActivityJob:
+    """The finished job ``job_id``, marked seen, which lets go of the past results only it holds."""
+    remote = state.remote_runs
+    seen = remote.acknowledge(state.job_service, job_id) if remote is not None else state.job_service.acknowledge(job_id)
+    state.job_activity.put(seen)
+    return seen
+
+
+def dismissed_opening(state: State, project_id: str, key: RunKey) -> None:
+    """Dismiss on a run whose machine opening failed: its row of that opening ends."""
+    remote = state.remote_runs
+    if remote is None:
+        raise Refused(MachineApprovalUnavailable())
+    folders = state.project_folders
+    store = folders.read_authored_snapshot(project_id, revision=None).store_path
+    remote.dismiss_opening(folders.project_id(project_id), store, key)
+
+
+@router.post("/projects/{project_id}/runs/dismiss", status_code=204)
+def dismiss_run(project_id: ProjectName, body: StudioSavedTrainKey, request: Request, response: Response) -> None:
+    _project_response(response, lambda: dismissed_opening(
+        request.app.state, project_id, RunKey(body.variant, body.step, body.row),
+    ))
+
+
 @router.post("/jobs/{job_id}/seen")
 def acknowledge_job(job_id: str, request: Request) -> StudioActivityJob:
-    remote = request.app.state.remote_runs
-    seen = (
-        remote.acknowledge(_jobs(request), job_id) if remote is not None
-        else _jobs(request).acknowledge(job_id)
-    )
-    _activity(request).put(seen)
-    return seen
+    return dismissed_job(request.app.state, job_id)
 
 
 @router.get("/sessions")
@@ -780,16 +824,19 @@ async def job_events(
     project: Annotated[list[str] | None, Query()] = None,
     last_event_id: Annotated[str | None, Header()] = None,
     machine: bool = False,
+    machines: bool = False,
     folder: Annotated[list[ProjectName] | None, Query()] = None,
 ) -> StreamingResponse:
     """The backend's journal after ``after`` (or the browser's ``Last-Event-ID``), one frame per append with the
     backend's cursor as its id, with no end: job events of the named projects (and every Activity row on a machine
-    stream), and the steps and authored files of the named folders. A cursor the journal cannot answer from gets one
-    ``read_again`` frame and the stream ends; the window reads again and opens at that read's cursor.
+    stream), and the steps and authored files of the named folders. With ``machines``, which a window asks for only
+    while it shows what reads the machines, the stream follows their state while it lasts: a ``machines_changed``
+    frame for each move, and the named projects' events of each venue. A cursor the journal cannot answer from gets
+    one ``read_again`` frame and the stream ends; the window reads again and opens at that read's cursor.
 
     A connection that names only folders sends no job events.
     """
-    remote = request.app.state.remote_runs if machine else None
+    remote = request.app.state.remote_runs if machines else None
     journal = request.app.state.journal
     projects = tuple(dict.fromkeys(project or ()))
     folders = tuple(dict.fromkeys(folder or ()))
@@ -797,55 +844,79 @@ async def job_events(
     start = _stream_cursor(last_event_id if last_event_id is not None else after)
 
     async def journal_frames() -> AsyncIterator[str]:
-        venue_positions = {
-            (cursor.session_id, cursor.stream_id): cursor.cursor
-            for cursor in await run_in_threadpool(remote.venue_cursors)
-        } if remote is not None and projects else {}
-        cursor = start
-        last_remote_version = 0
-        wait = 0.0
-        while True:
-            answer = await run_in_threadpool(journal.appends, cursor, wait)
-            if isinstance(answer, ReadAgain):
-                watermark = StudioEventWatermark(cursor=studio_cursor(answer.cursor))
-                yield f"event: read_again\ndata: {watermark.model_dump_json()}\n\n"
-                return
-            wait = _JOURNAL_WAIT if remote is None else _VENUE_WAIT
-            sent = cursor
-            for append in answer.appends:
-                for value in append.values.values():
-                    if isinstance(value, HostEvent):
-                        if not follows_jobs:
-                            continue
-                        for event in stream_events((value.entry,), projects=projects, machine=machine):
-                            yield f"id: {_frame_id(append.cursor)}\ndata: {event.model_dump_json()}\n\n"
-                            sent = append.cursor
-                    elif isinstance(value, StudioProjectDocumentsChanged | StudioProjectReadAgain):
-                        if value.project_id in folders:
-                            yield folder_event(value, append.cursor)
-                            sent = append.cursor
-                    elif value.project_id in folders:
-                        yield plan_step_event(value, append.cursor)
-                        sent = append.cursor
-            cursor = answer.cursor
-            if sent != cursor or not answer.appends:
-                yield _watermark_event("heartbeat", cursor)
-            if remote is not None and remote.version != last_remote_version:
-                last_remote_version = remote.version
-                yield f"event: machines_changed\ndata: {StudioMachinesChanged(version=last_remote_version).model_dump_json()}\n\n"
-            if remote is not None and projects:
-                for source in await run_in_threadpool(remote.venue_cursors):
-                    key = (source.session_id, source.stream_id)
-                    position = venue_positions.get(key, 0)
-                    if position == source.cursor:
+        with ExitStack() as held:
+            moved = asyncio.Event()
+            machines_cursor = remote.journal.cursor if remote is not None else None
+            if remote is not None:
+                loop = asyncio.get_running_loop()
+                held.enter_context(remote.journal.subscribed(lambda: loop.call_soon_threadsafe(moved.set)))
+                held.enter_context(remote.shown())
+            cursor = start
+            wait = 0.0
+            appends: asyncio.Future | None = None
+            try:
+                while True:
+                    if appends is None:
+                        appends = asyncio.ensure_future(run_in_threadpool(journal.appends, cursor, wait))
+                    waiting = asyncio.ensure_future(moved.wait())
+                    await asyncio.wait((appends, waiting), return_when=asyncio.FIRST_COMPLETED)
+                    waiting.cancel()
+                    if moved.is_set() and remote is not None:
+                        moved.clear()
+                        followed = remote.journal.appends(machines_cursor, 0)
+                        if isinstance(followed, ReadAgain):
+                            watermark = StudioEventWatermark(cursor=studio_cursor(cursor or journal.cursor))
+                            yield f"event: read_again\ndata: {watermark.model_dump_json()}\n\n"
+                            return
+                        machines_cursor = followed.cursor
+                        version = remote.followed_version
+                        if version is not None and any(MACHINES in append.names for append in followed.appends):
+                            changed = StudioMachinesChanged(version=version)
+                            yield f"event: machines_changed\ndata: {changed.model_dump_json()}\n\n"
+                        for append in followed.appends if projects else ():
+                            for value in append.values.values():
+                                if not isinstance(value, VenuesMoved):
+                                    continue
+                                for stream, position, through in value.ranges():
+                                    while position < through:
+                                        history = await run_in_threadpool(
+                                            remote.venue_history, stream, after=position, through=through,
+                                            projects=projects,
+                                        )
+                                        position = history.cursor
+                                        for event in history.events:
+                                            yield f"event: venue_event\ndata: {event.model_dump_json()}\n\n"
+                    if not appends.done():
                         continue
-                    history = await run_in_threadpool(
-                        remote.venue_history, StudioVenueStream(session_id=source.session_id, stream_id=source.stream_id),
-                        after=position, through=source.cursor, projects=projects,
-                    )
-                    venue_positions[key] = history.cursor
-                    for event in history.events:
-                        yield f"event: venue_event\ndata: {event.model_dump_json()}\n\n"
+                    answer = appends.result()
+                    appends = None
+                    if isinstance(answer, ReadAgain):
+                        watermark = StudioEventWatermark(cursor=studio_cursor(answer.cursor))
+                        yield f"event: read_again\ndata: {watermark.model_dump_json()}\n\n"
+                        return
+                    wait = _JOURNAL_WAIT
+                    sent = cursor
+                    for append in answer.appends:
+                        for value in append.values.values():
+                            if isinstance(value, HostEvent):
+                                if not follows_jobs:
+                                    continue
+                                for event in stream_events((value.entry,), projects=projects, machine=machine):
+                                    yield f"id: {_frame_id(append.cursor)}\ndata: {event.model_dump_json()}\n\n"
+                                    sent = append.cursor
+                            elif isinstance(value, StudioProjectDocumentsChanged | StudioProjectReadAgain):
+                                if value.project_id in folders:
+                                    yield folder_event(value, append.cursor)
+                                    sent = append.cursor
+                            elif value.project_id in folders:
+                                yield plan_step_event(value, append.cursor)
+                                sent = append.cursor
+                    cursor = answer.cursor
+                    if sent != cursor or not answer.appends:
+                        yield _watermark_event("heartbeat", cursor)
+            finally:
+                if appends is not None:
+                    appends.cancel()
 
     return StreamingResponse(
         journal_frames(),

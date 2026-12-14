@@ -36,7 +36,8 @@ from feedbax.desktop.release import AppPaths
 from feedbax.examples import load_shipped_projects
 from feedbax.host import HostClient
 from feedbax.planner.project_plan import ProjectPlan, compile_project
-from feedbax.project_folder import ProjectFolderLocation, SettledProjectPlan
+from feedbax.project_folder import SettledProjectPlan
+from feedbax.project_location import ProjectFolderLocation
 from feedbax.web.app import create_app
 from feedbax.web.services.project_plan import plan_structure
 from tests.support.browser_seed_actions import FileSeed, FolderSeed, HomeSeed, NonSeed

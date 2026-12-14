@@ -18,7 +18,7 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.jobs import JobService
 from feedbax.persistence import retirement
-from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path, store_key
 from feedbax.persistence.committed import CommittedResults, run_ref_name, run_value
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.receipt_summaries import scan_references
@@ -107,6 +107,20 @@ def stores(module_inline_host, tmp_path_factory) -> Stores:
     )
 
 
+def _host_db_at(stores: Stores, store: ImmutableArtifactBlobProvider, tmp_path: Path) -> Path:
+    """A copy of the Host database whose jobs against the Store at ``results`` name ``store``, a copy of it, as a Host
+    that ran them there would."""
+    copied = tmp_path / "host.sqlite"
+    with sqlite3.connect(stores.host_db) as source, sqlite3.connect(copied) as target:
+        source.backup(target)
+        stored = store.ensure_stored_id()
+        target.execute(
+            "UPDATE jobs SET store_id=? WHERE store_id=?",
+            (store.store_id, store_key(stored, stores.root / "results")),
+        )
+    return copied
+
+
 def _store(stores: Stores, stage: Path, tmp_path: Path) -> ImmutableArtifactBlobProvider:
     return ImmutableArtifactBlobProvider(_copy(stage, tmp_path / "store"))
 
@@ -181,7 +195,7 @@ def test_retiring_a_hosts_jobs_leaves_the_store_as_it_was(stores, module_inline_
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
     project = _save(folders, "base", _project(), store.root)
     window = [
-        "--host-db", str(stores.host_db),
+        "--host-db", str(_host_db_at(stores, store, tmp_path)),
         "--since", datetime.fromtimestamp(stores.since, UTC).isoformat(),
         "--until", datetime.fromtimestamp(stores.until, UTC).isoformat(),
     ]
@@ -248,12 +262,13 @@ def test_a_queued_readers_producer_is_retired_only_once_the_reader_has_succeeded
     """Caught: a job that waits to read a result not holding it, so that a retirement removes the result before the
     job starts; or a reader that has succeeded still holding it."""
     from feedbax.host.bindings import bindings
+    from feedbax.host.protocol import LIGHT_ENTRYPOINT
     from feedbax.host.store import Store
 
     store = _store(stores, stores.rerun, tmp_path)
     producer = SuccessView(store).read_attempt(stores.attempts["render-0"])
     host = Store(tmp_path / "host.sqlite")
-    launch = {"payload": {
+    launch = {"warm_entrypoint": LIGHT_ENTRYPOINT, "payload": {
         "request": producer.receipt.request.model_dump(mode="json"),
         "retained": {producer.receipt.request.id: producer.ref.model_dump(mode="json")},
     }}
@@ -443,7 +458,7 @@ def test_a_dry_run_reads_each_receipt_once_and_writes_nothing(stores, tmp_path, 
 def test_a_host_database_selects_its_jobs_against_this_store_in_the_window(stores):
     from feedbax.host.store import jobs_written_to_store
 
-    store_id = ImmutableArtifactBlobProvider(stores.full).read_store_id()
+    store_id = ImmutableArtifactBlobProvider(stores.root / "results").read_store_id()
     selected = jobs_written_to_store(stores.host_db, store_id, since=stores.since, until=stores.until)
     assert {job.id for job in selected} == set(stores.attempts.values())
     assert not jobs_written_to_store(stores.host_db, "another-store", since=None, until=None)

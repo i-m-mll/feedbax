@@ -15,19 +15,25 @@ from pathlib import Path
 
 from pydantic import TypeAdapter
 
+from feedbax import process_state
 from feedbax._private_json import read_private_json, write_private_json
 from feedbax.contracts.refusal import AnyRefusal, BackendFailed, Refused, ServiceFailed
 from feedbax.desktop.release import AppPaths
 
 CONTROL_ROUTE = "/_desktop"
-WAIT_NOTICE_SECONDS = 1.0
-"""How long a caller that waits for the service waits before it is told the service is busy."""
+REMOTE_RUNS_ROUTE = CONTROL_ROUTE + "/remote-runs"
+"""The app's remote runs, which the home backend of an installed Studio owns and the Service forwards to it."""
+STREAM_REPEAT_SECONDS = 15
+"""How often the Service repeats a stream's current state, with its seconds, while it works on a ticket or a stop."""
+STREAM_SILENCE_SECONDS = 60
+"""How long a ticket or stop stream may say nothing before its client gives it up: a limit on silence, not on the
+work, which the Service's repeated state shows is going on. The Rust client's `STREAM_SILENCE` is the same."""
 _PORT = "port.json"
 
 
 TICKET_CODES = frozenset({
     "lock_stale", "sync_failed", "no_feedbax", "feedbax_differs", "host_differs", "not_found", "project_invalid",
-    "backend_failed", "backend_exited", "stopping",
+    "backend_failed", "backend_exited", "stopping", "host_did_not_start", "host_disconnected", "host_unanswered",
 })
 """The faults a ticket stream's ``refused`` line states, which the Rust shell reads by these strings."""
 _REFUSALS = TypeAdapter(list[AnyRefusal])
@@ -88,7 +94,7 @@ def call_control(
     on_wait: Callable[[], None] | None = None,
 ) -> dict:
     """The service's answer to ``action``. ``on_wait`` runs once when the service has accepted the request and not
-    answered it within `WAIT_NOTICE_SECONDS`."""
+    answered it within `feedbax.process_state.WAIT_NOTICE_SECONDS`."""
     connection = _LocalConnection(path, timeout=timeout)
     try:
         connection.request(
@@ -97,7 +103,7 @@ def call_control(
             body=json.dumps(body) if body is not None else None,
             headers={"Content-Type": "application/json"},
         )
-        if on_wait is not None and not select.select([connection.sock], [], [], WAIT_NOTICE_SECONDS)[0]:
+        if on_wait is not None and not select.select([connection.sock], [], [], process_state.WAIT_NOTICE_SECONDS)[0]:
             on_wait()
         response = connection.getresponse()
         data = json.load(response)
@@ -110,11 +116,27 @@ def call_control(
         connection.close()
 
 
+def forward(
+    path: Path, method: str, target: str, body: bytes, accepted: Callable[[], None] = lambda: None,
+) -> tuple[int, bytes]:
+    """The status and body with which the local server at ``path`` answers ``method`` on ``target``, waited for as
+    long as it takes: the caller's own limit bounds it. ``accepted`` is called once the server has begun to answer."""
+    connection = _LocalConnection(path, timeout=None)
+    try:
+        connection.request(method, target, body=body or None, headers={"Content-Type": "application/json"})
+        response = connection.getresponse()
+        accepted()
+        return response.status, response.read()
+    finally:
+        connection.close()
+
+
 def call_ticket(
     path: Path, body: dict, *, timeout: float | None, connected: Callable[[socket.socket], None] | None = None,
 ) -> dict:
-    """The ready state of a ticket that holds no window: the native client's, and the service's inner hop. With no
-    ``timeout`` it waits until the socket answers or is shut down; ``connected`` hears the socket to shut down."""
+    """The ready state of a ticket that holds no window: the native client's, and the service's inner hop. ``timeout``
+    bounds each read, so the stream's silence; with none it waits until the socket answers or is shut down.
+    ``connected`` hears the socket to shut down."""
     with _ticket(path, body, timeout=timeout, connected=connected) as state:
         return state
 
@@ -125,7 +147,8 @@ def held_ticket(
     """Open a window as the scripted client ``client``, this process, and hold it until the block exits.
 
     While it is held a deferred stop does not restart the service; the window closes when the connection does,
-    including when this process dies. ``on_state`` hears each state before ``ready``.
+    including when this process dies. ``on_state`` hears each state before ``ready``, and not its repetitions;
+    ``timeout`` bounds the stream's silence.
     """
     return _ticket(path, body | {"client": {"name": client, "pid": os.getpid()}}, timeout=timeout, on_state=on_state)
 
@@ -144,6 +167,8 @@ def _ticket(
         with connection.getresponse() as response:
             for line in response:
                 state = json.loads(line)
+                if "seconds" in state:
+                    continue
                 if state["state"] == "ready":
                     yield state
                     return

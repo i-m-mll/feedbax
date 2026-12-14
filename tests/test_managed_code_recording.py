@@ -82,6 +82,36 @@ def test_published_results_share_one_roster_and_retain_their_evidence(tmp_path):
         assert destination.get_object(observed.trace.sources[0].content) == body
 
 
+@pytest.mark.parametrize(("made", "environment", "differs"), [
+    (b"other report", "cpu", ("report",)),
+    (b"report", "cpu", ()),
+    (b"other report", "gpu", ()),
+])
+def test_a_publication_that_makes_an_output_again_returns_whether_its_bytes_differ(tmp_path, made, environment, differs):
+    """A second attempt of one request, from the same inputs, makes ``made`` where the first made ``report``; it
+    differs only when its code and environment are the first's."""
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    request = store_request(store, encode_request(ReportRequestSpec(
+        document=ReportDocument(title="scores", blocks=(ReportText(markdown="scores"),)),
+    ), {}))
+    provenance = AttemptProvenance(
+        feedbax_commit="example", feedbax_dirty=False, platform="cpu", lock_sha256=None,
+        started_at=datetime(2026, 1, 1, tzinfo=UTC), ended_at=datetime(2026, 1, 2, tzinfo=UTC),
+    )
+
+    def publish(attempt: str, data: bytes, platform: str):
+        trace = CodeTrace(sources=(), registry=(), files=(), environment={"platform": platform}, indeterminate=())
+        evidence = stage_evidence(store, ReceiptEvidence(attempt=attempt, trace=trace, provenance=provenance))
+        blob = store.store_object(data)
+        product = Product(name="report", content=ContentRef(sha256=blob.sha256, size=blob.size_bytes))
+        return SuccessView(store).publish_bound(
+            request, attempt=attempt, products={"report": (product,)}, bindings={}, execution_evidence=evidence,
+        )
+
+    assert publish("first", b"report", "cpu").differs == ()
+    assert publish("second", made, environment).differs == differs
+
+
 def test_source_comparison_counts_new_names_and_only_observed_function_bodies(tmp_path):
     source = tmp_path / "operation.py"
     source.write_text("def used():\n    return len([1])\n\ndef skipped():\n    return 1\n")

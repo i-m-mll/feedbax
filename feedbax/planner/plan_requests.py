@@ -335,8 +335,8 @@ def _validate_subset_sources(
             raise ValueError(f"Duplicate subset member for {variant}/{step}/{role}")
         if role != "subject":
             raise ValueError(f"Invalid subset source role {role!r}")
-        # Ordered static rows are in the source table. Request inputs keep rank keys,
-        # but a frozen ProductRef alone does not identify its producer row.
+        # Ordered static rows are in the source table; an Evaluate's subject is its reference alone, so it is valid
+        # when one of those rows produces it.
         uses = by_step.get((variant, step), ())
         if not uses:
             raise ValueError(f"Subset source has no requests at {variant}/{step}")
@@ -344,16 +344,20 @@ def _validate_subset_sources(
             members = decoded[entry.request_id].inputs.get(role, ())
             if rows:
                 valid = all(
-                    isinstance(member.reference, ProductRef)
-                    and (row := rows.get(member.key)) is not None
-                    and _matches_producer(entries, variants, source, row.variant, row.row, member.reference)
+                    isinstance(member.reference, ProductRef) and any(
+                        _matches_producer(entries, variants, source, row.variant, row.row, member.reference)
+                        for row in rows.values()
+                    )
                     for member in members
                 )
             else:
-                valid = all(isinstance(member.reference, BestRank) and all(
-                    _matches_producer(entries, variants, source, candidate.variant, candidate.row, candidate.reference)
-                    for candidate in member.reference.candidates
-                ) for member in members)
+                produced = {
+                    entry.request_id for key, entry in entries.items()
+                    if isinstance(key, RunKey) and key.step == source.producer_step
+                }
+                valid = all(isinstance(member.reference, BestRank) and (variants is not None or all(
+                    candidate.request_id in produced for candidate in member.reference.candidates
+                )) for member in members)
             if entry.kind != "evaluate" or not members or not valid:
                 raise ValueError(f"Invalid subset source for {entry.request_id} input {role!r}")
 

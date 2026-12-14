@@ -8,11 +8,13 @@ from pathlib import Path
 from sqlite3 import Row
 from typing import TYPE_CHECKING
 
-from feedbax.contracts.effective_success import BoundMember, HeldTrainSubject, Success, TerminalTrainSubject, read_success_object
+from feedbax.contracts.effective_success import (
+    BoundMember, HeldTrainSubject, Success, TerminalTrainSubject, last_checkpoint, read_success_object,
+)
 from feedbax.contracts.receipt_validity import InputDifference
 from feedbax.contracts.refusal import Refusal, UpdateNotSaved
 from feedbax.contracts.request_refs import BestRank, RequestId
-from feedbax.host.protocol import LIVE_STATES, can_resume_attempt
+from feedbax.host.protocol import LIVE_STATES
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.best_selection import Ranked, Waiting, rank_best
 from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
@@ -62,9 +64,7 @@ class CurrentCheckpoints:
                 if not self._belongs(row, request):
                     continue
                 attempts.setdefault(request, row["id"])
-                if row["state"] in ("stopped", "interrupted") and can_resume_attempt(
-                    row["state"], row["checkpoint"], row["delivery"],
-                ):
+                if row["state"] in ("stopped", "interrupted") and row["resumable"]:
                     resumable.add(request)
                 if row["state"] in LIVE_STATES:
                     from feedbax.host.store import _train_launch
@@ -152,13 +152,14 @@ class CurrentCheckpoints:
             )
         pin, _ = ranking.candidates[ranking.winner]
         success = self.view.read_receipt(pin.receipt)
-        assert success.continuation is not None
-        return success.request.id, ((success.continuation.clock.completed_updates, pin.model.content.sha256),)
+        last = last_checkpoint(success)
+        assert last is not None
+        return success.request.id, ((last.update, pin.model.content.sha256),)
 
 
 def compare_pinned_checkpoint(root: Path, receipt: Success, binding: dict) -> InputDifference | None:
     """Compare scientific values from an already authenticated Host selection."""
-    if ("terminal" in binding and "best_rank" not in binding) or "model_subject" in binding:
+    if ("terminal" in binding and "best_rank" not in binding) or "synthesized" in binding:
         return None  # Ordinary product comparison uses the pinned receipt.
     store = ImmutableArtifactBlobProvider(root)
     for role, members in receipt.inputs.items():
@@ -168,10 +169,9 @@ def compare_pinned_checkpoint(root: Path, receipt: Success, binding: dict) -> In
             if "terminal" in binding:
                 winner = TerminalTrainSubject.model_validate(binding["terminal"])
                 success = read_success_object(winner.receipt, store.get_object)
-                assert success.continuation is not None
-                selected = success.request.id, (
-                    (success.continuation.clock.completed_updates, winner.model.content.sha256),
-                )
+                last = last_checkpoint(success)
+                assert last is not None
+                selected = success.request.id, ((last.update, winner.model.content.sha256),)
             elif "held" in binding:
                 pin = HeldTrainSubject.model_validate(binding["held"])
                 selected = pin.producer.id, tuple(

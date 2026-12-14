@@ -17,11 +17,11 @@ import sqlite3
 import time
 
 from feedbax.contracts.refusal import (
-    AdmittedByEarlierRelease, Refused, RunRecordNewer, RunRecordUnconvertible, RunRecordUnconverted,
+    AdmittedByEarlierRelease, Refusal, Refused, RunRecordNewer, RunRecordUnconvertible, RunRecordUnconverted,
 )
 from feedbax.host import frames, logs
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT
-from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, store_key
 
 
 _log = logging.getLogger("feedbax.host")
@@ -177,17 +177,14 @@ def _dump(value) -> str:
 
 
 def _store_id(launch: dict) -> str | None:
-    """The identity of the Store a managed launch writes to, made for a Store directory that has none."""
+    """The id the Store a managed launch writes to states, read through the job's record: a Store this reaches is not
+    converted and not given an id, and one that has none or is at another format gives none."""
     if launch["warm_entrypoint"] not in MANAGED_ENTRYPOINTS and launch["payload"].get("canonical_request") is None:
         return None
     root = launch["payload"].get("manifest_root")
     if not isinstance(root, str) or not Path(root).is_absolute():
         raise ValueError("Managed jobs require an explicit Store.")
-    store = ImmutableArtifactBlobProvider(root)
-    store_id = store.read_store_id()
-    if store_id is None and store.root.is_dir():
-        return store.store_id
-    return store_id
+    return ImmutableArtifactBlobProvider(root, recorded=True).read_stored_id()
 
 
 def _job_keys(db: sqlite3.Connection) -> None:
@@ -605,10 +602,9 @@ def _step_7(db: sqlite3.Connection) -> None:
     _log.info("Host database: reduced %d events to notices and deleted %d event files.", reduced, deleted)
 
 
-def _end_for_earlier_release(db: sqlite3.Connection, ended: list[tuple[str, str]]) -> int:
-    """End each live job of `ended` with an outcome that says to run it again, then block the queued jobs that waited
-    on it, as the Host does when a job ends; the number blocked."""
-    refusal = AdmittedByEarlierRelease()
+def end_jobs(db: sqlite3.Connection, ended: list[tuple[str, str]], refusal: Refusal) -> int:
+    """End each live job of `ended`, failed with `refusal`, without signalling its worker; then block the queued jobs
+    that waited on it, as the Host does when a job ends; the number blocked."""
     outcome = _dump({"outcome": "failed", "error": {"code": refusal.code, "message": refusal.text()}})
     now = time.time()
     pending = []
@@ -655,7 +651,7 @@ def _step_8(db: sqlite3.Connection) -> None:
            AND json_type(launch, '$.payload.spec') IS NOT NULL""",
         (TRAINING_ENTRYPOINT,),
     ).fetchall()
-    blocked = _end_for_earlier_release(db, ended)
+    blocked = end_jobs(db, ended, AdmittedByEarlierRelease())
     _log.info(
         "Host database: ended %d Trains queued by an earlier release and %d jobs that waited on them.", len(ended), blocked,
     )
@@ -696,7 +692,7 @@ def _step_9(db: sqlite3.Connection) -> None:
                OR EXISTS (SELECT 1 FROM deferred_reuses r WHERE r.job=jobs.id AND NOT r.confirmed
                           AND r.attempt IN (SELECT id FROM mirrors)))"""
     ).fetchall()
-    blocked = _end_for_earlier_release(db, ended)
+    blocked = end_jobs(db, ended, AdmittedByEarlierRelease())
     db.execute("DELETE FROM edges WHERE parent IN (SELECT id FROM mirrors) OR job IN (SELECT id FROM mirrors)")
     db.execute(
         f"""DELETE FROM deferred_reuses WHERE attempt IN (SELECT id FROM mirrors)
@@ -760,15 +756,132 @@ def _step_12(db: sqlite3.Connection) -> None:
         "SELECT id, project FROM jobs WHERE state IN ('queued', 'assigned') AND json_extract(launch, '$.warm_entrypoint') IN (?, ?)",
         (EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT),
     ).fetchall()
-    blocked = _end_for_earlier_release(db, ended)
+    blocked = end_jobs(db, ended, AdmittedByEarlierRelease())
     _log.info(
         "Host database: emptied the held outputs, and ended %d Evaluate and light jobs queued by an earlier release "
         "and %d jobs that waited on them.", len(ended), blocked,
     )
 
 
+def _step_13(db: sqlite3.Connection) -> None:
+    """Key each job by the Store id joined to the path of its launch's Store (`store_key`), so that a copy of a Store
+    folder is another Store. A held output or a viewer hold takes the key of the jobs of its Store that made or read
+    its request, and is deleted when those name no one path. Opens no Store."""
+    derived: dict[tuple[str, str], str] = {}
+    keys: dict[str, tuple[str, str]] = {}
+    claims: dict[tuple[str, str], set[str]] = {}
+    for job, stored, request, root in db.execute(
+        "SELECT id, store_id, request, json_extract(launch, '$.payload.manifest_root') FROM jobs WHERE store_id IS NOT NULL"
+    ):
+        if not isinstance(root, str) or not Path(root).is_absolute():
+            raise ValueError(f"Job {job} names a Store but no Store path.")
+        if (stored, root) not in derived:
+            derived[stored, root] = store_key(stored, root)
+        keys[job] = stored, derived[stored, root]
+        claims.setdefault((stored, request), set()).add(derived[stored, root])
+    for job, request in db.execute(
+        """SELECT edges.job, producer.request FROM edges JOIN jobs producer ON producer.id = edges.parent
+           UNION SELECT jobs.id, retained.key FROM jobs, json_each(jobs.launch, '$.payload.retained') retained"""
+    ):
+        if job in keys:
+            stored, key = keys[job]
+            claims.setdefault((stored, request), set()).add(key)
+    counts = {"rekeyed": 0, "deleted": 0}
+    for table, maker in (("held_outputs", "job"), ("viewer_holds", "NULL")):
+        rekeyed: list[tuple[str, int]] = []
+        deleted: list[tuple[int]] = []
+        for rowid, stored, request, job in db.execute(f"SELECT rowid, store_id, request, {maker} FROM {table}").fetchall():
+            found = set(claims.get((stored, request), ()))
+            if job in keys and keys[job][0] == stored:
+                found.add(keys[job][1])
+            if len(found) == 1:
+                rekeyed.append((found.pop(), rowid))
+            else:
+                deleted.append((rowid,))
+        db.executemany(f"UPDATE {table} SET store_id=? WHERE rowid=?", rekeyed)
+        db.executemany(f"DELETE FROM {table} WHERE rowid=?", deleted)
+        counts["rekeyed"] += len(rekeyed)
+        counts["deleted"] += len(deleted)
+    db.executemany("UPDATE jobs SET store_id=? WHERE id=?", [(key, job) for job, (_, key) in keys.items()])
+    _log.info(
+        "Host database: keyed %d jobs by Store and path; re-keyed %d held outputs and viewer holds and deleted %d that "
+        "no one Store path claims.", len(keys), counts["rekeyed"], counts["deleted"],
+    )
+
+
+def _step_14(db: sqlite3.Connection) -> None:
+    """Give the event stream the place of the Host that made it, empty: the next Host to open the database states its
+    own (`Store.settle_place`)."""
+    db.execute("ALTER TABLE session_stream ADD COLUMN root TEXT")
+
+
+_STEP_15 = """
+CREATE TABLE job_reads (
+    job TEXT NOT NULL REFERENCES jobs(id),
+    request TEXT NOT NULL,
+    PRIMARY KEY (job, request)
+) WITHOUT ROWID;
+CREATE INDEX job_reads_by_request ON job_reads(request, job);
+"""
+
+
+def _step_15(db: sqlite3.Connection) -> None:
+    """Write the requests each job that may still run reads (`feedbax.host.bindings.record_reads`) into `job_reads`,
+    which the held-output release, the order of ready jobs and the readers of a request read in place of the job's
+    edges and launch. A job may still run when it is live, or ended without success with no later success of its
+    request and was not dismissed. One that cannot run again, is blocked, or has a later attempt reads nothing."""
+    from feedbax.host.bindings import inputs
+
+    run_script(db, _STEP_15)
+    jobs = db.execute(
+        f"""SELECT id, request, launch FROM jobs job WHERE job.state IN {_LIVE} OR (
+            job.state IN ('failed', 'stopped', 'interrupted')
+            AND NOT EXISTS (
+                SELECT 1 FROM jobs later
+                WHERE later.store_id = job.store_id AND later.request = job.request AND later.seq > job.seq
+            )
+            AND NOT EXISTS (SELECT 1 FROM records WHERE key = 'activity/seen/' || job.id)
+        )"""
+    ).fetchall()
+    for job, request, launch in jobs:
+        db.executemany(
+            "INSERT INTO job_reads(job, request) VALUES (?, ?)",
+            [(job, read) for read in sorted(inputs(db, job, request, json.loads(launch)).named)],
+        )
+    _log.info("Host database: recorded what %d jobs that may still run read.", len(jobs))
+
+
+_STEP_16 = """
+ALTER TABLE job_reads ADD COLUMN store_id TEXT;
+UPDATE job_reads SET store_id = (SELECT store_id FROM jobs WHERE jobs.id = job_reads.job);
+CREATE INDEX job_reads_by_store ON job_reads(store_id, job);
+ALTER TABLE jobs ADD COLUMN resumable INTEGER GENERATED ALWAYS AS (
+    state IN ('stopped', 'failed', 'interrupted') AND (checkpoint IS NOT NULL OR (state = 'stopped' AND delivery = 0))
+) VIRTUAL;
+"""
+
+
+def _step_16(db: sqlite3.Connection) -> None:
+    """Key `job_reads` by Store, so that the jobs that hold a Store's inputs are read without its history, and state
+    once, as the column `resumable`, that an ended Train attempt may be resumed."""
+    run_script(db, _STEP_16)
+
+
+_STEP_17 = """
+ALTER TABLE jobs ADD COLUMN before_conversion INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE conversions (store_id TEXT PRIMARY KEY, record TEXT NOT NULL);
+"""
+
+
+def _step_17(db: sqlite3.Connection) -> None:
+    """Mark a row from before its Store's conversion of request ids, and keep the record the Host settled for each
+    Store (`feedbax.host.conversions`): empty, so the Host settles each converted Store again."""
+    run_script(db, _STEP_17)
+
+
 STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (
     _step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7, _step_8, _step_9, _step_10, _step_11, _step_12,
+    _step_13, _step_14, _step_15, _step_16, _step_17,
 )
 """Step `n` carries a database from version `n - 1` to version `n`."""
 

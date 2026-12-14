@@ -1,7 +1,6 @@
 """Client for the machine's sole host daemon."""
 
 import contextlib
-import fcntl
 import json
 import os
 import socket
@@ -16,8 +15,8 @@ from typing import TYPE_CHECKING, cast
 from feedbax.host import cache
 from feedbax.contracts.execution_target import HostRuntime
 from feedbax.contracts.refusal import (
-    HostClientClosed, HostDidNotStart, HostDidNotStop, HostDisconnected, HostSourceDiffers, HostUnanswered,
-    MessageTooLarge, OutcomeUnknown, Refused,
+    HostClientClosed, HostDidNotStart, HostDisconnected, HostSourceDiffers, HostUnanswered,
+    MessageTooLarge, OutcomeUnknown, Refused, RuntimeStopping,
 )
 from feedbax.host import logs
 from feedbax.host.errors import failure
@@ -25,7 +24,6 @@ from feedbax.host.io import OWNER_ENV, decode_line, encode, private_directory, s
 from feedbax.host.protocol import (
     HANG_SECONDS,
     MAX_RPC_BYTES,
-    ROOT_HELD_EXIT,
     VERSION,
     WRITES,
     Edge,
@@ -34,7 +32,6 @@ from feedbax.host.protocol import (
     JobEventPage,
     ReadAgainPage,
     ShutdownMode,
-    Job,
     Json,
     JsonObject,
     Launch,
@@ -44,9 +41,12 @@ from feedbax.host.protocol import (
     StopMode,
 )
 from feedbax.host.python import python_argv
-from feedbax.host.records import Admission, AdmissionItem, JobsSnapshot, TouchedRequests
 from feedbax.host.source import HostSource
+from feedbax.host.records import Admission, AdmissionItem, JobsSnapshot, TouchedRequests
 from feedbax.home import HOST_ROOT_VARIABLE, home_directory
+from feedbax.process_state import (
+    WAIT_NOTICE_SECONDS, Absent, Answer, Failed, Kind, Launched, Mismatch, Ready, Start, Work, reach,
+)
 
 if TYPE_CHECKING:
     from feedbax.contracts.job_bindings import JobBinding
@@ -58,24 +58,24 @@ def default_root() -> Path:
 
 
 def launch_host(
-    root: Path, interpreter: Path, env: Mapping[str, str] | None = None, *, owner: int | None = None,
+    root: Path, interpreter: Path, env: Mapping[str, str] | None = None, *, owner: int | None = None, lock: int,
 ) -> subprocess.Popen:
-    """Start a Host process at `root` under `interpreter`, in a session of its own, logging to its `host.log`, which
-    is rotated once at `feedbax.host.cache.LOG_CAP`.
+    """Start a Host process at the private `root` under `interpreter`, in a session of its own, logging to its
+    `host.log`, which is rotated once at `feedbax.host.cache.LOG_CAP`.
 
-    Every start by a client goes through here; `env` replaces the inherited environment. A Host started with an
-    `owner` pid ends when that process exits.
+    Every start by a client goes through here, holding `lock`, a descriptor of the root's `host.lock` that the Host
+    keeps. `env` replaces the inherited environment. A Host started with an `owner` pid ends when that process exits.
     """
     if owner is not None:
         env = {**(os.environ if env is None else env), OWNER_ENV: str(owner)}
-    private_directory(root)
     with cache.open_log(root / "host.log") as log:
         process = subprocess.Popen(
-            python_argv(str(interpreter), "-m", "feedbax.host", "--root", str(root)),
+            python_argv(str(interpreter), "-m", "feedbax.host", "--root", str(root), "--lock-fd", str(lock)),
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=log,
             start_new_session=True,
+            pass_fds=(lock,),
             env=None if env is None else dict(env),
         )
     threading.Thread(target=process.wait, daemon=True).start()
@@ -106,10 +106,11 @@ def _impatient(timeout: float) -> Wait:
     return Wait(timeout, lambda: False)
 
 
-class _WhileWriting:
-    """Whether a write's wait goes on: while the Host answers `ping` and reports a write, or for `timeout` seconds.
+class _WhileWorking:
+    """Whether a write's or a shutdown's wait goes on: while the Host answers `ping` and reports a write or that it
+    is stopping, or for `timeout` seconds.
 
-    `timeout` bounds how long the Host may be silent, not how long a write may take: each window and each `ping` is
+    `timeout` bounds how long the Host may be silent, not how long its work may take: each window and each `ping` is
     half of it, so a Host that stops answering ends the wait within `timeout` seconds, raising `HostSilent`.
     """
 
@@ -123,7 +124,7 @@ class _WhileWriting:
             reply = self._ping(self.window)
         except Refused as error:
             raise HostSilent() from error
-        return "writing" in reply or time.monotonic() < self._deadline
+        return "writing" in reply or reply.get("stopping") is True or time.monotonic() < self._deadline
 
 
 class StdioAttachment:
@@ -166,6 +167,14 @@ class StdioAttachment:
         return cast(JsonObject, reply)
 
 
+def _stopping(reply: JsonObject) -> bool:
+    """Whether `reply` refuses its request because the Host is stopping."""
+    if "error" not in reply:
+        return False
+    failed = failure(cast(JsonObject, reply["error"]))
+    return isinstance(failed, Refused) and isinstance(failed.refusals[0], RuntimeStopping)
+
+
 def _receive(sock: socket.socket, wait: Wait) -> JsonObject:
     """The one-line answer on `sock`, whose timeout is `wait.window`."""
     received = bytearray()
@@ -183,24 +192,15 @@ def _receive(sock: socket.socket, wait: Wait) -> JsonObject:
     return decode_line(line + newline, MAX_RPC_BYTES)
 
 
-def _running(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
-
-
 def require_matching_host(host: "HostClient", expected: HostSource) -> None:
     """Refuse the Host at `host`'s root, starting it if `host` may, unless it loaded the Feedbax source `expected`."""
-    running = host.ping()
-    source = running.get("source")
-    if not isinstance(source, dict) or source.get("sha256") != expected["sha256"]:
-        reported_path = source.get("package", "unreported") if isinstance(source, dict) else "unreported"
-        reported_digest = source.get("sha256", "unreported") if isinstance(source, dict) else "unreported"
+    identity = host.ping()
+    loaded = identity.get("source")
+    loaded = loaded if isinstance(loaded, dict) else {}
+    if loaded.get("sha256") != expected["sha256"]:
         raise Refused(HostSourceDiffers(
-            pid=running["pid"], loaded=reported_path, loaded_sha256=reported_digest,
-            package=expected["package"], sha256=expected["sha256"],
+            pid=identity["pid"], loaded=loaded.get("package", "unreported"),
+            loaded_sha256=loaded.get("sha256", "unreported"), package=expected["package"], sha256=expected["sha256"],
         ))
 
 
@@ -235,6 +235,7 @@ class HostClient:
         self.interpreter = interpreter
         self.owner = owner
         self.address = socket_path(self.root)
+        self.log = self.root / "host.log"
         self._attachment = attachment
         self._session = session
         self._start_lock = threading.Lock()
@@ -267,42 +268,76 @@ class HostClient:
         return sock
 
     def _connect_or_start(self, timeout: float) -> socket.socket:
-        try:
-            return self._connect(timeout)
-        except (FileNotFoundError, ConnectionRefusedError):
-            pass
-        with self._start_lock:
+        """A connection to the Host, reaching it (`reach`) whenever the address refuses: waiting for one that is
+        starting or stopping, and starting one when none runs and this client may."""
+        while True:
             try:
                 return self._connect(timeout)
             except (FileNotFoundError, ConnectionRefusedError):
-                if not self._start_allowed or self.interpreter is None:
+                if isinstance(self._reach(lambda: None), Absent):
                     raise
-                process = launch_host(self.root, self.interpreter, owner=self.owner)
-            deadline = time.monotonic() + HANG_SECONDS
-            while True:
-                try:
-                    return self._connect(timeout)
-                except (FileNotFoundError, ConnectionRefusedError) as error:
-                    # The started process may lose the lock to another Host, which is then the one to wait for.
-                    # That Host may be exiting, idle, and release the root unanswered; then start another.
-                    held = self._host_lock_held()
-                    if process.returncode == ROOT_HELD_EXIT and not held and time.monotonic() < deadline:
-                        process = launch_host(self.root, self.interpreter, owner=self.owner)
-                        continue
-                    starting = process.returncode is None or held
-                    if not starting or time.monotonic() >= deadline:
-                        raise Refused(HostDidNotStart()) from error
-                    time.sleep(0.02)
 
-    def _host_lock_held(self) -> bool:
-        if not self.root.is_dir():
-            return False
-        with (self.root / "host.lock").open("a") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return True
-        return False
+    def kind(self) -> Kind[JsonObject]:
+        """The Host at this root as a process kind: its identity is its answer to a `ping` without a session, which at
+        a venue says only whether it is stopping."""
+
+        def answer(on_wait: Callable[[], None]) -> Answer[JsonObject] | None:
+            if (reply := self.answer(on_wait)) is None:
+                return None
+            if "error" in reply:
+                raise failure(cast(JsonObject, reply["error"]))
+            identity = cast(JsonObject, reply["value"])
+            writing = cast(JsonObject | None, identity.get("writing"))
+            work = None if writing is None else Work(cast(str, writing["op"]), cast(float, writing["seconds"]))
+            return Answer(identity, work, stopping=identity.get("stopping") is True)
+
+        return Kind("Host", self.root / "host.lock", answer, lambda identity: True)
+
+    def answer(self, on_wait: Callable[[], None]) -> JsonObject | None:
+        """The Host's reply to a `ping` without a session, a value or an error, or None when nothing listens at the address or the Host
+        closed the request unanswered. A Host that has accepted the request is waited for, and `on_wait` runs once
+        after `WAIT_NOTICE_SECONDS`; one that has not answered it within `HANG_SECONDS` is silent, refused as
+        unanswered. The Host answers `ping` on its loop, which serves from the moment it listens, and does no work to
+        answer it, so a busy Host is never read as silent."""
+        silent_at = time.monotonic() + HANG_SECONDS
+
+        def longer() -> bool:
+            on_wait()
+            return time.monotonic() < silent_at
+
+        try:
+            return self._exchange(
+                self._message("ping", {}, authenticated=False), timeout=HANG_SECONDS, wait=Wait(WAIT_NOTICE_SECONDS, longer),
+                start_host=False,
+            )
+        except Unanswered as error:
+            if isinstance(error.__cause__, TimeoutError):
+                raise Unanswered() from error.__cause__
+            return None
+        except (OSError, EOFError):
+            return None
+
+    def _reach(self, on_wait: Callable[[], None]) -> Ready[JsonObject] | Absent:
+        """The Host at this root once it answers (`feedbax.process_state.reach`), started by this client when none
+        runs and it may start one. Refused as not started when the Host it started exited unanswered."""
+        with self._start_lock:
+            start: Start | None = self._start if self._start_allowed and self.interpreter is not None else None
+        if start is not None:
+            private_directory(self.root)
+        match reach(self.kind(), start=start, on_wait=on_wait):
+            case Ready() | Absent() as reached:
+                return reached
+            case Mismatch():
+                raise AssertionError("the Host kind accepts every identity")
+            case Failed(status=status, log=log):
+                raise Refused(HostDidNotStart()) from ChildProcessError(
+                    f"The Host exited with status {status} before it answered; see {log}."
+                )
+
+    def _start(self, lock: int) -> Launched:
+        assert self.interpreter is not None
+        process = launch_host(self.root, self.interpreter, owner=self.owner, lock=lock)
+        return Launched(process.poll, self.log)
 
     def _exchange(self, message: bytes, *, timeout: float, wait: Wait, start_host: bool) -> JsonObject:
         with self._start_lock:
@@ -342,30 +377,64 @@ class HostClient:
         self, op: str, *, timeout: float | None = None, start_host: bool = True, background: bool = False,
         **request: Json,
     ) -> Json:
-        """Send `op` and return its answer, waiting `timeout` seconds (by default `HANG_SECONDS`), or for a write
-        as long as the Host is writing. A `background` read does not count as use of the Host, so it does not keep an
-        idle Host from exiting."""
-        if self._session is not None:
-            request["session"] = asdict(self._session)
+        """Send `op` and return its answer (`send`), waiting `timeout` seconds (by default `HANG_SECONDS`), or for a
+        write as long as the Host is writing. A `background` read does not count as use of the Host, so it does not keep
+        an idle Host from exiting."""
         if background:
             request["background"] = True
-        message = encode({"version": VERSION, "op": op, **request})
-        if len(message) > MAX_RPC_BYTES:
-            raise Refused(MessageTooLarge())
-        timeout = HANG_SECONDS if timeout is None else timeout
-        try:
-            reply = self._exchange(message, timeout=timeout, wait=self.wait(op, timeout), start_host=start_host)
-        except (OSError, EOFError) as error:
-            raise Refused(HostDisconnected()) from error
+        reply = self.send(op, self._message(op, request), timeout=HANG_SECONDS if timeout is None else timeout,
+                          start_host=start_host)
         if "error" in reply:
             raise failure(cast(JsonObject, reply["error"]))
         return reply["value"]
 
+    def send(self, op: str, message: bytes, *, timeout: float, start_host: bool) -> JsonObject:
+        """The reply to `message`, an encoded call of `op`, a value or an error.
+
+        A Host closes a request unanswered only as it ends, as when an idle Host closes its address with a connection
+        not yet accepted. A read it closed is asked again, once, of the Host that follows it, once it has ended. A write
+        is never sent twice: it is refused as unanswered. A request refused because the Host is stopping committed
+        nothing, so it is sent once more, once that Host has ended, to the Host that follows it. An attachment's venue
+        applies these rules to its own Host.
+        """
+        try:
+            try:
+                reply = self._exchange(message, timeout=timeout, wait=self.wait(op, timeout), start_host=start_host)
+            except Unanswered as unanswered:
+                if not self._ask_again(op, unanswered):
+                    raise
+                reply = self._exchange(message, timeout=timeout, wait=self.wait(op, timeout), start_host=start_host)
+            if self._attachment is None and _stopping(reply):
+                self._existing()
+                reply = self._exchange(message, timeout=timeout, wait=self.wait(op, timeout), start_host=start_host)
+        except (OSError, EOFError) as error:
+            raise Refused(HostDisconnected()) from error
+        return reply
+
+    def _ask_again(self, op: str, unanswered: Unanswered) -> bool:
+        """Whether `op`, which `unanswered` ended, is asked again: a read that the Host closed rather than one this
+        client stopped waiting for, once that Host has ended."""
+        if op in WRITES or op == "shutdown" or self._attachment is not None:
+            return False
+        if isinstance(unanswered.__cause__, TimeoutError):
+            return False
+        self._existing()
+        return True
+
+    def _message(self, op: str, request: dict[str, Json], *, authenticated: bool = True) -> bytes:
+        if authenticated and self._session is not None:
+            request["session"] = asdict(self._session)
+        message = encode({"version": VERSION, "op": op, **request})
+        if len(message) > MAX_RPC_BYTES:
+            raise Refused(MessageTooLarge())
+        return message
+
     def wait(self, op: str, timeout: float) -> Wait:
-        """How a call of `op` waits: a write as long as this client's Host is writing, anything else `timeout`."""
-        if op not in WRITES:
+        """How a call of `op` waits: a write or a shutdown as long as this client's Host is working on it, anything else
+        `timeout`."""
+        if op not in WRITES and op != "shutdown":
             return _impatient(timeout)
-        longer = _WhileWriting(lambda window: self.ping(timeout=window, start_host=False), timeout)
+        longer = _WhileWorking(lambda window: self.ping(timeout=window, start_host=False), timeout)
         return Wait(longer.window, longer)
 
     def ping(self, *, timeout: float | None = None, start_host: bool = True) -> JsonObject:
@@ -413,23 +482,11 @@ class HostClient:
         self._call("warm", launch=asdict(launch), **owner)
 
     def admit(self, token: str, items: Sequence[AdmissionItem], *, record: JsonObject) -> Admission:
-        def authenticated(job: Job) -> bool:
-            if any(edge.authenticated_completion for edge in job.edges):
-                return True
-            request = job.launch.payload.get("canonical_request")
-            return bool(job.launch.payload.get("checkpoints")) or (
-                isinstance(request, dict) and (request.get("terminal") is not None or request.get("held") is not None)
-            )
-
-        requires_authentication = any(
-            item.terminal_reuse is not None or (item.job is not None and authenticated(item.job))
-            for item in items
-        )
         try:
             return cast(
                 Admission,
                 self._call(
-                    "admit_with_completion" if requires_authentication else "admit",
+                    "admit",
                     token=token,
                     items=[item.to_payload() for item in items],
                     record=record,
@@ -657,58 +714,58 @@ class HostClient:
     def retire_runtime(self, runtime: str, release: str, mode: ShutdownMode) -> JsonObject:
         """Take one step toward retiring the installed runtime on the existing Host, without launching one.
 
-        Call it again until it returns `released`, or `absent` once no Host holds the root. `unanswered` is a Host
-        that is starting or exiting.
+        Call it again until it returns `released`, or `absent` once no Host runs at the root.
         """
         return self._call_existing("retire_runtime", runtime=runtime, release=release, mode=mode)
 
-    def shutdown(self, mode: ShutdownMode = "interrupt", *, timeout: float = HANG_SECONDS) -> JsonObject:
-        """End the Host at this root, with its jobs and workers, and wait until no Host holds the root.
+    def shutdown(self, mode: ShutdownMode = "interrupt") -> JsonObject:
+        """End the Host at this root, with its jobs and workers, and wait until no Host runs at the root.
 
         Live jobs end by `mode`: `interrupt` records them as interrupted by the service, `force` and `checkpoint`
         as stopped, `checkpoint` once each has saved a checkpoint. With `defer` and a live job nothing ends and
-        the result is `deferred`. Otherwise it is `exited`, or `absent` when no Host answered. A Host that was
-        already exiting, on a signal or because its owner exited, closes the request unanswered and ends no job;
-        the result is then `exited` with no jobs. This client starts no Host after it has ended one. A Host that
-        does not answer, or that outlives `timeout` seconds, is refused.
+        the result is `deferred`. Otherwise it is `exited`, or `absent` when no Host runs. A Host that was
+        already stopping, on a signal or because its owner exited, closes the request unanswered and ends no job;
+        the result is then `exited` with no jobs. This client starts no Host after it has ended one. The wait is on
+        the Host's state, without a limit; a Host that still runs, not stopping, after it closed the request
+        unanswered is refused as unanswered.
         """
-        deadline = time.monotonic() + timeout
-        result = self._call_existing("shutdown", timeout=timeout, mode=mode)
-        if result["status"] == "unanswered":
+        if self._attachment is not None:
+            return cast(JsonObject, self._call("shutdown", start_host=False, mode=mode))
+        if isinstance(self._existing(), Absent):
+            return {"status": "absent"}
+        try:
+            result = cast(JsonObject, self._call("shutdown", start_host=False, mode=mode))
+        except Refused as error:
+            if not isinstance(error.refusals[0], (HostDisconnected, HostUnanswered)):
+                raise
             result = {"status": "exited", "jobs": []}
         if result["status"] == "deferred":
             return result
         self.prohibit_start()
-        pid = cast(int | None, result.get("pid"))
-        while (pid is not None and _running(pid)) or self._host_lock_held():
-            if time.monotonic() >= deadline:
-                raise Refused(HostDidNotStop(seconds=timeout))
-            time.sleep(0.02)
-        return result if result["status"] == "absent" else {"status": "exited", "jobs": result["jobs"]}
+        if not isinstance(self._existing(), Absent):
+            raise Refused(HostUnanswered())
+        return {"status": "exited", "jobs": result["jobs"]}
 
-    def _call_existing(self, op: str, *, timeout: float = HANG_SECONDS, **request: Json) -> JsonObject:
-        """Call the Host at this root without starting one; a Host that gives no answer is judged by its lock.
+    def _existing(self) -> Ready[JsonObject] | Absent:
+        """The Host at this root once it answers, waiting while one is starting or stopping, without starting one."""
+        reached = reach(self.kind(), start=None)
+        assert isinstance(reached, (Ready, Absent)), "a reach that starts nothing accepts every Host or finds none"
+        return reached
 
-        `absent` when the address refuses and no Host holds the root. `unanswered` when a Host is starting (it holds
-        the root and has not bound its address) or exiting (it has closed its address, or closed this request
-        unanswered); ask again.
-        """
+    def _call_existing(self, op: str, **request: Json) -> JsonObject:
+        """`op`'s answer from the Host at this root, which this client does not start: once a starting or stopping
+        Host has answered or ended. `absent` when no Host runs, or when the Host ends before it answers."""
+        if self._attachment is not None:
+            return cast(JsonObject, self._call(op, start_host=False, **request))
+        if isinstance(self._existing(), Absent):
+            return {"status": "absent"}
         try:
-            return cast(JsonObject, self._call(op, timeout=timeout, start_host=False, **request))
+            return cast(JsonObject, self._call(op, start_host=False, **request))
         except Refused as error:
-            cause = error.__cause__
-            if self._attachment is not None or not isinstance(
-                cause, (FileNotFoundError, ConnectionRefusedError, ConnectionResetError, EOFError)
+            if isinstance(error.refusals[0], (HostDisconnected, HostUnanswered)) and isinstance(
+                self._existing(), Absent,
             ):
-                raise
-            # An exiting Host removes its address, then releases its lock; a listener that is not one does neither.
-            # The lock is read first: once it is free, the address is already gone.
-            if self._host_lock_held():
-                return {"status": "unanswered"}
-            if isinstance(cause, (FileNotFoundError, ConnectionRefusedError)):
                 return {"status": "absent"}
-            if not self.address.exists():
-                return {"status": "unanswered"}
             raise
 
     def mark_satisfied(self, job_id: str, edge: Edge) -> None:

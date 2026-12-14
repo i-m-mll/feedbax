@@ -1,6 +1,8 @@
 """Require every managed command to honor the shared CLI output contract."""
 
 import json
+import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -29,7 +31,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.project_plan import compile_project
 from feedbax.contracts.refusal import Refused, RevisionChanged
 from feedbax.project_folder import resave_project_declaration
-from feedbax.project_folder import ProjectFolderLocation
+from feedbax.project_location import ProjectFolderLocation
 from feedbax.web.app import create_app
 from feedbax.host import HostClient
 from tests.support.refusals import written_refusals
@@ -288,7 +290,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         "run": (StudioJobSubmission, (str(declaration), "train", "--label", "explicit actor")),
         "describe": (AuthoringCatalog, ()),
     }
-    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store", "resume", "side-run", "result"}
+    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store", "resume", "side-run", "result", "jobs"}
 
     state = backend_at(projects, host=HostClient(host.root, interpreter=None))
 
@@ -369,7 +371,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
     assert not problems
     with TestClient(app) as client:
         folders = app.state.project_folders
-        opened = folders.open_native_selection(folders.select_native_document(declaration), declaration=declaration.name)
+        opened = folders.open_native_selection(folders.locations.document(declaration), declaration=declaration.name)
         assert opened.snapshot.project_id == submission.project_id
         studio_status = StudioSavedTrainRuns.model_validate(
             whole_train_runs(client, walkthrough.name, read_text_project_snapshot(walkthrough).revision),
@@ -561,6 +563,89 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
     assert code == 1 and problems[0].code == "cannot_resume"
 
 
+def test_resume_of_a_stopped_train_whose_request_has_a_result_here_is_refused_at_admission(
+    inline_host, tmp_path, backend_at,
+):
+    """Caught: between a success of a request and the next read that ends the stopped attempt's held record, a Resume
+    of that attempt was admitted and ran the request again."""
+    from feedbax.bin.project_commands import CommandBackend
+    from feedbax.contracts.refusal import Place, Refused, RunHasResult
+    from feedbax.jobs import resumed_run
+    from tests.support.host import ended
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    save_project(declaration.parent, managed_train_project(batches=15), name="managed")
+    state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+    code, out, _ = command(state, "run", declaration, "train", "--until", "5", "--json")
+    assert code == 0
+    stopped = StudioJobSubmission.model_validate_json(out).items[0].job_id
+    assert ended(inline_host, stopped)["state"] == "stopped"
+    code, out, _ = command(state, "run", declaration, "train", "--json")
+    assert code == 0
+    assert ended(inline_host, StudioJobSubmission.model_validate_json(out).items[0].job_id)["state"] == "succeeded"
+
+    view = CommandBackend(state, Path.cwd(), {}).read_project(declaration)
+    (key,) = [run.key for run in view.settled.plan.runs if run.kind == "train"]
+    with pytest.raises(Refused) as refused:
+        state.job_service.resume(resumed_run(view.settled, key), stopped, "late", guards=())
+    (refusal,) = refused.value.refusals
+    assert isinstance(refusal, RunHasResult) and refusal.run.step == "train"
+    assert refusal.text() == f"{Place(variant=key.variant, step=key.step, row=key.row).key()} already has a result. A result is not resumed."
+    assert not re.search(r"[0-9a-f]{12}", refusal.text())
+
+
+
+def test_run_again_until_an_update_after_a_result_resumes_to_the_end(inline_host, tmp_path, backend_at):
+    """Caught: a Run Again stopped by Run Until after its request had a result could not be resumed, since the result
+    it was admitted over refused the Resume; or its resumed continuation could not be resumed in turn."""
+    from tests.support.host import ended
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    save_project(declaration.parent, managed_train_project(batches=15), name="managed")
+    state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+
+    def submitted(*args):
+        code, out, err = command(state, *args, "--json")
+        assert code == 0, (out, err)
+        return ended(inline_host, StudioJobSubmission.model_validate_json(out).items[0].job_id)
+
+    assert submitted("run", declaration, "train")["state"] == "succeeded"
+    assert submitted("run", declaration, "train", "--again", "--until", "5")["state"] == "stopped"
+    for until, state_after in ((("--until", "10"), "stopped"), ((), "succeeded")):
+        code, out, err = command(state, "resume", declaration, "train", *until)
+        assert code == 0, (out, err)
+        last = ended(inline_host, out.split()[-1])
+        assert last["state"] == state_after, last["outcome"]
+    assert last["checkpoint"]["completed_updates"] == 15
+
+
+def test_resume_of_a_stopped_train_whose_own_continuation_succeeded_is_refused(inline_host, tmp_path, backend_at):
+    """Caught: a stopped attempt whose Resume had already made the request's result could be resumed again."""
+    from feedbax.bin.project_commands import CommandBackend
+    from feedbax.contracts.refusal import Refused, RunHasResult
+    from feedbax.jobs import resumed_run
+    from tests.support.host import ended
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    save_project(declaration.parent, managed_train_project(batches=15), name="managed")
+    state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+    code, out, _ = command(state, "run", declaration, "train", "--until", "5", "--json")
+    assert code == 0
+    stopped = StudioJobSubmission.model_validate_json(out).items[0].job_id
+    assert ended(inline_host, stopped)["state"] == "stopped"
+    code, out, err = command(state, "resume", declaration, "train")
+    assert code == 0, (out, err)
+    assert ended(inline_host, out.split()[-1])["state"] == "succeeded"
+
+    view = CommandBackend(state, Path.cwd(), {}).read_project(declaration)
+    (key,) = [run.key for run in view.settled.plan.runs if run.kind == "train"]
+    with pytest.raises(Refused) as refused:
+        state.job_service.resume(resumed_run(view.settled, key), stopped, "again", guards=())
+    assert [type(refusal) for refusal in refused.value.refusals] == [RunHasResult]
+
 def _listed_outputs(state, project, *addresses):
     from feedbax.contracts.result_keeping import StudioResultOutputList
 
@@ -690,6 +775,55 @@ def test_a_side_run_is_launched_listed_promoted_and_dismissed_from_the_command_l
     code, _, problems = call("side-run", "dismiss", other, "--project-dir", declaration, "--json")
     assert code == 2 and problems[0].code == "unknown_side_run"
 
+
+
+def test_a_finished_job_is_dismissed_from_the_command_line(inline_host, tmp_path, backend_at):
+    from feedbax.contracts.jobs import StudioActivityJob
+    from feedbax.host import HostClient
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    save_project(declaration.parent, managed_train_project(batches=10), name="managed")
+    state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+
+    def call(*args):
+        code, out, err = command(state, *args)
+        return code, out, written_refusals(err) if code else err
+
+    code, out, _ = call("run", declaration, "train", "--json")
+    assert code == 0
+    (item,) = StudioJobSubmission.model_validate_json(out).items
+    code, _, problems = call("jobs", "dismiss", item.job_id, "--project-dir", declaration, "--json")
+    assert code == 2 and problems[0].code == "job_conflict"
+    ended(inline_host, item.job_id)
+    code, out, _ = call("jobs", "dismiss", item.job_id, "--project-dir", declaration, "--json")
+    assert code == 0 and StudioActivityJob.model_validate_json(out).seen
+    code, _, problems = call("jobs", "dismiss", "no-such-job", "--project-dir", declaration, "--json")
+    assert (code, problems[0].code) == (2, "job_missing")
+
+
+def test_a_run_whose_machine_opening_failed_is_dismissed_from_the_command_line(tmp_path, backend_at):
+    from feedbax.bin.project_commands import CommandBackend
+    from feedbax.orchestration.session_jobs import recorded_failed_openings
+    from feedbax.web.services.remote_runs import ProjectRemoteRuns
+    from tests.support.failed_openings import CountedOwner, FailedOpenings
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    save_project(declaration.parent, managed_train_project(batches=10), name="managed")
+    state = backend_at(projects)
+    at = CommandBackend(state, tmp_path, {})
+    project = at.open_project(declaration)
+    store = state.project_folders.read_authored_snapshot(project, revision=None).store_path
+    (key,) = (row.key for row in at.compile_steps(declaration, ["train"]).plan.rows if row.key.step == "train")
+    controller = FailedOpenings(tmp_path / "controller")
+    controller.failed(project, store, key.row, variant=key.variant, step=key.step)
+    state.remote_runs = ProjectRemoteRuns(CountedOwner((controller.driver.root,), controller.openings))
+
+    assert command(state, "jobs", "dismiss", "--run", "train", "--project-dir", declaration)[:2] == (0, "train\tdismissed\n")
+    assert recorded_failed_openings(controller.driver.root, project, store) == ()
+    code, _, err = command(state, "jobs", "dismiss", "--run", "train", "--project-dir", declaration, "--json")
+    assert (code, written_refusals(err)[0].code) == (2, "no_failed_opening")
 
 
 def test_results_are_kept_stopped_recomputed_and_listed_from_the_command_line(

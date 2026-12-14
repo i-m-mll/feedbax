@@ -5,7 +5,7 @@ A count does not depend on the machine's load. The wall time of a cold open is c
 
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
 from functools import wraps
 import gc
@@ -1790,9 +1790,9 @@ def test_an_earlier_revisions_job_at_a_shown_rows_address_reads_that_row_again(t
 
 
 class _Machines:
-    """An owner of machines whose state the test sets."""
+    """An owner of machines whose state the test sets, sent to each follower as it moves."""
 
-    refresh_seconds = 3600.0
+    controllers: tuple[Path, ...] = ()
 
     def __init__(self) -> None:
         from feedbax.contracts.execution_target import ExecutionTargets
@@ -1800,9 +1800,10 @@ class _Machines:
 
         self.document = RemoteRunsState(
             version=0, catalog_version=0, catalog=ExecutionTargets(default="local", targets=()),
-            machines=[], queued=[], openings=[], cursors=[], held=[],
+            machines=[], queued=[], openings=[], cursors=[],
         )
         self.venue_events: list = []
+        self.followers: list = []
 
     def venue_history(self, stream, *, after: int, through: int, projects):
         from feedbax.contracts.jobs import StudioJobEventHistory
@@ -1811,20 +1812,20 @@ class _Machines:
             cursor=through, events=[event for event in self.venue_events if event.project_id in projects],
         )
 
-    def state(self, after: int | None = None):
+    def state(self, after: int | None = None, wait: float = 0):
         return None if after == self.document.version else self.document
+
+    def follow(self, receive):
+        from threading import Thread
+
+        self.followers.append(receive)
+        Thread(target=receive, args=(self.document,), daemon=True).start()
+        return lambda: self.followers.remove(receive)
 
     def move(self, **changes) -> None:
         self.document = self.document.model_copy(update={"version": self.document.version + 1, **changes})
-
-    def advance_openings(self) -> None:
-        pass
-
-    def observe(self, local_jobs) -> None:
-        pass
-
-    def stop_collection(self) -> None:
-        pass
+        for receive in tuple(self.followers):
+            receive(self.document)
 
 
 def test_a_machines_change_reads_only_the_statuses_of_the_request_it_changed_whatever_the_project_or_its_edits(
@@ -1842,7 +1843,9 @@ def test_a_machines_change_reads_only_the_statuses_of_the_request_it_changed_wha
     for name, (steps, edits) in {"small": (SMALL, 0), "rest of the project": (LARGE, 0), "edits": (SMALL, 2)}.items():
         machines = _Machines()
         root = tmp_path / name.replace(" ", "-")
-        with _status_reads(monkeypatch, inline_host) as reads, studio(root, steps, machines) as (client, _, revision):
+        with _status_reads(monkeypatch, inline_host) as reads, studio(root, steps, machines) as (
+            client, _, revision,
+        ), ExitStack() as stack:
             project = client.get(URL).json()["project_id"]
             remote = client.app.state.remote_runs
             assert client.get("/api/jobs", params={"project": project}).status_code == 200
@@ -1871,19 +1874,17 @@ def test_a_machines_change_reads_only_the_statuses_of_the_request_it_changed_wha
                     ],
                 )
 
-            remote.refresh()
+            stack.enter_context(remote.shown())
+            wait_until(lambda remote=remote: remote.followed_version is not None and _drained(client))
             reads.clear()
             machines.move(catalog_version=1)
-            remote.refresh()
             machines.move(openings=[opening(None)])
-            remote.refresh()
             wait_until(
                 lambda expected=expected: expected <= {request for requests, _ in reads for request in requests} and _drained(client),
             )
             assert {request for requests, _ in reads for request in requests} == expected, name
             reads.clear()
             machines.move(openings=[opening("connecting")])
-            remote.refresh()
             wait_until(lambda: reads and _drained(client))
             assert {request for requests, _ in reads for request in requests} == {run.request_id}, name
 
@@ -1903,7 +1904,7 @@ def test_a_venue_event_reads_the_statuses_of_its_requests_holders_and_readers_an
         machines = _Machines()
         with _status_reads(monkeypatch, inline_host) as reads, studio(tmp_path / name.replace(" ", "-"), steps, machines) as (
             client, _, revision,
-        ):
+        ), ExitStack() as stack:
             project = client.get(URL).json()["project_id"]
             assert client.get("/api/jobs", params={"project": project}).status_code == 200
             requested_train_runs(client, project, revision)
@@ -1918,10 +1919,10 @@ def test_a_venue_event_reads_the_statuses_of_its_requests_holders_and_readers_an
                 cursor=1, job_id="venue-job", project_id=project, request_id=run.request_id, kind="terminal", data={},
             )]
             remote = client.app.state.remote_runs
-            remote.refresh()
+            stack.enter_context(remote.shown())
+            wait_until(lambda remote=remote: remote.followed_version is not None and _drained(client))
             reads.clear()
             machines.move(cursors=[StudioVenueCursor(session_id=uuid4(), stream_id="stream", cursor=1)])
-            remote.refresh()
             wait_until(
                 lambda expected=expected: expected <= {request for requests, _ in reads for request in requests} and _drained(client),
             )
@@ -2331,7 +2332,7 @@ def _demand_calls(root: Path, steps: int, revisions: int, step: str = "report-0"
         saved = folders.read(NAME).revision
         if revision < revisions:
             folders.read_plan(NAME, revision=saved)
-    location = folders._folder(NAME)
+    location = folders.locations.named(NAME)
     text = folders._read_authored_snapshot(location, revision=saved, declaration=None)
     with answering(), _python_calls() as calls:
         folders._compile(location, text, steps={("default", step)})
@@ -3154,7 +3155,8 @@ def test_a_backend_starts_without_reading_its_recorded_folders_and_reads_only_th
     """Caught: a backend's start reads the folders its record lists, compiles, or calls the Host before a request
     asks, or a request for one recorded project reads another."""
     from feedbax import project_folder
-    from feedbax.project_folder import CompileSessions, ProjectFolderLocation
+    from feedbax.project_folder import CompileSessions
+    from feedbax.project_location import ProjectFolderLocation
     from tests.support.compile_projects import branching
 
     recorded = []
@@ -3577,11 +3579,15 @@ def test_the_list_of_results_marked_not_kept_compiles_no_step_a_backend_has_comp
 
 def _cold_run_decodes(
     root: Path, steps: int, asked: list[str], again: int, monkeypatch, host, *, edited: bool = False,
-) -> dict[str, Counter[str]]:
+    added: tuple[str, ...] = (),
+) -> tuple[dict[str, Counter[str]], dict[str, tuple[int, int]]]:
     """What a `feedbax run` of the current rows ``asked`` decodes from the Store in a backend that has read nothing,
-    by kind of object and digest, after each of ``asked`` was run ``again`` more times, and when ``edited``, after its
-    request was changed and run, so that its address holds a previous result of another request. The inline Host's
-    reads are its process's, not the backend's."""
+    by kind of object and digest, after each of ``asked`` was run ``again`` more times, when ``edited``, after its
+    request was changed and run, so that its address holds a previous result of another request, and after one later
+    attempt for each of the outputs ``added``, which its step then keeps, each made by an attempt that adds it to the
+    result, and, for each of ``asked``, the size its row shows after that run and the sum of the kept outputs that
+    `feedbax result outputs` lists, a read of the plan having decoded each receipt once. The inline Host's reads are
+    its process's, not the backend's."""
     from feedbax import result_accounts
     from feedbax.contracts import effective_success
     from feedbax.bin.project_commands import run_project_command
@@ -3614,6 +3620,18 @@ def _cold_run_decodes(
                 saved["base"]["inline"]["params"]["seed"] += 100
                 path.write_text(json.dumps(saved))
             run(*asked)
+        if added:
+            for step in asked:
+                path = root / NAME / "steps" / f"{step}.json"
+                path.write_text(json.dumps(json.loads(path.read_text()) | {"keep": False}))
+            run(*asked, "--again")
+            for output in added:
+                for step in asked:
+                    path = root / NAME / "steps" / f"{step}.json"
+                    saved = json.loads(path.read_text())
+                    saved.setdefault("keep_outputs", {})[output] = True
+                    path.write_text(json.dumps(saved))
+                run(*asked)
         jobs = client.app.state.job_service
         jobs.kept_validity, jobs._host_evidence = KeptValidity(), KeptHostEvidence()
         result_accounts._store_accounts.cache_clear()
@@ -3635,7 +3653,22 @@ def _cold_run_decodes(
                     return _original(*args, **kwargs)
                 patch.setattr(module, name, counted)
             run(*asked)
-    return decoded
+            ran = deepcopy(decoded)
+            shown = whole_train_runs(client, client.get(URL).json()["project_id"], None)["window_map"]["evaluations"]
+            rows = {row["key"]["step"]: row["result"]["size_bytes"] for row in shown if row["key"]["step"] in asked}
+            assert set(rows) == set(asked) and all(count == 1 for count in decoded["receipt"].values()), decoded
+        out = io.StringIO()
+        code = run_project_command(
+            client.app.state, ["result", "outputs", *asked, "--json"], cwd=root / NAME, environment={}, stdout=out,
+            stderr=io.StringIO(),
+        )
+        assert code == 0, out.getvalue()
+        listed = {
+            result["address"].split("/")[-1].split("@")[0]: sum(
+                item["size_bytes"] for item in result["outputs"] if item["custody"] == "kept"
+            ) for result in json.loads(out.getvalue())["results"]
+        }
+    return ran, {step: (rows[step], listed[step]) for step in asked}
 
 
 def test_a_cold_run_of_current_evaluates_reads_each_asked_receipt_once_whatever_the_rest_and_history(
@@ -3647,7 +3680,8 @@ def test_a_cold_run_of_current_evaluates_reads_each_asked_receipt_once_whatever_
     result an address holds for an earlier request, whose request is not in the plan, though a status needs only that
     it exists.
 
-    Varies the rows asked, the rest of the project, the earlier attempts of the asked rows and their earlier requests."""
+    Varies the rows asked, the rest of the project, the earlier attempts of the asked rows, by Run Again and by attempts
+    that add outputs to the result, and their earlier requests."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     variants = {
         "one asked": (SMALL, ["evaluate-0"], 0),
@@ -3655,22 +3689,26 @@ def test_a_cold_run_of_current_evaluates_reads_each_asked_receipt_once_whatever_
         "rest of the project": (LARGE, ["evaluate-0"], 0),
         "earlier attempts": (SMALL, ["evaluate-0"], 2),
         "earlier request": (SMALL, ["evaluate-0"], 1),
+        "attempts that add outputs": (SMALL, ["evaluate-0"], 0),
     }
     counts = {}
     for name, (steps, asked, again) in variants.items():
-        decoded = _cold_run_decodes(
+        decoded, sizes = _cold_run_decodes(
             tmp_path / name.replace(" ", "-"), steps, asked, again, monkeypatch, inline_host,
             edited=name == "earlier request",
+            added=("/v1/task/output/target_vel", "/v1/task/output/goal") if name == "attempts that add outputs" else (),
         )
         assert not decoded["request"] and not decoded["binding"], (name, decoded)
         assert all(
             count == 1 for kind, digests in decoded.items() if kind != "validity" for count in digests.values()
         ), (name, decoded)
+        assert all(shown == listed for shown, listed in sizes.values()), (name, sizes)
         counts[name] = {kind: len(digests) for kind, digests in decoded.items()}
     one = counts["one asked"]
     assert one["receipt"] == 1, counts
     assert counts["two asked"]["receipt"] == 2, counts
     assert counts["rest of the project"] == counts["earlier attempts"] == counts["earlier request"] == one, counts
+    assert counts["attempts that add outputs"] == one, counts
 
 
 def _cold_train_run(root: Path, asked: list[int], monkeypatch) -> dict[str, Any]:
@@ -4407,3 +4445,45 @@ def test_a_reader_opens_only_the_outputs_of_the_fields_it_names(inline_host, tmp
         finally:
             folders.close()
     assert field in read["few"] and read["few"] == read["many"] and not read["many"] & {*others}, read
+
+
+def test_a_step_with_parts_is_sent_its_new_status_when_its_last_parts_job_ends(tmp_path, monkeypatch, inline_host):
+    """Caught: the window is never sent an Analyze's status after the jobs of its operations end, because a check of
+    the step alone takes its operations' statuses from an earlier check; or a job's end sends a change of a step that
+    neither holds nor reads its request, or more than one change of its own."""
+    from feedbax.contracts.jobs import StudioPlanCheckFailed, StudioPlanStepChecked
+    from tests.support.checked_runs import requested_train_runs
+    from tests.support.held_outputs import _session
+
+    with _session(tmp_path, inline_host, monkeypatch, producer_kept=True) as session:
+        client = session.client
+        opened = client.get(f"/api/projects/{session.project}").json()
+        project, revision = opened["project_id"], opened["revision"]
+        assert client.get("/api/jobs", params={"project": project}).status_code == 200
+        requested_train_runs(client, project, revision)
+        wait_until(lambda: _drained(client))
+        sent: list[tuple[str, str]] = []
+        with subscribed_steps(client.app.state.project_folders.step_events, [project]) as events:
+
+            def received() -> list[tuple[str, str]]:
+                """Each step's status of its own run in the checks sent since the last clear, in order."""
+                for event in events():
+                    assert not isinstance(event, StudioPlanCheckFailed), event
+                    if isinstance(event, StudioPlanStepChecked):
+                        sent.extend(
+                            (row.key.step, row.status) for row in event.runs.window_map.rows
+                            if row.key.step == event.step.step_id
+                        )
+                return sent
+
+            def analyze() -> str | None:
+                return next((status for step, status in reversed(received()) if step == "analyze"), None)
+
+            jobs = session.submit("first")
+            parts = [request for request in jobs if request.startswith("analyze:")]
+            assert len(parts) == 2 and {job["state"] for job in jobs.values()} == {"succeeded"}
+            wait_until(lambda: analyze() == "succeeded" and _drained(client))
+            sent.clear()
+            _host_event(client, project, parts[-1], "terminal")
+            wait_until(lambda: received() and _drained(client))
+            assert received() == [("analyze", "succeeded")], sent

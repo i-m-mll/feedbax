@@ -108,7 +108,7 @@ def test_selected_model_tree_publishes_binds_and_imports(tmp_path, monkeypatch, 
         source,
         encode_request(
             report_request("model-consumer"),
-            {"model": (InputMember(key="subject", reference=selection),)},
+            {"model": (InputMember(reference=selection),)},
         ),
     )
     _, inputs = SuccessView(source).bind(consumer)

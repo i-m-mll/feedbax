@@ -122,7 +122,7 @@ class StudioResultHoldRequest(StrictModel):
 
 
 class StudioMarkedNotKeptOutput(StrictModel):
-    """A kept output now marked not kept, with the bytes a release of it drops."""
+    """A kept output now marked not kept, with the bytes the result keeps of it."""
 
     name: Name
     size_bytes: int = Field(ge=0)

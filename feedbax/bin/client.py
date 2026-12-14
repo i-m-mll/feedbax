@@ -10,8 +10,6 @@ import sys
 from feedbax.bin.project_commands import CommandOutput, client_environment
 
 COMMAND_ROUTE = "/api/commands"
-_TICKET_SECONDS = 600
-"""How long the Service may stay silent while it prepares the project's environment, which uv may take minutes for."""
 
 
 def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path, json: bool) -> int:
@@ -21,7 +19,8 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
 
     from feedbax.desktop.connection import SessionRefused, open_window
     from feedbax.contracts.refusal import Refused, ServiceStopping
-    from feedbax.desktop.release import SERVICE_PROTOCOL, addressed_home
+    from feedbax.desktop.control import STREAM_SILENCE_SECONDS
+    from feedbax.desktop.release import addressed_home
     from feedbax.desktop.service import ServiceFailed, StudioNotRunning, await_install, service_at
 
     output = CommandOutput(name, json=json)
@@ -44,27 +43,23 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
         states.append(state)
         notice(f"Studio is {state} the project's backend.")
 
-    def send() -> int | str | _Protocol:
-        """The command's exit code once it has printed what the command wrote, or why the backend did not give one,
-        or the protocol the Service speaks when it is not this command's."""
+    def send() -> int | str:
+        """The command's exit code once it has printed what the command wrote, or why the backend did not give one."""
         states.clear()
-        with service_at(addressed, on_busy=lambda: notice("Studio is busy; waiting.")) as service:
-            protocol = service.health["protocol"]
-            if protocol != SERVICE_PROTOCOL:
-                return _Protocol(protocol)
-            with open_window(
-                service.control, {"project_path": where}, client=f"feedbax {name}", timeout=_TICKET_SECONDS,
-                on_state=relay,
-            ) as window, window.client.stream(
-                "POST", COMMAND_ROUTE,
-                json={"argv": [name, *argv], "cwd": str(cwd), "environment": client_environment()},
-                timeout=httpx.Timeout(60, read=None),
-            ) as response:
-                if response.status_code != 200:
-                    return f"the project's backend answered HTTP {response.status_code}: {response.read().decode()}"
-                return _relayed(response.iter_lines())
+        service = service_at(addressed, on_busy=lambda: notice("Studio is busy; waiting."))
+        with open_window(
+            service.control, {"project_path": where}, client=f"feedbax {name}", timeout=STREAM_SILENCE_SECONDS,
+            on_state=relay,
+        ) as window, window.client.stream(
+            "POST", COMMAND_ROUTE,
+            json={"argv": [name, *argv], "cwd": str(cwd), "environment": client_environment()},
+            timeout=httpx.Timeout(60, read=None),
+        ) as response:
+            if response.status_code != 200:
+                return f"the project's backend answered HTTP {response.status_code}: {response.read().decode()}"
+            return _relayed(response.iter_lines())
 
-    def settled() -> int | str | _Protocol:
+    def settled() -> int | str:
         """What `send` returns, reading the Service's state again when the Service it reached stopped before giving
         it a window, and once more when an installer was replacing the installed one."""
         while True:
@@ -83,19 +78,19 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
         response = settled()
     except (StudioNotRunning, ServiceFailed, Refused, TimeoutError, SessionRefused, httpx.HTTPError, OSError) as error:
         response = error
-    if isinstance(response, int) and not isinstance(response, _Protocol):
+    if isinstance(response, int):
         return response
     from feedbax.contracts.refusal import Place
 
     return output.refused(_refusal(response, states).within(Place(file=where)))
 
 
-def _refusal(answer: BaseException | _Protocol | str, states: list[str]):
-    """Why the command has no exit code from the project's backend: what reaching it raised, the protocol of a Service
-    that is not this command's, or what the backend answered in its place."""
+def _refusal(answer: BaseException | str, states: list[str]):
+    """Why the command has no exit code from the project's backend: what reaching it raised, or what the backend
+    answered in its place."""
     from feedbax.contracts import refusal
     from feedbax.contracts.refusal import Refused
-    from feedbax.desktop.release import SERVICE_PROTOCOL
+    from feedbax.desktop.control import STREAM_SILENCE_SECONDS
     from feedbax.desktop.service import ServiceFailed, StudioNotRunning
 
     match answer:
@@ -106,17 +101,11 @@ def _refusal(answer: BaseException | _Protocol | str, states: list[str]):
         case Refused():
             return answer.refusals[0]
         case TimeoutError() if states:
-            return refusal.TicketWaiting(state=states[-1], seconds=_TICKET_SECONDS)
+            return refusal.TicketWaiting(state=states[-1], seconds=STREAM_SILENCE_SECONDS)
         case BaseException():
             return refusal.StudioUnreachable(detail=str(answer))
-        case _Protocol():
-            return refusal.ProtocolDiffers(service=int(answer), client=SERVICE_PROTOCOL)
         case str():
             return refusal.CommandFailed(detail=answer)
-
-
-class _Protocol(int):
-    """The protocol a Service speaks that is not this command's."""
 
 
 def _relayed(lines: Iterator[str]) -> int | str:

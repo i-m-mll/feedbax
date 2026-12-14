@@ -88,16 +88,28 @@ def _request(n: int) -> dict:
     return {"id": f"analyze:{n:064x}", "object": [f"{n:064x}", 10], "documents": []}
 
 
-def with_bindings(path, *, may_run: int, terminal: int, others: int) -> Store:
-    """A Host whose Store `s` has `may_run` queued jobs that each pin a receipt and wait on `producer`'s job, beside
-    `terminal` succeeded jobs of the same Store and `others` queued jobs of another Store, and one held output that no
-    job reads."""
+def with_bindings(path, *, may_run: int, terminal: int, ended: int, others: int) -> Store:
+    """A Host whose Store `s` has `may_run` jobs that each pin a receipt and wait on `producer`'s job, half of them
+    queued and half failed and not yet run again; beside `terminal` succeeded jobs, `ended` failed attempts that a later
+    attempt replaced and `ended` blocked jobs of the same Store, `others` queued jobs of another Store, and one held
+    output that no job reads. Admission records what each reads, and a job's reads end with it."""
+    from feedbax.host.bindings import forget_superseded, record_reads
+
     host = Store(path)
 
-    def job(n: int, store: str, state: str) -> tuple:
-        launch = {"payload": {"request": _request(n), "retained": {"analyze:pinned": [f"{n + 1:064x}", 5]}}}
-        return (f"job-{n}", "p", _request(n)["id"], json.dumps(launch), "light", "{}", state, store)
+    def job(n: int, store: str, state: str, request: int | None = None) -> tuple:
+        launch = {
+            "warm_entrypoint": "feedbax.host.unmanaged",
+            "payload": {"request": _request(n), "retained": {"analyze:pinned": [f"{n + 1:064x}", 5]}},
+        }
+        return (f"job-{n}", "p", _request(n if request is None else request)["id"], json.dumps(launch), "light", "{}", state, store)
 
+    reading = (
+        [job(n, "s", "queued" if n % 2 else "failed") for n in range(1, may_run + 1)]
+        + [job(n, "s", "failed", request=n) for n in range(3 * 10**6, 3 * 10**6 + ended)]
+        + [job(n, "s", "queued") for n in range(4 * 10**6, 4 * 10**6 + ended)]
+        + [job(n, "other", "queued") for n in range(2 * 10**6, 2 * 10**6 + others)]
+    )
     with host.db:
         host.db.execute(
             "INSERT INTO jobs(id, project, request, launch, slot, data, state, store_id, outcome)"
@@ -106,25 +118,34 @@ def with_bindings(path, *, may_run: int, terminal: int, others: int) -> Store:
         )
         host.db.executemany(
             "INSERT INTO jobs(id, project, request, launch, slot, data, state, store_id) VALUES (?,?,?,?,?,?,?,?)",
-            [job(n, "s", "queued") for n in range(1, may_run + 1)]
-            + [job(n, "s", "succeeded") for n in range(10**6, 10**6 + terminal)]
-            + [job(n, "other", "queued") for n in range(2 * 10**6, 2 * 10**6 + others)],
+            reading + [job(n, "s", "succeeded") for n in range(10**6, 10**6 + terminal)],
         )
         host.db.executemany(
             "INSERT INTO edges(job, parent, publication, satisfied) VALUES (?, 'producer', '', 1)",
-            [(f"job-{n}",) for n in range(1, may_run + 1)],
+            [(row[0],) for row in reading],
         )
+        for row in reading:
+            record_reads(host.db, row[0], row[2], json.loads(row[3]))
+        host.db.executemany(
+            "INSERT INTO jobs(id, project, request, launch, slot, data, state, store_id) VALUES (?,?,?,?,?,?,?,?)",
+            [(f"again-{n}", "p", _request(n)["id"], "{}", "light", "{}", "failed", "s") for n in range(3 * 10**6, 3 * 10**6 + ended)],
+        )
+        for n in range(3 * 10**6, 3 * 10**6 + ended):
+            forget_superseded(host.db, "s", _request(n)["id"])
+        for n in range(4 * 10**6, 4 * 10**6 + ended):
+            host.finished(host.get(f"job-{n}"), {"outcome": "blocked"})
         host.db.execute("INSERT INTO held_outputs VALUES ('s', 'analyze:unread', 'out', 'out', 'producer', ?, 3)", (f"{9:064x}",))
     return host
 
 
 def test_bindings_and_the_held_release_follow_the_jobs_that_may_run_not_the_rest_or_the_history(tmp_path):
-    """Caught: what a retirement asks the Host for, or the release of a held output no job reads, reading a Store's
-    finished jobs or another Store's jobs, so that it slows with the Host's history. The finished jobs varied are
-    succeeded ones: a job that ended without success is read until a later job of its request succeeds."""
+    """Caught: what a retirement or a collection asks the Host for, or the release of a held output no job reads,
+    reading a Store's finished, replaced or blocked jobs or another Store's jobs, so that the roots and their cost grow
+    with the Host's history; or a failed job that may run again dropped from the roots."""
     from feedbax.host.bindings import bindings
 
     def counted(**size) -> tuple[int, int]:
+        size = {"terminal": 0, "ended": 0, "others": 0} | size
         host = with_bindings(tmp_path / "-".join(f"{key}{value}" for key, value in size.items()), **size)
         with closing(host.db):
             steps, found = vm_steps(host.db, lambda: bindings(host.db, "s"))
@@ -133,11 +154,12 @@ def test_bindings_and_the_held_release_follow_the_jobs_that_may_run_not_the_rest
             assert released == [("s", "analyze:unread", "out", "out")]
         return steps, held
 
-    base = counted(may_run=3, terminal=0, others=0)
-    assert counted(may_run=3, terminal=100, others=0) == base
-    assert counted(may_run=3, terminal=10_000, others=0) == base
-    assert counted(may_run=3, terminal=0, others=1_000) == base
-    assert counted(may_run=30, terminal=0, others=0)[0] > base[0]
+    base = counted(may_run=4)
+    assert counted(may_run=4, terminal=100) == base
+    assert counted(may_run=4, terminal=10_000) == base
+    assert counted(may_run=4, ended=1_000) == counted(may_run=4, ended=1)
+    assert counted(may_run=4, others=1_000) == base
+    assert counted(may_run=40)[0] > base[0]
 
 
 def test_a_queued_evaluate_holds_its_pinned_synthesize_receipt(tmp_path):
@@ -147,7 +169,8 @@ def test_a_queued_evaluate_holds_its_pinned_synthesize_receipt(tmp_path):
     from feedbax.contracts.model_origin import ModelProductKey
     from feedbax.contracts.request_refs import ProductRef
     from feedbax.host.bindings import bindings
-    from feedbax.persistence.canonical_evaluate import EvaluationRequestBinding, SynthesizedSubjectBinding
+    from feedbax.contracts.job_inputs import SynthesizedSubjectBinding
+    from feedbax.persistence.canonical_evaluate import EvaluationRequestBinding
 
     receipt = ContentObjectRef.model_validate([f"{5:064x}", 9])
     bound = EvaluationRequestBinding(

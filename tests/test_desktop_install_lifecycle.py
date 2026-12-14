@@ -18,30 +18,36 @@ class Service:
 
     A release starts after `start_seconds[commit]` (0 by default), or never if it is in `crashing`, in
     which case each start writes to the service's stderr log and launchd relaunches it. A release's
-    launcher is the current one, whose `stop` requires a `--wait` deadline, unless its commit is in
-    `old_launchers`: the launcher of a release made before service states, whose `health` cannot tell
-    starting from absent and whose `stop` refuses `--wait` and fails on a service that is still starting,
-    with the texts it wrote at aab74387.
+    launcher is the current one, whose `stop` takes no deadline, unless its manifest states the deadline
+    generation's service protocol: its `stop` then requires a `--wait` deadline.
     """
 
     def __init__(self, installer, destination, control, logs):
         self.installer, self.destination, self.control, self.logs = installer, destination, control, logs
         self.verified: list[tuple[str, ...]] = []
         self.state, self.registered = "unavailable", False
-        self.start_seconds, self.crashing, self.old_launchers = {}, set(), set()
+        self.start_seconds, self.crashing = {}, set()
+        self.homeless: set[str] = set()
+        """Releases whose Service starts and whose home backend cannot: their wait reports `backend_failed`."""
         self.starts = []
         self.live_work = False
         self.controls: dict[str, Path] = {}
         """A control directory other than the installation's that a release's launcher reports, by commit."""
+        self.runpod = control.parent / "runpod-controller"
+        """The home's RunPod controller, whose recorded sessions the release reads with no backend running."""
 
     def __call__(self, app, action, *args, lock=None, limit=None):
         if action == "paths":
             control = self.controls.get(_manifest(self.installer, app)["source_commit"], self.control)
             return {"control": str(control), "logs": str(self.logs)}
+        if action == "live-sessions":
+            from feedbax.orchestration.venue_history import staged_answer
+
+            return staged_answer(self.runpod)
         assert app == self.destination
         assert self._installing(), f"`service {action}` ran while no installer held installing.lock"
-        commit = _manifest(self.installer, app)["source_commit"]
-        old = commit in self.old_launchers
+        manifest = _manifest(self.installer, app)
+        commit = manifest["source_commit"]
         if action == "register":
             assert lock is not None
             self.registered, self.state = True, "starting"
@@ -56,31 +62,28 @@ class Service:
                     return {"status": "unavailable"}
                 if self.start_seconds.get(commit, 0) <= float(args[1]):
                     self.state = "ready"
+                if self.state == "ready" and commit in self.homeless:
+                    backend = self.logs / "home.log"
+                    backend.write_text(f"RuntimeError: {commit} cannot import its runtime\n")
+                    return {"status": "backend_failed", "log": str(backend)}
             if self.state == "ready":
                 return {
                     "status": "ready", "release": importlib.import_module("seal").sha256(app / "Contents" / self.installer.MANIFEST),
                     "installed_path": str(self.destination / "Contents"),
                     "runtime": {"source_commit": commit},
                 }
-            return {"status": "unavailable" if old else self.state}
+            return {"status": self.state}
         if action == "stop":
-            assert lock is not None and limit is not None
             waits = args[1:] != ()
-            if old and waits:
+            assert lock is not None and (limit is None) != waits, "only a deadline launcher's stop is limited"
+            if waits != (manifest["service_protocol"] == self.installer.DEADLINE_PROTOCOL):
                 raise self.installer.ServiceFailed(
                     f"`service stop {' '.join(args)}` exited with 1: Unknown Studio service operation",
                 )
-            if not old and not waits:
-                raise self.installer.ServiceFailed(f"`service stop {args[0]}` exited with 1: stop requires --wait")
             if waits:
                 assert args[1] == "--wait" and limit > float(args[2])
             if self.live_work and args[0] == "defer":
                 return {"status": "deferred", "jobs": 1}
-            if old and self.state == "starting":
-                raise self.installer.ServiceFailed(
-                    f"`service stop {args[0]}` exited with 1: Studio retire-host failed: Traceback (most recent call "
-                    "last):\nRuntimeError: another Studio service owns this instance",
-                )
             self.state = "unavailable"
             return {"status": "ready_to_stop"}
         if action == "unregister":
@@ -104,6 +107,8 @@ class Service:
 
 
 READY = {"state": "ready", "registered": True}
+PROTOCOLS = {"current": None, "deadline": 1}
+"""The service protocol each launcher generation's release states; `None` is this build's."""
 BUILT = ["feedbax", "venue", "release"]
 ABSENT = {"state": "unavailable", "registered": False}
 
@@ -112,12 +117,12 @@ def _manifest(installer, app):
     return installer.json.loads((app / "Contents" / installer.MANIFEST).read_bytes())
 
 
-def _bundle(installer, app, revision, bundle=PRODUCTION, schema=None, requirement="same"):
+def _bundle(installer, app, revision, bundle=PRODUCTION, schema=None, requirement="same", protocol=None):
     """Write a release whose manifest carries what the fake seal and signature report."""
     (app / "Contents" / "Resources").mkdir(parents=True)
     (app / "Contents" / installer.MANIFEST).write_bytes(installer.json_bytes({
         "schema": schema or importlib.import_module("seal").RELEASE_SCHEMA, "bundle_id": bundle, "source_commit": revision,
-        "requirement": requirement,
+        "service_protocol": protocol or importlib.import_module("seal").SERVICE_PROTOCOL, "requirement": requirement,
     }))
     source = app / "Contents" / "Resources" / "feedbax-project"
     source.mkdir(parents=True)
@@ -205,11 +210,11 @@ def test_cleanup_accepts_only_an_absent_exact_registration(tmp_path, monkeypatch
     assert calls == expected
 
 
-def _release(installer, releases, revision, bundle=PRODUCTION, requirement="same"):
+def _release(installer, releases, revision, bundle=PRODUCTION, requirement="same", protocol=None):
     """A staged release: its bundle under a name Launch Services ignores, and the receipt its build verified."""
     release = releases / revision
     staged = release / installer.STAGED_BUNDLE
-    _bundle(installer, staged, revision, bundle, requirement=requirement)
+    _bundle(installer, staged, revision, bundle, requirement=requirement, protocol=protocol)
     (release / "receipt.json").write_bytes(installer.json_bytes(installer.verify(staged)))
     (release / "build.json").write_bytes(installer.json_bytes({"built": BUILT}))
     return release
@@ -262,14 +267,12 @@ def test_replacement_refused_by_an_open_studio_can_be_retried(installation, tmp_
 
 
 @pytest.mark.parametrize("retiring", ["ready", "starting"])
-@pytest.mark.parametrize("launcher", ["current", "old"])
+@pytest.mark.parametrize("launcher", ["current", "deadline"])
 def test_a_release_that_becomes_ready_late_installs(installation, tmp_path, launcher, retiring):
     """The new release starts after 41 s, as a freshly unpacked one did; the retiring one may itself be starting."""
     installer, app, control, unrelated, registrations, service, _ = installation
     releases = tmp_path / "releases"
-    if launcher == "old":
-        service.old_launchers.add("first")
-    installer.install(_release(installer, releases, "first"), "defer")
+    installer.install(_release(installer, releases, "first", protocol=PROTOCOLS[launcher]), "defer")
     service.state = retiring
     service.start_seconds["second"] = 41
     assert installer.install(_release(installer, releases, "second"), "defer")["status"] == "installed"
@@ -279,17 +282,15 @@ def test_a_release_that_becomes_ready_late_installs(installation, tmp_path, laun
     assert _settled(installer, app, control)
 
 
-@pytest.mark.parametrize("launcher", ["current", "old"])
+@pytest.mark.parametrize("launcher", ["current", "deadline"])
 @pytest.mark.parametrize("previous", [True, False])
 def test_a_release_that_fails_to_start_leaves_the_previous_installation(installation, tmp_path, previous, launcher):
     """The failed release is still being relaunched when it is rolled back."""
     installer, app, control, unrelated, registrations, service, _ = installation
     releases = tmp_path / "releases"
     if previous:
-        if launcher == "old":
-            service.old_launchers.add("first")
         service.start_seconds["first"] = 41
-        installer.install(_release(installer, releases, "first"), "defer")
+        installer.install(_release(installer, releases, "first", protocol=PROTOCOLS[launcher]), "defer")
     service.crashing.add("broken")
     with pytest.raises(installer.InstallationFailed, match="ImportError: broken cannot start"):
         installer.install(_release(installer, releases, "broken"), "defer")
@@ -303,6 +304,18 @@ def test_a_release_that_fails_to_start_leaves_the_previous_installation(installa
     assert _settled(installer, app, control)
     assert installer.install(_release(installer, releases, "fixed"), "defer")["status"] == "installed"
     assert installer.verify(app)["source_commit"] == "fixed"
+
+
+def test_a_release_whose_home_backend_fails_is_rolled_back_with_the_backends_log(installation, tmp_path):
+    installer, app, control, unrelated, registrations, service, _ = installation
+    releases = tmp_path / "releases"
+    installer.install(_release(installer, releases, "first"), "defer")
+    service.homeless.add("broken")
+    with pytest.raises(installer.InstallationFailed, match="RuntimeError: broken cannot import its runtime"):
+        installer.install(_release(installer, releases, "broken"), "defer")
+    assert installer.verify(app)["source_commit"] == "first"
+    assert service.summary == READY
+    assert _settled(installer, app, control)
 
 
 def test_an_interrupted_install_does_not_block_the_next(installation, tmp_path, monkeypatch):
@@ -467,6 +480,63 @@ def test_an_install_deferred_by_live_work_stages_nothing(installation, tmp_path)
     assert installer.verify(app)["source_commit"] == "second"
 
 
+@pytest.mark.parametrize("jobs", ["defer", "checkpoint", "force"])
+def test_an_install_or_uninstall_waits_for_a_recorded_remote_session_whatever_its_jobs_say(installation, tmp_path, jobs):
+    """Caught: a release replaced, or removed, under a remote session the home records, because the stop was asked to
+    checkpoint or force this Mac's jobs or no home backend was running to answer for the session."""
+    from tests.support.desktop_idle_remote import Controller
+
+    installer, app, control, unrelated, registrations, service, _ = installation
+    releases = tmp_path / "releases"
+    installer.install(_release(installer, releases, "first"), "defer")
+    session = Controller(service.runpod).record("open")
+    refused = {"status": "deferred", "disposition": jobs, "jobs": {"remote": [str(session)]}}
+    assert installer.install(_release(installer, releases, "second"), jobs).items() >= refused.items()
+    assert installer.uninstall(app, jobs) == refused
+    assert installer.verify(app)["source_commit"] == "first" and service.summary == READY
+    assert sorted(path.name for path in app.parent.iterdir()) == [installer.APP_NAME]
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_an_install_over_records_of_an_earlier_release_is_deferred_by_their_live_session_and_writes_nothing(
+    installation, tmp_path, version,
+):
+    """Caught: the staged release could not read the machine records the installed one wrote, so an install went on
+    under a live remote session, or it upgraded them in place beside the running Service."""
+    from tests.support.desktop_idle_remote import Controller
+    from tests.support.held import as_release
+
+    installer, app, control, unrelated, registrations, service, _ = installation
+    releases = tmp_path / "releases"
+    installer.install(_release(installer, releases, "first"), "defer")
+    session = Controller(service.runpod).record("open")
+    database = service.runpod / "sessions.sqlite3"
+    as_release(database, version)
+    recorded = database.read_bytes()
+    assert installer.install(_release(installer, releases, "second"), "defer")["jobs"] == {"remote": [str(session)]}
+    assert database.read_bytes() == recorded
+    assert installer.verify(app)["source_commit"] == "first" and service.summary == READY
+
+
+def test_an_install_over_records_of_a_later_release_is_refused(installation, tmp_path):
+    """Caught: a release older than the machine records guessed at them and went on with the install."""
+    import sqlite3
+
+    from feedbax.orchestration.session import RECORDS_VERSION
+    from tests.support.desktop_idle_remote import Controller
+
+    installer, app, control, unrelated, registrations, service, _ = installation
+    releases = tmp_path / "releases"
+    installer.install(_release(installer, releases, "first"), "defer")
+    Controller(service.runpod)
+    with sqlite3.connect(service.runpod / "sessions.sqlite3") as db:
+        db.execute(f"PRAGMA user_version={RECORDS_VERSION + 1}")
+    assert installer.install(_release(installer, releases, "second"), "defer").items() >= {
+        "status": "refused", "code": "records_newer", "records": RECORDS_VERSION + 1, "release": RECORDS_VERSION,
+    }.items()
+    assert installer.verify(app)["source_commit"] == "first" and service.summary == READY
+
+
 def test_a_release_with_another_designated_requirement_is_refused_before_the_stop(installation, tmp_path):
     installer, app, control, unrelated, registrations, service, _ = installation
     releases = tmp_path / "releases"
@@ -520,3 +590,23 @@ def test_a_release_installs_over_one_of_the_earlier_schema(installation, tmp_pat
     assert installer.verify(app)["source_commit"] == "second"
     assert service.summary == READY and registrations == {app, unrelated}
     assert _settled(installer, app, control)
+
+
+@pytest.mark.real_process(
+    "A real process prints a line of life every 0.1 s for four times the silence bound before its result, and another"
+    " prints nothing: the reader must really wait on the pipe."
+)
+def test_a_process_followed_by_its_lines_is_given_up_only_when_it_is_silent(installation, monkeypatch):
+    """Mistake: a stop or an install that works longer than a limit is cut off though it says it is alive; or one
+    that has stopped saying anything is waited on for ever."""
+    installer = installation[0]
+    monkeypatch.setattr(installer, "SILENCE", 0.5)
+    alive = (
+        "import json, time\n"
+        "for n in range(20):\n"
+        "    print(json.dumps({'seconds': n}), flush=True); time.sleep(0.1)\n"  # real clock: alive, past the bound
+        "print(json.dumps({'status': 'ready_to_stop'}))\n"
+    )
+    assert installer.follow([sys.executable, "-c", alive]) == {"status": "ready_to_stop"}
+    with pytest.raises(installer.Silent):
+        installer.follow([sys.executable, "-c", "import time; time.sleep(30)"])  # real clock: silent past the bound

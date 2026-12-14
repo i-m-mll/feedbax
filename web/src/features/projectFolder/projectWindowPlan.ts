@@ -459,6 +459,7 @@ export function projectWindowPlan(
       state: row.status && runResultState(row.status, results), results,
       openingReason,
       openingErrors: openingErrors.length ? openingErrors : undefined,
+      failedOpening: row.status === 'failed' && !!row.opening_step || undefined,
       phase: row.phase ?? undefined,
       progress: row.progress ?? undefined,
       runningSinceMs: row.running_since_ms ?? undefined,

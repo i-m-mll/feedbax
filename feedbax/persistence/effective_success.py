@@ -28,6 +28,8 @@ from feedbax.contracts.effective_success import (
     UncommittedReceipt,
     exact_model_checkpoint_input,
     kept_form,
+    last_checkpoint,
+    states_made,
     read_committed_success,
     read_effective_request,
     read_success_object,
@@ -67,7 +69,7 @@ from feedbax.persistence.evaluation_subject import (
     verify_evaluation_success_evidence,
 )
 from feedbax.persistence.store_damage import (
-    EVALUATION_DETAIL, KnownDamage, checking_explicitly, outstanding_digests, require_sound,
+    EVALUATION_DETAIL, KnownDamage, checking_explicitly, opening, outstanding_digests, require_sound,
 )
 
 if TYPE_CHECKING:
@@ -80,6 +82,11 @@ class PublicationConflict(ValueError):
     """A ref the publication read moved before it was written."""
 
 
+class ResultChangedHere(PublicationConflict):
+    """A collected attempt does not supersede the request's result in the destination: that result changed after
+    the attempt's machine was given the one it supersedes."""
+
+
 class ReceiptFormatError(ValueError):
     """The retained receipt or its evidence fails the current format."""
 
@@ -88,6 +95,9 @@ class ReceiptFormatError(ValueError):
 class PublishedSuccess:
     ref: ContentObjectRef
     receipt: Success
+    differs: tuple[str, ...] = ()
+    """The outputs a publication made again with other bytes than the result it superseded, from the same inputs,
+    code and environment on the same target. A replay of a publication already committed does not compare."""
 
 
 _REQUEST_ID = TypeAdapter(RequestId)
@@ -137,6 +147,10 @@ def store_request(store: ImmutableArtifactBlobProvider, request: EncodedRequest)
     return stored
 
 
+def _named_product(products: Products, role: str, name: str) -> ReceiptProduct:
+    return next(product for product in products[role] if product.name == name)
+
+
 def _named_items(member: InputMember, items: tuple[BoundMember, ...]) -> tuple[str, ...] | None:
     """The items a bound member names, when it reads an output whose items its reader names."""
     reference = member.reference
@@ -160,6 +174,10 @@ class SuccessView:
 
     def read_receipt(self, ref: ContentObjectRef) -> Success:
         return read_committed_success(self._committed, ref, self.store.get_object)
+
+    def held_receipt(self, ref: ContentObjectRef) -> Success | None:
+        """The receipt at ``ref``, committed or not; None when the Store does not hold it."""
+        return read_success_object(ref, self.store.get_object) if self.store.holds(ref) else None
 
     def read_result_evidence(self, receipt: Success) -> ReceiptEvidence | None:
         from feedbax.persistence.evidence import read_result_evidence
@@ -194,7 +212,9 @@ class SuccessView:
     def owned_objects(self, ref: ContentObjectRef, receipt: Success) -> tuple[ContentObjectRef, ...]:
         from feedbax.persistence.receipt_closure import result_objects
 
-        return result_objects(self.store, ref, receipt, self.evidence_objects(receipt))
+        return result_objects(
+            self.store, ref, receipt, self.newest_products(ref, receipt), self.evidence_objects(receipt),
+        )
 
     def require_sound(self, ref: ContentObjectRef) -> None:
         require_sound(self.store, ref)
@@ -273,10 +293,12 @@ class SuccessView:
         if joins_items(reference.request_id, reference.role) and reference.select is None:
             if items is None:
                 raise ValueError(f"Input {member.key!r} names none of the items it reads")
-            return self._named_members(member.key, reference, origin, producer, items)
+            return self._named_members(member.key, reference, origin, items)
         products, occurrence = select_bound_products(request, reference, producer, items)
+        newest = self.newest_products(origin, producer)
         for product in products:
-            verify_success_content(self.store, self.custody_form(origin, producer, product))
+            with opening(reference.request_id, f"{reference.role}/{product.name}"):
+                verify_success_content(self.store, _named_product(newest, reference.role, product.name))
         return tuple(
             BoundMember(
                 key=member.key,
@@ -288,34 +310,31 @@ class SuccessView:
             for product in products
         )
 
-    def custody_form(self, origin: ContentObjectRef, receipt: Success, product: ReceiptProduct) -> ReceiptProduct:
-        """``product`` of ``receipt`` (at ``origin``) in the form its attempt's newest receipt gives it, which states
-        where the attempt's output is: a product since released is not kept there, and its bytes are not looked for."""
-        newest = self.attempt_ref(receipt.attempt)
-        if newest is None or newest == origin:
-            return product
-        current = self.read_receipt(newest)
-        if current.effective != receipt.effective:
-            raise ValueError(f"The newest receipt of {receipt.attempt!r} is another result")
-        for members in current.products.values():
-            for item in members:
-                if item.name == product.name and item.recorded == product.recorded:
-                    return item
-        raise ValueError(f"The newest receipt of {receipt.attempt!r} does not name {product.name!r}")
+    def newest_products(self, ref: ContentObjectRef, receipt: Success) -> Products:
+        """The products of ``receipt`` (at ``ref``) in the form its attempt's newest receipt states them: where they
+        are now. A product since released is not kept there, and its bytes are not looked for."""
+        from feedbax.persistence.outputs import read_result
+
+        return read_result(self, ref).receipt.products if self.attempt_ref(receipt.attempt) not in (None, ref) else (
+            receipt.products
+        )
 
     def _named_members(
-        self, key: str, reference: ProductRef, origin: ContentObjectRef, producer: Success, items: tuple[str, ...],
+        self, key: str, reference: ProductRef, origin: ContentObjectRef, items: tuple[str, ...],
     ) -> tuple[BoundMember, ...]:
-        """The items ``items`` names of ``reference``'s output, each from the receipt that holds it: ``origin``'s, or an
-        earlier attempt's of the same request on the same inputs (`outputs.named_item`)."""
-        from feedbax.persistence.outputs import named_items
+        """The items ``items`` names of ``reference``'s output, from the newest receipt of ``origin``'s attempt, which
+        states its whole result (`read_result`)."""
+        from feedbax.persistence.outputs import read_result
 
         bound = []
-        for holder, product in named_items(self, origin, producer, reference.role, items):
-            verify_success_content(self.store, self.custody_form(holder, self.read_receipt(holder), product))
+        reading = read_result(self, origin)
+        for item in reading.named(reference.role, items):
+            with opening(reference.request_id, f"{reference.role}/{item.product.name}"):
+                verify_success_content(self.store, item.product)
             bound.append(BoundMember(
-                key=key, content=product.recorded, descriptor=product.descriptor,
-                selection=Selection(receipt=holder, member=product.name), kept=isinstance(product, Product),
+                key=key, content=item.product.recorded, descriptor=item.product.descriptor,
+                selection=Selection(receipt=reading.ref, member=item.product.name),
+                kept=isinstance(item.product, Product),
             ))
         return tuple(bound)
 
@@ -403,9 +422,9 @@ class SuccessView:
         self._verify_inputs(decoded, receipt.inputs, receipt.excluded)
         if receipt.evaluation_manifest is not None:
             verify_evaluation_success_evidence(self.store, receipt)
-        for products in receipt.products.values():
+        for products in self.newest_products(receipt_ref, receipt).values():
             for product in products:
-                verify_success_content(self.store, self.custody_form(receipt_ref, receipt, product))
+                verify_success_content(self.store, product)
         if receipt.continuation is not None:
             for slot_ref in continuation_objects(receipt.continuation):
                 require_sound(self.store, slot_ref)
@@ -552,7 +571,7 @@ class SuccessView:
             graph = closure.for_admission(receipt_ref)
             current = self.authored_ref(request_id)
             if promote and current not in (None, receipt_ref, receipt.supersedes):
-                raise PublicationConflict("Destination has a different authored success")
+                raise ResultChangedHere("Destination has a different authored success")
             added: dict[str, ContentObjectRef] = {}
             for ref, result in graph.receipts:
                 held = self.attempt_ref(result.attempt) or added.setdefault(result.attempt, ref)
@@ -657,12 +676,15 @@ class SuccessView:
         provider: DistributionSource | None = None,
         target: AttemptTarget = LOCAL_TARGET,
         execution_evidence: ContentObjectRef | None = None, excluded: ExcludedInputs | None = None,
+        adds: bool = False, predecessor: ContentObjectRef | None = None,
     ) -> PublishedSuccess:
-        """Commit an accepted attempt using its pinned bindings, including on replay."""
+        """Commit an accepted attempt using its pinned bindings, including on replay. An attempt that ``adds`` to its
+        request's result restates each output of it that it did not make. ``predecessor`` is the receipt, in another
+        Store, of the result the attempt supersedes when this Store has no result of its request."""
         return self._publish(
             request, attempt, products, bindings=bindings, continuation=continuation, recovery=recovery,
             evaluation_manifest=evaluation_manifest, provider=provider, target=target,
-            execution_evidence=execution_evidence, excluded=excluded,
+            execution_evidence=execution_evidence, excluded=excluded, adds=adds, predecessor=predecessor,
         )
 
     def keep(self, ref: ContentObjectRef, names: Container[str]) -> PublishedSuccess:
@@ -700,7 +722,10 @@ class SuccessView:
         provider: DistributionSource | None = None,
         target: AttemptTarget = LOCAL_TARGET,
         execution_evidence: ContentObjectRef | None = None, excluded: ExcludedInputs | None = None,
+        adds: bool = False, predecessor: ContentObjectRef | None = None,
     ) -> PublishedSuccess:
+        """Commit ``attempt``'s receipt, which states its whole result: what it made and, when it ``adds`` to the
+        request's current result, each output of that result it did not make, restated as that receipt lists it."""
         from feedbax.persistence.evidence import read_staged_evidence, release_staged, verify_execution_replay
 
         exclusions = excluded or {}
@@ -711,10 +736,12 @@ class SuccessView:
                     raise ValueError("This attempt already published a success")
                 published = self.read_owned_success(existing)
                 if (
-                    published.receipt.request, published.receipt.products, published.receipt.inputs,
+                    published.receipt.request, published.receipt.inputs,
                     published.receipt.continuation, published.receipt.recovery, published.receipt.evaluation_manifest,
                     published.receipt.provider, published.receipt.target, published.receipt.excluded,
-                ) != (request, products, bindings, continuation, recovery, evaluation_manifest, provider, target, exclusions):
+                ) != (request, bindings, continuation, recovery, evaluation_manifest, provider, target, exclusions) or not (
+                    states_made(published.receipt, products, self.held_receipt)
+                ):
                     raise ValueError("Published attempt has different request, bindings, or products")
                 verify_execution_replay(published.receipt, execution_evidence)
                 self.ensure_published_run_ref(existing, published.receipt)
@@ -729,7 +756,8 @@ class SuccessView:
                 effective = self.verify_bindings(request, bindings, excluded=exclusions)
                 inputs = bindings
             previous = self.authored_ref(request.id)
-            supersedes = previous
+            supersedes = previous if previous is not None else predecessor
+            prior = None
             if previous is not None:
                 try:
                     prior = self.read_current_format(previous)
@@ -743,6 +771,8 @@ class SuccessView:
                 else:
                     if prior.request.id != request.id:
                         raise ValueError("Superseded receipt belongs to a different authored request")
+                    if adds and prior.effective == effective:
+                        products = _restated(products, prior.products)
             receipt = Success(
                 request=request,
                 attempt=attempt,
@@ -769,11 +799,37 @@ class SuccessView:
             raw = canonical_json_v2_bytes(receipt.model_dump(mode="json"))
             ref = self.store.store_object(raw)
             self._check_run_predecessor(request.id, ref, previous)
+            published = self._remade(PublishedSuccess(ref, receipt), prior)
             self._commit_attempts({attempt: ref})
             self._publish_run_ref(request.id, StoreClosureRef(roots=(ReceiptRoot(receipt=ref),)), previous=previous)
             if execution_evidence is not None:
                 release_staged(self.store, attempt)
-        return PublishedSuccess(ref, receipt)
+        return published
+
+    def _remade(self, published: PublishedSuccess, prior: Success | None) -> PublishedSuccess:
+        """``published`` with the outputs it made again differently from ``prior``. Outputs are compared only between
+        results of the same inputs on the same target at the same update, and code evidence is read only when an
+        output's digest differs."""
+        from feedbax.persistence.evidence import read_evidence_segment
+
+        receipt = published.receipt
+        if prior is None or (prior.effective, prior.target, _clock(prior)) != (
+            receipt.effective, receipt.target, _clock(receipt),
+        ):
+            return published
+        before = {(role, product.name): product.recorded for role, members in prior.products.items() for product in members}
+        resumed = receipt.recovery is not None or prior.recovery is not None
+        differs = tuple(dict.fromkeys(
+            product.name for role, members in receipt.products.items() for product in members
+            if before.get((role, product.name), product.recorded).sha256 != product.recorded.sha256
+            # A resumed Train's metrics bytes depend on its segments, not only its values ([issue:c2580f6]).
+            and not (resumed and role == "metrics")
+        ))
+        if not differs or receipt.evidence is None or prior.evidence is None or (
+            read_evidence_segment(self.store, receipt.evidence).code != read_evidence_segment(self.store, prior.evidence).code
+        ):
+            return published
+        return PublishedSuccess(published.ref, receipt, differs)
 
     def _move_attempt(self, attempt: str, before: ContentObjectRef, after: ContentObjectRef) -> None:
         """Make ``after`` the attempt's newest receipt in place of ``before``, keeping when it was accepted."""
@@ -786,3 +842,18 @@ class SuccessView:
         ):
             raise PublicationConflict(f"Attempt {attempt} moved during publication")
         self._committed.forget()
+
+
+def _clock(receipt: Success) -> int | None:
+    return last.update if (last := last_checkpoint(receipt)) is not None else None
+
+
+def _restated(made: Products, result: Products) -> Products:
+    """``made`` with each output of ``result`` it does not name, as ``result`` lists it, after its own of each role."""
+    return {
+        role: (*made.get(role, ()), *(
+            product for product in result.get(role, ())
+            if product.name not in {own.name for own in made.get(role, ())}
+        ))
+        for role in (*made, *(role for role in result if role not in made))
+    }

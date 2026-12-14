@@ -94,8 +94,8 @@ class _VenueInProcess(LocalVenueProvider):
 
 
 class _AdmissionReplyLost(VenueJobs):
-    def admit(self, *args, **kwargs):
-        super().admit(*args, **kwargs)
+    def start(self, *args, **kwargs):
+        super().start(*args, **kwargs)
         raise ConnectionError("admission reply lost")
 
 
@@ -163,7 +163,7 @@ def test_remote_stop_accepts_before_contacting_the_venue(local_host, tmp_path, m
             app = client.app
             app.state.remote_runs = ProjectRemoteRuns(remote)
             remote.observe(app.state.job_service)
-            rows = {row["job_id"]: row for row in client.get("/api/jobs").json()["jobs"] if row["job_id"] in ids}
+            rows = {row["job_id"]: row for row in client.get("/api/jobs", params={"machines": True}).json()["jobs"] if row["job_id"] in ids}
             assert rows.keys() == set(ids)
             ended = {
                 id_: (row["status"], row["reason"], row["outcome"]) for id_, row in rows.items() if row["ended_at_ms"]
@@ -184,7 +184,7 @@ def test_remote_stop_accepts_before_contacting_the_venue(local_host, tmp_path, m
             wait_until(lambda: all(row["state"] == "stopped" for row in venue.jobs()))
             remote.observe(app.state.job_service)
             assert deliveries == [(tuple(ids), "force")]
-            rows = {row["job_id"]: row for row in client.get("/api/jobs").json()["jobs"] if row["job_id"] in ids}
+            rows = {row["job_id"]: row for row in client.get("/api/jobs", params={"machines": True}).json()["jobs"] if row["job_id"] in ids}
             assert {id_: row["status"] for id_, row in rows.items()} == dict.fromkeys(ids, "stopped")
             venue_times = {
                 (event["job_id"], event["kind"]): int(event["time"] * 1000)
@@ -274,7 +274,7 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
         provider._write_resource(other)
 
         rows = wait_until(lambda: terminal_without_rpc(venue / "host" / "host.sqlite"))
-        assert [row[1] for row in rows] == ["succeeded", "succeeded"], rows
+        assert [row[1] for row in rows] == ["succeeded", "succeeded"], str(rows)
         train_id, evaluation_id = (row[0] for row in rows)
         # Caught: a venue Host deleting a succeeded Train's progress rows, which the page reads until collection.
         with closing(sqlite3.connect(f"{(venue / 'host' / 'host.sqlite').as_uri()}?mode=ro", uri=True)) as venue_db:

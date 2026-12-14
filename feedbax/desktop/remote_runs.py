@@ -30,7 +30,7 @@ def runpod_environment(release: Release) -> RunPodEnvironment:
 
 
 def runpod_root(paths: AppPaths) -> Path:
-    return private_directory(paths.state / "jobs" / "runpod")
+    return private_directory(paths.runpod)
 
 
 def studio_ssh_identity(paths: AppPaths) -> SshIdentity:
@@ -71,7 +71,7 @@ def load_remote_runs(
     )
     remote = StudioRemoteRuns(
         (), (), attest=approval, spending=approval, runpod=runpod,
-        machines=SettingsMachines(paths.settings, environment.platform), controllers=(root / "controller",),
+        machines=SettingsMachines(paths.settings, environment.platform), controllers=(paths.runpod_controller,),
     )
     approval.spend = remote.session_spend
     return remote
@@ -107,9 +107,9 @@ def _runpod_venue(
     )
     provider = RunPodSessionProvider(
         acquisition, environment, _sealed_source(environment, release),
-        lock_uv=release.resource("uv"), install_timeout=480, open_projects=partial(_open_projects, root / "controller"),
+        lock_uv=release.resource("uv"), install_timeout=480, open_projects=partial(_open_projects, paths.runpod_controller),
     )
-    driver = SessionDriver(root / "controller", provider, verify_authorization=approval.verify)
+    driver = SessionDriver(paths.runpod_controller, provider, verify_authorization=approval.verify)
 
     def review_quote(request: SessionRequest) -> StudioVenueQuote:
         facts = provider.review_quote(request)

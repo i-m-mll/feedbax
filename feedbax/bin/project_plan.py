@@ -51,7 +51,7 @@ from feedbax.persistence.project_subject import terminal_train_reader
 
 if TYPE_CHECKING:
     from feedbax.application.bundle import ApplicationRegistryBundle
-    from feedbax.project_folder import ProjectFolderLocation
+    from feedbax.project_location import ProjectFolderLocation
 
 
 def configure_parser(parser: argparse.ArgumentParser) -> None:
@@ -213,7 +213,7 @@ def _read_plan(
     project_dir: Path, registries: ApplicationRegistryBundle, *, capture_sources: bool = False,
 ) -> tuple[ProjectFolderLocation, TextProject, ProjectPlan, set[Path], dict[str, bytes]]:
     from feedbax.contracts.refusal import Refused
-    from feedbax.project_folder import ProjectFolderInvalid, ProjectFolderLocation
+    from feedbax.project_location import ProjectFolderInvalid, ProjectFolderLocation
     from feedbax.project_model_assets import portable_model_reader
 
     root, declaration = locate_text_project(project_dir)

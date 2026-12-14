@@ -8,7 +8,7 @@ from feedbax.contracts.project_io import dump_text_project
 from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.planner.project_plan import compile_project
-from feedbax.project_folder import ProjectFolderLocation
+from feedbax.project_location import ProjectFolderLocation
 from feedbax.web.app import create_app
 from feedbax.web.services import authored_scope, trial_authoring
 from tests.support.document_train_pair import authored_documents, document_project

@@ -15,7 +15,9 @@ import type {
   StudioRemoteSession, StudioSpendingBudget, StudioSpendingEveryRun, StudioSpendingGrant,
 } from '@/generated/studioContracts';
 import { gpuComputeSlots } from '@/generated/studioContracts';
-import { StudioJobsProvider, useStudioJobActions, useStudioJobs, useStudioJobsProject, useStudioUnreadableJobs } from '@/hooks/useStudioJobs';
+import {
+  StudioJobsProvider, useMachinesShown, useStudioJobActions, useStudioJobs, useStudioJobsProject, useStudioUnreadableJobs,
+} from '@/hooks/useStudioJobs';
 import { RegionSkeleton, StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from './StudioRegion';
 import { StudioRunInspector } from './StudioRunInspector';
 import { isLive, StudioCollectionProgress, StudioRunProgress, StudioRunReason, StudioRunStatus } from './StudioRunStatus';
@@ -607,6 +609,7 @@ function ActivityProject({ name, children }: PropsWithChildren<{ name: string }>
 }
 
 function ActivityContent({ projectNames, onOpenRun, onClose, standalone, resultState, runName }: StudioActivityPaneProps) {
+  useMachinesShown();
   const snapshot = useStudioJobs();
   const unreadable = useStudioUnreadableJobs();
   const actions = useStudioJobActions();

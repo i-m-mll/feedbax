@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import post_merge  # noqa: E402
 from fixture import installed as installed_fixtures  # noqa: E402
-from install import COMMAND_GUARD, INSTALL_LIMIT, gui_processes  # noqa: E402
+from install import COMMAND_GUARD, follow, gui_processes  # noqa: E402
 from seal import (  # noqa: E402
     FIXTURE_PREFIX, MANIFEST, PRODUCTION_BUNDLE_ID, RELEASE_SCHEMA, RUNTIME_BUNDLE, STAGED_BUNDLE, discard,
     installation_path, sha256,
@@ -342,13 +342,11 @@ class Effects:
         python = self.runtime / manifest["components"]["runtime"]["key"] / Path(
             manifest["resources"]["python"],
         ).relative_to(RUNTIME_BUNDLE)
-        output = subprocess.run(
+        return follow(
             [python, "-I", "-B", "-c", INSTALLER, contents / manifest["resources"]["installer"],
              "install", "--release", release.directory, "--jobs", "defer"],
-            env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}, check=True, capture_output=True, text=True,
-            timeout=INSTALL_LIMIT + COMMAND_GUARD,
+            env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
         )
-        return json.loads(output.stdout.strip().splitlines()[-1])
 
     def notify(self, message: str) -> None:
         if self.fixture is not None:

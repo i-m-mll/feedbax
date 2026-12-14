@@ -126,7 +126,7 @@ def test_factored_document_reuse_keeps_current_values_and_input_bindings():
 
     inputs = {
         "checkpoint": (
-            InputMember(key="first", reference=ProductRef(request_id=first.id, role="checkpoint")),
+            InputMember(reference=ProductRef(request_id=first.id, role="checkpoint")),
         )
     }
     bound = encode_request(spec, inputs, document_memo=memo)
@@ -153,7 +153,7 @@ def test_inline_trial_memo_preserves_canonical_requests_and_window_facts():
         return actual
 
     inputs = {"checkpoint": (
-        InputMember(key="first", reference=ProductRef(request_id=first.id, role="checkpoint")),
+        InputMember(reference=ProductRef(request_id=first.id, role="checkpoint")),
     )}
     optimizer = spec.settings["optimizer"]
     spec = _with_settings(spec, optimizer=optimizer | {"learning_rate": optimizer["learning_rate"] | {"value": 0.007}})
@@ -199,9 +199,7 @@ def test_inline_trial_memo_keeps_canonical_error_precedence_and_paths():
     spec = managed_train()
     memo = RequestDocumentMemo()
     first = encode_request(spec, {}, document_memo=memo, capture_train_task=True)
-    bad = InputMember(
-        key="candidate", reference=ContentRef(sha256="a" * 64, size=2**53),
-    )
+    bad = InputMember(reference=ContentRef(sha256="a" * 64, size=2**53))
     inputs = {"checkpoint": (bad,)}
     with pytest.raises(CanonicalJsonError) as raised:
         encode_request(spec, inputs, document_memo=memo, capture_train_task=True)
@@ -307,7 +305,7 @@ def test_cached_absence_preserves_canonical_number_and_boolean_distinctions():
 
 
 def test_request_references_and_runtime_settings_are_typed_identity():
-    spec = EvaluationRequestSpec(evaluation_type="rollout", params={"gain": 1})
+    spec = AnalysisRequestSpec(analysis_type="fixture.gain", params={"gain": 1})
     first = InputMember(
         key="a",
         reference=ProductRef(
@@ -386,13 +384,14 @@ def test_shared_spec_keeps_canonical_error_order_and_paths():
         key=chr(0xD800),
         reference=ProductRef(request_id="train:" + "a" * 64, role="checkpoint"),
     )
+    stack = (member, InputMember(key="other", reference=member.reference))
     with pytest.raises(CanonicalJsonError) as error:
-        encode_request(malformed, {"initial": (member,)})
+        encode_request(malformed, {"initial": stack})
     assert error.value.code == CanonicalJsonErrorCode.LONE_SURROGATE
     assert error.value.path == "/spec/document/layout/0/name"
 
     with pytest.raises(CanonicalJsonError) as error:
-        encode_request(spec, {"initial": (member,)})
+        encode_request(spec, {"initial": stack})
     assert error.value.code == CanonicalJsonErrorCode.LONE_SURROGATE
     assert error.value.path == "/inputs/initial/0/key"
 
@@ -400,7 +399,6 @@ def test_shared_spec_keeps_canonical_error_order_and_paths():
 def test_shared_spec_keeps_storage_only_input_diagnostics():
     spec = EvaluationRequestSpec(evaluation_type="rollout")
     member = InputMember(
-        key="candidate",
         reference=ContentRef(
             sha256="a" * 64,
             size=2**53,

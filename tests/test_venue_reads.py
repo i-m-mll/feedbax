@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 import json
+from types import SimpleNamespace
 import sqlite3
 from pathlib import Path
 from threading import Condition, Event
@@ -163,6 +164,7 @@ def test_a_machines_job_is_read_from_its_kept_log_and_a_waiting_read_returns_whe
     app = FastAPI()
     app.include_router(jobs.router)
     app.state.remote_runs = _Machines(session.history)
+    app.state.job_service = SimpleNamespace(host=SimpleNamespace(jobs=lambda **_: []))
     with TestClient(app) as client, ThreadPoolExecutor(1) as pool:
         assert client.get(f"/api/jobs/{TRAIN}/log").json() == {"text": "epoch 1\n", "start": 0, "end": 8}
         waiting = pool.submit(client.get, f"/api/jobs/{TRAIN}/log", params={"start": 8, "wait": 10})
@@ -194,3 +196,42 @@ def test_log_events_mirrored_before_logs_were_kept_become_each_jobs_kept_log(tmp
     with closing(sqlite3.connect(tmp_path / "sessions.sqlite3")) as db:
         kinds = [json.loads(event)["kind"] for (event,) in db.execute("SELECT event FROM session_events")]
     assert kinds == ["progress"]
+
+
+class _MacHost:
+    """This Mac's Host as the frame read asks it: each job's own frame and the attempt it continues."""
+
+    def __init__(self, continues: dict[str, str | None], frames: dict[str, dict]) -> None:
+        self.continues, self.frames = continues, frames
+
+    def job_frame(self, job_id):
+        return self.frames.get(job_id)
+
+    def jobs(self, *, job_id):
+        return [{"id": job_id, "continues": self.continues[job_id]}] if job_id in self.continues else []
+
+
+def _frame_read(host: _MacHost, machine_frames: dict[str, dict], job: str) -> dict | None:
+    app = FastAPI()
+    app.include_router(jobs.router)
+    app.state.job_service = SimpleNamespace(host=host)
+    app.state.remote_runs = SimpleNamespace(venue_frame=machine_frames.get)
+    with TestClient(app) as client:
+        return client.get(f"/api/jobs/{job}/frame").json()["frame"]
+
+
+def test_a_resume_here_of_a_machines_attempt_shows_that_attempts_last_frame_until_its_own_first_update():
+    # `machine` ran on a machine and has no row here; `first` and `second` are Resumes made here, one after the other.
+    host = _MacHost({"first": "machine", "second": "first", "alone": None}, {})
+    on_machine = {"machine": {"job_id": "machine", "completed_updates": 12, "trajectory": {}}}
+    assert _frame_read(host, on_machine, "first") == on_machine["machine"]
+    assert _frame_read(host, on_machine, "second") == on_machine["machine"]
+
+    # Its own frame, once it has one, is shown instead, and a job of this Mac that continues nothing asks no machine.
+    own = {"job_id": "first", "completed_updates": 16, "trajectory": {}}
+    assert _frame_read(_MacHost(host.continues, {"first": own}), on_machine, "first") == own
+    assert _frame_read(host, on_machine, "alone") is None
+
+    # A job a machine ran, with no row here, is answered as last observed there.
+    assert _frame_read(host, on_machine, "machine") == on_machine["machine"]
+    assert _frame_read(host, on_machine, "unknown") is None

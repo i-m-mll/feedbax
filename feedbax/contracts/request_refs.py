@@ -226,51 +226,29 @@ class ContentRef(ReferenceValue):
     tree: bool = Field(default=False, strict=True)
 
 
-class BestCandidate(ReferenceValue):
-    key: Name
-    variant: Name
-    row: Name
-    reference: ProductRef
-
-    @model_validator(mode="after")
-    def _terminal_train(self):
-        if (
-            not self.reference.request_id.startswith("train:")
-            or self.reference.role != "checkpoint"
-            or not isinstance(self.reference.select, LastMember)
-        ):
-            raise ValueError("Best candidates require terminal Train checkpoints")
-        return self
-
-
-def best_rank_key(rank: int, group: Mapping[str, str]) -> str:
-    """``rank-k``, under its group's axis values when grouped (``seed=one/rank-1``)."""
-    name = f"rank-{rank}"
-    return f"{axis_values_id(group)}/{name}" if group else name
-
-
 class BestRank(ReferenceValue):
-    """Select one rank over ordered candidates when their Train results settle."""
+    """Select one rank over ordered candidates, each a Train's terminal checkpoint, when their results settle. A
+    candidate is its reference: one Train request may be listed twice, and an exact tie goes to the earlier."""
 
     kind: Literal["best_rank"] = "best_rank"
     metric: Name
     order: Literal["min", "max"]
     count: int = Field(gt=0, strict=True)
     rank: int = Field(gt=0, strict=True)
-    candidates: tuple[BestCandidate, ...]
-    group: dict[Name, Name] = Field(default_factory=dict, exclude_if=lambda group: not group)
+    candidates: tuple[ProductRef, ...]
 
     @model_validator(mode="after")
     def _slots(self):
         if not self.rank <= self.count <= len(self.candidates):
             raise ValueError("Best rank exceeds the candidate count")
-        if len({item.key for item in self.candidates}) != len(self.candidates):
-            raise ValueError("Best candidates must have distinct keys")
+        if any(
+            not candidate.request_id.startswith("train:")
+            or candidate.role != "checkpoint"
+            or not isinstance(candidate.select, LastMember)
+            for candidate in self.candidates
+        ):
+            raise ValueError("Best candidates require terminal Train checkpoints")
         return self
-
-    @property
-    def key(self) -> str:
-        return best_rank_key(self.rank, self.group)
 
     def winner(self, scores: Sequence[float]) -> int:
         if len(scores) != len(self.candidates) or any(not isfinite(score) for score in scores):
@@ -285,13 +263,39 @@ class MemberLabel(ReferenceValue):
     value: JsonValue = Field(default=None, exclude_if=lambda value: value is None)
 
 
+ALONE_KEY = "default"
+"""The key of a member its reader reads alone, which names no producer row."""
+
+
 class InputMember(ReferenceValue):
-    key: Name
+    """A member of an input role. A member read in a stack has a key, its producer's row, and labels, which the
+    stacked dataset holds as coordinates; a member read alone is its reference (`given`)."""
+
+    key: Name = Field(default=ALONE_KEY, exclude_if=lambda key: key == ALONE_KEY)
     reference: ProductRef | ContentRef | BestRank | ConditionalProduct
     labels: dict[Name, MemberLabel] = Field(default_factory=dict, exclude_if=lambda labels: not labels)
 
 
 RequestInputs = dict[Name, tuple[InputMember, ...]]
+
+_READS_ALONE: frozenset[RequestKind] = frozenset({"train", "evaluate"})
+"""The kinds whose worker reads each member of a role alone: a Train's datasets and start, an Evaluate's subject and
+documents."""
+
+
+def reads_alone(kind: RequestKind, members: Sequence[InputMember]) -> bool:
+    """Whether a role's reader reads its one member alone: every role of a Train or an Evaluate, and a role of one
+    unlabelled member, which an Analyze, a Synthesize, a Render or a Report reads as it is."""
+    return kind in _READS_ALONE or (len(members) == 1 and not members[0].labels)
+
+
+def given(kind: RequestKind, members: Sequence[InputMember]) -> tuple[InputMember, ...]:
+    """What a role's reader is given of its members, which is what its request states: a member read alone is its
+    reference; the members of a stack are their references, keys and labels."""
+    if not reads_alone(kind, members):
+        return tuple(members)
+    (member,) = members
+    return (member if member.key == ALONE_KEY and not member.labels else InputMember(reference=member.reference),)
 
 EffectiveBindingId = Annotated[str, StringConstraints(pattern=r"^effective:[0-9a-f]{64}$")]
 

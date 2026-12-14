@@ -26,6 +26,7 @@ from feedbax.host.platform import ProcessExit, end_with
 from feedbax.host.python import same_python_argv, save_bytecode
 from feedbax.plugins.bootstrap import installed_packages
 from feedbax.project_environment import editable_source
+from feedbax.web.log import log_config
 from feedbax.web.launcher import BrowserBackendRecord, LAUNCHER_VARIABLE, LauncherChannel
 from feedbax.web.origin import StudioOrigin, frontend_origins
 from feedbax.web.source_changes import source_changes
@@ -100,21 +101,6 @@ def _preview(app: ASGIApp, path: Path) -> ASGIApp:
         await selected(scope, receive, send)
 
     return serve
-
-
-def log_config() -> dict:
-    """uvicorn's logging, with each line stamped with its time and process, since the Service and its backends share
-    one log."""
-    from uvicorn.config import LOGGING_CONFIG
-
-    formatters = {
-        name: formatter | {"fmt": "%(asctime)s %(process)d " + formatter["fmt"]}
-        for name, formatter in LOGGING_CONFIG["formatters"].items()
-    }
-    # Feedbax's own loggers write their warnings and errors to the same log; the package's NullHandler would otherwise
-    # drop them.
-    loggers = LOGGING_CONFIG["loggers"] | {"feedbax": {"handlers": ["default"], "level": "WARNING", "propagate": False}}
-    return LOGGING_CONFIG | {"formatters": formatters, "loggers": loggers}
 
 
 def _serve_worker(factory: str, listeners: list[socket.socket]) -> None:

@@ -29,6 +29,7 @@ from feedbax.contracts.computation_validity import ComputationTrace
 from feedbax.host.source_roster import SourceRoster
 from feedbax.revision import resolve_feedbax_provenance
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.store_damage import occurrence
 from feedbax.plugins.bootstrap import importing_declarations
 from feedbax.plugins.declarations import ResolvedDeclaration, observe_declarations
 from feedbax.validity.environment import EnvironmentMismatch, EnvironmentSnapshot, InstalledInventory, read_environment
@@ -108,7 +109,7 @@ class WorkerRecorder:
         self.host = SourceRoster(4, "Feedbax host product source")
         self._source_roots: dict[str, Path] = {}
         self._source_names: dict[str, SourcePath | None] = {}
-        self._archived: dict[Path, tuple[int, ...]] = {}
+        self._archived: dict[Path, tuple[int, ...] | None] = {}
         self.loaded: dict[SourcePath, SourceFile] = {}
         self._source_records: dict[SourcePath, SourceSnapshot] = {}
         self._indeterminate: set[SourcePath] = set()
@@ -428,19 +429,15 @@ class WorkerRecorder:
     def _archive_source(self, store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, data: bytes) -> None:
         path = store.object_path(ref)
 
-        def occurrence() -> tuple[int, ...]:
-            info = path.lstat()
-            return info.st_dev, info.st_ino, info.st_size, info.st_mode, info.st_nlink, info.st_mtime_ns, info.st_ctime_ns
-
         try:
-            current = occurrence()
-            if self._archived.get(path) == current:
+            current = occurrence(store, ref)
+            if current is not None and self._archived.get(path) == current:
                 return
             with store.open_owned_object(ref):
-                self._archived[path] = occurrence()
+                self._archived[path] = occurrence(store, ref)
         except FileNotFoundError:
             store.store_object(data, expected=ref)
-            self._archived[path] = occurrence()
+            self._archived[path] = occurrence(store, ref)
 
     def _current_source(self, path: SourcePath) -> SourceFile | None:
         witness = self._source_witnesses.setdefault(path, self._delivery_started_ns)

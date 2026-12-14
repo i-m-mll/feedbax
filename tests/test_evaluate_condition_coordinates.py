@@ -24,7 +24,7 @@ from feedbax.contracts.rollout_dataset import listed_set_entry_key, listed_set_f
 from feedbax.dataset import Dataset, Variable
 from feedbax.dataset_sweep import stack_dataset_members
 from feedbax.execution.trial_execution import TrialExecution
-from feedbax.host.light_jobs import dataset_member
+from feedbax.persistence.dataset import dataset_member
 from feedbax.host.light_worker import replay_light
 from feedbax.host.operation_runtime import run_operation
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider

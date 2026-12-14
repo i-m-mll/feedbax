@@ -12,8 +12,9 @@ import select
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -34,32 +35,26 @@ STAGE_GUARD = 2.0 * SEAL_GUARD
 """Cloning a staged release beside the destination and verifying the clone: one whole-bundle `codesign --verify`,
 guarded by `SEAL_GUARD`, and the inventory hash, which reads the bundle once more."""
 START_GUARD = 300.0
-"""A registered service becoming ready; a freshly unpacked release's first start measured 41 s."""
-STOP_GUARD = 300.0
-"""A service settling its jobs and exiting once it has been asked to stop."""
+"""A registered service becoming ready and starting its home backend, which the launcher asks for once so that a
+release that cannot serve a window fails here; a freshly unpacked release's first start measured 41 s."""
 HOST_EXIT_GUARD = 120.0
 """A retiring release's Host process exiting after its service reported ready_to_stop."""
 COMMAND_GUARD = 60.0
 """A command that waits on nothing of ours: a launcher query, registration, lsregister, ps."""
-
-# Outer limits, derived so that none can expire before a guard inside it.
 HEALTH_LIMIT = START_GUARD + COMMAND_GUARD
 """`service health --wait START_GUARD`."""
-STOP_WAIT = START_GUARD + STOP_GUARD
-"""The deadline passed to `service stop --wait`, which may wait out a start before stopping."""
-STOP_LIMIT = STOP_WAIT + COMMAND_GUARD
-"""`service stop`; the launcher holds its loop to STOP_WAIT."""
-RETIRE_LIMIT = 2 * STOP_LIMIT + HEALTH_LIMIT + HOST_EXIT_GUARD + 4 * COMMAND_GUARD
-"""Stopping, awaiting the Hosts of, and unregistering a release (`_stop`), by the old launcher's procedure
-at worst: a refused `stop --wait`, a stop, a wait for its start and a second stop."""
-ACTIVATE_LIMIT = 3 * COMMAND_GUARD + HEALTH_LIMIT
-"""Registering a release and awaiting its start (`_activate`)."""
-SWAP_LIMIT = RETIRE_LIMIT + ACTIVATE_LIMIT + 4 * COMMAND_GUARD
-"""Replacing one installed release with another, including Launch Services updates."""
-INSTALL_LIMIT = STAGE_GUARD + 3 * COMMAND_GUARD + 3 * SWAP_LIMIT
-"""`install`: resolve an interrupted installation, stage, replace, and roll back a failed start."""
-UNINSTALL_LIMIT = COMMAND_GUARD + SWAP_LIMIT
-"""`uninstall`."""
+
+# A stop is not guarded: it waits on the Service's and the Host's state, and each process in it bounds only the
+# silence of the one it waits on. `service stop` and this installer say they are alive every `REPEAT` seconds with a
+# `{"seconds": n}` line, and a reader of either gives it up after `SILENCE` seconds without a line.
+REPEAT = 15.0
+"""`feedbax.desktop.control.STREAM_REPEAT_SECONDS`."""
+SILENCE = 60.0
+"""`feedbax.desktop.control.STREAM_SILENCE_SECONDS`."""
+
+STOP_WAIT = 600.0
+"""The deadline that a launcher of the deadline generation requires with `service stop --wait`: transition code,
+deleted with `DEADLINE_PROTOCOL`."""
 
 SECONDS: dict[str, float] = {}
 """The seconds of each stage of this process's `install`, reported with its outcome."""
@@ -95,16 +90,59 @@ class ServiceFailed(RuntimeError):
     """A launcher service command failed; the message carries what it wrote to stderr."""
 
 
-def _service(app: Path, *args: str, lock: int | None = None, limit: float = COMMAND_GUARD) -> dict:
+class Silent(RuntimeError):
+    """A process that says it is alive printed nothing for `SILENCE` seconds, and was ended."""
+
+
+def follow(arguments: list, *, pass_fds: tuple[int, ...] = (), cwd: Path | None = None, env: dict | None = None) -> dict:
+    """Run a process that prints `{"seconds": n}` lines while it works and its result last, and return the result.
+
+    However long it works, it is given up, killed and refused as `Silent` only when it prints nothing for `SILENCE`
+    seconds. A failed process raises `subprocess.CalledProcessError` with what it wrote to stderr.
+    """
+    process = subprocess.Popen(
+        arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, pass_fds=pass_fds, cwd=cwd, env=env,
+    )
+    errors: list[str] = []
+    reader = threading.Thread(target=lambda: errors.append(process.stderr.read()), daemon=True)
+    reader.start()
+    result = None
+    with process:
+        while True:
+            ready, _, _ = select.select([process.stdout], [], [], SILENCE)
+            if not ready:
+                process.kill()
+                raise Silent(f"`{' '.join(map(str, arguments))}` said nothing for {SILENCE:g} s")
+            line = process.stdout.readline()
+            if not line:
+                break
+            # A result may carry its own `seconds`, the installer's stage timings; only a count of seconds says alive.
+            if not isinstance((value := json.loads(line)).get("seconds"), int):
+                result = value
+        process.wait()
+        reader.join()
+    if process.returncode != 0:
+        raise subprocess.CalledProcessError(process.returncode, arguments, stderr="".join(errors))
+    if result is None:
+        raise RuntimeError(f"`{' '.join(map(str, arguments))}` printed no result")
+    return result
+
+
+def _service(app: Path, *args: str, lock: int | None = None, limit: float | None = COMMAND_GUARD) -> dict:
+    """The launcher's answer to `service args`, within `limit` seconds, or with `limit=None` for as long as it says it
+    is alive."""
     arguments = [str(app / "Contents" / LAUNCHER), "service", *args]
     if lock is not None:
         arguments.extend(("--installation-fd", str(lock)))
     command = " ".join(("service", *args))
+    pass_fds = (lock,) if lock is not None else ()
+    if limit is None:
+        try:
+            return follow(arguments, pass_fds=pass_fds)
+        except subprocess.CalledProcessError as error:
+            raise ServiceFailed(f"`{command}` exited with {error.returncode}: {error.stderr.strip()}") from None
     try:
-        result = subprocess.run(
-            arguments, capture_output=True, text=True, timeout=limit,
-            pass_fds=(lock,) if lock is not None else (),
-        )
+        result = subprocess.run(arguments, capture_output=True, text=True, timeout=limit, pass_fds=pass_fds)
     except subprocess.TimeoutExpired as expired:
         stderr = expired.stderr.decode(errors="replace") if isinstance(expired.stderr, bytes) else expired.stderr
         raise ServiceFailed(f"`{command}` did not finish within {limit:g} s: {(stderr or '').strip()}") from None
@@ -170,14 +208,26 @@ def _installed(app: Path) -> dict | None:
     return _identity(_installed_release(app)) if app.exists() else None
 
 
+def _live_sessions(app: Path, disposition: str) -> dict | None:
+    """The outcome that defers an install or uninstall while the controller of the home of the release at ``app``
+    records a remote session that is not closed, whatever ``disposition`` says: it is about this Mac's jobs, and a
+    release that replaces the one a machine runs may not read or collect what that machine makes. A release older
+    than the records refuses: it cannot read them. A release made before that refusal prints only its sessions."""
+    live = _service(app, "live-sessions")
+    if live.get("status") == "records_newer":
+        return {"status": "refused", "code": "records_newer", "records": live["records"], "release": live["release"]}
+    sessions = live["sessions"]
+    return {"status": "deferred", "disposition": disposition, "jobs": {"remote": sessions}} if sessions else None
+
+
 def _stop(app: Path, disposition: str, lock: int) -> dict | None:
     """Stop and unregister a release's service; the outcome if its jobs defer the stop."""
-    try:
-        outcome = _service(app, "stop", disposition, "--wait", f"{STOP_WAIT:g}", lock=lock, limit=STOP_LIMIT)
-    except ServiceFailed as error:
-        if OLD_LAUNCHER_UNKNOWN not in str(error):
-            raise
-        outcome = _stop_with_old_launcher(app, disposition, lock)
+    if json.loads((app / "Contents" / MANIFEST).read_bytes())["service_protocol"] == DEADLINE_PROTOCOL:
+        outcome = _service(
+            app, "stop", disposition, "--wait", f"{STOP_WAIT:g}", lock=lock, limit=STOP_WAIT + COMMAND_GUARD,
+        )
+    else:
+        outcome = _service(app, "stop", disposition, lock=lock, limit=None)
     if outcome["status"] == "deferred":
         return outcome
     if outcome["status"] != "ready_to_stop":
@@ -187,24 +237,10 @@ def _stop(app: Path, disposition: str, lock: int) -> dict | None:
     return None
 
 
-# The launcher released before service states (develop at aab74387) wrote these to stderr; it cannot
-# change, and this path goes once no installed release predates it (issue 2c51d33).
-OLD_LAUNCHER_UNKNOWN = "Unknown Studio service operation"
-"""`service.rs` `cli`: its answer to `stop <disposition> --wait <seconds>`, before any lock or contact."""
-OLD_LAUNCHER_OWNER_HELD = "another Studio service owns this instance"
-"""`feedbax/desktop/__main__.py` `_service_lock`, via `retire-host`: its stop met a service still starting."""
-
-
-def _stop_with_old_launcher(app: Path, disposition: str, lock: int) -> dict:
-    """Stop a service through a launcher that has no stop deadline and cannot stop a starting service."""
-    try:
-        return _service(app, "stop", disposition, lock=lock, limit=STOP_LIMIT)
-    except ServiceFailed as error:
-        if OLD_LAUNCHER_OWNER_HELD not in str(error):
-            raise
-        if _service(app, "health", "--wait", f"{START_GUARD:g}", limit=HEALTH_LIMIT)["status"] != "ready":
-            raise
-    return _service(app, "stop", disposition, lock=lock, limit=STOP_LIMIT)
+DEADLINE_PROTOCOL = 1
+"""The service protocol of a release whose launcher (`service.rs` `cli` from 9c7229e81d until E4d) accepts only
+`stop <disposition> --wait <seconds>`, a deadline on the whole stop, and prints nothing until its result, so it is
+not followed: transition code, deleted with `STOP_WAIT` (issue eaa4ac3)."""
 
 
 def _bundle_hosts(app: Path) -> dict[int, str]:
@@ -290,9 +326,11 @@ def _activate(app: Path, receipt: dict, control: Path, lock: int) -> dict:
         health = _service(app, "health", "--wait", f"{START_GUARD:g}", limit=HEALTH_LIMIT)
     if health["status"] != "ready":
         stderr = _stderr_since(log, mark)
+        backend = Path(health["log"]) if health.get("log") else None
         raise RuntimeError(
             f"the selected Studio release did not start ({health['status']})"
-            + (f"; its service wrote:\n{stderr}" if stderr else "; its service wrote nothing to stderr"),
+            + (f"; its service wrote:\n{stderr}" if stderr else "; its service wrote nothing to stderr")
+            + (f"; its home backend wrote to {backend}:\n{_stderr_since(backend, 0)}" if backend is not None else ""),
         )
     if (
         health["release"] != receipt["manifest_sha256"]
@@ -438,6 +476,8 @@ def _install(release: Path, disposition: str) -> dict:
             if blocked is not None:
                 return blocked
         old = _installed(destination)
+        if (live := _live_sessions(staged, disposition)) is not None:
+            return live
         if old is not None:
             if _requirement(destination) != _requirement(staged):
                 raise ValueError("the release's designated requirement differs from the installed release's")
@@ -605,6 +645,8 @@ def _uninstall(destination: Path, release: dict, control: Path, disposition: str
     with _installation(control) as lock:
         if (control / "installation.json").exists():
             raise RuntimeError("recover the interrupted installation before uninstalling")
+        if (live := _live_sessions(destination, disposition)) is not None:
+            return live
         _require_closed_gui(destination)
         blocked = _stop(destination, disposition, lock)
         if blocked is not None:
@@ -653,17 +695,41 @@ def main() -> None:
         if action == "install":
             command.add_argument("--release", type=Path, required=True)
     args = parser.parse_args()
-    if args.action == "install":
-        print(json.dumps(install(args.release.resolve(strict=True), args.jobs)))
-        return
-    if args.destination.is_symlink() or args.destination.suffix != ".app":
+    if args.action != "install" and (args.destination.is_symlink() or args.destination.suffix != ".app"):
         parser.error("destination must be a real .app bundle path")
-    destination = args.destination.resolve()
-    if args.action == "recover":
-        result = recover(args.control.resolve(strict=True), destination, args.rollback)
-    else:
-        result = uninstall(destination, args.jobs)
-    print(json.dumps(result))
+    with _saying_alive() as say:
+        if args.action == "install":
+            result = install(args.release.resolve(strict=True), args.jobs)
+        elif args.action == "recover":
+            result = recover(args.control.resolve(strict=True), args.destination.resolve(), args.rollback)
+        else:
+            result = uninstall(args.destination.resolve(), args.jobs)
+        say(result)
+
+
+@contextmanager
+def _saying_alive() -> Iterator[Callable[[dict], None]]:
+    """Print `{"seconds": n}` every `REPEAT` seconds for the block, which `follow` reads as this process being alive;
+    the block prints its result, the last line, with the function it is given. Every wait in the installer ends, by a
+    guard or by the silence of what it waits on, so the lines stop when this process stops."""
+    said, ended = threading.Lock(), threading.Event()
+    began = time.monotonic()
+
+    def say(line: dict) -> None:
+        with said:
+            print(json.dumps(line), flush=True)
+
+    def repeat() -> None:
+        while not ended.wait(REPEAT):
+            say({"seconds": round(time.monotonic() - began)})
+
+    repeating = threading.Thread(target=repeat, daemon=True)
+    repeating.start()
+    try:
+        yield say
+    finally:
+        ended.set()
+        repeating.join()
 
 
 if __name__ == "__main__":

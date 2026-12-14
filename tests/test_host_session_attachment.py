@@ -16,11 +16,12 @@ from feedbax.contracts.refusal import Refused
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.host import AdmissionItem, HostClient, Job, Launch
 from feedbax.host.client import StdioAttachment
+from feedbax.process_state import Launched
 from feedbax.host.daemon import Host
 from feedbax.host.protocol import VERSION, SessionAccess
 from feedbax.host.session import SessionFence, initialize_session
 from tests.support.host import held_until_released, host_identity, restart, wait_until
-from tests.support.inline_host import inline_host_at
+from tests.support.inline_host import InlineHost, inline_host_at
 
 SESSION = "venue-session"
 OPERATOR = "operator"
@@ -103,6 +104,7 @@ def test_adoption_fences_the_old_controller_and_its_close_survives_a_restart(tmp
             old = scoped(root, SessionAccess(SESSION, 0, INITIAL))
             unscoped = scoped(root)
             old_ping = old.ping()
+            assert unscoped.ping() == {"stopping": False}
             expect_code("session_fenced", admin.record_put, "direct", {})
             expect_code("session_fenced", unscoped.session_epoch, SESSION, OPERATOR, INITIAL)
             expect_code("session_not_closing", unscoped.recover_session_close, SESSION, OPERATOR, ADOPTION)
@@ -146,6 +148,33 @@ def test_adoption_fences_the_old_controller_and_its_close_survives_a_restart(tmp
             assert unscoped.recover_session_close(SESSION, OPERATOR, ADOPTION) == claim
     finally:
         release.touch()
+
+
+def test_adoption_and_close_recovery_start_the_host_of_a_venue_whose_host_ended(tmp_path):
+    """Caught: a client with no session could not start a venue's Host, because the Host it started refused its
+    `ping`, so adoption and close recovery failed once the venue's Host had ended."""
+    root = tmp_path / "venue"
+    initialize(root)
+    served: list[InlineHost] = []
+
+    def start(lock: int) -> Launched:
+        served.append(InlineHost(root, executor=None, lock=os.dup(lock)))
+        return Launched(lambda: None, root / "host.log")
+
+    unscoped = HostClient(root, interpreter=Path(sys.executable))
+    unscoped._start = start
+    try:
+        epoch = unscoped.adopt_session(SESSION, OPERATOR, 0, ADOPTION, NEXT)
+        served[-1].stop()
+        current = scoped(root, SessionAccess(SESSION, epoch, NEXT))
+        unscoped.session_epoch(SESSION, OPERATOR, ADOPTION)
+        claim = current.claim_session_close()
+        served[-1].stop()
+        assert unscoped.recover_session_close(SESSION, OPERATOR, ADOPTION) == claim
+        assert len(served) == 3
+    finally:
+        for host in served:
+            host.stop()
 
 
 def test_close_requires_exact_acknowledgements_and_retains_evidence(tmp_path, monkeypatch):

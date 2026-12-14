@@ -335,6 +335,16 @@ def _held(
             held |= reached & candidates
             if used := reached & retired_receipts.keys():
                 refusals.append(Refusal(f"ref:{name}", _reaches(roots, f"ref:{name}", used, retired_receipts, labels)))
+    for name, tips in summaries.ref_publications(key).items():
+        if name in live:
+            try:
+                reached = frozenset().union(*(holds.chain(tip) for tip in tips))
+            except (ValueError, OSError) as error:
+                refusals.append(Refusal(f"ref:{name}", f"cannot be walked: {error}"))
+                continue
+            held |= reached & candidates
+            if used := reached & retired_receipts.keys():
+                refusals.append(Refusal(f"ref:{name}", _reaches(roots, f"ref:{name}", used, retired_receipts, labels)))
     for name, error in summaries.ref_errors(key).items():
         if name in live:
             refusals.append(Refusal(f"ref:{name}", f"cannot be walked: {error}"))
@@ -573,8 +583,10 @@ def select_attempts(
     if requests:
         index = roots.results
         by_receipt = roots.summaries.attempts({ref.sha256 for ref in index.attempt_refs().values()})
-        jobs = {name.removeprefix("jobs/"): _job_request(store, value) for name in roots.names("jobs")
-                if (value := roots.ref(name)) is not None}
+        jobs = {
+            name.removeprefix("jobs/"): _job_request(roots, tips)
+            for name, tips in roots.summaries.ref_publications(roots.key).items() if name.startswith("jobs/")
+        }
         for request in requests:
             found = [
                 attempt for attempt, ref in index.attempt_refs().items()
@@ -594,15 +606,13 @@ def select_attempts(
     return Selection(selectors, tuple(chosen), known, tuple(live))
 
 
-def _job_request(store: ImmutableArtifactBlobProvider, value: dict) -> str | None:
-    from feedbax.persistence.train_job import TrainJobEntry
-
+def _job_request(roots: _Roots, tips: tuple[ContentObjectRef, ...]) -> str | None:
+    """The request of the Train a job ref's publication publishes, as the record summarises it."""
     try:
-        closure = read_store_closure_ref(value)
-        entry = TrainJobEntry.model_validate_json(store.get_object(closure.roots[0]))  # type: ignore[arg-type]
+        (tip,) = tips
+        return roots.summaries.publication(roots.store, tip)[1]
     except (ValueError, OSError):
         return None
-    return entry.request.id
 
 
 # The plan
@@ -936,20 +946,19 @@ def _earlier_attempts(roots: _Roots, attempt: str, previous: ContentObjectRef | 
 def kept_outputs(
     store: ImmutableArtifactBlobProvider, current: Mapping[str, ContentObjectRef], summaries: ReceiptSummaries,
 ) -> dict[str, dict[str, tuple[ContentObjectRef, ...]]]:
-    """For each request's current receipt in ``current``, each kept dataset output by name, with the objects a release
-    of it would drop: those of that result and of each earlier result the release covers. Read from summaries, so a
-    warm call opens no receipt."""
+    """For each request's current receipt in ``current``, each dataset output its result keeps, by name, with its
+    objects: what that result's newest receipt states, whatever the request's earlier results kept. A release of one
+    also covers the earlier results (`_releases`). Read from summaries, so a warm call opens no receipt."""
     roots = _Roots(store, summaries)
     found: dict[str, dict[str, tuple[ContentObjectRef, ...]]] = {}
     for request, ref in current.items():
         summary = roots.summary(ref)
         if summary.attempt is None:
             continue
-        newest = roots.results.attempt_ref(summary.attempt) or ref
+        newest = roots.results.attempt_ref(summary.attempt)
         outputs: dict[str, dict[str, ContentObjectRef]] = {}
-        for receipt in (newest, *_earlier_attempts(roots, summary.attempt, summary.supersedes)):
-            for name, item in roots.summary(receipt).releasable:
-                outputs.setdefault(name, {})[item.sha256] = item
+        for name, item in (summary if newest in (None, ref) else roots.summary(newest)).releasable:
+            outputs.setdefault(name, {})[item.sha256] = item
         found[request] = {name: tuple(objects.values()) for name, objects in outputs.items()}
     return found
 

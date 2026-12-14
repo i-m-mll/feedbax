@@ -464,7 +464,7 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
             assert corrupt.disposition == "rejected"
             release.touch()
             refused = terminal(late.job_id, "blocked")
-            assert refused["outcome"]["error"]["code"] == "dependency_corrupt"
+            assert refused["outcome"]["error"]["code"] == "output_unreadable"
             assert refused["delivery"] == 0 and "receipt" not in refused["outcome"]
     finally:
         release.touch()

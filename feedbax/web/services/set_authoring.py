@@ -42,7 +42,7 @@ from feedbax.execution.trial_record import SetChoices
 from feedbax.project_members import generated_name, new_document_name
 from feedbax.web.services.authored_scope import choose_authored_store, choose_prepared_edit, selected_edit_runs
 from feedbax.web.services.axis_values import axis_values, gather_axes
-from feedbax.web.services.project_folder import ProjectFolderInvalid
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.web.services.store_choice import EditStore
 from feedbax.web.services.set_entries import add_named_entry, entry_edit, rename_variable
 from feedbax.web.services.trial_scope import (

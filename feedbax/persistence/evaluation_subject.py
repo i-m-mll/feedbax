@@ -7,8 +7,8 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DatasetDescriptor
 from feedbax.contracts.effective_success import (
     EVALUATION_SUBJECT_MEDIA_TYPE, BoundMember, CheckpointPublicationSource,
-    EvaluationSubjectValue, Success, TerminalTrainSubject,
-    kept_form, read_effective_request, read_success_object, read_success_request, select_success_product,
+    EvaluationSubjectValue, Success, TerminalTrainSubject, last_checkpoint,
+    read_effective_request, read_success_object, states_made, read_success_request, select_success_product,
     success_content_ref,
 )
 from feedbax.contracts.base import ParentRef, Provenance
@@ -23,8 +23,9 @@ from feedbax.contracts.request_refs import (
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec, EvaluationRequestSpec
 from feedbax.contracts.rollout import ROLLOUT_TYPE, STATES_SCHEMA, ResolvedRolloutMember, RolloutParameters
 from feedbax.contracts.jobs import JobReceipt
+from feedbax.contracts.job_inputs import SynthesizedSubjectBinding
 from feedbax.persistence.canonical_evaluate import (
-    EvaluationManifestRead, SynthesizedSubjectBinding, evaluation_manifest_id, read_evaluation_manifest,
+    EvaluationManifestRead, evaluation_manifest_id, read_evaluation_manifest,
     read_resolved_evaluation,
     states_products, summary_ref, verified_imported_subject, verify_initial_rollout, verify_rollout_selection,
     verify_rollout_trial_axis, verify_synthesized_rollout,
@@ -64,13 +65,11 @@ def _checked_terminal(
     store: ImmutableArtifactBlobProvider, pin: TerminalTrainSubject, success: Success, decoded: DecodedRequest,
     request_id: RequestId,
 ) -> DocumentTrainingRequestSpec:
-    checkpoint = success.continuation
+    last = last_checkpoint(success)
     if (
-        decoded.id != request_id or not isinstance(decoded.spec, DocumentTrainingRequestSpec)
-        or checkpoint is None or checkpoint.clock.completed_updates != decoded.spec.target_total
-        or pin.model != select_success_product(ProductRef(
-            request_id=request_id, role="checkpoint", select=LastMember(),
-        ), success)
+        decoded.id != request_id or success.request.id != request_id
+        or not isinstance(decoded.spec, DocumentTrainingRequestSpec)
+        or last is None or last.update != decoded.spec.target_total or pin.model != last.model
     ):
         raise ValueError("Pinned subject differs from the exact terminal Train model")
     verify_success_content(store, pin.model)
@@ -86,7 +85,10 @@ def terminal_train_subject_at(
     success, decoded = (decode or _decode_success(store.get_object))(receipt)
     if attempt is not None and attempt != success.attempt:
         raise ValueError("Pinned Train receipt names a different attempt")
-    model = select_success_product(ProductRef(request_id=request_id, role="checkpoint", select=LastMember()), success)
+    last = last_checkpoint(success)
+    if last is None or success.request.id != request_id:
+        raise ValueError("Pinned subject differs from the exact terminal Train model")
+    model = last.model
     if selection is not None and select_success_product(selection, success) != model:
         raise ValueError(f"Train {request_id} checkpoint/model was not imported")
     pin = TerminalTrainSubject(receipt=receipt, model=model)
@@ -97,9 +99,9 @@ def terminal_train_subject_at(
 def terminal_train_provenance(
     pin: TerminalTrainSubject, success: Success,
 ) -> tuple[list[ParentRef], Provenance]:
-    checkpoint = success.continuation
-    assert checkpoint is not None
-    occurrence = checkpoint.provenance
+    last = last_checkpoint(success)
+    assert last is not None
+    occurrence = last.occurrence.provenance
     return [ParentRef(
         kind="Success", id=success.attempt, role="subject",
         metadata={"manifest_sha256": pin.receipt.sha256, "request_id": success.request.id},
@@ -107,7 +109,7 @@ def terminal_train_provenance(
         kind="TrainingCheckpointTransactionManifest", id=occurrence.transaction_id, role="checkpoint",
         metadata={
             "manifest_sha256": occurrence.manifest_sha256,
-            "completed_updates": checkpoint.clock.completed_updates,
+            "completed_updates": last.update,
             "producer_job_id": occurrence.run_id,
         },
     )])
@@ -185,18 +187,17 @@ def read_evaluation_product_model(
         if source.terminal_receipt is None:
             raise ValueError("The retained Evaluate is missing its terminal Model receipt.")
         receipt = read_success_object(source.terminal_receipt, store.get_object)
-        if receipt.request != source.producer or receipt.continuation is None:
+        last = last_checkpoint(receipt)
+        if receipt.request != source.producer or last is None:
             raise ValueError("The retained Evaluate names a different terminal Model receipt.")
         spec = read_effective_request(receipt, store.get_object).spec
         if not isinstance(spec, DocumentTrainingRequestSpec):
             raise ValueError("The terminal Model has no recorded Train documents.")
-        occurrence = receipt.continuation.provenance
+        occurrence = last.occurrence.provenance
         if occurrence != source.terminal_checkpoint:
             raise ValueError("The retained Evaluate names a different terminal checkpoint.")
-        coordinate = receipt.continuation.clock.completed_updates
-        product = select_success_product(ProductRef(
-            request_id=source.producer.id, role="checkpoint", select=LastMember(),
-        ), receipt)
+        coordinate = last.update
+        product = last.model
 
     parent = manifest.provenance.parents[member_index]
     files = {file.relative_path: file.object for file in store.get_tree(retained).files}
@@ -224,18 +225,18 @@ def evaluation_subject_objects(
     read = read or store.get_object
     source, reference = bound.evaluation_subject, member.reference
     if (
-        source is None or bound.key != member.key
+        source is None
         or not isinstance(request.spec, EvaluationRequestSpec) or request.spec.evaluation_type != ROLLOUT_TYPE
         or bound.content.media_type != EVALUATION_SUBJECT_MEDIA_TYPE or not bound.content.tree
     ):
         raise ValueError("Malformed managed Evaluate subject")
     objects = [source.producer.object, *source.producer.documents]
-    best_key = None
+    best_request = None
     if isinstance(reference, BestRank):
         scores = []
         for candidate, claim in zip(reference.candidates, source.ranked_candidates, strict=True):
             success = read_success_object(claim.receipt, read)
-            if success.request.id != candidate.reference.request_id:
+            if success.request.id != candidate.request_id:
                 raise ValueError("Best receipt lists a different candidate")
             scores.append(final_metric_score(store, success, success.request.id, reference.metric))
             objects.extend((
@@ -245,8 +246,8 @@ def evaluation_subject_objects(
         winner = reference.winner(scores)
         if source.terminal_receipt != source.ranked_candidates[winner].receipt:
             raise ValueError("Evaluate receipt does not retain the ranked producer's terminal receipt")
-        best_key = reference.candidates[winner].key
-        reference = reference.candidates[winner].reference
+        reference = reference.candidates[winner]
+        best_request = reference.request_id
     elif source.ranked_candidates:
         raise ValueError("Fixed Evaluate subject contains Best evidence")
     if not isinstance(reference, ProductRef) or reference.role != "checkpoint" or source.producer.id != reference.request_id:
@@ -267,8 +268,8 @@ def evaluation_subject_objects(
         raise ValueError("Evaluate subject does not name a Train request")
     value = EvaluationSubjectValue.model_validate(bound.descriptor)
     params = RolloutParameters.model_validate(request.spec.params)
-    if best_key is not None:
-        params = params.for_best_candidate(best_key)
+    if best_request is not None:
+        params = params.for_best_candidate(best_request)
     selector = reference.select
     if isinstance(selector, UpdateSeriesMember):
         requested, axis = selector.updates, "update"
@@ -321,12 +322,12 @@ def evaluation_subject_objects(
         product = select_success_product(reference, success)
         pin = TerminalTrainSubject(receipt=source.terminal_receipt, model=product)
         success, _ = read_terminal_train_subject(store, pin, reference.request_id, read=read)
-        occurrence = success.continuation
+        last = last_checkpoint(success)
         (item,) = resolved.members
         if (
-            occurrence is None or occurrence.provenance != source.terminal_checkpoint
+            last is None or last.occurrence.provenance != source.terminal_checkpoint
             or source.producer != success.request
-            or (occurrence.clock.completed_updates, product.content.sha256) != (item.coordinate, item.model_tree)
+            or (last.update, product.content.sha256) != (item.coordinate, item.model_tree)
         ):
             raise ValueError("Evaluate terminal Train evidence differs from the resolved model")
         if visitors is not None:
@@ -425,10 +426,9 @@ def verify_evaluation_success_evidence(
         read = read_success_evaluation(store, success)
     manifest, params, subject = read.manifest, read.params, read.subject
     recorded = {"states": states_products(manifest)}
-    if manifest.request != success.request.object or success.products != recorded and (
-        success.supersedes is None or kept_form(success.products) != kept_form(recorded)
+    if manifest.request != success.request.object or not states_made(
+        success, recorded, lambda older: read_success_object(older, store.get_object) if store.holds(older) else None,
     ):
-        # A custody successor (a release or Keep Result) states some outputs in the other form than the manifest.
         raise ValueError("Accepted Evaluate manifest differs from the typed Store success")
     manifest_objects = (ref,)
     if manifest.resolved_binding is not None:
@@ -488,7 +488,7 @@ def verify_evaluation_success_evidence(
     if isinstance(subject, BestRank):
         if (
             not isinstance(best, dict)
-            or (best.get("rank"), best.get("key")) != (subject.rank, subject.key)
+            or best.get("rank") != subject.rank
             or len(source.ranked_candidates) != len(subject.candidates)
         ):
             raise ValueError("Accepted Evaluate manifest lacks its ranked candidate evidence")
@@ -496,7 +496,7 @@ def verify_evaluation_success_evidence(
             best["candidates"], source.ranked_candidates, subject.candidates, strict=True,
         ):
             if (evidence_item["request_id"], evidence_item["receipt_sha256"]) != (
-                candidate.reference.request_id, claim.receipt.sha256,
+                candidate.request_id, claim.receipt.sha256,
             ):
                 raise ValueError("Accepted Evaluate manifest names different ranked candidate evidence")
     elif best is not None or source.ranked_candidates:

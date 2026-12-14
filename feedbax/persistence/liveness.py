@@ -3,9 +3,8 @@
 Liveness is computed from the roots and the record (`receipt_summaries`) and stored nowhere. The roots are: the run
 ref of every request the saved project states, every ref outside the attempt and run families (a side run, a Train's
 entry and checkpoints, a staged ref, a retirement record, a packet), what the project's documents name, and what each
-job that may still run names (`JobBinding`). A root that names a receipt holds the result it is the newest attempt
-of, as readers and status read it (`result_attempts`): that attempt, and each earlier attempt on the same inputs from
-which status still lists an output. A committed attempt that no root reaches is a past result: since the
+job that may still run names (`JobBinding`). A root that names a receipt holds the result that receipt's attempt states
+whole, as readers and status read it. A committed attempt that no root reaches is a past result: since the
 successor that superseded it was accepted, or since the backend first saw its request unstated, the earlier of the two.
 A past result's request is what its receipt says, also when its parts fail the current format and it is summarised by
 scanning. A past result is due once the keep period has passed; a Train's never is, nor is one whose receipt states no
@@ -41,7 +40,9 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from feedbax.contracts.artifact_custody import CONTENT_OBJECT_REF_PREFIX, ContentObjectRef, ContentRetentionTarget
 from feedbax.contracts.document_kinds import NAMES_NOTHING, document_kinds
-from feedbax.contracts.effective_success import CheckpointPublicationSource, RequestObject, read_success_request
+from feedbax.contracts.effective_success import (
+    CheckpointPublicationSource, RequestObject, custody_chain, read_success_request,
+)
 from feedbax.contracts.job_bindings import JobBinding
 from feedbax.contracts.manifest import canonical_manifest_path, training_run_manifest_id
 from feedbax.contracts.project import Project
@@ -54,7 +55,6 @@ from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.feeds import Cursor
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, _read_store_document
 from feedbax.persistence.committed import ATTEMPT_REFS, CommittedResults
-from feedbax.persistence.outputs import result_chain
 from feedbax.persistence.store_refs import store_files
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.receipt_content import success_content_objects
@@ -222,25 +222,14 @@ class Holds:
         self.roots = roots
         self.after = after
         self._receipts: dict[str, frozenset[str]] = {}
-        self._attempts: dict[str, frozenset[str]] = {}
         self._requests: dict[str, BindingHolds] = {}
-        self._entries: dict[str, str] | None = None
+        self._chains: dict[str, frozenset[str]] = {}
 
     def receipt(self, ref: ContentObjectRef) -> frozenset[str]:
-        """What a root naming the receipt at ``ref`` holds: the result it is the newest attempt of, as readers read it.
-        That is, for each of `result_attempts`, the receipt and what its custody holds, its attempt's products in their
-        newest form, and what its producers' receipts hold."""
+        """What a root naming the receipt at ``ref`` holds: the result it states, as readers read it. That is the
+        receipt and what its custody holds, its attempt's products in their newest form, and what its producers'
+        receipts hold."""
         if (found := self._receipts.get(ref.sha256)) is not None:
-            return found
-        found = self._receipts[ref.sha256] = frozenset().union(
-            *(self._attempt(attempt) for attempt in result_attempts(self.roots, ref)),
-        )
-        return found
-
-    def _attempt(self, ref: ContentObjectRef) -> frozenset[str]:
-        """What the receipt at ``ref`` holds of its own attempt: the receipt and what its custody holds, its attempt's
-        products in their newest form, and what its producers' receipts hold."""
-        if (found := self._attempts.get(ref.sha256)) is not None:
             return found
         summary = self.roots.summary(ref)
         held = {ref.sha256, *(item.sha256 for item in (*summary.own, *summary.inputs))}
@@ -255,7 +244,7 @@ class Holds:
                 held.update(item.sha256 for _, item in self.roots.summary(newest).products)
             for producer in summary.producers:
                 held |= self.receipt(producer)
-        found = self._attempts[ref.sha256] = frozenset(held)
+        found = self._receipts[ref.sha256] = frozenset(held)
         return found
 
     def ref(self, name: str) -> frozenset[str]:
@@ -265,7 +254,20 @@ class Holds:
             return frozenset()
         if summary.error is not None:
             raise ValueError(summary.error)
-        return frozenset(summary.objects.keys()).union(*(self.receipt(receipt) for receipt in summary.receipts))
+        return frozenset(summary.objects.keys()).union(
+            *(self.receipt(receipt) for receipt in summary.receipts), *(self.chain(tip) for tip in summary.publications),
+        )
+
+    def chain(self, tip: ContentObjectRef) -> frozenset[str]:
+        """What the Train publication chain from ``tip`` holds: its objects, and what each receipt its attempts' inputs
+        bound holds."""
+        if (found := self._chains.get(tip.sha256)) is not None:
+            return found
+        chain = self.roots.summaries.chain(self.roots.store, tip)
+        found = self._chains[tip.sha256] = frozenset(chain.objects).union(
+            *(self.receipt(receipt) for receipt in chain.receipts),
+        )
+        return found
 
     def binding(self, binding: JobBinding) -> BindingHolds:
         """What a job that may still run holds: the objects its launch names, what the ref naming each checkpoint
@@ -290,22 +292,29 @@ class Holds:
         return BindingHolds(frozenset(held), tuple(absent))
 
     def publisher(self, source: CheckpointPublicationSource) -> str:
-        """The ref that names a checkpoint publication: its checkpoint ref, else the entry of the Train that published
-        it; raises when neither does."""
+        """The ref that names a checkpoint publication: its checkpoint ref, else the job ref of a Train whose chain
+        holds it, its own attempt's first; raises when neither does."""
         name = f"checkpoints/{source.pointer.run_id}/{source.pointer.transaction_id}"
         if name in self.roots.ref_names:
             return name
-        if self._entries is None:
-            summaries, key = self.roots.summaries, self.roots.key
-            self._entries = {
-                digest: entry for entry in self.roots.names("jobs")
-                if (summary := summaries.ref(key, entry)) is not None for digest in summary.objects
-            }
-        if (entry := self._entries.get(source.transaction.sha256)) is None:
+        own = f"jobs/{source.pointer.run_id}"
+        summaries, key = self.roots.summaries, self.roots.key
+
+        def entries() -> list[str]:
+            return sorted(
+                entry for entry in summaries.publishers(key, source.transaction.sha256) if entry.startswith("jobs/")
+            )
+
+        if not (found := entries()):
+            for tips in summaries.ref_publications(key).values():  # Summarise again what a removal forgot.
+                for tip in tips:
+                    self.chain(tip)
+            found = entries()
+        if not found:
             raise ValueError(
                 f"checkpoint {source.pointer.transaction_id} of run {source.pointer.run_id} is named by no ref",
             )
-        return entry
+        return own if own in found else found[0]
 
     def request(self, request: RequestObject) -> BindingHolds:
         """A request object, its documents, and the objects of its content inputs; with each of these the Store does
@@ -598,40 +607,20 @@ def list_objects(store: ImmutableArtifactBlobProvider) -> Listing:
     return listing
 
 
-def result_attempts(roots: Roots, ref: ContentObjectRef) -> tuple[ContentObjectRef, ...]:
-    """The receipt at ``ref`` and the newest receipt of each earlier attempt of its result that readers still read an
-    output from, newest first, as the record summarises them: through the oldest attempt that lists an output no later
-    one lists, with each attempt between, through which readers reach it. A scanned summary ends the walk, since
-    readers cannot read its receipt."""
-    found: list[ContentObjectRef] = []
-    seen: set[tuple[str, str]] = set()
-    supplied = 1
-
-    def read(older: ContentObjectRef) -> ReceiptSummary | None:
-        return roots.summary(older) if roots.store.holds(older) else None
-
-    for holder, summary in result_chain(ref, roots.summary(ref), read, roots.results.attempt_ref):
-        if summary.scanned:
-            found = found or [holder]
-            break
-        found.append(holder)
-        if not summary.outputs <= seen:
-            seen |= summary.outputs
-            supplied = len(found)
-    return tuple(found[:supplied])
+def _summary_reader(roots: Roots) -> Callable[[ContentObjectRef], ReceiptSummary | None]:
+    """A receipt's summary, None when the Store does not hold the receipt."""
+    return lambda older: roots.summary(older) if roots.store.holds(older) else None
 
 
 def custody(roots: Roots, newest: ContentObjectRef) -> tuple[ContentObjectRef, ...]:
     """The receipts of the attempt whose newest receipt is ``newest``, newest first: it and each earlier custody
-    receipt it supersedes in turn, the same result with its outputs in another form, as the record summarises them."""
-    found = [newest]
-    summary = roots.summary(newest)
-    while not summary.scanned and (previous := summary.supersedes) is not None and roots.store.holds(previous):
-        earlier = roots.summary(previous)
-        if earlier.attempt != summary.attempt:
-            break  # The past result of another attempt.
-        found.append(previous)
-        summary = earlier
+    receipt it supersedes in turn, the same result with its outputs in another form, as the record summarises them. A
+    scanned summary ends the chain."""
+    found = []
+    for ref, summary in custody_chain(newest, roots.summary(newest), _summary_reader(roots)):
+        found.append(ref)
+        if summary.scanned:
+            break
     return tuple(found)
 
 
@@ -873,23 +862,21 @@ def _train_entries(
     roots: Roots, holds: Holds, committed: Mapping[str, ContentObjectRef],
 ) -> list[TrainEntry]:
     """The entry of each Train attempt with no result whose request has a current result that neither holds it nor
-    resumed from it."""
-    from feedbax.persistence.train_job import TrainJobEntry
-
-    resumed = set(roots.summaries.recoveries({ref.sha256 for ref in committed.values()}).values())
+    resumed from it, as the record summarises its publications."""
+    summaries = roots.summaries
+    resumed = set(summaries.recoveries({ref.sha256 for ref in committed.values()}).values())
     found = []
-    for name in roots.names("jobs"):
-        if (value := roots.ref(name)) is None or (summary := roots.summaries.ref(roots.key, name)) is None:
+    for name, tips in sorted(summaries.ref_publications(roots.key).items()):
+        if not name.startswith("jobs/"):
             continue
         try:
-            (root, *_) = read_store_closure_ref(value).roots
-            assert isinstance(root, ContentObjectRef)
-            entry = TrainJobEntry.model_validate_json(roots.store.get_object(root))
+            (tip,) = tips
+            attempt, request = summaries.publication(roots.store, tip)
+            current = roots.results.authored_ref(request)
+            if attempt in committed or attempt in resumed or current is None or tip.sha256 in holds.receipt(current):
+                continue
+            size = sum(summaries.chain(roots.store, tip).objects.values())
         except (ValueError, OSError):
             continue
-        attempt, request = entry.attempt, entry.request.id
-        current = roots.results.authored_ref(request)
-        if attempt in committed or attempt in resumed or current is None or root.sha256 in holds.receipt(current):
-            continue
-        found.append(TrainEntry(attempt, request, sum(size or 0 for size in summary.objects.values())))
+        found.append(TrainEntry(attempt, request, size))
     return found

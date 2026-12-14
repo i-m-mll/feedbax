@@ -1312,12 +1312,6 @@
         ]
       }
     },
-    "feedbax.contracts.request_refs.BestCandidate": {
-      "key": {},
-      "reference": {},
-      "row": {},
-      "variant": {}
-    },
     "feedbax.contracts.request_refs.BestMember": {
       "kind": {
         "absent": "best_by",
@@ -1330,9 +1324,6 @@
     "feedbax.contracts.request_refs.BestRank": {
       "candidates": {},
       "count": {},
-      "group": {
-        "absent": {}
-      },
       "kind": {
         "absent": "best_rank",
         "values": [
@@ -1396,7 +1387,9 @@
       }
     },
     "feedbax.contracts.request_refs.InputMember": {
-      "key": {},
+      "key": {
+        "absent": "default"
+      },
       "labels": {
         "absent": {}
       },
@@ -4535,6 +4528,31 @@
         "field": "snapshot_interval",
         "migration": "train-checkpoint-rule",
         "model": "feedbax.contracts.request_specs.DocumentTrainingConfig"
+      },
+      {
+        "field": "key",
+        "migration": "best-candidate-reference",
+        "model": "feedbax.contracts.request_refs.BestCandidate"
+      },
+      {
+        "field": "reference",
+        "migration": "best-candidate-reference",
+        "model": "feedbax.contracts.request_refs.BestCandidate"
+      },
+      {
+        "field": "row",
+        "migration": "best-candidate-reference",
+        "model": "feedbax.contracts.request_refs.BestCandidate"
+      },
+      {
+        "field": "variant",
+        "migration": "best-candidate-reference",
+        "model": "feedbax.contracts.request_refs.BestCandidate"
+      },
+      {
+        "field": "group",
+        "migration": "best-candidate-reference",
+        "model": "feedbax.contracts.request_refs.BestRank"
       }
     ],
     "values": [

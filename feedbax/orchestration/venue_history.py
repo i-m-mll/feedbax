@@ -2,39 +2,35 @@
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from contextlib import closing
 import sqlite3
 from pathlib import Path
 from threading import Condition
 import time
 from uuid import UUID
 
+from feedbax.contracts.effective_success import attempt_predecessor
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.host import logs as host_logs
 from feedbax.host.protocol import Event, JsonObject
 from feedbax.host.records import JobsSnapshot
-from feedbax.orchestration.session import SessionDriver, SessionError
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.committed import CommittedResults
+from feedbax.orchestration.session import (
+    HELD_INDEX, LIVE_ATTEMPT_STATES, RECORDS_VERSION, LiveSession, RecordsNewer, SessionDriver, SessionError,
+    live_sessions, recorded_tables, shown_held, upgrade_journal,
+)
 
 
-_LIVE = ("queued", "assigned", "running", "stopping")
+_LIVE = LIVE_ATTEMPT_STATES
 MACHINE_LOST = {"code": "machine_lost", "message": "The machine was lost while this run was training."}
+MACHINE_OFF = {"code": "machine_off", "message": "The machine went off before the result reached this project."}
+RESULT_CHANGED_HERE = {
+    "code": "result_changed_here", "message": "Held beside the result here, which changed after the machine was approved.",
+}
+"""How a collected success ended when its request's result here changed after its machine was approved: its attempt
+is held, and the result here stays."""
 
-
-@dataclass(frozen=True)
-class HeldAttempt:
-    """An ended attempt observed on a machine whose content ``store`` holds."""
-
-    session: UUID
-    store: Path
-    attempt: JsonObject
-
-    @property
-    def project(self) -> str:
-        return str(self.attempt["project"])
-
-
-_VERSION = 1
-"""The controller database's `user_version` once its mirrored `log` events are kept logs."""
 
 _recorded = Condition()
 """Notified when a poll in this process records an observation, for log reads waiting on a venue job's log."""
@@ -48,29 +44,7 @@ class VenueHistory:
     def __init__(self, driver: SessionDriver) -> None:
         self.driver = driver
         with driver.connection() as db:
-            db.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS session_observations(
-                    session TEXT PRIMARY KEY, stream TEXT NOT NULL, cursor INTEGER NOT NULL, snapshot TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS session_events(
-                    session TEXT NOT NULL, cursor INTEGER NOT NULL, event TEXT NOT NULL,
-                    PRIMARY KEY(session, cursor)
-                );
-                CREATE TABLE IF NOT EXISTS session_custody(
-                    session TEXT NOT NULL, attempt TEXT NOT NULL, store TEXT NOT NULL, sha256 TEXT NOT NULL,
-                    observed TEXT NOT NULL, PRIMARY KEY(session, attempt)
-                );
-                CREATE TABLE IF NOT EXISTS session_frames(
-                    job TEXT PRIMARY KEY, session TEXT NOT NULL, frame TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS session_logs(
-                    job TEXT PRIMARY KEY, session TEXT NOT NULL, text TEXT NOT NULL,
-                    start INTEGER NOT NULL, end INTEGER NOT NULL
-                );
-                """
-            )
-            _keep_mirrored_logs(db)
+            upgrade_records(db)
 
     def observation(self, session: UUID | str) -> tuple[str, int, JobsSnapshot] | None:
         with self.driver.connection() as db:
@@ -95,6 +69,9 @@ class VenueHistory:
             held = db.execute(
                 "SELECT store, sha256 FROM session_custody WHERE session=? AND attempt=?", row[:2],
             ).fetchone()
+            if tuple(held) == row[2:4] and attempt["state"] not in _LIVE and not shown_held(attempt):
+                # A collected success is the Store's; its request's earlier records end at `end_resulted`.
+                db.execute("UPDATE session_custody SET ended=1 WHERE session=? AND attempt=?", row[:2])
         if tuple(held) != row[2:4]:
             raise SessionError("This attempt is already held with different evidence.")
 
@@ -104,10 +81,13 @@ class VenueHistory:
             rows = db.execute("SELECT attempt, sha256 FROM session_custody WHERE session=?", (str(session),)).fetchall()
         return dict(rows)
 
-    def lose(self, session: UUID | str, *, at_ms: int) -> bool:
-        """Record that ``session``'s machine is gone: each attempt held while live ends interrupted at its held entry.
+    def lose(
+        self, session: UUID | str, *, at_ms: int, uncollected: Mapping[Path, Sequence[JsonObject]] = {},
+    ) -> bool:
+        """Record that ``session``'s machine is gone: each attempt held while live ends interrupted at its held entry,
+        and each success ``uncollected`` lists for a Store, whose result never reached it, ends failed.
 
-        Returns whether any attempt changed; a second call changes nothing.
+        Returns whether any record changed; a second call changes nothing.
         """
         with self.driver.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -125,20 +105,44 @@ class VenueHistory:
                     "UPDATE session_custody SET observed=? WHERE session=? AND attempt=?",
                     (json.dumps(ended, sort_keys=True), str(session), attempt),
                 )
-        return bool(live)
+            added = 0
+            for store, attempts in uncollected.items():
+                for attempt in attempts:
+                    failed = dict(attempt) | {"state": "failed", "outcome": {"outcome": "failed", "error": MACHINE_OFF}}
+                    # No content of it is in the Store: its record holds no digest.
+                    added += db.execute(
+                        "INSERT OR IGNORE INTO session_custody(session, attempt, store, sha256, observed) VALUES (?, ?, ?, '', ?)",
+                        (str(session), str(attempt["id"]), str(store), json.dumps(failed, sort_keys=True)),
+                    ).rowcount
+        return bool(live) or bool(added)
 
-    def held(self) -> tuple[HeldAttempt, ...]:
-        """Every ended attempt whose content a destination Store holds, in the order custody was taken."""
+    def end_resulted(self, project: str, store: Path) -> None:
+        """End the held records of ``project`` for ``store`` whose request has a result there, made here or collected,
+        other than the one its attempt was admitted over: a Resume continues no attempt a later result followed
+        (`JobService.continuable`). One ref read for each held record of that project."""
         with self.driver.connection() as db:
-            rows = db.execute(
-                f"""SELECT c.session, c.store, c.observed
-                   FROM session_custody c WHERE json_extract(c.observed, '$.state') NOT IN ({_placeholders(_LIVE)})
-                   ORDER BY c.rowid""", _LIVE,
+            held = db.execute(
+                f"""SELECT session, attempt, json_extract(observed, '$.request'),
+                           json_extract(observed, '$.data') FROM session_custody
+                    WHERE json_extract(observed, '$.project')=? AND store=? AND ended=0
+                    AND json_extract(observed, '$.state') NOT IN ({_placeholders(_LIVE)}, 'succeeded')""",
+                (project, str(store), *_LIVE),
             ).fetchall()
-        return tuple(
-            HeldAttempt(UUID(session), Path(store), strict_json_loads(observed))
-            for session, store, observed in rows
-        )
+        if not held:
+            return
+        results = CommittedResults(ImmutableArtifactBlobProvider(store))
+        resulted = [
+            (session, attempt) for session, attempt, request, data in held
+            if (current := results.authored_ref(request)) is not None
+            and current != attempt_predecessor(strict_json_loads(data) if data is not None else {})
+        ]
+        with self.driver.connection() as db:
+            db.executemany("UPDATE session_custody SET ended=1 WHERE session=? AND attempt=?", resulted)
+
+    def dismiss(self, attempt: str) -> None:
+        """End the custody record of ``attempt``, which the person dismissed."""
+        with self.driver.connection() as db:
+            db.execute("UPDATE session_custody SET ended=1 WHERE attempt=? AND ended=0", (attempt,))
 
     def cursors(self) -> dict[UUID, tuple[str, int]]:
         with self.driver.connection() as db:
@@ -264,18 +268,87 @@ class VenueHistory:
 
 
 
-def _keep_mirrored_logs(db: sqlite3.Connection) -> None:
-    """Once per controller database: each job's mirrored `log` events become its kept log, whole, unless it has one;
-    then the `log` events go. Other mirrored events stay."""
-    if db.execute("PRAGMA user_version").fetchone()[0] == _VERSION:
+_TABLES = """
+    CREATE TABLE IF NOT EXISTS session_observations(
+        session TEXT PRIMARY KEY, stream TEXT NOT NULL, cursor INTEGER NOT NULL, snapshot TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS session_events(
+        session TEXT NOT NULL, cursor INTEGER NOT NULL, event TEXT NOT NULL,
+        PRIMARY KEY(session, cursor)
+    );
+    CREATE TABLE IF NOT EXISTS session_custody(
+        session TEXT NOT NULL, attempt TEXT NOT NULL, store TEXT NOT NULL, sha256 TEXT NOT NULL,
+        observed TEXT NOT NULL, ended INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session, attempt)
+    );
+    CREATE TABLE IF NOT EXISTS session_frames(
+        job TEXT PRIMARY KEY, session TEXT NOT NULL, frame TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS session_logs(
+        job TEXT PRIMARY KEY, session TEXT NOT NULL, text TEXT NOT NULL,
+        start INTEGER NOT NULL, end INTEGER NOT NULL
+    );
+"""
+
+
+def staged_live_sessions(root: Path) -> tuple[LiveSession, ...]:
+    """The live sessions recorded at the controller ``root``, as an installer asks a staged release before it replaces
+    the one that recorded them, whatever release that was. Writes nothing: records of an earlier release are read
+    from a copy in memory brought up to date and then discarded. Raises `RecordsNewer` for records of a later one."""
+    database = root / "sessions.sqlite3"
+    if not database.exists():
+        return ()
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version > RECORDS_VERSION:
+            raise RecordsNewer(version)
+        if version == RECORDS_VERSION:
+            return live_sessions(db)
+        with closing(sqlite3.connect(":memory:")) as copy:
+            db.backup(copy)
+            upgrade_records(copy)
+            return live_sessions(copy)
+
+
+def staged_answer(root: Path) -> JsonObject:
+    """A staged release's answer to an installer that asks for the live sessions recorded at the controller ``root``
+    (`service live-sessions`): their ids, or ``records_newer`` with both versions for records of a later release."""
+    try:
+        live = staged_live_sessions(root)
+    except RecordsNewer as newer:
+        return {"status": "records_newer", "records": newer.records, "release": RECORDS_VERSION}
+    return {"sessions": [str(session.request.id) for session in live]}
+
+
+def upgrade_records(db: sqlite3.Connection) -> None:
+    """Bring the controller database ``db`` to `RECORDS_VERSION`, once: the home backend's when it starts, or an
+    installer's copy (`staged_live_sessions`)."""
+    if db.execute("PRAGMA user_version").fetchone()[0] == RECORDS_VERSION:
         return
     db.execute("BEGIN IMMEDIATE")
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version == _VERSION:
-        db.commit()
-        return
-    if version != 0:
-        raise SessionError(f"This controller database is of a later Studio (version {version}).")
+    if version > RECORDS_VERSION:
+        raise RecordsNewer(version)
+    existing = recorded_tables(db)
+    for statement in _TABLES.split(";"):
+        if statement.strip():
+            db.execute(statement)
+    if version == 0 and "session_events" in existing:
+        _keep_logs(db)
+    if version <= 1 and "session_custody" in existing:
+        db.execute("ALTER TABLE session_custody ADD COLUMN ended INTEGER NOT NULL DEFAULT 0")
+        db.execute(
+            """UPDATE session_custody SET ended=1 WHERE json_extract(observed, '$.state')='succeeded'
+               AND json_extract(observed, '$.outcome.error') IS NULL"""
+        )
+    upgrade_journal(db)
+    db.execute(HELD_INDEX)
+    db.execute(f"PRAGMA user_version={RECORDS_VERSION}")
+    db.commit()
+
+
+def _keep_logs(db: sqlite3.Connection) -> None:
+    """Each job's mirrored `log` events become its kept log, whole, unless it has one; then the `log` events go. Other
+    mirrored events stay."""
     lines: dict[str, tuple[str, list[str]]] = {}
     for session, job, line in db.execute(
         """SELECT session, json_extract(event, '$.job_id'), json_extract(event, '$.data.line') FROM session_events
@@ -288,5 +361,3 @@ def _keep_mirrored_logs(db: sqlite3.Connection) -> None:
             "INSERT OR IGNORE INTO session_logs VALUES (?, ?, ?, 0, ?)", (job, session, whole, len(whole.encode())),
         )
     db.execute("DELETE FROM session_events WHERE json_extract(event, '$.kind')='log'")
-    db.execute(f"PRAGMA user_version={_VERSION}")
-    db.commit()

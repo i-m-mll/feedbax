@@ -12,17 +12,17 @@ from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.checkpoint_projection import CarriedMethodState, CheckpointOccurrenceRef, ContinuationOccurrence
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer, MethodCheckpointManifest, method_checkpoint_extra_path
 from feedbax.contracts.effective_success import (
-    Bindings, Product, RequestObject, read_success_object,
+    Bindings, Product, RequestObject, last_checkpoint, read_success_object, states_made,
     success_content_ref,
 )
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
-from feedbax.contracts.request_refs import ContentRef, ProductRef, is_synthesized_model_product
+from feedbax.contracts.request_refs import ContentRef, ProductRef
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.persistence.completion import completion_checkpoint, completion_file
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
 from feedbax.persistence.receipt_content import success_content_objects
-from feedbax.persistence.train_job import TrainJobEntry
+from feedbax.persistence.train_job import TrainJob
 from feedbax.plugins.declarations import DistributionSource
 from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET
 from feedbax.persistence.train_metrics import read_metric_prefix, train_metric_product
@@ -30,13 +30,13 @@ from feedbax.persistence.train_metrics import read_metric_prefix, train_metric_p
 
 def publish_train_success(
     store_root: Path, attempt: str, request_id: str, launch: dict, outcome: dict,
-    start: ContentObjectRef | None, *, collected: TrainJobEntry | None = None,
+    start: ContentObjectRef | None, *, collected: TrainJob | None = None,
     target: AttemptTarget = LOCAL_TARGET,
     execution_evidence: ContentObjectRef | None = None,
-    origins: Mapping[str, ContentObjectRef] | None = None,
-) -> list[str | int]:
+    origins: Mapping[str, ContentObjectRef] | None = None, predecessor: ContentObjectRef | None = None,
+) -> PublishedSuccess:
     """Use only the accepted completion, the receipt ``start`` of the predecessor the attempt started from, and the
-    dataset producers ``origins``."""
+    dataset producers ``origins``. ``predecessor`` is as `SuccessView.publish_bound` takes it."""
     completion = outcome["completion"]
     checkpoint = completion["checkpoint"]
     decoded = completion_checkpoint(store_root, checkpoint)
@@ -77,18 +77,19 @@ def publish_train_success(
             view, request, start, binding, origins=origins,
         )
         if existing := view.attempt_ref(attempt):
-            committed = view.read_owned_success(existing).receipt
+            published = view.read_owned_success(existing)
+            committed = published.receipt
             if (
                 committed.attempt != attempt or committed.request != request or committed.target != target
-                or committed.products != products or committed.provider != provider
-                or committed.continuation is None
-                or committed.continuation.provenance != _occurrence(pointer)
+                or not states_made(committed, products, view.held_receipt) or committed.provider != provider
+                or (last := last_checkpoint(committed)) is None
+                or last.occurrence.provenance != _occurrence(pointer)
                 or committed.recovery != recovery
                 or committed.inputs != bindings
             ):
                 raise ValueError("Published Train attempt differs from the accepted result")
             view.ensure_published_run_ref(existing, committed)
-            return existing.model_dump(mode="json")
+            return published
         files = {file["path"]: (file["sha256"], file["size_bytes"]) for file in completion["files"]}
         manifest_path = checkpoint_root / relative
         manifest = _check_model_slot(store_root, manifest_path, pointer, product)
@@ -118,9 +119,9 @@ def publish_train_success(
         published = view.publish_bound(
             request, attempt=attempt, products=products, bindings=bindings,
             continuation=continuation, recovery=recovery, provider=provider, target=target,
-            execution_evidence=execution_evidence,
+            execution_evidence=execution_evidence, predecessor=predecessor,
         )
-    return published.ref.model_dump(mode="json")
+    return published
 
 
 def _occurrence(pointer: dict) -> CheckpointOccurrenceRef:
@@ -156,8 +157,8 @@ def bind_train_inputs(
 ) -> Bindings:
     """The receipt inputs of a Train: its starting model, and each dataset its method read, from ``origins``.
 
-    ``binding`` is the Train's canonical binding; ``start`` is the receipt of the predecessor whose last checkpoint
-    the attempt started from.
+    ``binding`` is the Train's canonical binding; ``start`` is the receipt of the producer the attempt started from:
+    the predecessor whose last checkpoint it read, or the Synthesize whose Model it read.
     """
     from feedbax.persistence.canonical_train import train_dataset_inputs
 
@@ -173,12 +174,10 @@ def bind_train_inputs(
         )
         for role, reference in datasets.items()
     } if origins else {}
-    return read | _bind_train_start(view, decoded, start, binding)
+    return read | _bind_train_start(view, decoded, start)
 
 
-def _bind_train_start(
-    view: SuccessView, decoded, start: ContentObjectRef | None, binding: Mapping[str, Any],
-) -> Bindings:
+def _bind_train_start(view: SuccessView, decoded, start: ContentObjectRef | None) -> Bindings:
     if "checkpoint" not in decoded.inputs:
         if start is not None:
             raise ValueError("Train result names a predecessor its request does not read")
@@ -189,8 +188,6 @@ def _bind_train_start(
         if not isinstance(reference, ProductRef) or read_success_object(start, view.store.get_object).request.id != reference.request_id:
             raise ValueError("Train result names a different predecessor request")
         return {"checkpoint": view.resolve(decoded, member, start)}
-    if "model_receipt" in binding and is_synthesized_model_product(reference):
-        return {"checkpoint": view.resolve(decoded, member, ContentObjectRef.model_validate(binding["model_receipt"]))}
     if isinstance(reference, ContentRef):
         from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE
 

@@ -18,6 +18,10 @@ if TYPE_CHECKING:
 
 
 _PACKET_REF = "packets/export"
+_REQUEST_KINDS = {
+    "train": "Train", "evaluate": "Evaluate", "analyze": "Analyze", "synthesize": "Synthesize", "render": "figure",
+    "report": "Report",
+}
 
 
 def _export_selection(
@@ -442,6 +446,33 @@ def _retired(text: TextProject, args: argparse.Namespace, output: CommandOutput)
     return 0
 
 
+def _converted(text: TextProject, args: argparse.Namespace, output: CommandOutput) -> int:
+    """What the Store's conversion of request ids restated and what it set aside, from the one record
+    `read_conversion` reads."""
+    from collections import Counter
+
+    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+    from feedbax.persistence.request_restatement import read_conversion
+
+    record = read_conversion(ImmutableArtifactBlobProvider(text.store_path))
+    if output.json:
+        print(json.dumps({
+            "converted": [{"old": old, "new": new} for old, new in sorted(record.ids.items())],
+            "set_aside": [{"request": request, "reason": reason} for request, reason in sorted(record.left.items())],
+        }, indent=2), file=output.stdout)
+        return 0
+    if not record.ids and not record.left:
+        output.write("The Store has not been converted")
+        return 0
+    output.write("The Store has been converted")
+    for title, requests in (("restated", record.ids), ("set aside", record.left)):
+        kinds = Counter(_REQUEST_KINDS.get(kind := request.partition(":")[0], kind) for request in requests)
+        output.write(f"{len(requests)} {title}" + "".join(f"\t{count} {kind}" for kind, count in sorted(kinds.items())))
+    for reason, count in sorted(Counter(record.left.values()).items(), key=lambda item: (-item[1], item[0])):
+        output.write(f"{count}\tset aside\t{reason}")
+    return 0
+
+
 def _restore(text: TextProject, args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
     restored = backend.state.store_collection.restore(text, args.record)
     if output.json:
@@ -472,6 +503,8 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
             return _retire(text, args, output, backend)
         if args.store_command == "retired":
             return _retired(text, args, output)
+        if args.store_command == "converted":
+            return _converted(text, args, output)
         if args.store_command == "restore":
             return _restore(text, args, output, backend)
         return _collect(text, args, output, backend)

@@ -1,218 +1,143 @@
-"""Which jobs may still run, which requests' outputs a job reads, and what the jobs that may still run name in their
-Store.
+"""Which requests' results a job that may still run names, and what those jobs name in their Store.
 
-`may_run` and `read_requests` are the only statements of these two rules; the held-output release, the order of
-ready jobs, the jobs a retirement reads and `bindings` are written on them.
+`JobInputs.named`, the producers a job reads or whose stated absence it reads, is written once, at admission, into the Host table `job_reads` (`record_reads`); the held-output
+release, the order of ready jobs, the jobs a retirement reads and the readers of a reservation join it through
+`readers`, and the Store's collection reads it through `bindings`. A job's rows end with the job (`forget_reads`):
+when it succeeds, is reused, is blocked or is not chosen, when it is dismissed, and when a later attempt of its request
+is admitted (`forget_superseded`), which reads what it did. So a read of a request's readers costs its live jobs and
+the newest attempt of each reader that ended without success.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Sequence
 import json
 import sqlite3
 from typing import Any
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.effective_success import (
-    BoundMember,
-    CheckpointPublicationSource,
-    EvaluationClosure,
-    ExcludedProduct,
-    HeldTrainSubject,
-    MetricExclusion,
-    RequestObject,
-    TerminalTrainSubject,
-)
+from feedbax.contracts.effective_success import RequestObject
 from feedbax.contracts.job_bindings import JobBinding
+from feedbax.contracts.job_inputs import EdgeRow, JobInputs, decode, kind_of
+from feedbax.host.protocol import LIGHT_ENTRYPOINT
 
 DISMISSED_PREFIX = "activity/seen/"
 """The Host record that Dismiss writes for a settled job."""
 
 LIVE = "('queued','assigned','running','stopping')"
 """SQL: the states of a job that is queued or running."""
-_EITHER = "('queued','assigned','running','stopping','failed','stopped','interrupted','blocked')"
 
 
-def may_run(job: str) -> str:
-    """SQL: the job ``job`` (a table alias) may still run. It is queued, assigned, running or stopping; or it ended
-    without success, no later job of its request in its Store succeeded, and it was not dismissed.
+def readers(request: str, reader: str = "reader") -> str:
+    """SQL: a join of the jobs ``reader`` (a table alias) that read the output of ``request`` (an SQL expression),
+    from `job_reads`, whose rows are the jobs that may still run: no other test of a reader's state is needed."""
+    return (
+        f"job_reads {reader}_read JOIN jobs {reader} ON {reader}.id = {reader}_read.job "
+        f"AND {reader}_read.request = {request}"
+    )
 
-    The first clause names every state it admits, so that a read of one Store's jobs that may run is answered from
-    the index on Store and state."""
-    return f"""({job}.state IN {_EITHER} AND (
-        {job}.state IN {LIVE}
-        OR (
-            NOT EXISTS (
+
+def record_reads(db: sqlite3.Connection, job: str, request: str, launch: dict[str, Any]) -> None:
+    """Write the requests whose results the job ``job`` names (`JobInputs.named`) into `job_reads`, once its edges are
+    written."""
+    db.executemany(
+        "INSERT INTO job_reads(job, request, store_id) SELECT ?, ?, store_id FROM jobs WHERE id = ?",
+        [(job, read, job) for read in sorted(inputs(db, job, request, launch).named)],
+    )
+
+
+def forget_reads(db: sqlite3.Connection, job: str) -> None:
+    """Delete the reads of the job ``job``, which can no longer run: it succeeded, was reused, was blocked, was not
+    chosen or was dismissed."""
+    db.execute("DELETE FROM job_reads WHERE job = ?", (job,))
+
+
+def forget_superseded(db: sqlite3.Connection, store_id: str, request: str) -> None:
+    """Delete the reads of each attempt of ``request`` in the Store ``store_id`` that has ended and has a later
+    attempt, which reads what it read."""
+    db.execute(
+        f"""DELETE FROM job_reads WHERE job IN (
+            SELECT earlier.id FROM jobs earlier
+            WHERE earlier.store_id = ? AND earlier.request = ? AND earlier.state NOT IN {LIVE} AND EXISTS (
                 SELECT 1 FROM jobs later
-                WHERE later.store_id = {job}.store_id AND later.request = {job}.request AND later.seq > {job}.seq
-                AND later.state IN ('succeeded', 'reused')
+                WHERE later.store_id = earlier.store_id AND later.request = earlier.request AND later.seq > earlier.seq
             )
-            AND NOT EXISTS (SELECT 1 FROM records WHERE key = '{DISMISSED_PREFIX}' || {job}.id)
+        )""",
+        (store_id, request),
+    )
+
+
+_EDGES = """SELECT edges.job, edges.parent, producer.request, edges.authenticated_completion,
+       CASE WHEN edges.satisfied THEN edges.binding END, producer.outcome
+    FROM edges JOIN jobs producer ON producer.id = edges.parent"""
+"""SQL: each edge of a job, with its producer's request and outcome, and the binding the Host wrote once it was
+satisfied."""
+
+
+def _edge_row(parent: str, producer: str, completion: int, binding: str | None) -> EdgeRow:
+    return EdgeRow(parent, producer, bool(completion), json.loads(binding) if binding is not None else None)
+
+
+def job_inputs(request: str, launch: dict[str, Any], edges: Sequence[EdgeRow]) -> JobInputs:
+    """The inputs of a job of ``request`` with ``launch`` and ``edges``."""
+    payload = launch["payload"]
+    return decode(kind_of(request, launch.get("warm_entrypoint"), payload, LIGHT_ENTRYPOINT), payload, edges)
+
+
+def inputs(db: sqlite3.Connection, job: str, request: str, launch: dict[str, Any]) -> JobInputs:
+    """The inputs of the job ``job``, from its launch and its edges."""
+    return job_inputs(request, launch, [
+        _edge_row(parent, producer, completion, binding)
+        for _, parent, producer, completion, binding, _ in db.execute(
+            f"{_EDGES} WHERE edges.job=? ORDER BY edges.parent", (job,),
         )
-    ))"""
-
-
-def read_requests(job: str) -> str:
-    """SQL: the requests whose outputs the job ``job`` (a table alias) reads: the request of each job its edges
-    name, and each request whose receipt its delivery pins in ``retained``."""
-    return f"""SELECT producer.request FROM edges JOIN jobs producer ON producer.id = edges.parent
-        WHERE edges.job = {job}.id
-        UNION SELECT key FROM json_each({job}.launch, '$.payload.retained')"""
-
-
-def reads(job: str, request: str) -> str:
-    """SQL: the job ``job`` (a table alias) reads the output of ``request`` (an SQL expression)."""
-    return f"{request} IN ({read_requests(job)})"
+    ])
 
 
 def bindings(db: sqlite3.Connection, store_id: str) -> list[JobBinding]:
-    """Each job of the Store ``store_id`` that may still run, with the request and document objects and the bound
-    receipts its launch names, and the receipts of the producers its edges name. Two statements, whose rows are the
-    jobs that may run and their edges."""
+    """Each job of the Store ``store_id`` that is live or reads a request in `job_reads`, with its request and what
+    its inputs hold in the Store, and the receipt of each producer its edges name that succeeded. A job that ended and
+    reads nothing holds nothing: it never runs again, and what a later attempt reads is bound at its admission. Nor
+    does a job from before a conversion of the Store (`feedbax.host.conversions`), whose request nothing decodes: a
+    Train it stopped resumes from the plan and the Store. Two statements, whose rows are those jobs and their edges."""
     jobs = db.execute(
-        f"""SELECT job.id, job.request, job.state, json_extract(job.data, '$.label'), job.launch,
-               (SELECT json_group_array(request) FROM ({read_requests('job')}))
-            FROM jobs job WHERE job.store_id = ? AND {may_run('job')} ORDER BY job.seq""",
-        (store_id,),
+        f"""SELECT job.id, job.request, job.state, json_extract(job.data, '$.label'), job.launch, job.seq
+            FROM jobs job WHERE job.store_id = ? AND job.state IN {LIVE} AND NOT job.before_conversion
+            UNION
+            SELECT job.id, job.request, job.state, json_extract(job.data, '$.label'), job.launch, job.seq
+            FROM jobs job WHERE job.id IN (SELECT job FROM job_reads WHERE store_id = ?) AND NOT job.before_conversion
+            ORDER BY 6""",
+        (store_id, store_id),
     ).fetchall()
-    found = {
-        job: _Found(job, request, state, label, tuple(sorted(set(json.loads(read)))))
-        for job, request, state, label, launch, read in jobs
-    }
-    for (job, request, _, _, launch, _) in jobs:
-        _launch(request, json.loads(launch).get("payload") or {}, found[job])
-    for job, binding, outcome in db.execute(
-        """SELECT edges.job, edges.binding, producer.outcome FROM edges JOIN jobs producer ON producer.id = edges.parent
-           WHERE edges.job IN (SELECT value FROM json_each(?))""",
-        (json.dumps(sorted(found)),),
+    edges: dict[str, list[EdgeRow]] = {job: [] for job, *_ in jobs}
+    succeeded: dict[str, list[ContentObjectRef]] = {job: [] for job, *_ in jobs}
+    for job, parent, producer, completion, binding, outcome in db.execute(
+        f"{_EDGES} WHERE edges.job IN (SELECT value FROM json_each(?)) ORDER BY edges.job, edges.parent",
+        (json.dumps(sorted(edges)),),
     ):
-        named = found[job]
+        edges[job].append(_edge_row(parent, producer, completion, binding))
         if outcome is not None and (receipt := json.loads(outcome).get("store_success")) is not None:
-            named.receipt(receipt)
-        if binding is not None:
-            _edge(json.loads(binding), named)
-    return [named.binding() for named in found.values()]
+            succeeded[job].append(ContentObjectRef.model_validate(receipt))
+    found = []
+    for job, request, state, label, launch, _ in jobs:
+        launch = json.loads(launch)
+        decoded = job_inputs(request, launch, edges[job])
+        holds = decoded.holds
+        holds.request(_request(request, launch["payload"]))
+        for receipt in succeeded[job]:
+            holds.receipt(receipt)
+        found.append(JobBinding(
+            job=job, request=request, state=state, label=label, reads=tuple(sorted(decoded.reads)),
+            requests=tuple(holds.requests[key] for key in sorted(holds.requests)),
+            objects=tuple(holds.objects[key] for key in sorted(holds.objects)),
+            receipts=tuple(holds.receipts[key] for key in sorted(holds.receipts)),
+            publications=tuple(holds.publications[key] for key in sorted(holds.publications)),
+        ))
+    return found
 
 
-@dataclass
-class _Found:
-    job: str
-    request: str
-    state: str
-    label: str | None
-    reads: tuple[str, ...]
-    requests: dict[str, RequestObject] = field(default_factory=dict)
-    objects: dict[str, ContentObjectRef] = field(default_factory=dict)
-    receipts: dict[str, ContentObjectRef] = field(default_factory=dict)
-    publications: dict[str, CheckpointPublicationSource] = field(default_factory=dict)
-
-    def binding(self) -> JobBinding:
-        return JobBinding(
-            job=self.job, request=self.request, state=self.state, label=self.label, reads=self.reads,
-            requests=tuple(self.requests[key] for key in sorted(self.requests)),
-            objects=tuple(self.objects[key] for key in sorted(self.objects)),
-            receipts=tuple(self.receipts[key] for key in sorted(self.receipts)),
-            publications=tuple(self.publications[key] for key in sorted(self.publications)),
-        )
-
-    def receipt(self, ref: ContentObjectRef | dict | list | None) -> None:
-        if ref is not None:
-            ref = ContentObjectRef.model_validate(ref)
-            self.receipts[ref.sha256] = ref
-
-    def request_object(self, request: RequestObject) -> None:
-        self.requests[request.object.sha256] = request
-
-
-def _launch(request: str, payload: dict[str, Any], found: _Found) -> None:
-    """What a launch names, by its job's kind: a Train's request with its documents, the receipt of the Model it
-    starts from and of its datasets; an Evaluate's request and its pinned subject; a light job's request with
-    its documents, the receipts it pins, its checkpoint members and closure, and the requests it excludes."""
-    if request.startswith("train:"):
-        bound = payload["canonical_request"]
-        found.request_object(RequestObject(id=request, object=bound["request"], documents=bound["documents"]))
-        for ref in (
-            bound.get("model_receipt"), (bound.get("start") or {}).get("receipt"),
-            *bound.get("dataset_receipts", {}).values(), *payload.get("dataset_inputs", {}).values(),
-        ):
-            found.receipt(ref)
-    elif request.startswith("evaluate:"):
-        bound = payload["canonical_request"]
-        found.request_object(RequestObject(id=request, object=bound["request"], documents=()))
-        _edge(bound, found)
-    else:
-        found.request_object(RequestObject.model_validate(payload["request"]))
-        for ref in payload.get("retained", {}).values():
-            found.receipt(ref)
-        for member in payload.get("checkpoints", ()):
-            _member(BoundMember.model_validate(member), found)
-        if (closure := payload.get("closure")) is not None:
-            _closure(EvaluationClosure.model_validate(closure), found)
-        for excluded in payload.get("excluded", {}).values():
-            _excluded(ExcludedProduct.model_validate(excluded), found)
-
-
-def _edge(binding: dict[str, Any], found: _Found) -> None:
-    """What a subject binding names, on an authenticated edge or pinned in an Evaluate's launch: a pinned terminal
-    Model (with a Best ranking's candidates), a synthesized Model's receipt, held checkpoints, or checkpoint members
-    with their closure."""
-    if (synthesized := binding.get("synthesized")) is not None:
-        found.receipt(synthesized["receipt"])
-    if (terminal := binding.get("terminal")) is not None:
-        found.receipt(TerminalTrainSubject.model_validate(terminal).receipt)
-        for candidate in (binding.get("best_rank") or {}).get("candidates", ()):
-            found.receipt(TerminalTrainSubject.model_validate(candidate["terminal"]).receipt)
-    if (held := binding.get("held")) is not None:
-        _held(HeldTrainSubject.model_validate(held), found)
-    for member in binding.get("checkpoints") or ():
-        _member(BoundMember.model_validate(member), found)
-    if (closure := binding.get("closure")) is not None:
-        _closure(EvaluationClosure.model_validate(closure), found)
-
-
-def _member(member: BoundMember, found: _Found) -> None:
-    if member.selection is not None:
-        found.receipt(member.selection.receipt)
-    if (subject := member.evaluation_subject) is not None:
-        found.request_object(subject.producer)
-        for source in subject.checkpoints:
-            _publication(source, found)
-        if subject.closure is not None:
-            _closure(subject.closure, found)
-        found.receipt(subject.terminal_receipt)
-        for candidate in subject.ranked_candidates:
-            found.receipt(candidate.receipt)
-    if (model := member.checkpoint_model) is not None:
-        found.request_object(model.producer)
-        _publication(model.publication, found)
-    if member.checkpoint_series is not None:
-        _held(member.checkpoint_series, found)
-
-
-def _held(held: HeldTrainSubject, found: _Found) -> None:
-    found.request_object(held.producer)
-    for source in held.checkpoints:
-        _publication(source, found)
-    if held.closure is not None:
-        _closure(held.closure, found)
-
-
-def _closure(closure: EvaluationClosure, found: _Found) -> None:
-    _publication(closure.checkpoint, found)
-    if closure.receipt is not None:
-        found.receipt(closure.receipt)
-
-
-def _publication(source: CheckpointPublicationSource, found: _Found) -> None:
-    for ref in (source.transaction, source.train_binding):
-        found.objects[ref.sha256] = ref
-    found.publications[source.transaction.sha256] = source
-
-
-def _excluded(excluded: ExcludedProduct, found: _Found) -> None:
-    found.request_object(excluded.request)
-    if isinstance(excluded.cause, MetricExclusion):
-        found.receipt(excluded.cause.train)
-    else:
-        for member in excluded.cause.members.values():
-            _excluded(member, found)
+def _request(request: str, payload: dict[str, Any]) -> RequestObject:
+    """The job's own request object: a Train's with its documents, an Evaluate's, or a light job's."""
+    if (bound := payload.get("canonical_request")) is not None:
+        return RequestObject(id=request, object=bound["request"], documents=bound.get("documents", ()))
+    return RequestObject.model_validate(payload["request"])

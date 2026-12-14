@@ -14,22 +14,19 @@ from feedbax.contracts.request_refs import ContentRef, InputMember, ProductRef
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.committed import CommittedResults, run_ref_name
+from feedbax.persistence.committed import run_ref_name
 from feedbax.persistence.effective_success import PublishedSuccess, SuccessView, store_request
 from feedbax.persistence.store_check import check_store
-from feedbax.persistence.store_format import INDEX_REF, StoreFormatError
+from feedbax.persistence.store_format import STORE_FORMAT, StoreFormatError
 from feedbax.persistence.store_sync import collect_success_evidence, import_packet, sync_store
 from feedbax.result_accounts import ResultView
 from scripts.proofs.effective_binding_witness import report_request
+from tests.support.store_format import format_one as _format_one, store_document as _store_document
 
 
 def _product(store: ImmutableArtifactBlobProvider, kind: str) -> Product:
     ref = store.store_object(json.dumps({"kind": kind}).encode())
     return Product(name="summary", content=ContentRef(sha256=ref.sha256, size=ref.size_bytes, media_type="application/json"))
-
-
-def _store_document(store: ImmutableArtifactBlobProvider, document: dict) -> None:
-    (store.root / "store.json").write_bytes(artifact_custody._encode_store_document(document))
 
 
 def _publish(store: ImmutableArtifactBlobProvider, title: str, attempt: str, inputs=None) -> PublishedSuccess:
@@ -64,7 +61,7 @@ def _results(tmp_path: Path) -> tuple[ImmutableArtifactBlobProvider, dict[str, P
     being made current, and one imported from a packet."""
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
     producer = _publish(store, "producer", "producer-01")
-    member = InputMember(key="data", reference=ProductRef(request_id=producer.receipt.request.id, role="report"))
+    member = InputMember(reference=ProductRef(request_id=producer.receipt.request.id, role="report"))
     reader = _publish(store, "reader", "reader-01", {"data": (member,)})
     request = store_request(store, encode_request(report_request("reader"), {"data": (member,)}))
     product = _product(store, "rerun")
@@ -108,32 +105,6 @@ def test_each_attempt_and_each_current_result_is_one_ref(tmp_path):
     assert check_store(store).findings == ()
 
 
-def _format_one(store: ImmutableArtifactBlobProvider) -> None:
-    """Rewrite ``store`` as format 1 wrote it: the success index in place of the attempt refs, and run refs with no
-    import mark."""
-    results = CommittedResults(store)
-    attempts = results.attempt_refs()
-    runs = {path.name: json.loads(path.read_bytes()) for path in (store.root / "refs" / "runs").rglob("*") if path.is_file()}
-    index = {
-        "schema_version": "feedbax.effective_successes.v1",
-        "attempts": {attempt: ref.model_dump(mode="json") for attempt, ref in attempts.items()},
-        "authored": {request: value["roots"][0]["receipt"] for request, value in runs.items() if not value.get("imported")},
-        "supersession_times": {
-            ref.sha256: results.attempt(attempt).accepted.isoformat() for attempt, ref in attempts.items()
-        },
-    }
-    for request, value in runs.items():
-        if value.pop("imported", False):
-            path = store._ref_path(run_ref_name(request))
-            path.write_bytes(artifact_custody._encode_store_document(value))
-    for path in (store.root / "refs" / "attempts").iterdir():
-        path.unlink()
-    (store.root / "refs" / "attempts").rmdir()
-    (store.root / "refs" / "proof").mkdir()
-    store._ref_path(INDEX_REF).write_bytes(artifact_custody._encode_store_document(index))
-    _store_document(store, {"id": store.read_store_id()})
-
-
 def test_a_store_written_with_the_success_index_is_converted_once_when_opened(tmp_path):
     """Caught: a conversion that loses an attempt, its acceptance time or a current result, reads an imported result
     as published here, touches an object, or leaves the success index, the retention index or an earlier format
@@ -144,11 +115,11 @@ def test_a_store_written_with_the_success_index_is_converted_once_when_opened(tm
     (store.root / "retention").mkdir()
     (store.root / "retention" / "index.json").write_bytes(b'{"roots":[]}')
     objects = _objects(store.root)
-    store_id = store.read_store_id()
+    store_id = store.read_stored_id()
 
     converted = _reopened(store.root)
     assert _refs(store.root) == expected
-    assert json.loads((store.root / "store.json").read_bytes()) == {"format": 3, "id": store_id}
+    assert json.loads((store.root / "store.json").read_bytes()) == {"format": STORE_FORMAT, "id": store_id}
     assert not (store.root / "refs" / "proof").exists() and not (store.root / "retention").exists()
     assert _objects(store.root) == objects
     view = SuccessView(converted)
@@ -165,7 +136,7 @@ def test_a_result_view_converts_a_store_written_with_the_success_index(tmp_path)
     artifact_custody._opened.discard(store.root.resolve())
 
     view = ResultView(store.root)
-    assert json.loads((store.root / "store.json").read_bytes())["format"] == 3
+    assert json.loads((store.root / "store.json").read_bytes())["format"] == STORE_FORMAT
     assert view.attempt_ref("reader-01") == results["reader"].ref
 
 
@@ -173,8 +144,8 @@ def test_a_store_a_later_release_wrote_is_refused(tmp_path):
     """Caught: a Store in a format this release does not know opened as if it were its own."""
     store, _ = _results(tmp_path)
     before = _refs(store.root)
-    _store_document(store, {"format": 4, "id": store.read_store_id()})
-    with pytest.raises(StoreFormatError, match="format 4"):
+    _store_document(store, {"format": STORE_FORMAT + 1, "id": store.read_stored_id()})
+    with pytest.raises(StoreFormatError, match=f"format {STORE_FORMAT + 1}"):
         _reopened(store.root)
     assert _refs(store.root) == before
 
@@ -231,3 +202,26 @@ def test_a_publish_and_a_lookup_cost_the_same_however_many_results_the_store_hol
         costs[size] = (_publish_cost(store, f"cost-{size:04}"), _lookup_reads(store, target, monkeypatch))
         held += 1
     assert costs[50] == costs[200] == costs[800], costs
+
+
+def _files(root: Path) -> dict[str, bytes]:
+    return {path.relative_to(root).as_posix(): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
+
+
+@pytest.mark.parametrize(("entry", "refused"), [
+    ("refs/mystery/x", "ref mystery/x, of a family its conversion does not know"),
+    ("mystery/x", "mystery, which its conversion does not know"),
+    ("refs/retiring", "A retirement of the Store is unfinished"),
+])
+def test_a_store_converted_to_new_request_ids_with_an_entry_it_does_not_know_is_refused_unchanged(tmp_path, entry, refused):
+    """A format 4 Store holds a ref of a family, or an entry of its folder, that the conversion of request ids does not
+    declare, or a retirement left unfinished. Caught: the conversion restates the Store anyway, converting by accident
+    a ref or file it does not know or a retirement's ids half-way, or writes anything before it refuses."""
+    store, _ = _results(tmp_path)
+    _store_document(store, {"format": STORE_FORMAT - 1, "id": store.read_stored_id()})
+    (store.root / entry).parent.mkdir(parents=True, exist_ok=True)
+    (store.root / entry).write_bytes(json.dumps({"roots": []}).encode())
+    before = _files(store.root)
+    with pytest.raises(ValueError, match=refused):
+        _reopened(store.root)
+    assert _files(store.root) == before

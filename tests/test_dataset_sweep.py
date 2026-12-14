@@ -158,7 +158,7 @@ def test_stack_compares_only_the_scientific_description(attribute, values, kept)
             continue
         reader = TableDocument(dataset="states", rows=["trial"], columns=[{"value": "load"}])
         names = DatasetInputNames(members={"a": "First run", "b": "Second run"}, fields={"load": "Load"})
-        (problem,) = omitted_field_errors(reader, "states", {"trial"}, shared.variables, shared.omitted, ["a", "b"], names)
+        (problem,) = omitted_field_errors(reader, "states", {"trial"}, shared.omitted, ["a", "b"], names)
         assert problem.path == "columns.0.value"
         assert all(name in str(problem) for name in ("Load", "First run", "Second run"))
 
@@ -251,8 +251,9 @@ def test_same_condition_models_stack_on_labels_and_share_equal_coordinates():
         stack_dataset_members([(SweepInputMember("one", {"condition": SweepCoordinate("x")}), inputs[0][1])])
 
 
-def test_worker_names_a_field_omitted_because_its_size_differs(tmp_path):
-    """Plan may not know a size, so only the worker can tell a reader which rows differ."""
+def _table_of_two_sizes(tmp_path, *, gone: str | None = None) -> dict:
+    """Run a light job that tabulates a short and a long response, with the Store's bytes of the ``gone`` one
+    deleted; the job's error."""
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
     members, origins = [], {}
     for key, size in (("short", 2), ("long", 3)):
@@ -264,6 +265,8 @@ def test_worker_names_a_field_omitted_because_its_size_differs(tmp_path):
             name="data", content=saved.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
             descriptor={"descriptor_sha256": saved.descriptor_sha256},
         ),)})
+        if key == gone:
+            store.object_path(saved.object_ref).unlink()
         origins[producer.id] = published.ref.model_dump(mode="json")
         members.append(InputMember(key=key, reference=ProductRef(request_id=producer.id, role="data")))
     table = TableDocument.model_validate({"dataset": "data", "rows": ["member"], "columns": [{"value": "response"}]})
@@ -277,11 +280,11 @@ def test_worker_names_a_field_omitted_because_its_size_differs(tmp_path):
     )
     payload, bindings, log = (tmp_path / name for name in ("delivery.json", "bindings.json", "events.jsonl"))
     payload.write_text(delivery.model_dump_json())
-    bindings.write_text(json.dumps({"bindings": [], "origins": origins}))
+    bindings.write_text(json.dumps({"kind": "light", "model": None, "origins": origins}))
     log.touch()
     host_delivery = Delivery(
         "test-attempt", payload, log, tmp_path / "stop", tmp_path, tmp_path / "log",
-        tmp_path / "frame.json", completion_bindings=Pinned(bindings, sha256(bindings.read_bytes()).hexdigest()),
+        tmp_path / "frame.json", bound_inputs=Pinned(bindings, sha256(bindings.read_bytes()).hexdigest()),
     )
 
     with delivering(host_delivery):
@@ -289,8 +292,21 @@ def test_worker_names_a_field_omitted_because_its_size_differs(tmp_path):
     (error,) = [
         event["data"]["error"] for event in map(json.loads, log.read_text().splitlines()) if event["kind"] == "result"
     ]
+    return error
+
+
+def test_worker_names_a_field_omitted_because_its_size_differs(tmp_path):
+    """Plan may not know a size, so only the worker can tell a reader which rows differ."""
+    error = _table_of_two_sizes(tmp_path)
     assert error["code"] == "omitted_dataset_field"
     assert all(label in error["message"] for label in ("Test response", "Short test row", "Long test row"))
+
+
+def test_a_light_job_whose_input_bytes_are_gone_ends_unreadable_naming_the_output(tmp_path):
+    """Caught: a light job reading an input whose bytes left the Store ends with an exception's text."""
+    error = _table_of_two_sizes(tmp_path, gone="long")
+    assert (error["code"], error["output"]) == ("output_unreadable", "data/data")
+    assert error["producer"].startswith("analyze:")
 
 
 def test_an_entry_carries_a_label_its_member_also_carries_once_and_refuses_another_value():

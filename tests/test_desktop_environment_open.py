@@ -19,22 +19,23 @@ import psutil
 import pytest
 
 from feedbax.backends import end_group
-from feedbax.contracts.refusal import Refused
+from feedbax.contracts.refusal import HostDisconnected, HostSourceDiffers, HostUnanswered, ProtocolVersionDiffers, Refused
 from feedbax.desktop import backends
-from feedbax.desktop.backends import BackendRecord, Backends
-from feedbax.desktop.control import Endpoint, _LocalConnection, call, call_ticket
+from feedbax.desktop.backends import BackendRecord, Backends, ProjectWindow
+from feedbax.desktop.control import _LocalConnection, call_ticket
 from feedbax.desktop.release import AppPaths, ServiceRuntime, addressed_home
 from feedbax.desktop.service import service_at
-from feedbax.desktop.transport import DesktopTransport
+from feedbax.desktop.transport import ControlRouter
 from feedbax.host import HostClient
 from feedbax.host.python import BYTECODE_DIRECTORY, python_argv
 from feedbax.host.source import host_source
 from feedbax.project_environment import EnvironmentFailure, EnvironmentFault, UvProject, environment_root
-from feedbax.project_folder import ProjectFolderLocation
+from feedbax.project_location import ProjectFolderLocation
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.checked_runs import checked_train_runs
 from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, analysis_step, environment_project
 from tests.support.hang import HANG_SECONDS
+from tests.support.home_service import end_service
 from tests.support.host import wait_until
 from tests.support.refusals import placed
 from tests.support.uvicorn_thread import serving
@@ -132,9 +133,8 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
     supervisor = Backends(paths, release)
     app = FastAPI()
     app.state.project_folders = ProjectFolderService(tmp_path / "projects", application_registries())
-    endpoint = Endpoint.create(32111)
-    transport = DesktopTransport(app, endpoint)
-    transport.register_ticket_route(lambda: False, backends=supervisor)
+    transport = ControlRouter(app)
+    transport.register_ticket_route(lambda: False, backends=supervisor, locations=app.state.project_folders.locations)
 
     async def unix(scope, receive, send):
         await transport({**scope, "server": ("/fixture/service.sock", None)}, receive, send)
@@ -151,7 +151,7 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
 
             aa, bb, cc = (terminal(reply) for reply in (a, b, c))
             assert aa["origin"] == bb["origin"]
-            assert len({aa["origin"], cc["origin"], endpoint.origin}) == 3
+            assert aa["origin"] != cc["origin"]
             reopened = client.post("/_desktop/ticket", json={"project_id": expected["first"].project_id})
             assert reopened.status_code == 200 and terminal(reopened)["origin"] == aa["origin"]
             opened_file = client.post("/_desktop/ticket", json={"project_file": str(second / "second.feedbax")})
@@ -176,8 +176,9 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
         supervisor.close()
 
 
-def test_a_ticket_waits_for_a_starting_backend_until_it_exits_and_then_names_its_status(tmp_path, studio_root, monkeypatch):
-    """Caught: a ticket gives up on a backend that is still starting, or says only that it failed when it exited."""
+def test_a_ticket_waits_for_a_starting_backend_until_it_exits_and_then_says_it_failed(tmp_path, studio_root, monkeypatch):
+    """Caught: a ticket gives up on a backend that is still starting, or calls a backend that never answered one that
+    stopped."""
     paths = AppPaths.resolve(instance_root=studio_root)
     paths.control.mkdir(parents=True, mode=0o700)
     release = ServiceRuntime(Path(sys.executable), tmp_path / "uv", None, tmp_path, None)
@@ -216,7 +217,8 @@ def test_a_ticket_waits_for_a_starting_backend_until_it_exits_and_then_names_its
     def ticket():
         try:
             outcome.append(supervisor.ticket(
-                ProjectFolderLocation.selected(folder), "slow.feedbax", preparing=lambda: None, starting=lambda: None,
+                ProjectWindow(ProjectFolderLocation.selected(folder), "slow.feedbax"),
+                preparing=lambda: None, starting=lambda: None,
             ))
         except Exception as error:
             outcome.append(error)
@@ -230,16 +232,88 @@ def test_a_ticket_waits_for_a_starting_backend_until_it_exits_and_then_names_its
         waiting.join(HANG_SECONDS)
         (refused,) = outcome
         assert isinstance(refused, Refused)
-        (exited,) = refused.refusals
-        assert (exited.code, exited.status) == ("backend_exited", 3)
+        (failed,) = refused.refusals
+        assert failed.code == "backend_failed"
+        assert Path(failed.log).is_file()
     finally:
         exits.set()
         waiting.join(HANG_SECONDS)
         supervisor.close()
 
 
+def _host_check_refusal(tmp_path: Path, studio_root: Path, monkeypatch, interpreter: Path):
+    """The refusal of a ticket whose backend starts under ``interpreter`` and does not answer, and whose Host check
+    runs the home's Host under the same interpreter."""
+    paths = AppPaths.resolve(instance_root=studio_root)
+    paths.control.mkdir(parents=True, mode=0o700)
+    release = ServiceRuntime(Path(sys.executable), tmp_path / "uv", None, tmp_path, None)
+    folder = tmp_path / "repository" / "hostless"
+    folder.mkdir(parents=True)
+    (folder.parent / "pyproject.toml").touch()
+    (folder / "hostless.feedbax").write_text('{"schema_version":"feedbax.project.v1","store":"results"}')
+    closed = Event()
+
+    class Process:
+        def __init__(self, _spawn, _root):
+            pass
+
+        def wait(self):
+            assert closed.wait(HANG_SECONDS)
+            return 0
+
+        def close(self):
+            closed.set()
+
+    monkeypatch.setattr(backends, "project_environment", lambda project, **_: UvProject(
+        environment_root(project), interpreter, tmp_path / "feedbax", {"package": "", "sha256": "current"},
+    ))
+    monkeypatch.setattr(backends, "BackendProcess", Process)
+    supervisor = Backends(paths, release)
+    try:
+        with pytest.raises(Refused) as refused:
+            supervisor.ticket(
+                ProjectWindow(ProjectFolderLocation.selected(folder), "hostless.feedbax"),
+                preparing=lambda: None, starting=lambda: None,
+            )
+    finally:
+        closed.set()
+        supervisor.close()
+    (refusal,) = refused.value.refusals
+    return paths, refusal
+
+
+@pytest.mark.real_process("The home's Host must really exit before it answers, writing its cause to its log.")
+def test_a_ticket_whose_host_cannot_start_names_the_hosts_log(tmp_path, studio_root, monkeypatch):
+    """Caught: a Host that did not start is reported as a Host of other Feedbax, or without the log that holds why."""
+    interpreter = tmp_path / "python"
+    interpreter.write_text("#!/bin/sh\necho 'this Host cannot start' >&2\nexit 1\n")
+    interpreter.chmod(0o755)
+    paths, refusal = _host_check_refusal(tmp_path, studio_root, monkeypatch, interpreter)
+    assert refusal.code == "host_did_not_start"
+    assert Path(refusal.log) == paths.host / "host.log"
+    assert "this Host cannot start" in Path(refusal.log).read_text()
+
+
+@pytest.mark.parametrize(("refusal", "code"), [
+    (HostSourceDiffers(pid=1, loaded="other", loaded_sha256="other", package="feedbax", sha256="current"), "host_differs"),
+    (ProtocolVersionDiffers(expected=1), "host_differs"),
+    (HostDisconnected(), "host_disconnected"),
+    (HostUnanswered(), "host_unanswered"),
+])
+def test_a_ticket_states_the_host_checks_refusal(tmp_path, studio_root, monkeypatch, refusal, code):
+    """Caught: a Host that is absent or silent is reported as a Host of other Feedbax, or a Host of other source or
+    release is not."""
+    def check(_host, _expected):
+        raise Refused(refusal)
+
+    monkeypatch.setattr(backends, "require_matching_host", check)
+    paths, stated = _host_check_refusal(tmp_path, studio_root, monkeypatch, Path(sys.executable))
+    assert stated.code == code
+    assert getattr(stated, "log", None) == (None if code == "host_differs" else str(paths.host / "host.log"))
+
+
 @contextmanager
-def _ticket_socket(path: Path, transport: DesktopTransport):
+def _ticket_socket(path: Path, transport: ControlRouter):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(str(path))
         with serving(transport, [listener], lifespan="off"):
@@ -283,8 +357,8 @@ def test_opening_streams_before_backend_ready_and_syncs_only_after_an_edit(tmp_p
     supervisor = Backends(paths, release)
     app = FastAPI()
     app.state.project_folders = ProjectFolderService(tmp_path / "projects", application_registries())
-    transport = DesktopTransport(app, Endpoint.create(32111))
-    transport.register_ticket_route(lambda: False, backends=supervisor)
+    transport = ControlRouter(app)
+    transport.register_ticket_route(lambda: False, backends=supervisor, locations=app.state.project_folders.locations)
     address = paths.control / "service.sock"
     body = {"project_folder": str(folder)}
 
@@ -463,68 +537,62 @@ def test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_thro
     client = build_opener(HTTPCookieProcessor(CookieJar()))
     host = HostClient(paths.host, interpreter=None)
 
-    def health():
-        try:
-            return call(paths, "health", timeout=HANG_SECONDS)
-        except (OSError, TimeoutError):
-            return None
+    service = service_at(addressed_home(studio_root))
+    try:
+        ticket = call_ticket(service.control, {"project_folder": str(folder)}, timeout=HANG_SECONDS)
+        origin = ticket["origin"]
+        assert origin != call_ticket(service.control, {}, timeout=HANG_SECONDS)["origin"], "the home backend's"
+        token = ticket["ticket"]
+        exchange = Request(f"{origin}/_desktop/exchange", method="POST",
+                           headers={"Origin": origin, "X-Feedbax-Ticket": token})
+        with client.open(exchange, timeout=HANG_SECONDS) as response:
+            project_id = response.headers["X-Feedbax-Project"]
+        project = f"{origin}/api/projects/{project_id}"
 
-    with service_at(addressed_home(studio_root)) as service:
-        try:
-            ticket = call_ticket(service.control, {"project_folder": str(folder)}, timeout=HANG_SECONDS)
-            origin = ticket["origin"]
-            assert origin != health()["origin"]
-            token = ticket["ticket"]
-            exchange = Request(f"{origin}/_desktop/exchange", method="POST",
-                               headers={"Origin": origin, "X-Feedbax-Ticket": token})
-            with client.open(exchange, timeout=HANG_SECONDS) as response:
-                project_id = response.headers["X-Feedbax-Project"]
-            project = f"{origin}/api/projects/{project_id}"
+        def get(path):
+            with client.open(path, timeout=HANG_SECONDS) as response:
+                return json.load(response)
 
-            def get(path):
-                with client.open(path, timeout=HANG_SECONDS) as response:
-                    return json.load(response)
+        def api(path):
+            return client.open(f"{origin}/api{path}", timeout=HANG_SECONDS)
 
-            def api(path):
-                return client.open(f"{origin}/api{path}", timeout=HANG_SECONDS)
+        def window():
+            revision = get(project)["revision"]
+            return revision, checked_train_runs(api, project_id, revision)["window_map"]
 
-            def window():
-                revision = get(project)["revision"]
-                return revision, checked_train_runs(api, project_id, revision)["window_map"]
+        revision, plan = window()
+        assert plan["problems"] == []
+        run = json.dumps({
+            "revision": revision, "token": "desktop-environment",
+            "run_keys": [row["key"] for row in plan["rows"]],
+        }).encode()
+        with client.open(Request(
+            f"{project}/train-runs", data=run, headers={"Origin": origin, "content-type": "application/json"},
+        ), timeout=HANG_SECONDS) as response:
+            assert response.status == 202
+        jobs = wait_until(lambda: (rows := host.jobs(project=project_id)) and all(row["outcome"] for row in rows) and rows)
+        assert {row["state"] for row in jobs} == {"succeeded"}, jobs
+        assert {Path(row["data"]["runtime"]) for row in jobs} == {folder.parent / ".venv/bin/python"}
+        host_pid = host.ping()["pid"]
 
-            revision, plan = window()
-            assert plan["problems"] == []
-            run = json.dumps({
-                "revision": revision, "token": "desktop-environment",
-                "run_keys": [row["key"] for row in plan["rows"]],
-            }).encode()
-            with client.open(Request(
-                f"{project}/train-runs", data=run, headers={"Origin": origin, "content-type": "application/json"},
-            ), timeout=HANG_SECONDS) as response:
-                assert response.status == 202
-            jobs = wait_until(lambda: (rows := host.jobs(project=project_id)) and all(row["outcome"] for row in rows) and rows)
-            assert {row["state"] for row in jobs} == {"succeeded"}, jobs
-            assert {Path(row["data"]["runtime"]) for row in jobs} == {folder.parent / ".venv/bin/python"}
-            host_pid = host.ping()["pid"]
+        source = folder.parent / PACKAGE_SOURCE / "__init__.py"
+        original = source.read_text()
+        extra = original[original.index("@operation"):original.index("class Readout")].replace("def speed(", "def speed_again(")
+        source.write_text(original + "\n\n" + extra)
+        (folder / "steps/again.json").write_text(json.dumps(analysis_step(f"{OPERATION}_again", "rollout")))
 
-            source = folder.parent / PACKAGE_SOURCE / "__init__.py"
-            original = source.read_text()
-            extra = original[original.index("@operation"):original.index("class Readout")].replace("def speed(", "def speed_again(")
-            source.write_text(original + "\n\n" + extra)
-            (folder / "steps/again.json").write_text(json.dumps(analysis_step(f"{OPERATION}_again", "rollout")))
+        def updated():
+            try:
+                _, plan = window()
+            except (URLError, OSError):
+                return None
+            return (
+                any(row["key"]["step"] == "again" for row in plan["rows"])
+                and not any(placed(problem, "step") == "again" for problem in plan["problems"])
+            )
 
-            def updated():
-                try:
-                    _, plan = window()
-                except (URLError, OSError):
-                    return None
-                return (
-                    any(row["key"]["step"] == "again" for row in plan["rows"])
-                    and not any(placed(problem, "step") == "again" for problem in plan["problems"])
-                )
-
-            wait_until(updated)
-            assert host.ping()["pid"] == host_pid
-        finally:
-            host.shutdown()
-    assert health() is None, "the Service a caller started ends with its context"
+        wait_until(updated)
+        assert host.ping()["pid"] == host_pid
+    finally:
+        end_service(paths)
+        host.shutdown()

@@ -170,7 +170,7 @@ def _local_project(tmp_path: Path, monkeypatch, host):
 def _approval_row(driver, quote_id):
     with driver.connection() as db:
         return db.execute(
-            """SELECT d.submission, a.failure FROM session_openings a
+            """SELECT d.submission, d.failure FROM session_openings a
                JOIN session_delegations d ON d.session=a.session AND d.token=a.session WHERE a.session=?""",
             (str(quote_id),),
         ).fetchone()
@@ -280,7 +280,7 @@ def test_staging_one_hundred_saved_runs_replies_before_provider_acquisition(tmp_
                 assert not await asyncio.to_thread(
                     app.state.remote_runs.approve, app.state.project_folders, PROJECT, UUID(quote_id),
                 )
-                await asyncio.to_thread(app.state.remote_runs.advance_openings)
+                await asyncio.to_thread(app.state.remote_runs.owner.advance_openings)
                 assert driver.records() == () and driver.inventory() == (foreign,)
             await send(message)
         await app(scope, receive, observe)
@@ -438,7 +438,7 @@ def runpod_surfaces(installed_runpod, monkeypatch):
         )) as page:
 
             def shown(state: str):
-                snapshot = page.get("/api/jobs").json()
+                snapshot = page.get("/api/jobs", params={"machines": True}).json()
                 targets = page.get("/api/orchestration/targets", params={"kind": "train"}).json()["targets"]
                 machine = next(target for target in targets if target["profile"]["id"] == RUNPOD_MACHINE)
                 return snapshot["runpod"] if snapshot["runpod"]["state"] == state else None, machine["availability"]
@@ -604,10 +604,15 @@ def test_plain_text_runpod_rejection_becomes_a_failed_saved_run(installed_runpod
         row = wait_until(failed_row)
         assert row["reason"] == expected
         assert row["opening_step"] == "acquiring"
-        sessions = client.get("/api/sessions")
-        sessions.raise_for_status()
-        machine = next(machine for machine in sessions.json() if machine["id"] == session_id)
-        assert machine["state"] == "off"
+
+        def machine_off():
+            # The home backend's state follows the records at its next observation.
+            sessions = client.get("/api/sessions")
+            sessions.raise_for_status()
+            machine = next(machine for machine in sessions.json() if machine["id"] == session_id)
+            return machine["state"] == "off"
+
+        wait_until(machine_off)
         assert fake.requests.count(("POST", "/v2/pods")) == 1
         assert not fake.pods and not fake.secrets
 

@@ -64,7 +64,7 @@ test('an empty saved project starts its first Train by pointer', async ({ page, 
   await expect(model.locator('[data-boundary="true"]')).toHaveCount(2);
   await expect(model.getByRole('button', { name: 'Model Document Model', exact: true })).toBeVisible();
   const card = mapCard(page, 'train');
-  await expect(card.locator('[data-status-mark="cannot_run"]')).toBeVisible();
+  await expect(card.locator('[data-status-mark="cannot_run"]').first()).toBeVisible();
 
   const undo = post(page, replayPath);
   await page.keyboard.press('Meta+Z');
@@ -109,7 +109,7 @@ test('an empty saved project starts its first Train by pointer', async ({ page, 
   await tab(page, 'model').click();
   await expect(model.locator('.react-flow')).toBeVisible();
   await expect(model.getByRole('button', { name: 'Model Document Model', exact: true })).toBeVisible();
-  await expect(card.locator('[data-status-mark="cannot_run"]')).toBeVisible();
+  await expect(card.locator('[data-status-mark="cannot_run"]').first()).toBeVisible();
   const persisted = await readSaved(request, projectPath);
   expect(persisted).toMatchObject({ project_id: snapshot.project_id, revision: current.revision, project: current.project });
   const reopened = await readPlan(persisted.revision);

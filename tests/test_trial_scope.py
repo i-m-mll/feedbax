@@ -4,7 +4,7 @@ import pytest
 
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.studio_project import AuthoredFileAddress
-from feedbax.web.services.project_folder import ProjectFolderInvalid
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.web.services.trial_scope import row_exception_file, values_exception_file
 
 _ADDRESS = AuthoredFileAddress(kind="step", id="train")

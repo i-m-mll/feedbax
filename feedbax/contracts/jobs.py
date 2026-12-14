@@ -8,7 +8,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, ConfigDict, Field, FiniteFloat, JsonValue, SecretStr, model_validator
 
-from feedbax.contracts.artifact_custody import StoreTransferProgress
+from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.code_validity import AttemptProvenance
 from feedbax.contracts.execution_target import (
@@ -63,6 +63,9 @@ class JobStatus(StrEnum):
     CORRUPT = "corrupt"
     REMOVED = "removed"
     """A succeeded attempt whose result a retirement removed from the Store."""
+    NOT_KNOWN = "not_known"
+    """A succeeded attempt whose result is in a Store this release cannot read: one at another format, which only its
+    own project converts, or one that cannot be opened."""
 
 
 class JobError(StrictModel):
@@ -389,6 +392,8 @@ class StudioSavedLightResult(StrictModel):
     receipt: JobReceipt
     products: dict[str, str]
     """Product URLs by role. An Analyze operation's URL reads the product's DatasetDescriptor."""
+    drawn_from: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """For a figure, the attempts that made the data it was drawn from, read from its inputs' receipts."""
     origin: ModelOrigin | None = Field(default=None, exclude_if=lambda value: value is None)
     validity: ReceiptValidity | None = Field(default=None, exclude_if=lambda value: value is None)
     provenance: AttemptProvenance | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -1105,6 +1110,12 @@ class StudioActivityJob(StrictModel):
     can_resume: bool = False
     allowed_actions: list[JobAction]
     continues: str | None = None
+    unpublished: bool = False
+    """Whether the attempt ended without success and has nothing a Resume can start from, so that it does not continue
+    its predecessor."""
+    admitted_over: ContentObjectRef | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The result of its request the attempt was admitted over, as its job states it (`predecessor_data`). A Resume
+    of it is not taken once another result stands."""
     progress: JobProgress | None = None
     running_since_ms: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     """When the attempt last entered its running phase, in Unix epoch milliseconds."""
@@ -1192,17 +1203,9 @@ class RemoteOpening(StrictModel):
     """The attempt this opening resumes, if it is a Resume."""
 
 
-class RemoteHeldAttempt(StrictModel):
-    """A terminal attempt whose content a Store on this Mac holds, as the machine it ran on last reported it: how it
-    ended, which this Mac's Host has no row for."""
-
-    session_id: UUID
-    store: str
-    attempt: dict[str, JsonValue]
-
-
 class RemoteRunsState(StrictModel):
-    """Everything the owner of remote runs knows; every read of remote runs is a function of this document."""
+    """Everything the owner of remote runs knows of its machines, approvals and account. The attempts a closed
+    session's machine ran are in the controller's records (`recorded_held`), which every backend reads itself."""
 
     version: int = Field(ge=0)
     catalog_version: int = Field(ge=0)
@@ -1211,7 +1214,6 @@ class RemoteRunsState(StrictModel):
     queued: list[StudioRemoteSession]
     openings: list[RemoteOpening]
     cursors: list[StudioVenueCursor]
-    held: list[RemoteHeldAttempt]
     spending: StudioSpending | None = Field(default=None, exclude_if=lambda value: value is None)
     """How machine spending is approved, where the owner can approve it."""
     runpod: RunPodAccount | None = Field(default=None, exclude_if=lambda value: value is None)

@@ -266,8 +266,9 @@ export function fetchStudioJobFrame(jobId: string, signal?: AbortSignal) {
   return readContract(`/api/jobs/${encodeURIComponent(jobId)}/frame`, 'StudioRunFrame', { signal });
 }
 
-export function fetchStudioJobs(signal?: AbortSignal) {
-  return readContract('/api/jobs', 'StudioJobSnapshot', { signal });
+/** The Activity of this Mac, and with `machines` that of the machines, read only while a window shows them. */
+export function fetchStudioJobs(signal?: AbortSignal, machines = false) {
+  return readContract(machines ? '/api/jobs?machines=true' : '/api/jobs', 'StudioJobSnapshot', { signal });
 }
 
 export async function warmStudioWorkers() {
@@ -392,6 +393,14 @@ export function resumeStudioJob(project: string, jobId: string, run: StudioSaved
   return readContract(`/api/projects/${encodeURIComponent(project)}/jobs/${encodeURIComponent(jobId)}/resume`, 'StudioActivityJob', undefined, {
     contract: 'StudioJobResumeRequest', body: { run, token, ...until !== undefined && { until } },
   });
+}
+
+/** Dismiss on `project`'s saved row `run` whose machine opening failed: its row of that opening ends. */
+export async function dismissFailedOpening(project: string, run: StudioSavedTrainKey) {
+  const path = `/api/projects/${encodeURIComponent(project)}/runs/dismiss`;
+  await requestResponse(path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(run),
+  }).catch((error: unknown) => { throw asApiRequestError(error, path); });
 }
 
 export function acknowledgeStudioJob(jobId: string) {

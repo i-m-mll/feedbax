@@ -6,6 +6,9 @@ nothing above it. Since no layer imports upward, the layers cannot form an impor
 
 ``UPWARD`` lists each import that does not yet satisfy the order, with its reason. It may only shrink:
 an import that now satisfies the order must be removed from it.
+
+The Studio Service routes tickets and reads the Activity, so the modules it runs (``SERVICE``) load none of
+``NOT_IN_SERVICE``, which bring the registries, the planner and JAX: no import the Service can execute reaches one.
 """
 
 from __future__ import annotations
@@ -65,10 +68,10 @@ LAYERS: tuple[tuple[str, ...], ...] = (
     ("feedbax.host",),
     ("feedbax.studio",),
     (
-        "feedbax.project_environment", "feedbax.project_files", "feedbax.project_folder", "feedbax.project_members", "feedbax.project_model_assets",
-        "feedbax.project_model_selection",
+        "feedbax.project_environment", "feedbax.project_files", "feedbax.project_folder", "feedbax.project_location", "feedbax.project_members",
+        "feedbax.project_model_assets", "feedbax.project_model_selection",
     ),
-    ("feedbax.jobs", "feedbax.host_evidence"),
+    ("feedbax.jobs", "feedbax.host_evidence", "feedbax.job_status"),
     ("feedbax.orchestration",),
     ("feedbax.web",),
     ("feedbax.bin", "feedbax.desktop", "feedbax.governance", "feedbax.testing"),
@@ -107,16 +110,33 @@ UPWARD: dict[tuple[str, str], str] = {
 }
 
 
+SERVICE: tuple[str, ...] = (
+    "feedbax.desktop.__main__", "feedbax.desktop.activity", "feedbax.desktop.backends", "feedbax.desktop.connection",
+    "feedbax.desktop.control", "feedbax.desktop.release", "feedbax.desktop.service", "feedbax.desktop.transport",
+)
+NOT_IN_SERVICE: tuple[str, ...] = ("feedbax.application", "feedbax.planner", "feedbax.jobs", "feedbax.project_folder")
+
+
+
 def _module(path: Path) -> str:
     parts = path.relative_to(ROOT).with_suffix("").parts
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
-def _imports(path: Path) -> list[str]:
+def _imports(path: Path, *, typing: bool = True) -> list[str]:
+    """The modules ``path`` imports, at any scope; without ``typing``, not those only a type checker imports."""
     module = _module(path)
     package = module if path.name == "__init__.py" else module.rpartition(".")[0]
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    skipped = set() if typing else {
+        id(inner) for node in ast.walk(tree)
+        if isinstance(node, ast.If) and ast.unparse(node.test) in ("TYPE_CHECKING", "typing.TYPE_CHECKING")
+        for statement in node.body for inner in ast.walk(statement)
+    }
     found = []
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+    for node in ast.walk(tree):
+        if id(node) in skipped:
+            continue
         if isinstance(node, ast.Import):
             found.extend(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
@@ -172,3 +192,41 @@ def test_no_module_imports_a_higher_layer() -> None:
         f"{path} imports {target} ({upward[(path, target)]})" for path, target in sorted(set(upward) - set(UPWARD))
     )
     assert sorted(set(UPWARD) - set(upward)) == [], "these imports now satisfy the order; remove them from UPWARD"
+
+
+def _path(module: str) -> Path:
+    base = ROOT / Path(*module.split("."))
+    return base / "__init__.py" if base.is_dir() else base.with_suffix(".py")
+
+
+def _within(module: str, prefixes: tuple[str, ...]) -> bool:
+    return any(module == prefix or module.startswith(prefix + ".") for prefix in prefixes)
+
+
+def test_the_service_loads_no_registry_planner_or_project_folder() -> None:
+    """Each module a Service import can load, with the packages it runs, follows every import but those of
+    ``UPWARD``; none is in ``NOT_IN_SERVICE``."""
+    excepted = set(UPWARD)
+    reached: dict[str, str | None] = dict.fromkeys(SERVICE)
+    pending = list(SERVICE)
+    used = set()
+    while pending:
+        module = pending.pop()
+        source = _path(module).relative_to(ROOT).as_posix()
+        for target in _imports(_path(module), typing=False):
+            if (source, target) in excepted:
+                used.add((source, target))
+                continue
+            parts = target.split(".")
+            for loaded in (".".join(parts[:end]) for end in range(2, len(parts) + 1)):
+                if loaded in MODULES and loaded not in reached:
+                    reached[loaded] = module
+                    pending.append(loaded)
+
+    def chain(module: str) -> str:
+        links = [module]
+        while (parent := reached[links[-1]]) is not None:
+            links.append(parent)
+        return " <- ".join(links)
+
+    assert [chain(module) for module in sorted(reached) if _within(module, NOT_IN_SERVICE)] == []

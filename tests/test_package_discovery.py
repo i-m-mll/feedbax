@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 from feedbax.cli import main
+from feedbax.contracts.job_inputs import delivered
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef
 from feedbax.contracts.effective_success import Product
 from feedbax.contracts.request_identity import encode_request
@@ -129,7 +130,7 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
     )
     spec = AnalysisRequestSpec(analysis_type=_ANALYSIS, params={"increments": [3, 4], "unit": "test"})
     request = store_request(store, encode_request(spec, {
-        "source": (InputMember(key="source", reference=ProductRef(request_id=producer.id, role="source")),),
+        "source": (InputMember(reference=ProductRef(request_id=producer.id, role="source")),),
     }))
     declaration = declaration or AdmittedDeclaration.of(load_application().bundle.operations.resolve(_ANALYSIS))
     delivery = LightDelivery(
@@ -140,7 +141,7 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
     payload.write_text(delivery.model_dump_json())
     origins = {producer.id: published.ref.model_dump(mode="json")}
     bindings = tmp_path / "bindings.json"
-    raw_bindings = json.dumps({"bindings": [], "origins": origins}).encode()
+    raw_bindings = json.dumps({"kind": "light", "model": None, "origins": origins}).encode()
     bindings.write_bytes(raw_bindings)
     log = tmp_path / "events.jsonl"
     log.touch()
@@ -156,8 +157,8 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
                 "FEEDBAX_HOST_SCRATCH": str(tmp_path),
                 "FEEDBAX_HOST_LOG": str(tmp_path / "log"),
                 "FEEDBAX_HOST_FRAME": str(tmp_path / "frame.json"),
-                "FEEDBAX_HOST_COMPLETION_BINDINGS": str(bindings),
-                "FEEDBAX_HOST_COMPLETION_BINDINGS_SHA256": sha256(raw_bindings).hexdigest(),
+                "FEEDBAX_HOST_BOUND_INPUTS": str(bindings),
+                "FEEDBAX_HOST_BOUND_INPUTS_SHA256": sha256(raw_bindings).hexdigest(),
             },
             timeout=HANG_SECONDS, text=True, capture_output=True,
         )
@@ -165,7 +166,8 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
     def publish(provider):
         result = _result(log)
         return publish_light_success(
-            delivery.model_dump(mode="json"), "test-attempt", request.id, origins, result["products"],
+            delivery.model_dump(mode="json"), "test-attempt", request.id,
+            delivered({"kind": "light", "model": None, "origins": origins}), result["products"],
             provider=provider,
         )
 

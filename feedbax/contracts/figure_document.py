@@ -408,7 +408,7 @@ StoredFigureSource = StoredFigureDocument | FigureTemplateRef
 
 
 PLOTLY_FIGURE_ROLE = "figure"
-PLOTLY_MEDIA_TYPE = "application/json"
+PLOTLY_MEDIA_TYPE = "application/vnd.feedbax.figure+json"
 
 
 class PlotlyFigurePort(StrictModel):

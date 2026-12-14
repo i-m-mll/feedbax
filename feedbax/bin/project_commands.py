@@ -61,6 +61,10 @@ PROJECT_COMMANDS = {
         "side_run", "List, promote or dismiss the side runs of a project.",
         configure="configure_side_run_parser", backend=True,
     ),
+    "jobs": ProjectCommand(
+        "jobs", "Dismiss a finished job, which lets go of the past results only it holds, or a failed machine opening.",
+        configure="configure_jobs_parser", backend=True,
+    ),
     "result": ProjectCommand(
         "result", "Keep or stop keeping outputs, recompute Analyze and Evaluate results, list kept outputs marked not kept, or list the outputs of results.",
         configure="configure_result_parser", backend=True,
@@ -159,7 +163,7 @@ class CommandBackend:
 
         folders = self.state.project_folders
         root, declaration = locate_text_project(self.cwd / project_dir)
-        location = folders.select_native_folder(root)
+        location = folders.locations.folder(root)
         folders.open_native_selection(location, declaration=declaration, exact=True)
         return location.project_id
 
@@ -337,6 +341,21 @@ def configure_side_run_parser(parser: argparse.ArgumentParser) -> None:
         project_argument(command)
 
 
+def configure_jobs_parser(parser: argparse.ArgumentParser) -> None:
+    commands = parser.add_subparsers(dest="jobs_command", required=True)
+    dismiss = commands.add_parser(
+        "dismiss", help="Dismiss a finished job, as the Activity panel does, or a run whose machine opening failed.",
+    )
+    dismissed = dismiss.add_mutually_exclusive_group(required=True)
+    dismissed.add_argument("id", nargs="?", help="The job's id.")
+    dismissed.add_argument("--run", help="The run's name, as `feedbax run` takes it, whose machine opening failed.")
+    dismiss.add_argument("--project-dir", type=Path, default=Path("."), help=_PROJECT_DIR_HELP)
+    dismiss.add_argument(
+        "--json", action="store_true", default=argparse.SUPPRESS, help="Write the shared response contract as JSON.",
+    )
+    add_home_argument(dismiss)
+
+
 def configure_result_parser(parser: argparse.ArgumentParser) -> None:
     commands = parser.add_subparsers(dest="result_command", required=True)
 
@@ -486,6 +505,10 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
     retired.add_argument("record", nargs="?", metavar="ID", help="A retirement record id or its prefix.")
     json_argument(retired)
     project_argument(retired, option=True)
+
+    converted = commands.add_parser("converted", help="Show what the Store's conversion of request ids restated and set aside.")
+    json_argument(converted)
+    project_argument(converted)
 
     export = commands.add_parser("export", help="Export an exact committed receipt to a same-volume packet.")
     export.add_argument("attempt", metavar="ATTEMPT", help="Committed receipt attempt ID.")

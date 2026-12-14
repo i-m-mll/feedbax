@@ -73,7 +73,7 @@ def check_rollout_request(
         raise CannotRun(path, failure.message) from error
     if params.best_variant_tasks and (
         not isinstance(subject, BestRank)
-        or params.best_variant_tasks.keys() - {candidate.key for candidate in subject.candidates}
+        or params.best_variant_tasks.keys() - {candidate.request_id for candidate in subject.candidates}
     ):
         raise CannotRun("/params/best_variant_tasks", "Task variants must name candidates of the ranked subject")
     for path, patch in authored_variation(params.variation):

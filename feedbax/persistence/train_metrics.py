@@ -12,7 +12,7 @@ import numpy as np
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.base import ArtifactRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.effective_success import Product, Success, read_effective_request, success_content_ref
+from feedbax.contracts.effective_success import Product, Success, last_checkpoint, read_effective_request, success_content_ref
 from feedbax.contracts.manifest import TrainingRunManifest
 from feedbax.contracts.method_checkpoint import (
     TRAIN_METRIC_HISTORY_MEDIA_TYPE, TRAIN_METRIC_HISTORY_NAME, TrainMetricPrefix,
@@ -233,10 +233,11 @@ def read_final_train_metrics(
     store: ImmutableArtifactBlobProvider, success: Success, request: RequestId,
 ) -> Callable[[str], float]:
     """Read finite metric scalars from the exact Train request's committed final update."""
-    if success.request.id != request or success.continuation is None:
+    last = last_checkpoint(success)
+    if success.request.id != request or last is None:
         raise ValueError("Metric condition requires the exact Train request and final checkpoint")
     metrics, _ = read_last_train_metrics(
-        store, train_metrics_ref(success), completed=success.continuation.clock.completed_updates,
+        store, train_metrics_ref(success), completed=last.update,
     )
     decoded = read_effective_request(success, store.get_object)
     if not isinstance(decoded.spec, DocumentTrainingRequestSpec):

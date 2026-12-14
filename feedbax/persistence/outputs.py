@@ -1,7 +1,7 @@
 """Resolve a read of a step's output to its bytes, a job that will make them, or a refusal.
 
-One function, ``resolve``, for every kind. It looks, in order, in the producer's receipts (newest first, while they bind
-the current receipt's inputs), in a Train's publications, in Host scratch for an item a receipt marks not kept, and
+One function, ``resolve``, for every kind. It looks, in order, in the producer's current receipt, which states its
+whole result, in a Train's publications, in Host scratch for an item a receipt marks not kept, and
 in what the Host says it is running. It imports no project package, so the backend and the Host both call it.
 """
 
@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import hashlib
 
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from functools import cached_property
+from typing import TYPE_CHECKING, Any, Literal, assert_never
 
 from pydantic import JsonValue
 
@@ -20,10 +21,11 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.effective_success import (
     CHECKPOINT_SERIES_MEDIA_TYPE, BoundMember, CheckpointModelSourceEvidence, CheckpointPublicationSource,
     CheckpointSeriesValue, EvaluationClosure, EvaluationGap, EvaluationSubjectValue,
-    HeldTrainSubject, NotKeptProduct, ReceiptProduct, RequestObject, Selection, Success, TerminalTrainSubject, success_content_ref,
+    HeldTrainSubject, Product, ReceiptProduct, RequestObject, Selection, Success,
+    TerminalTrainSubject, custody_chain, last_checkpoint, success_content_ref,
 )
 from feedbax.contracts.dataset import OutputNotKept
-from feedbax.contracts.outputs import declared_output
+from feedbax.contracts.outputs import SUMMARY, Custody, Produces, custody, declared_output
 from feedbax.contracts.refusal import (
     NoSuchOutput, OutputUnreadable, ProducerChanged, ProducerHasNoResult, Refusal, UpdateNotSaved,
 )
@@ -33,7 +35,7 @@ from feedbax.contracts.request_refs import (
 from feedbax.contracts.rollout import ResolvedRolloutMember
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.persistence.train_job import TrainJobCheckpoint, TrainJobEntry, held_train_attempt, train_lineage
+from feedbax.persistence.train_job import TrainJob, held_train_job_ref, held_train_tip, read_publication
 
 if TYPE_CHECKING:
     from feedbax.contracts.method_checkpoint import MethodCheckpointManifest
@@ -162,11 +164,32 @@ class HostFacts:
 
 @dataclass(frozen=True)
 class Publications:
-    """What a Train's lineage published: its attempts' entries, newest first, and each update's checkpoint with the
-    entry that published it."""
+    """What a Train's lineage published, as the summaries record indexes its chain: each update's publication (the
+    newer, for an update a continuation published again), read from the Store only when asked for."""
 
-    attempts: tuple[TrainJobEntry, ...]
-    updates: Mapping[int, tuple[TrainJobCheckpoint, TrainJobEntry]]
+    store: ImmutableArtifactBlobProvider = field(repr=False, compare=False)
+    lineage: tuple[tuple[ContentObjectRef, int], ...]
+    """Each publication, newest first, with the update it saved."""
+
+    @cached_property
+    def last(self) -> TrainJob | None:
+        """The newest publication of the lineage: its last checkpoint."""
+        return read_publication(self.store, self.lineage[0][0]) if self.lineage else None
+
+    @cached_property
+    def updates(self) -> frozenset[int]:
+        """Every update the lineage saved."""
+        return frozenset(update for _, update in self.lineage)
+
+    def at(self, update: int) -> TrainJob | None:
+        """The publication that saved ``update``, verified to name it; None when the lineage saved none."""
+        ref = next((ref for ref, saved in self.lineage if saved == update), None)
+        if ref is None:
+            return None
+        job = read_publication(self.store, ref)
+        if job.recovery.pointer.completed_updates != update:
+            raise ValueError("A Train publication names an update other than the one its summary records")
+        return job
 
 
 def resolve(
@@ -199,137 +222,135 @@ def resolve(
         names = (members[-1].name,)
     else:
         return (Pending(job.id) if job is not None else NoSuchOutput(producer=read.producer, output=read.role),)
-    return tuple(_named(read.role, name, store, current, receipt, host) for name in names)
+    reading = read_result(store, current, host)
+    return tuple(_named(read.role, name, reading) for name in names)
 
 
-class AttemptLink(Protocol):
-    """What a receipt, or its summary, says of where its attempt stands among a result's attempts."""
-
-    @property
-    def attempt(self) -> str | None: ...
-
-    @property
-    def effective(self) -> str | None: ...
-
-    @property
-    def supersedes(self) -> ContentObjectRef | None: ...
-
-
-def result_chain[L: AttemptLink](
-    ref: ContentObjectRef, link: L, read: Callable[[ContentObjectRef], L | None],
-    newest: Callable[[str], ContentObjectRef | None],
-) -> Iterator[tuple[ContentObjectRef, L]]:
-    """``link`` and then each receipt it supersedes in turn while they have its effective id: the attempts of one
-    result (the same request on the same inputs), newest first, each of which made some of its outputs. ``read`` gives
-    a receipt's link, None when the Store does not hold it; ``newest`` an attempt's newest receipt. Another attempt is
-    entered at its newest receipt, which states where its outputs are now: a later attempt names the receipt it
-    replaced, which a release or Keep Result may since have superseded."""
-    yield ref, link
-    current = link
-    while (older := current.supersedes) is not None and (found := read(older)) is not None:
-        attempt, current = current.attempt, found
-        if current.effective != link.effective:
-            return
-        if current.attempt is not None and current.attempt != attempt and (latest := newest(current.attempt)) not in (
-            None, older,
-        ):
-            assert latest is not None
-            if (found := read(latest)) is None:
-                raise ValueError(f"the Store does not hold {latest.sha256}, the newest receipt of attempt {current.attempt}")
-            older, current = latest, found
-        yield older, current
-
-
-def attempts_of(store: SuccessView, ref: ContentObjectRef, receipt: Success) -> Iterator[tuple[ContentObjectRef, Success]]:
-    """The attempts of ``receipt``'s result, newest first, each at its newest receipt (`result_chain`)."""
-    return result_chain(
-        ref, receipt, lambda older: store.read_receipt(older) if store.store.holds(older) else None, store.attempt_ref,
-    )
-
-
-def named_item(
-    store: SuccessView, ref: ContentObjectRef, receipt: Success, role: Name, name: Name,
-) -> tuple[ContentObjectRef, ReceiptProduct] | None:
-    """The newest attempt of ``receipt``'s result that made item ``name`` of output ``role``, and the item; None when
-    none did."""
-    for holder, attempt in attempts_of(store, ref, receipt):
-        if (product := next((item for item in attempt.products.get(role, ()) if item.name == name), None)) is not None:
-            return holder, product
-    return None
-
-
-def result_items(
-    store: SuccessView, ref: ContentObjectRef, receipt: Success, role: Name,
-) -> dict[Name, tuple[ContentObjectRef, ReceiptProduct]]:
-    """Every item of output ``role`` that an attempt of ``receipt``'s result made, each from the newest that made it,
-    in the order the newest attempt lists them, then each earlier attempt's."""
-    found: dict[Name, tuple[ContentObjectRef, ReceiptProduct]] = {}
-    for holder, attempt in attempts_of(store, ref, receipt):
-        for product in attempt.products.get(role, ()):
-            found.setdefault(product.name, (holder, product))
-    return found
-
-
-def named_items(
-    store: SuccessView, ref: ContentObjectRef, receipt: Success, role: Name, names: Sequence[Name],
-) -> tuple[tuple[ContentObjectRef, ReceiptProduct], ...]:
-    """Each of ``names`` with the receipt that holds it (`named_item`); raises ValueError for a name none holds."""
-    found = []
-    for name in names:
-        if (item := named_item(store, ref, receipt, role, name)) is None:
-            raise ValueError(f"Product role {role!r} has no member {name!r}")
-        found.append(item)
-    return tuple(found)
-
-
-def _held(product: NotKeptProduct, host: HostFacts | None) -> bool:
-    """Whether the Host's scratch holds the bytes of ``product``, which its receipt records as not kept."""
-    return host is not None and product.recorded.sha256 in host.scratch
-
-
-def _named(
-    role: Name, name: Name, store: SuccessView, ref: ContentObjectRef, receipt: Success, host: HostFacts | None,
-) -> Resolved:
-    if (found := named_item(store, ref, receipt, role, name)) is None:
-        return NoSuchOutput(producer=receipt.request.id, output=f"{role}/{name}")
-    holder, product = found
-    evidence = Selection(receipt=holder, member=name)
-    if isinstance(product, NotKeptProduct):
-        if _held(product, host):
-            return Bound(name, product.recorded, product.descriptor, InScratch(), evidence)
-        return OutputNotKept(producer=receipt.request.id, outputs=(f"{role}/{name}",))
-    return Bound(name, product.content, product.descriptor, InStore(), evidence)
-
-
-type ListedState = Literal["kept", "not_kept", "held"]
+type ItemState = Literal["kept", "held", "not_kept"]
 """Whether the Store keeps an output, or the Store does not and the Host holds it or does not."""
 
 
 @dataclass(frozen=True)
-class ListedOutput:
+class Item:
+    """One output of a result, as readers read it."""
+
     role: Name
-    name: Name
-    size: int
-    """The bytes the receipt records."""
-    custody: ListedState
+    product: ReceiptProduct
+    """The output in its attempt's newest form."""
+    state: ItemState
 
 
-def listed_outputs(
-    store: SuccessView, ref: ContentObjectRef, host: HostFacts | None = None,
-) -> tuple[ListedOutput, ...]:
-    """Each output of the result whose receipt is ``ref``, by role and name, in the version ``resolve`` reads: the
-    newest receipt's. Reads receipts only, never an output's bytes or descriptor."""
-    found: dict[tuple[Name, Name], ListedOutput] = {}
-    for _, receipt in attempts_of(store, ref, store.read_receipt(ref)):
-        for role, products in receipt.products.items():
-            for product in products:
-                if (role, product.name) in found:
-                    continue
-                custody: ListedState = "kept"
-                if isinstance(product, NotKeptProduct):
-                    custody = "held" if _held(product, host) else "not_kept"
-                found[role, product.name] = ListedOutput(role, product.name, product.recorded.size, custody)
-    return tuple(found.values())
+def _state(product: ReceiptProduct, host: HostFacts | None) -> ItemState:
+    if isinstance(product, Product):
+        return "kept"
+    return "held" if host is not None and product.recorded.sha256 in host.scratch else "not_kept"
+
+
+class ResultReading:
+    """What a result is, as readers read it: its newest receipt, which states every output the result has, made by
+    its attempt or restated from the result it added to, and where each one's bytes are."""
+
+    def __init__(self, view: SuccessView, ref: ContentObjectRef, receipt: Success, host: HostFacts | None) -> None:
+        self.view = view
+        self.ref = ref
+        """The newest receipt of the result's attempt: the receipt that states each item."""
+        self.receipt = receipt
+        self._items = {
+            (role, product.name): Item(role, product, _state(product, host))
+            for role, products in receipt.products.items() for product in products
+        }
+
+    def item(self, role: Name, name: Name) -> Item | None:
+        """Item ``name`` of output ``role``; None when the result has none."""
+        return self._items.get((role, name))
+
+    def items(self, role: Name | None = None) -> Iterator[Item]:
+        """Every item of the result, of output ``role`` when given, in the order its receipt lists them."""
+        return (item for item in self._items.values() if role is None or item.role == role)
+
+    def named(self, role: Name, names: Sequence[Name]) -> tuple[Item, ...]:
+        """Each of ``names`` of output ``role``; raises ValueError for a name the result does not have."""
+        found = []
+        for name in names:
+            if (item := self.item(role, name)) is None:
+                raise ValueError(f"Product role {role!r} has no member {name!r}")
+            found.append(item)
+        return tuple(found)
+
+    def kept_bytes(self) -> int:
+        """The bytes the Store keeps of the result: the sizes of its kept items, whatever their role."""
+        return sum(item.product.recorded.size for item in self._items.values() if item.state == "kept")
+
+    @cached_property
+    def custody(self) -> tuple[ContentObjectRef, ...]:
+        """The newest receipt's earlier custody receipts, newest first: the same attempt in other forms."""
+        return tuple(ref for ref, _ in custody_chain(self.ref, self.receipt, self.view.held_receipt))[1:]
+
+
+def read_result(view: SuccessView, ref: ContentObjectRef, host: HostFacts | None = None) -> ResultReading:
+    """The reading of the result whose receipt is ``ref``, or one of its attempt's custody receipts; ``host`` says what
+    the Host's scratch holds of the outputs the Store does not keep. The one reader of an output's state."""
+    receipt = view.read_receipt(ref)
+    if (newest := view.attempt_ref(receipt.attempt)) not in (None, ref):
+        assert newest is not None
+        ref, receipt = newest, view.read_receipt(newest)
+    return ResultReading(view, ref, receipt, host)
+
+
+def unmade(
+    produces: Produces, reading: ResultReading, settles: Callable[[Name], bool] = lambda name: False,
+) -> dict[str, bool | None] | None:
+    """What a later attempt of ``reading``'s result makes, of ``produces`` (what the result's step keeps and what its
+    readers name); None when the result has each. The one question to the reading for each such output: kept, held,
+    or neither (stated not kept and not held, or not stated). The result lacks an output that is neither; one stated
+    not kept for which ``settles`` is true counts as had, since a reservation settles whether the Host still holds it.
+    A result that lacks one is made again for every output it does not keep, and its receipt restates the rest. A name
+    in ``produces`` is had when the reading has it, a prefix when it has an output under it; an output not made stays
+    only below a prefix still to be made. An Evaluate's ``summary`` is made by every attempt."""
+    if not produces:
+        return None
+    states = {item.product.name: item.state for item in reading.items()}
+    if all(_not_made(produces, name) for name in _left(produces, {
+        name for name, state in states.items() if state != "not_kept" or settles(name)
+    })):
+        return None
+    return {SUMMARY: Custody.KEPT.stored, **_left(produces, {name for name, state in states.items() if state == "kept"})}
+
+
+def _not_made(produces: Produces, name: str) -> bool:
+    return custody(produces, name) is Custody.NOT_MADE
+
+
+def _left(produces: Produces, had: Collection[str]) -> dict[str, bool | None]:
+    """``produces`` less the outputs ``had`` names, and the entries not made that no prefix left still covers."""
+    left = {
+        name: value for name, value in produces.items()
+        if _not_made(produces, name)
+        or not (any(item.startswith(name) for item in had) if name.endswith("/") else name in had)
+    }
+    return {
+        name: value for name, value in left.items()
+        if not _not_made(produces, name) or any(
+            prefix.endswith("/") and name.startswith(prefix) and not _not_made(produces, prefix) for prefix in left
+        )
+    }
+
+
+def _named(role: Name, name: Name, reading: ResultReading) -> Resolved:
+    producer = reading.receipt.request.id
+    if (item := reading.item(role, name)) is None:
+        return NoSuchOutput(producer=producer, output=f"{role}/{name}")
+    evidence = Selection(receipt=reading.ref, member=name)
+    product = item.product
+    match item.state:
+        case "kept":
+            return Bound(name, product.recorded, product.descriptor, InStore(), evidence)
+        case "held":
+            return Bound(name, product.recorded, product.descriptor, InScratch(), evidence)
+        case "not_kept":
+            return OutputNotKept(producer=producer, outputs=(f"{role}/{name}",))
+        case unreachable:
+            assert_never(unreachable)
 
 
 def _updates(
@@ -340,27 +361,23 @@ def _updates(
 
     assert isinstance(read.items, Updates)
     published = train_publications(store, read.producer, newest, receipt=receipt)
-    terminal = (
-        (receipt.continuation.clock.completed_updates, receipt.products["checkpoint"][-1])
-        if receipt is not None and receipt.continuation is not None else None
-    )
-    saved = sorted({*published.updates, *((terminal[0],) if terminal is not None else ())})
+    terminal = last_checkpoint(receipt) if receipt is not None else None
+    saved = sorted({*published.updates, *((terminal.update,) if terminal is not None else ())})
     results: list[Resolved] = []
     for update in read.items.updates:
-        if (found := published.updates.get(update)) is not None:
-            checkpoint, entry = found
+        if (found := published.at(update)) is not None:
             try:
-                manifest, source = _publication(store.store, checkpoint, entry)
+                manifest, source = _publication(store.store, found)
             except (OSError, ValueError):
                 results.append(OutputUnreadable(producer=read.producer, output=f"{read.role}/{update}"))
                 continue
             product = model_product(manifest)
             results.append(Bound(
                 product.name, product.content, product.descriptor, InStore(),
-                CheckpointModelSourceEvidence(producer=entry.request, publication=source), update,
+                CheckpointModelSourceEvidence(producer=found.request, publication=source), update,
             ))
-        elif terminal is not None and terminal[0] == update and ref is not None:
-            product = terminal[1]
+        elif terminal is not None and terminal.update == update and ref is not None:
+            product = terminal.model
             results.append(Bound(
                 product.name, product.recorded, product.descriptor, InStore(),
                 Selection(receipt=ref, member=product.name), update,
@@ -390,7 +407,8 @@ def can_still_publish(
         return False
     if not isinstance(read.items, Updates):
         return True
-    reached = max(train_publications(store, read.producer, host.attempts.get(read.producer)).updates, default=-1)
+    last = train_publications(store, read.producer, host.attempts.get(read.producer)).last
+    reached = last.recovery.pointer.completed_updates if last is not None else -1
     unbound = [
         update for update, result in zip(read.items.updates, results, strict=True) if not isinstance(result, Bound)
     ]
@@ -400,45 +418,54 @@ def can_still_publish(
 
 
 def _publication(
-    store: ImmutableArtifactBlobProvider, checkpoint: TrainJobCheckpoint, entry: TrainJobEntry,
+    store: ImmutableArtifactBlobProvider, job: TrainJob,
 ) -> tuple[MethodCheckpointManifest, CheckpointPublicationSource]:
     """A published checkpoint's verified manifest and the evidence a reader records of it."""
     from feedbax.persistence.method_checkpoint import verify_method_checkpoint_content
 
+    checkpoint = job.recovery
     manifest = verify_method_checkpoint_content(store, checkpoint.pointer, checkpoint.content)
     files = {file.relative_path: file.object for file in store.get_tree(checkpoint.content.tree).files}
     return manifest, CheckpointPublicationSource(
         pointer=checkpoint.pointer, transaction=files[checkpoint.pointer.manifest_relative_path],
-        train_binding=entry.binding,
+        train_binding=job.binding,
     )
 
 
 def train_publications(
     store: SuccessView, request: RequestId, attempt: str | None, *, receipt: Success | None = None,
 ) -> Publications:
-    """Every update a Train's lineage published, whichever attempt published it and wherever that attempt ran.
+    """Every update a Train's lineage published, whichever attempt published it and wherever that attempt ran: a
+    walk of one chain of publications.
 
-    The lineage starts from the newest of: the attempt the Host names (its live or latest), the attempt of the
-    request's receipt, and the attempt whose entry the Store holds for the request; each entry's binding names the
-    attempt it continues. ``receipt`` is the request's current receipt, when the caller has read it.
+    The chain starts from the newest of: the newest publication of the attempt the Host names (its live or latest),
+    of the attempt of the request's receipt, and the publication the Store holds for the request. ``receipt`` is the
+    request's current receipt, when the caller has read it.
     """
     if receipt is None and (ref := store.authored_ref(request)) is not None:
         receipt = store.read_receipt(ref)
-    lineages: list[tuple[TrainJobEntry, ...]] = []
-    for start in (attempt, receipt.attempt if receipt is not None else None, held_train_attempt(store.store, request)):
-        if start is not None and not any(start == entry.attempt for lineage in lineages for entry in lineage):
-            if lineage := train_lineage(store.store, request, start):
-                lineages.append(lineage)
-    attempts = {entry.attempt for lineage in lineages for entry in lineage}
+    tips = [
+        tip for tip in (
+            *(held_train_job_ref(store.store, start) for start in (attempt, receipt.attempt if receipt else None)
+              if start is not None),
+            held_train_tip(store.store, request),
+        ) if tip is not None
+    ]
+    from feedbax.persistence.receipt_summaries import ReceiptSummaries
+
+    summaries = ReceiptSummaries.studio()
+    named = {tip.sha256 for tip in tips}
+    chains: list[tuple[tuple[tuple[ContentObjectRef, int], ...], frozenset[str]]] = []
+    for tip in tips:
+        if not any(tip.sha256 in refs for _, refs in chains):
+            lineage = summaries.lineage(store.store, tip)
+            if summaries.publication(store.store, tip)[1] != request:
+                raise ValueError("A Train attempt's publication names a different request")
+            chains.append((lineage, frozenset(ref.sha256 for ref, _ in lineage)))
     newest = next(
-        (lineage for lineage in lineages if {entry.attempt for entry in lineage} == attempts),
-        lineages[0] if lineages else (),
+        (chain for chain, refs in chains if refs >= named), chains[0][0] if chains else (),
     )
-    updates = {
-        checkpoint.pointer.completed_updates: (checkpoint, entry)
-        for entry in reversed(newest) for checkpoint in entry.checkpoints
-    }
-    return Publications(newest, updates)
+    return Publications(store.store, newest)
 
 
 def checkpoint_read(reference: object) -> Read | None:
@@ -522,13 +549,34 @@ def checkpoint_pin(
     )
 
 
+def result_pin(read: Read, results: tuple[Resolved, ...], store: SuccessView) -> ContentObjectRef | Pending | Refusal:
+    """What a consumer of a producer's result binds from ``resolve(read)``: the receipt that states the result; the job
+    to wait on while the producer has none; else the first refusal. A Synthesize's Model, a Train's dataset and the
+    results a light run reads bind this way. An item ``read`` names that the Store does not keep, or that the result
+    does not list, still binds the receipt: whether the run can read it is decided where it reads it."""
+    if (pending := next((result for result in results if isinstance(result, Pending)), None)) is not None:
+        return pending
+    ref = store.authored_ref(read.producer)
+    readable = (OutputNotKept, NoSuchOutput) if isinstance(read.items, Names) else (OutputNotKept,)
+    refused = next((
+        result for result in results
+        if isinstance(result, Refusal) and (ref is None or not isinstance(result, readable))
+    ), None)
+    if refused is not None:
+        return refused
+    assert ref is not None
+    return ref
+
+
 def _train_request(store: SuccessView, producer: RequestId, host: HostFacts | None) -> RequestObject:
     """The request object of the Train ``producer``: its receipt's, or that of the newest entry of its lineage."""
     if (ref := store.authored_ref(producer)) is not None:
         return store.read_receipt(ref).request
     newest = host.attempts.get(producer) if host is not None else None
-    (entry, *_) = train_publications(store, producer, newest).attempts
-    return entry.request
+    last = train_publications(store, producer, newest).last
+    if last is None:
+        raise ValueError(f"Train {producer} has no publication")
+    return last.request
 
 
 def bound_member(key: Name, bound: Bound) -> BoundMember:
@@ -547,9 +595,8 @@ def series_member(
     closure: EvaluationClosure | None,
 ) -> BoundMember:
     """The input member a consumer's receipt records for a series of checkpoints: ``items`` are the saved updates of
-    ``requested`` in order, each one checkpoint's member; the others are gaps, which ``closure`` accounts for."""
-    from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
-
+    ``requested`` in order, each one checkpoint's member; the others are gaps, which ``closure`` accounts for. The
+    checkpoints were read where they were bound, at admission and at assignment."""
     sources = [item.checkpoint_model for item in items]
     saved = tuple(source.publication.pointer.completed_updates for source in sources if source is not None)
     if not sources or not all(sources) or not set(saved) <= set(requested) or saved != tuple(
@@ -565,11 +612,7 @@ def series_member(
         assert source is not None
         if source.producer != producer:
             raise ValueError("A checkpoint series names more than one Train")
-        manifest, _ = read_retained_checkpoint(store, source.publication, producer)
-        model = model_product(manifest)
-        if (model.content, model.descriptor) != (item.content, item.descriptor):
-            raise ValueError("A checkpoint differs from its retained model")
-        models.append(model)
+        models.append(Product(name="model", content=item.content, descriptor=item.descriptor))
     value = CheckpointSeriesValue(requested=requested, gaps=gaps, models=tuple(models))
     ref = store.store_object(canonical_json_v2_bytes(value.model_dump(mode="json")))
     return BoundMember(
@@ -627,14 +670,15 @@ def gap_closure(
     published = train_publications(store, producer, newest, receipt=receipt)
     try:
         if receipt_ref is not None and receipt is not None:
-            terminal = receipt.continuation
-            if terminal is None:
+            stated = last_checkpoint(receipt)
+            if stated is None:
                 return None
+            terminal = stated.occurrence
             terminal_train_subject_at(store.store, receipt_ref, producer)
-            found = published.updates.get(terminal.clock.completed_updates)
+            found = published.at(stated.update)
             if found is None:
                 return None
-            _, source = _publication(store.store, *found)
+            _, source = _publication(store.store, found)
             if source.occurrence != terminal.provenance:
                 return None
             path = canonical_manifest_path(
@@ -647,13 +691,14 @@ def gap_closure(
             if hashlib.sha256(raw).hexdigest() != recorded:
                 return OutputUnreadable(producer=producer, output="receipt")
             manifest = store.store.store_object(raw)
-            verify_train_terminal(store.store, manifest, source, terminal.clock.completed_updates)
+            verify_train_terminal(store.store, manifest, source, stated.update)
             return EvaluationClosure(kind="completion", checkpoint=source, receipt=manifest)
-        if (host is not None and producer in host.jobs) or not published.updates or max(gaps) > (
-            last := max(published.updates)
+        last = published.last
+        if (host is not None and producer in host.jobs) or last is None or max(gaps) > (
+            last.recovery.pointer.completed_updates
         ):
             return None
-        _, source = _publication(store.store, *published.updates[last])
+        _, source = _publication(store.store, last)
         return EvaluationClosure(kind="recovery", checkpoint=source)
     except (OSError, ValueError):
         return None

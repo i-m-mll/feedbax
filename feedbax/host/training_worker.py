@@ -19,6 +19,7 @@ from feedbax.host import frames, memory, progress
 from feedbax.host.delivery import current_delivery
 
 if TYPE_CHECKING:
+    from feedbax.contracts.job_inputs import JobInputs
     from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
@@ -232,10 +233,14 @@ def _error(exc: Exception, phase: str) -> dict[str, str]:
         path = diagnostics[0].source_anchor.authored_path
     elif diagnostics := getattr(exc, "diagnostics", ()):
         path = (diagnostics[0].location or {}).get("path")
-    from feedbax.persistence.completion import CompletionFileError
+    from feedbax.contracts.refusal import Refused
+    from feedbax.persistence.completion import CompletionFileError, refused_error
+    from feedbax.persistence.store_damage import Unreadable
 
     if isinstance(exc, MemoryRefused):
         return exc.refused.error()
+    if isinstance(exc, Refused | Unreadable):
+        return refused_error(exc)
     if isinstance(exc, GuardViolated):
         return {
             "code": "guard_violated", "phase": "running", "message": str(exc),
@@ -307,8 +312,8 @@ def bind_train_datasets(
     """Open the Dataset each declared role reads, from the producer receipts the Host delivered."""
     from feedbax.analysis.operation_inputs import verify_dataset
     from feedbax.dataset import Dataset
-    from feedbax.host.light_jobs import dataset_member
-    from feedbax.persistence.dataset import open_stored_dataset
+    from feedbax.persistence.store_damage import opening
+    from feedbax.persistence.dataset import dataset_member, open_stored_dataset
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.effective_success import SuccessView
 
@@ -321,17 +326,50 @@ def bind_train_datasets(
     datasets = {}
     for role, reference in references.items():
         (member,) = decoded.inputs[role]
-        items = view.resolve(
-            decoded, member, launch.dataset_inputs[reference.request_id],
-            launch.canonical_request.dataset_items.get(role),
-        )
-        dataset = Dataset.join([views.enter_context(open_stored_dataset(store, dataset_member(item))) for item in items])
+        with opening(reference.request_id, reference.role):
+            items = view.resolve(
+                decoded, member, launch.dataset_inputs[reference.request_id],
+                launch.canonical_request.dataset_items.get(role),
+            )
+            dataset = Dataset.join([
+                views.enter_context(open_stored_dataset(store, dataset_member(item))) for item in items
+            ])
         try:
             verify_dataset(dataset, ports[role], check_dtypes=True)
         except ValueError as error:
             raise ValueError(f"/inputs/{role}: {error}") from error
         datasets[role] = dataset
     return datasets
+
+
+def _bound(launch: BoundStudioTrainingJobInput, inputs: JobInputs) -> BoundStudioTrainingJobInput:
+    """``launch`` reading the inputs the Host bound for its delivery: the Model it starts from (a predecessor's last
+    checkpoint, a Synthesize's Model or a Loaded Model) and the result each dataset input reads."""
+    from feedbax.contracts.artifact_custody import ContentObjectRef
+    from feedbax.contracts.job_inputs import Content, Pinned, Start, Synthesized
+    from feedbax.persistence.completion import CompletionFileError
+
+    start = model_receipt = imported = None
+    match inputs.model:
+        case Pinned(_, Start(pinned)):
+            start = pinned
+        case Pinned(_, Synthesized(receipt, None)):
+            model_receipt = receipt
+        case Content(ref):
+            imported = ref
+        case None:
+            pass
+        case _:
+            raise CompletionFileError("A Train starts from a predecessor's checkpoint, a Synthesize's or a Loaded Model.")
+    origins = inputs.origins
+    if not all(isinstance(origin, ContentObjectRef) for origin in origins.values()):
+        raise CompletionFileError("A Train's dataset input is a result, not an absence.")
+    return launch.model_copy(update={
+        "dataset_inputs": origins,
+        "canonical_request": launch.canonical_request.model_copy(update={
+            "start": start, "model_receipt": model_receipt, "imported_model": imported,
+        }),
+    })
 
 
 def _prepare_train(
@@ -367,16 +405,18 @@ def _prepare_train(
     synthesized = None
     fresh: tuple[str, ...] = ()
     if producer is None and (reference := launch.canonical_request.model) is not None:
+        from feedbax.persistence.store_damage import opening
         from feedbax.persistence.model_input import read_synthesized_model
 
         phase("restoring")
         assert launch.canonical_request.model_receipt is not None
         store = ImmutableArtifactBlobProvider(launch.manifest_root)
-        synthesized, synthesis, _ = read_synthesized_model(store, launch.canonical_request.model_receipt, reference)
-        with numerical_work():
-            synthesized_slot = SemanticModelSlot.open_store(
-                store, synthesized.tree, synthesized.encoding, components=registries.components,
-            )
+        with opening(reference.request_id, reference.role):
+            synthesized, synthesis, _ = read_synthesized_model(store, launch.canonical_request.model_receipt, reference)
+            with numerical_work():
+                synthesized_slot = SemanticModelSlot.open_store(
+                    store, synthesized.tree, synthesized.encoding, components=registries.components,
+                )
             synthesis_graph = _resolve_trial(synthesis.trial_documents.product_documents(), registries).graph
         if len(synthesized_slot.replica_ids) != config.replicates:
             raise ValueError("/training_config/replicates: A Synthesize model contains one replica.")
@@ -553,7 +593,7 @@ def _run(
     from feedbax._atomic import write_bytes_atomic
     from feedbax.contracts.base import Provenance, sha256_file, utc_now
     from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-    from feedbax.contracts.effective_success import RequestObject, TerminalTrainSubject
+    from feedbax.contracts.effective_success import RequestObject
     from feedbax.contracts.request_refs import ProductRef
     from feedbax.contracts.manifest import (
         InheritedTerminalCheckpoint,
@@ -565,11 +605,11 @@ def _run(
     )
     from feedbax.persistence.manifest_index import write_manifest
     from feedbax.persistence.train_job import TrainJobCheckpoint, read_named_train_job
-    from feedbax.contracts.artifact_custody import ContentObjectRef
     from feedbax.contracts.method_checkpoint import MethodCheckpointIdentity
     from feedbax.contracts.strict_json import strict_json_loads
     from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
-    from feedbax.persistence.completion import CompletionFileError, read_completion_bindings
+    from feedbax.persistence.completion import CompletionFileError, read_bound_inputs
+    from feedbax.persistence.store_damage import opening
     from feedbax.host.job_completion import (
         attest_checkpoint_publication, checkpoint_reference, training_binding_path,
         verify_training_completion, verify_training_model_product,
@@ -599,7 +639,9 @@ def _run(
     )
 
     events.current_phase = "binding"
-    launch = BoundStudioTrainingJobInput.model_validate(strict_json_loads(input_path.read_bytes()))
+    launch = _bound(
+        BoundStudioTrainingJobInput.model_validate(strict_json_loads(input_path.read_bytes())), read_bound_inputs(),
+    )
     manifest_root = launch.manifest_root
     if not manifest_root.is_absolute() or manifest_root != manifest_root.resolve():
         raise ValueError("Canonical Train store must be absolute and canonical")
@@ -618,18 +660,13 @@ def _run(
     replica_ids = tuple(map(str, range(config.replicates)))
     checkpoint_root = train_attempt_path(manifest_root, job_id)
     binding_path = training_binding_path(manifest_root, job_id)
-    delivered = read_completion_bindings() if current_delivery().completion_bindings is not None else {}
-    dependencies = delivered.get("bindings", [])
-    launch = launch.model_copy(update={"dataset_inputs": {
-        request: ContentObjectRef.model_validate(receipt) for request, receipt in delivered.get("origins", {}).items()
-    }})
     resume = launch.resume
     source_spec = source_request = started = None
     collected = None
     checkpoint_ref = launch.canonical_request.checkpoint
     start = launch.canonical_request.start
     if launch.collected_resume is not None:
-        if dependencies or launch.collected_resume == job_id:
+        if launch.collected_resume == job_id:
             raise CompletionFileError("Collected Resume has conflicting recovery authority.")
         events.current_phase = "restoring"
         collected = read_collected_train_job(launch)
@@ -660,33 +697,18 @@ def _run(
             ):
                 raise ValueError("Resume inputs differ from the original attempt's binding.")
             start = parent_request.start
-        if dependencies:
-            if (
-                len(dependencies) != 1 or "terminal" not in dependencies[0] or not isinstance(checkpoint_ref, ProductRef)
-                or start is not None or resume is not None
-            ):
-                raise CompletionFileError("Train delivery has an undeclared predecessor.")
-            from feedbax.persistence.effective_success import SuccessView
-            from feedbax.persistence.train_start import store_train_start
-
-            start = store_train_start(
-                SuccessView(store), TerminalTrainSubject.model_validate(dependencies[0]["terminal"]), checkpoint_ref,
-            )
-            launch = launch.model_copy(update={
-                "canonical_request": launch.canonical_request.model_copy(update={"start": start}),
-            })
         if checkpoint_ref is not None and start is None:
             raise CompletionFileError("Train requires its predecessor's last checkpoint.")
         if start is not None and resume is None:
             from feedbax.persistence.train_start import verify_train_start
 
             assert isinstance(checkpoint_ref, ProductRef)
-            parent, source_spec = verify_train_start(store, start, checkpoint_ref)
+            with opening(checkpoint_ref.request_id, checkpoint_ref.role):
+                parent, source_spec = verify_train_start(store, start, checkpoint_ref.request_id)
+                root = recovery_views.enter_context(materialize_checkpoint_content(start.content, store))
             source_request = parent.request
             started = PublishedTrainingCheckpoint(
-                checkpoint_root=recovery_views.enter_context(
-                    materialize_checkpoint_content(start.content, store),
-                ),
+                checkpoint_root=root,
                 completed_updates=start.pointer.completed_updates, pointer=start.pointer,
             )
 

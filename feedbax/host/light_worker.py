@@ -33,7 +33,7 @@ from feedbax.contracts.outputs import SUMMARY, Custody, custody, joins_items
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import DecodedRequest
 from feedbax.contracts.model_input import read_document_input
-from feedbax.contracts.request_refs import ContentRef, by_member
+from feedbax.contracts.request_refs import ContentRef, by_member, reads_alone
 from feedbax.contracts.rollout import CannotRun
 from feedbax.contracts.request_specs import (
     AnalysisRequestSpec,
@@ -42,7 +42,7 @@ from feedbax.contracts.request_specs import (
     SynthesisRequestSpec,
 )
 from feedbax.contracts.strict_json import strict_json_loads
-from feedbax.contracts.studio_figure import FigureRun, FigureTaskNames
+from feedbax.contracts.studio_figure import FigureTaskNames
 from feedbax.contracts.studio_place import path_parts
 from feedbax.contracts.trial_clock import TrialMeanOptions, TrialMeanSelection
 from feedbax.contracts.table_document import TABLE_MEDIA_TYPE, TableDocument
@@ -50,25 +50,24 @@ from feedbax.dataset import Dataset
 from feedbax.contracts.member_stack import labelled_members
 from feedbax.dataset_sweep import dataset_entries, stack_dataset_members, stack_updates
 from feedbax.persistence.checkpoint_publication import checkpoint_series_members
-from feedbax.persistence.completion import read_completion_bindings
+from feedbax.persistence.completion import read_bound_inputs, refused_error
+from feedbax.persistence.store_damage import Unreadable, opening
 from feedbax.execution.trial_clock import TrialClockRecord
 from feedbax.host.io import append
 from feedbax.host.model_checkpoint_input import bind_managed_inputs
 from feedbax.host.light_jobs import (
     LightDeclaration,
-    LightCompletionBindings,
-    bound_checkpoints,
+    checkpoint_input,
     LightDelivery,
-    dataset_member,
     report_artifacts,
     validate_light_request,
 )
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.evidence import release_staged, stage_outputs
-from feedbax.persistence.dataset import encode_dataset, hold_dataset, open_stored_dataset, publish_dataset, publish_encoded
+from feedbax.persistence.dataset import dataset_member, encode_dataset, hold_dataset, open_stored_dataset, publish_dataset, publish_encoded
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.persistence.outputs import named_item
+from feedbax.persistence.outputs import ItemState, read_result
 from feedbax.persistence.evaluation_trial_records import clock_fields, read_trial_clock, read_trial_layout
 from feedbax.plot.dataset_figure import render as render_figure
 from feedbax.plot.figure_trial_clock import FigureRecordedDataset
@@ -85,30 +84,40 @@ def _open_input(
     store: ImmutableArtifactBlobProvider, member: BoundMember, stack: ExitStack,
     held: ImmutableArtifactBlobProvider | None = None,
 ) -> Dataset:
-    if member.content.media_type == TRAIN_METRIC_HISTORY_MEDIA_TYPE:
-        return stack.enter_context(open_metric_dataset(store, member.content))
-    if not member.kept:
-        if held is None:
-            raise ValueError(f"Input {member.key!r} is not kept, and this delivery has no held outputs to read it from.")
-        assert member.selection is not None
-        return _open_held(store, held, member.selection, dataset_member(member), stack)
-    return stack.enter_context(open_stored_dataset(store, dataset_member(member)))
+    """The dataset ``member`` reads, from where the Store's reading of its result puts it now: refused as
+    `output_unreadable` when the Store keeps it and its bytes are gone or damaged, and as `output_not_kept` when it
+    is not kept (released since the member was bound, or never kept) and the Host's held bytes are gone."""
+    selection = member.selection
+    producer, output, state = _selected(store, selection) if selection is not None else ("", "", "kept")
+    with ExitStack() as reading:
+        if state == "kept" and selection is not None:
+            reading.enter_context(opening(producer, output))
+        if member.content.media_type == TRAIN_METRIC_HISTORY_MEDIA_TYPE:
+            return stack.enter_context(open_metric_dataset(store, member.content))
+        if state != "kept":
+            if held is None:
+                raise ValueError(f"Input {member.key!r} is not kept, and this delivery has no held outputs to read it from.")
+            return _open_held(held, producer, output, dataset_member(member), stack)
+        return stack.enter_context(open_stored_dataset(store, dataset_member(member)))
+
+
+def _selected(store: ImmutableArtifactBlobProvider, selection: Selection) -> tuple[str, str, ItemState]:
+    """The producer request, ``role/member`` and current state of the output ``selection`` reads, as the Store's
+    reading of the result states them: not as the reader's receipt recorded them when it bound the output."""
+    reading = read_result(SuccessView(store), selection.receipt)
+    (item,) = (item for item in reading.items() if item.product.name == selection.member)
+    return reading.receipt.request.id, f"{item.role}/{item.product.name}", item.state
 
 
 def _open_held(
-    store: ImmutableArtifactBlobProvider, held: ImmutableArtifactBlobProvider, selection: Selection,
-    ref: DatasetProductRef, stack: ExitStack,
+    held: ImmutableArtifactBlobProvider, producer: str, output: str, ref: DatasetProductRef, stack: ExitStack,
 ) -> Dataset:
-    """Output ``selection``, which the Store does not keep, from the Host's held objects; refused as
+    """Output ``output`` of ``producer``, which the Store does not keep, from the Host's held objects; refused as
     `output_not_kept` when they no longer hold it."""
     try:
         return stack.enter_context(open_stored_dataset(held, ref))
     except FileNotFoundError as error:
-        producer = SuccessView(store).read_receipt(selection.receipt)
-        (role,) = {role for role, items in producer.products.items() if any(item.name == selection.member for item in items)}
-        raise Refused(OutputNotKept(
-            producer=producer.request.id, outputs=(f"{role}/{selection.member}",),
-        )) from error
+        raise Refused(OutputNotKept(producer=producer, outputs=(output,))) from error
 
 
 def _open_member(
@@ -139,7 +148,7 @@ def _dataset_inputs(
         inputs = [
             (labelled[key], _open_member(store, items, stack, held)) for key, items in by_member(members).items()
         ]
-        if len(inputs) == 1 and not inputs[0][0].coordinates:
+        if reads_alone(request.kind, request.inputs[role]):
             ((_, datasets[role]),) = inputs
         else:
             names = input_names.get(role) or DatasetInputNames()
@@ -172,37 +181,39 @@ def _recorded_figure_trials(
     success: SuccessView, roles: set[str], bindings: Bindings, stack: ExitStack,
     held: ImmutableArtifactBlobProvider | None,
 ) -> dict[str, list[FigureRecordedDataset]]:
-    """Find the exact source clocks, retaining the member keys of stacked Analyze inputs: the Evaluate items each
-    member reads, with its run's ``summary`` and the fields its clock reads, each from the attempt of the run's result
-    that made it, from the Store or, not kept, from `held`."""
+    """Find the exact source clocks, retaining the member keys of stacked Analyze inputs, each alone and as its path
+    from the outermost member, as `dataset_entries` names a member that carries members: the ``summary`` of each
+    Evaluate run a member reads, which holds its trial clock (with `clock_fields` of a ``summary`` written before it
+    did), each from the attempt of the run's result that made it, from the Store or, not kept, from `held`."""
     opened: dict[tuple[str, ...], Dataset] = {}
 
     def open_made(producer: str, holders: Iterable[ContentObjectRef], name: str) -> Dataset:
-        """Output ``name`` of ``producer``'s result whose attempts the figure bound items of, as the newest that made
-        it holds it; refused as `output_not_kept` when none made it."""
+        """Output ``name`` of ``producer``'s result whose attempts the figure bound items of, as the reading of the
+        newest that made it states it; refused as `output_not_kept` when none made it."""
         for holder in holders:
-            if (found := named_item(success, holder, success.read_receipt(holder), "states", name)) is not None:
-                found_in, product = found
-                if isinstance(product, Product):
-                    return stack.enter_context(open_stored_dataset(success.store, dataset_member(product)))
+            reading = read_result(success, holder)
+            if (item := reading.item("states", name)) is not None:
+                if item.state == "kept":
+                    return stack.enter_context(open_stored_dataset(success.store, dataset_member(item.product)))
                 if held is None:
                     raise ValueError(f"Output {name!r} is not kept, and this read has no held outputs to read it from.")
-                return _open_held(success.store, held, Selection(receipt=found_in, member=name), dataset_member(product), stack)
+                return _open_held(held, producer, f"states/{name}", dataset_member(item.product), stack)
         raise Refused(OutputNotKept(producer=producer, outputs=(f"states/{name}",)))
 
     def recorded(
-        items: tuple[BoundMember, ...], keys: frozenset[str],
+        items: tuple[BoundMember, ...], keys: frozenset[str], outer: str | None,
     ) -> Iterator[tuple[tuple[str, ...], frozenset[str]]]:
         member = items[0]
         if member.selection is None:
             return
-        keys = keys | {member.key}
+        path = member.key if outer is None else f"{outer}/{member.key}"
+        keys = keys | {member.key, path}
         producer = success.read_receipt(member.selection.receipt)
         if not joins_items(producer.request.id, "states"):
             for members in producer.inputs.values():
                 for parent in by_member(members).values():
                     if parent[0].content.media_type == DATASET_MEDIA_TYPE:
-                        yield from recorded(parent, keys)
+                        yield from recorded(parent, keys, path)
             return
         digests = tuple(item.content.sha256 for item in items)
         if digests not in opened:
@@ -213,10 +224,8 @@ def _recorded_figure_trials(
             )
             opened[digests] = Dataset.join([
                 summary, *(
-                    open_made(producer.request.id, holders.values(), name)
-                    for name in clock_fields(summary.descriptor) if name not in bound
+                    open_made(producer.request.id, holders.values(), name) for name in clock_fields(summary.descriptor)
                 ),
-                *(_open_input(success.store, item, stack, held) for name, item in bound.items() if name != SUMMARY),
             ])
         yield digests, keys
 
@@ -224,7 +233,7 @@ def _recorded_figure_trials(
     for role in roles:
         by_digest: dict[tuple[str, ...], frozenset[str]] = {}
         for items in by_member(bindings[role]).values():
-            for digests, keys in recorded(items, frozenset()):
+            for digests, keys in recorded(items, frozenset(), None):
                 by_digest[digests] = by_digest.get(digests, frozenset()) | keys
         sources[role] = [_figure_recorded_dataset(opened[digests], keys) for digests, keys in by_digest.items()]
     return sources
@@ -249,14 +258,13 @@ def render_saved_figure(
         datasets = _dataset_inputs(
             store, request, bindings, stack, dict.fromkeys(bindings, spec.document), input_names, held=held,
         )
-        success = SuccessView(store)
         recorded = None
         if mean is not None:
             roles = {layer.role for layer in spec.document.layers if reads_trial_clock(layer)}
-            recorded = _recorded_figure_trials(success, roles, bindings, stack, held)
+            recorded = _recorded_figure_trials(SuccessView(store), roles, bindings, stack, held)
         figure = render_figure(
             spec.document, datasets, names=spec.names, mean=mean, recorded_trials=recorded,
-            runs=figure_source_runs(success, bindings), task_names=task_names,
+            task_names=task_names,
             binding_labels={role: names.fields for role, names in input_names.items()},
         )
         document = figure.to_json()
@@ -286,34 +294,6 @@ def dataset_producers(view: SuccessView, bindings: Bindings) -> frozenset[str]:
     for members in bindings.values():
         walk(members)
     return frozenset(found)
-
-
-def figure_source_runs(
-    view: SuccessView, bindings: Bindings,
-) -> dict[str, tuple[FigureRun, ...]]:
-    """Follow the figure's bound datasets to the runs that produced their source data."""
-    producers: dict[str, tuple[FigureRun, ...]] = {}
-
-    def lineage(member: BoundMember) -> tuple[FigureRun, ...]:
-        if member.selection is None or member.content.media_type not in {
-            DATASET_MEDIA_TYPE, TRAIN_METRIC_HISTORY_MEDIA_TYPE,
-        }:
-            return ()
-        ref = member.selection.receipt
-        if ref.sha256 not in producers:
-            receipt = view.read_receipt(ref)
-            sources = tuple(
-                run for group in receipt.inputs.values() for parent in group for run in lineage(parent)
-            )
-            producers[ref.sha256] = sources or (
-                FigureRun(job_id=receipt.attempt, request_id=receipt.request.id),
-            )
-        return producers[ref.sha256]
-
-    return {
-        role: tuple(sources.values()) for role, members in bindings.items()
-        if (sources := {run.job_id: run for member in members for run in lineage(member)})
-    }
 
 
 @cache
@@ -507,7 +487,7 @@ def main(_argv: list[str]) -> int:
     log = current.event_log
     payload = current.input.read_bytes()
     delivery = LightDelivery.model_validate(strict_json_loads(payload))
-    exact = LightCompletionBindings.model_validate(read_completion_bindings())
+    inputs = read_bound_inputs()
     store = ImmutableArtifactBlobProvider(delivery.manifest_root)
     view = SuccessView(store)
     request = view.read_request(delivery.request)
@@ -520,9 +500,9 @@ def main(_argv: list[str]) -> int:
         assert delivery.declaration is not None
         delivery.declaration.require_resolved(operation)
     try:
-        checkpoints, closure = bound_checkpoints(delivery, exact.bindings)
+        checkpoints, closure = checkpoint_input(inputs)
         _, bindings, _ = bind_managed_inputs(
-            view, delivery.request, origins=exact.origins, checkpoints=checkpoints, closure=closure,
+            view, delivery.request, origins=inputs.origins, checkpoints=checkpoints, closure=closure,
             items=delivery.items,
         )
         progress.phase("running")
@@ -536,6 +516,9 @@ def main(_argv: list[str]) -> int:
         return 0
     except OperationRefused as error:
         append(log, "result", {"outcome": "failed", "error": error.refused.error()}, sync=True)
+        return 1
+    except (Refused, Unreadable) as error:
+        append(log, "result", {"outcome": "failed", "error": refused_error(error)}, sync=True)
         return 1
     except OmittedDatasetField as error:
         append(log, "result", {"outcome": "failed", "error": {

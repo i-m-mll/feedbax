@@ -224,13 +224,11 @@ def seed_mean_figure(home: str, project_id: str):
 
 
 def seed_not_kept_mean_figure(home: str, project_id: str):
-    """The Speed by trial Analyze over a baseline that keeps only its Task's fields, its epochs and the positions its
-    Scene draws, so the velocity the figure's Mean reads is not kept."""
-    from feedbax.contracts.rollout_dataset import EPOCH_FIELDS
-
+    """The Speed by trial Analyze over a baseline that keeps only its Task's fields and the positions its Scene draws,
+    so the velocity the figure's Mean reads is not kept."""
     raw = _mean_figure_project()
     raw["steps"]["baseline"] |= {"keep": False, "keep_outputs": {
-        "/v1/task/": True, "/v1/model/state/plant/effector~1position": True, **dict.fromkeys(EPOCH_FIELDS, True),
+        "/v1/task/": True, "/v1/model/state/plant/effector~1position": True,
     }}
     return _seed(home, project_id, raw)
 

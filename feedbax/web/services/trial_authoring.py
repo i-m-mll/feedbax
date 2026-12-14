@@ -96,7 +96,8 @@ from feedbax.web.services.evaluate_sources import (
     _document_changes, _read_changed_model, authored_pinned_model, evaluate_subject, evaluate_value_source,
 )
 from feedbax.web.services.pinned_model_labels import pinned_model_labels
-from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
+from feedbax.web.services.project_folder import ProjectFolderService
+from feedbax.project_location import ProjectFolderInvalid
 from feedbax.execution.trial_record import SetChoices
 from feedbax.web.services.set_authoring import prepare_set_entry_task, set_entry_member_count, trial_set_choices, trial_set_fields
 from feedbax.web.services.trial_views import PreparedTrialView, TrialExpressionField
@@ -911,9 +912,9 @@ def _evaluate_documents(plan, key, definition, bundle, regions: StoredRegionReso
                 settings = RolloutParameters.model_validate(effective.spec.params)
                 subject_ref = effective.inputs["subject"][0].reference
                 if upstream and isinstance(subject_ref, BestRank):
-                    candidate = next(candidate for candidate in subject_ref.candidates
-                                     if (candidate.variant, candidate.row) == (upstream.variant, upstream.row))
-                    settings = settings.for_best_candidate(candidate.key)
+                    subject = run.inputs["subject"]
+                    candidate = subject_ref.candidates[subject.candidates.index(upstream)]
+                    settings = settings.for_best_candidate(candidate.request_id)
                 if settings.variation and settings.variation != params.variation:
                     lowered = resolve_evaluation_variant(
                         source_graph, documents.task_source, settings.variation, components=bundle.components,

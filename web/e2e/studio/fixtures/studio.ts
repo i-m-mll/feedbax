@@ -247,7 +247,7 @@ async function settleJobs(origin: string) {
     { message: 'Jobs a test left behind settle after a force stop' }).toEqual([]);
 }
 
-const snapshotRoute = /^\/api\/projects(?:\/[^/]+(?:\/(?:open|rename|files|history\/replay|members\/command|model\/(?:edit|undo)|loaded-models\/import))?)?$/;
+const snapshotRoute = /^\/api\/projects(?:\/[^/]+(?:\/(?:open|rename|files|history\/replay|members(?:\/command)?|model\/(?:edit|undo)|loaded-models\/import))?)?$/;
 const planRoute = /^\/api\/projects\/([^/]+)\/train-runs$/;
 
 

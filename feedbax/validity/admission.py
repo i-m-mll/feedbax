@@ -10,13 +10,15 @@ from typing import TYPE_CHECKING, Literal
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import CodeTrace, RegistryBinding, SourceDifference, SourcePath
+from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, PLOTLY_MEDIA_TYPE
 from feedbax.contracts.receipt_validity import (
-    EnvironmentDifference, FileDifference, InputDifference, ReceiptValidity, RegistryDifference,
+    EnvironmentDifference, FileDifference, InputDifference, OutputFormDifference, ReceiptValidity, RegistryDifference,
     VersionNotice,
 )
 from feedbax.contracts.request_refs import ReferenceValue
 
 if TYPE_CHECKING:
+    from feedbax.contracts.effective_success import Success
     from feedbax.persistence.evidence import RecordedFile
     from feedbax.validity.source import SourceCatalog
 
@@ -123,13 +125,41 @@ def _file_digest(catalog: SourceCatalog, path: SourcePath) -> str | None:
         return None
 
 
+RETIRED_FORMS: Mapping[tuple[str, str], str] = {(PLOTLY_FIGURE_ROLE, "application/json"): PLOTLY_MEDIA_TYPE}
+"""By an output's name and the media type it was stored with, each form the present code no longer reads, with the
+media type the code makes in its place. A figure's bytes named the jobs it read until it took a media type of its own."""
+
+
+def retired_form(name: str, media_type: str | None) -> str | None:
+    """The media type the present code makes in place of an output stored as ``name`` with ``media_type``, when it no
+    longer reads that form."""
+    return RETIRED_FORMS.get((name, media_type)) if media_type is not None else None
+
+
+def output_form_differences(receipt: Success) -> tuple[OutputFormDifference, ...]:
+    """The outputs ``receipt`` made or read in a form the present code no longer reads, from its media types alone."""
+    recorded = (
+        *((role, product.name, product.recorded.media_type) for role, members in receipt.products.items() for product in members),
+        *(
+            (role, member.selection.member, member.content.media_type)
+            for role, members in receipt.inputs.items() for member in members if member.selection is not None
+        ),
+    )
+    return tuple(dict.fromkeys(
+        OutputFormDifference(role=role, before=media_type, after=after)
+        for role, name, media_type in recorded
+        if media_type is not None and (after := retired_form(name, media_type)) is not None
+    ))
+
+
 def decide_validity(
     receipt: ContentObjectRef, *,
+    form_differences: Sequence[OutputFormDifference],
     input_differences: Sequence[InputDifference] = (),
     file_differences: Sequence[FileDifference] = (),
 ) -> ReceiptValidity:
     """A result is out of date only on evidence; what made it differently is a notice, read apart."""
-    reasons = (*input_differences, *file_differences)
+    reasons = (*form_differences, *input_differences, *file_differences)
     return ReceiptValidity(receipt=receipt, state="stale" if reasons else "current", reasons=reasons)
 
 
@@ -143,4 +173,6 @@ def validity_reason(validity: ReceiptValidity) -> str | None:
             case FileDifference(path=path, status=status):
                 detail = "could not be authenticated" if status == "indeterminate" else "changed"
                 descriptions.append(f"File {path.scope}/{path.path} {detail}.")
+            case OutputFormDifference(role=role):
+                descriptions.append(f"Output {role} is stored in an earlier form.")
     return " ".join(descriptions) or None

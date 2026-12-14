@@ -67,6 +67,9 @@ pub enum Fault {
     BackendFailed,
     BackendExited,
     Stopping,
+    HostDidNotStart,
+    HostDisconnected,
+    HostUnanswered,
     /// The stream ended before its last state. The Service never sends this one.
     #[serde(skip)]
     Disconnected,
@@ -105,6 +108,9 @@ impl fmt::Display for Fault {
             Self::BackendFailed => "The project could not start",
             Self::BackendExited => "The project’s backend stopped",
             Self::Stopping => "The Studio service is stopping",
+            Self::HostDidNotStart => "Studio’s run service did not start",
+            Self::HostDisconnected => "Studio’s run service did not answer",
+            Self::HostUnanswered => "Studio’s run service stopped answering",
             Self::Disconnected => "The Studio service stopped responding",
             Self::FeedbaxUnlocked(_) => unreachable!(),
         })
