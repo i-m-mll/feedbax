@@ -35,7 +35,7 @@ from feedbax.host.python import python_argv
 from feedbax.host.source import host_source
 from feedbax.process_state import IDLE_SECONDS
 from feedbax.host.source import HostSource
-from feedbax.orchestration.session import RecordsBehind, recorded_live_sessions
+from feedbax.orchestration.session import RecordsBehind, now_ms, recorded_live_sessions
 from feedbax.project_environment import (
     ENVIRONMENT_VARIABLE, EnvironmentFailure, EnvironmentFault, StudioFeedbax, UvProject, environment_root,
     project_environment,
@@ -392,7 +392,7 @@ class Backends:
         if not self._owns_remote_runs:
             return
         try:
-            live = bool(recorded_live_sessions(self._paths.runpod_controller))
+            live = bool(recorded_live_sessions(self._paths.runpod_controller, now_ms()))
         except RecordsBehind:
             live = True
         if live:

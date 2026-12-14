@@ -41,9 +41,10 @@ class Service:
             control = self.controls.get(_manifest(self.installer, app)["source_commit"], self.control)
             return {"control": str(control), "logs": str(self.logs)}
         if action == "live-sessions":
+            from feedbax.orchestration.session import now_ms
             from feedbax.orchestration.venue_history import staged_answer
 
-            return staged_answer(self.runpod)
+            return staged_answer(self.runpod, now_ms())
         assert app == self.destination
         assert self._installing(), f"`service {action}` ran while no installer held installing.lock"
         manifest = _manifest(self.installer, app)
@@ -495,6 +496,26 @@ def test_an_install_or_uninstall_waits_for_a_recorded_remote_session_whatever_it
     assert installer.uninstall(app, jobs) == refused
     assert installer.verify(app)["source_commit"] == "first" and service.summary == READY
     assert sorted(path.name for path in app.parent.iterdir()) == [installer.APP_NAME]
+
+
+def test_an_install_goes_on_past_a_recorded_session_whose_authorized_end_has_passed(installation, tmp_path):
+    """Caught: a keep-open session whose machine its venue removed at its end stayed `open` in the records, so no
+    release could be installed, though the owner ran no remote session; and a session before its end stopped
+    deferring the install."""
+    from tests.support.desktop_idle_remote import Controller
+
+    installer, app, control, unrelated, registrations, service, _ = installation
+    releases = tmp_path / "releases"
+    installer.install(_release(installer, releases, "first"), "defer")
+    controller = Controller(service.runpod)
+    running = controller.record("open", ends_in_ms=3_600_000)
+    controller.record("open", ends_in_ms=-1)
+    refused = {"status": "deferred", "jobs": {"remote": [str(running)]}}
+    second = _release(installer, releases, "second")
+    assert installer.install(second, "defer").items() >= refused.items()
+    controller.close(running)
+    installer.install(second, "defer")
+    assert installer.verify(app)["source_commit"] == "second"
 
 
 @pytest.mark.parametrize("version", [1, 2])

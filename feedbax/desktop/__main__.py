@@ -443,9 +443,10 @@ def main(argv: list[str] | None = None, *, backend_entry: str | None = None) -> 
         }))
         return
     if args.action == "live-sessions":
+        from feedbax.orchestration.session import now_ms
         from feedbax.orchestration.venue_history import staged_answer
 
-        print(json.dumps(staged_answer(paths.runpod_controller)))
+        print(json.dumps(staged_answer(paths.runpod_controller, now_ms())))
         return
     if args.action == "retire-host":
         try:
