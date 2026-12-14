@@ -25,7 +25,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import cache
 from os import path as os_path
-from threading import Event, Lock, Thread
+from threading import Event, Lock, Thread, get_ident
 from typing import Literal, Protocol
 from uuid import uuid4
 
@@ -220,6 +220,33 @@ class _Watch:
         return missing is not None and any(_within(missing, path) for _, path in changes)
 
 
+class _SourceLock:
+    """The source's lock, which knows the thread inside it. The garbage collector can run a reader's finalizer, which
+    releases what the reader held, on a thread already inside the lock; that release waits in ``deferred`` and is
+    applied before the thread leaves, as the lock is not reentrant and the state it guards is mid-change."""
+
+    def __init__(self, apply: Callable[[_Holdings], None]) -> None:
+        self._lock = Lock()
+        self._apply = apply
+        self._owner: int | None = None
+        self.deferred: list[_Holdings] = []
+
+    def held_here(self) -> bool:
+        return self._owner == get_ident()
+
+    def __enter__(self) -> None:
+        self._lock.acquire()
+        self._owner = get_ident()
+
+    def __exit__(self, *exc: object) -> None:
+        try:
+            while self.deferred:
+                self._apply(self.deferred.pop())
+        finally:
+            self._owner = None
+            self._lock.release()
+
+
 class FileFeed:
     """The file source of one backend process; its instance is new with each feed, so a cursor of an earlier
     process gets ``ReadAgain``."""
@@ -234,7 +261,7 @@ class FileFeed:
         self._step_ms = step_ms
         self._retry_delay = retry_delay
         self._retry_limit = retry_limit
-        self._lock = Lock()
+        self._lock = _SourceLock(self._release_held)
         self._closed = False
         self._stamps: dict[str, FileStamp | None] = {}
         self._name_keys: dict[str, _Keys] = {}
@@ -431,24 +458,30 @@ class FileFeed:
             self._ending.discard(watch)
 
     def _release(self, holdings: _Holdings) -> None:
+        if self._lock.held_here():
+            self._lock.deferred.append(holdings)
+            return
         with self._lock:
-            if self._closed:
-                return
-            self._drop_names(holdings, set(holdings.names))
-            for real in holdings.folders:
-                self._folder_holders[real] -= 1
-                if not self._folder_holders[real]:
-                    del self._folder_holders[real]
-                    del self._folders[real]
-                    for key in list(self._directory_keys.get(real, ())):
-                        for name in list(self._keys.get(key, ())):
-                            if not self._kept(name):
-                                self._drop(name)
-                    self._unneed(real)
-            holdings.folders.clear()
-            if (root := holdings.root) is not None:
-                holdings.root = None
-                self._close_root(root)
+            self._release_held(holdings)
+
+    def _release_held(self, holdings: _Holdings) -> None:
+        if self._closed:
+            return
+        self._drop_names(holdings, set(holdings.names))
+        for real in holdings.folders:
+            self._folder_holders[real] -= 1
+            if not self._folder_holders[real]:
+                del self._folder_holders[real]
+                del self._folders[real]
+                for key in list(self._directory_keys.get(real, ())):
+                    for name in list(self._keys.get(key, ())):
+                        if not self._kept(name):
+                            self._drop(name)
+                self._unneed(real)
+        holdings.folders.clear()
+        if (root := holdings.root) is not None:
+            holdings.root = None
+            self._close_root(root)
 
     def _release_names(self, holdings: _Holdings, names: Iterable[str]) -> None:
         with self._lock:

@@ -1430,7 +1430,6 @@
     "structureReadOnlyLeavesOut": "Structure read-only · leaves out {step}",
     "stepCount": "{count} steps",
     "deleteProject": "Delete {name}?",
-    "removeFrom": "Remove from {name}",
     "leavesUnfed": "Leaves {name} unfed",
     "fitMissing": "{address} missing · {replica}",
     "fitUnexpected": "{address} unexpected · {replica}",

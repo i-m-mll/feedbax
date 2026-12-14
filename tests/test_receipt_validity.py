@@ -2,20 +2,14 @@ from datetime import UTC, datetime, timedelta
 import os
 from pathlib import Path
 
-import numpy as np
 
 from feedbax.contracts.code_validity import AttemptProvenance, CodeTrace, FileSnapshot, ReceiptEvidence, RegistryBinding, SourcePath, SourceSnapshot
 from feedbax.contracts.receipt_validity import FileDifference, RegistryDifference
-from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
-from feedbax.contracts.effective_success import Product
-from feedbax.dataset import Dataset, Variable
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.dataset import publish_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evidence import trace_files
 from feedbax.validity.admission import decide_validity, observe_files, observe_notice
 from feedbax.validity.environment import read_environment
-from feedbax.validity.light_products import light_product_matches
 from feedbax.validity.project_admission import is_quick
 from feedbax.validity.source import SourceCatalog
 from scripts.proofs.effective_binding_witness import prepare
@@ -117,29 +111,6 @@ def test_a_changed_file_inside_feedbax_is_a_code_notice_and_a_changed_project_fi
     notice = observe_notice((trace,), catalog=catalog, registry={}, environment={}, read_object=store.get_object)
     assert notice is not None and [difference.path for difference in notice.code] == [packaged]
     assert validity(trace.model_copy(update={"files": trace.files[:1]})).state == "current"
-
-
-def test_quick_replay_tolerates_float_rounding_but_preserves_labels_and_zero(tmp_path):
-    store = ImmutableArtifactBlobProvider(tmp_path / "store")
-
-    def product(values, *, labels=("early", "late")):
-        dataset = Dataset.from_arrays(
-            {"loss": Variable(np.array(values, dtype=np.float32), ("time",))},
-            coords={"time": Variable(np.array(labels), ("time",))},
-        )
-        ref = publish_dataset(store, dataset)
-        content = ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE})
-        return Product(name="metrics", content=content, descriptor={
-            "descriptor_sha256": ref.descriptor_sha256,
-        })
-
-    retained = product((0, 1))
-    last_bit = product((0, np.nextafter(np.float32(1), np.float32(2))))
-    assert retained.content.sha256 != last_bit.content.sha256
-    assert light_product_matches(store, retained, last_bit)
-    assert not light_product_matches(store, retained, product((1e-12, 1)))
-    assert not light_product_matches(store, retained, product((0, 1.00001)))
-    assert not light_product_matches(store, retained, product((0, 1), labels=("late", "early")))
 
 
 def test_an_expensive_prefix_cannot_make_a_short_resume_eligible_for_automatic_run(tmp_path):

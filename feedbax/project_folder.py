@@ -2033,38 +2033,27 @@ class ProjectFolder:
     def open(self, project_id: str) -> StudioProjectDocument:
         return self._open_folder(self.locations.named(project_id))
 
-    def list_projects(self, opened: Iterable[Path] = (), *, open_folder: bool = False) -> StudioProjectList:
-        """List valid home projects, then the valid folders ``opened`` in place, without opening them or recovering
-        pending writes."""
+    def list_projects(self) -> StudioProjectList:
+        """List valid home projects without opening them or recovering pending writes."""
         try:
             children = tuple(self.root.iterdir())
         except FileNotFoundError:
             children = ()
         except OSError as error:
             raise ProjectFolderInvalid(str(error)) from error
-        home = (entry for child in children if (entry := self._list_entry(child, "home")) is not None)
-        projects = {entry.project_id: entry for entry in home}
-        for folder in opened:
-            entry = self._list_entry(folder, "opened")
-            if entry is not None:
-                projects.setdefault(entry.project_id, entry)
-        return StudioProjectList(
-            projects=sorted(projects.values(), key=lambda project: (
-                (False, project.name) if isinstance(project, StudioProjectListEntry) else (True, project.folder),
-                project.project_id,
-            )),
-            open_folder=open_folder,
-        )
+        projects = (entry for child in children if (entry := self._list_entry(child)) is not None)
+        return StudioProjectList(projects=sorted(projects, key=lambda project: (
+            (False, project.name) if isinstance(project, StudioProjectListEntry) else (True, project.folder),
+            project.project_id,
+        )))
 
-    def _list_entry(
-        self, folder: Path, place: Literal["home", "opened"],
-    ) -> StudioProjectListEntry | StudioUnreadableProject | None:
-        """The folder's entry, or None when it is not a project folder: a home folder holding no declaration, or a
-        folder that is no longer a directory."""
+    def _list_entry(self, folder: Path) -> StudioProjectListEntry | StudioUnreadableProject | None:
+        """The folder's entry, or None when it is not a project folder: it holds no declaration, or is no longer a
+        directory."""
         try:
             if not folder.is_dir() or folder.is_symlink():
                 return None
-            if place == "home" and not any(child.name.endswith(PROJECT_DECLARATION_SUFFIX) for child in folder.iterdir()):
+            if not any(child.name.endswith(PROJECT_DECLARATION_SUFFIX) for child in folder.iterdir()):
                 return None
             location = ProjectFolderLocation.selected(folder)
         except (OSError, Refused):
@@ -2076,13 +2065,11 @@ class ProjectFolder:
             if ProjectFolderLocation.selected(folder) != location:
                 return None
         except (OSError, Refused, ProjectFolderInvalid, ProjectReadError):
-            return StudioUnreadableProject(
-                project_id=location.project_id, folder=str(location.path), place=place, unreadable=True,
-            )
+            return StudioUnreadableProject(project_id=location.project_id, folder=str(location.path), unreadable=True)
         return StudioProjectListEntry(
             project_id=location.project_id, name=text.configuration.project,
             folder=str(location.path), step_count=len(text.project.steps),
-            modified=datetime.fromtimestamp(modified_ns / 1_000_000_000, tz=timezone.utc), place=place,
+            modified=datetime.fromtimestamp(modified_ns / 1_000_000_000, tz=timezone.utc),
         )
 
     def _open_folder(

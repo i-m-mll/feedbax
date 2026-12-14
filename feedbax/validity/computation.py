@@ -6,13 +6,11 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import fields, is_dataclass
 from functools import cache, partial
 from hashlib import sha256
-from math import hypot, isfinite
 import struct
 from types import BuiltinFunctionType, FunctionType, MethodType
 from typing import TYPE_CHECKING
 
 import jax
-from jax._src.interpreters.mlir import make_ir_context
 from jaxlib import cpu_sparse, gpu_linalg, gpu_prng, gpu_solver, gpu_sparse, lapack
 from jaxlib.mlir import ir
 import numpy as np
@@ -20,35 +18,20 @@ from pydantic import BaseModel, JsonValue
 
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.computation_validity import (
-    NORMALIZATION_VERSION,
     REFERENCE_PLATFORM,
     AdapterCall,
     ArgumentIdentity,
     ArgumentSignature,
     ArraySignature,
-    ComputationComparison,
-    ComputationDifferent,
-    ComputationEqual,
-    ComputationTrace,
-    ComputationUnconfirmable,
-    DriverChanged,
     EnvironmentCall,
     ForeignCall,
     LoweredProgram,
     OutputFreeCall,
-    PrefixChanged,
-    PrefixComparison,
-    PrefixConfirmed,
-    PrefixDrift,
-    PrefixUnavailable,
     ProgramIdentity,
-    ProgramsChanged,
-    StartsChanged,
-    StepCountChanged,
     TrainPrefix,
     UnidentifiedCall,
 )
-from feedbax.persistence.array_container import decode_array_container, encode_array_container
+from feedbax.persistence.array_container import encode_array_container
 from feedbax.persistence.semantic_fingerprint import (
     UnsupportedSemanticValue,
     fingerprint_semantic_values,
@@ -57,13 +40,11 @@ from feedbax.persistence.semantic_fingerprint import (
 
 if TYPE_CHECKING:
     from feedbax.contracts.artifact_custody import ContentObjectRef
-    from feedbax.contracts.computation_validity import ComputationChange
 
 
 type Operand = jax.Array | np.ndarray
 type ShapedOperand = Operand | jax.ShapeDtypeStruct
 type StoreBlob = Callable[[bytes], ContentObjectRef]
-type ReadBlob = Callable[[ContentObjectRef], bytes]
 type RetainProgram = Callable[[bytes], ContentObjectRef | None]
 
 _TRAIN_PREFIX_STEPS = 5
@@ -441,97 +422,6 @@ def capture_program(
     )
 
 
-def _different_starts(previous: ComputationTrace, present: ComputationTrace) -> tuple[str, ...]:
-    former = {start.slot: start.arguments for start in previous.starts}
-    current = {start.slot: start.arguments for start in present.starts}
-    slots = dict.fromkeys((*former, *current))
-    changed = tuple(slot for slot in slots if former.get(slot) != current.get(slot))
-    return changed or (() if tuple(former) == tuple(current) else tuple(slots))
-
-
-def _read_object(reference: ContentObjectRef, read_blob: ReadBlob) -> bytes:
-    data = read_blob(reference)
-    if len(data) != reference.size_bytes or sha256(data).hexdigest() != reference.sha256:
-        raise ValueError("Computation witness disagrees with its content address")
-    return data
-
-
-def _program_digest(
-    program: LoweredProgram, version: int, read_blob: ReadBlob | None
-) -> str | None:
-    if version == NORMALIZATION_VERSION:
-        return program.sha256
-    if program.raw_program is None or read_blob is None:
-        return None
-    try:
-        data = _read_object(program.raw_program, read_blob)
-        with make_ir_context():
-            return sha256(_canonical_asm(ir.Module.parse(data).operation)).hexdigest()
-    except (OSError, ValueError, ir.MLIRError):
-        return None
-
-
-def compare_computation(
-    previous: ComputationTrace,
-    present: ComputationTrace,
-    *,
-    read_blob: ReadBlob | None = None,
-) -> ComputationComparison:
-    """Compare the driver's identity, starting operands and qualified exact lowerings."""
-    changes: list[ComputationChange] = []
-    if previous.driver != present.driver:
-        changes.append(DriverChanged(previous=previous.driver, present=present.driver))
-    if slots := _different_starts(previous, present):
-        changes.append(StartsChanged(slots=slots))
-    if previous.completed_steps != present.completed_steps:
-        changes.append(
-            StepCountChanged(previous=previous.completed_steps, present=present.completed_steps)
-        )
-    old_programs = {
-        (program.slot, program.specialization): program for program in previous.programs
-    }
-    new_programs = {(program.slot, program.specialization): program for program in present.programs}
-    if tuple(old_programs) != tuple(new_programs):
-        slots = tuple(dict.fromkeys(slot for slot, _ in (*old_programs, *new_programs)))
-        changes.append(ProgramsChanged(slots=slots))
-    if changes:
-        return ComputationDifferent(changes=tuple(changes))
-
-    different = []
-    for key, old in old_programs.items():
-        new = new_programs[key]
-        if old.reference is None or new.reference is None:
-            return ComputationUnconfirmable(reason="reference_unavailable", targets=(old.slot,))
-        if old.execution.platform != new.execution.platform:
-            return ComputationUnconfirmable(reason="execution_target", targets=(old.slot,))
-        pairs = [(old.reference, new.reference)]
-        if old.execution.platform != REFERENCE_PLATFORM:
-            pairs.append((old.execution, new.execution))
-        unknown = tuple(
-            dict.fromkeys(
-                call.target
-                for pair in pairs
-                for program in pair
-                for call in program.calls
-                if isinstance(call, UnidentifiedCall)
-            )
-        )
-        if unknown:
-            return ComputationUnconfirmable(reason="foreign_call", targets=unknown)
-        for former, current in pairs:
-            old_digest = _program_digest(former, previous.normalization_version, read_blob)
-            new_digest = _program_digest(current, present.normalization_version, read_blob)
-            if old_digest is None or new_digest is None:
-                return ComputationUnconfirmable(reason="normalization", targets=(old.slot,))
-            if old_digest != new_digest or former.calls != current.calls:
-                different.append(old.slot)
-    if different:
-        return ComputationDifferent(
-            changes=(ProgramsChanged(slots=tuple(dict.fromkeys(different))),)
-        )
-    return ComputationEqual()
-
-
 def capture_train_prefix(
     losses: Sequence[float] | Operand,
     parameters: Mapping[str, Operand],
@@ -562,102 +452,3 @@ def capture_train_prefix(
         parameters_descriptor_sha256=payload.descriptor_sha256,
     )
 
-
-def _parameters(prefix: TrainPrefix, read_blob: ReadBlob) -> Mapping[str, np.ndarray]:
-    captured = decode_array_container(
-        _read_object(prefix.parameters, read_blob),
-        expected_descriptor_sha256=prefix.parameters_descriptor_sha256,
-    )
-    if captured.descriptor.metadata != _PARAMETERS_METADATA:
-        raise ValueError("Computation witness does not hold training parameters")
-    return captured.tensors
-
-
-def _relative_loss(reference: Sequence[float], measured: Sequence[float]) -> float | None:
-    values = []
-    for old, new in zip(reference, measured, strict=True):
-        if old == new:
-            values.append(0.0)
-            continue
-        scale = max(abs(old), abs(new))
-        baseline = abs(old / scale)
-        if not baseline:
-            return None
-        value = abs(new / scale - old / scale) / baseline
-        if not isfinite(value):
-            return None
-        values.append(value)
-    return max(values)
-
-
-def _relative_l2(
-    reference: Mapping[str, np.ndarray], measured: Mapping[str, np.ndarray]
-) -> float | None:
-    scale = max(
-        float(np.max(np.abs(array), initial=0))
-        for arrays in (reference, measured)
-        for array in arrays.values()
-    )
-    if scale == 0:
-        return 0.0
-    difference = baseline = 0.0
-    for name, array in reference.items():
-        old = np.asarray(array, dtype=np.float64).reshape(-1) / scale
-        new = np.asarray(measured[name], dtype=np.float64).reshape(-1) / scale
-        difference = hypot(difference, float(np.linalg.norm(new - old)))
-        baseline = hypot(baseline, float(np.linalg.norm(old)))
-    if baseline == 0:
-        return None
-    value = difference / baseline
-    return value if isfinite(value) else None
-
-
-def compare_environment_prefix(
-    previous: ComputationTrace,
-    present: ComputationTrace,
-    *,
-    read_blob: ReadBlob,
-) -> PrefixComparison:
-    """Assess numerical drift for an environment change without accepting a code difference."""
-    if _different_starts(previous, present):
-        return PrefixChanged(reason="arguments")
-    old, new = previous.prefix, present.prefix
-    if old is None or new is None:
-        return PrefixUnavailable(reason="output_unavailable")
-    if not isinstance(old, TrainPrefix) or not isinstance(new, TrainPrefix):
-        return PrefixUnavailable(reason="profile")
-    # A witness is complete when it covers the segment's first updates, up to five; two complete witnesses compare.
-    if len(old.losses) != min(_TRAIN_PREFIX_STEPS, previous.completed_steps) or len(new.losses) != len(old.losses):
-        return PrefixUnavailable(reason="profile")
-    if old.precision != new.precision:
-        return PrefixChanged(reason="output_shape_or_dtype")
-    try:
-        former, measured = _parameters(old, read_blob), _parameters(new, read_blob)
-    except (OSError, ValueError):
-        return PrefixUnavailable(reason="unreadable_witness")
-    if (
-        not former
-        or former.keys() != measured.keys()
-        or any(
-            (array.shape, array.dtype) != (measured[name].shape, measured[name].dtype)
-            or array.dtype.name not in _TRAIN_TOLERANCES
-            for name, array in former.items()
-        )
-    ):
-        return PrefixChanged(reason="output_shape_or_dtype")
-    if any(
-        not np.all(np.isfinite(array)) for arrays in (former, measured) for array in arrays.values()
-    ):
-        return PrefixChanged(reason="nonfinite_outputs")
-    loss_drift = _relative_loss(old.losses, new.losses)
-    parameter_drift = _relative_l2(former, measured)
-    drift = PrefixDrift(max_relative_loss=loss_drift, relative_parameter_l2=parameter_drift)
-    loss_tolerance, parameter_tolerance = _TRAIN_TOLERANCES[old.precision]
-    if (
-        loss_drift is None
-        or parameter_drift is None
-        or loss_drift > loss_tolerance
-        or parameter_drift > parameter_tolerance
-    ):
-        return PrefixChanged(reason="numerical_drift", drift=drift)
-    return PrefixConfirmed(drift=drift)

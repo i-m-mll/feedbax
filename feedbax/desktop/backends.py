@@ -46,6 +46,8 @@ from feedbax.project_location import ProjectFolderLocation
 _LOG = logging.getLogger("uvicorn.error")
 KEPT_LOGS = 5
 """How many of an environment's backend logs remain: the newest."""
+BACKEND_ENTRY = "feedbax.desktop.serve"
+"""The module each backend runs."""
 
 
 class HomeWindow(Enum):
@@ -250,13 +252,17 @@ class Backends:
 
     Where the app has remote runs (an installed release), the home backend owns them: the Service starts it when a
     remote session is live and forwards to it every call of the remote runs, starting it if none runs. It holds itself
-    while a session is live, and otherwise ends by the same rule as any backend."""
+    while a session is live, and otherwise ends by the same rule as any backend.
+
+    ``entry`` is the module each backend runs: `BACKEND_ENTRY`, or a browser test's stand-in for it."""
 
     def __init__(
         self, paths: AppPaths, runtime: ServiceRuntime, *,
         idle_seconds: float = IDLE_SECONDS, holds_window: Callable[[Path | None], bool] = lambda root: False,
+        entry: str = BACKEND_ENTRY,
     ) -> None:
         self._paths = paths
+        self._entry = entry
         self.idle_seconds = idle_seconds
         self._holds_window = holds_window
         self._uv = str(runtime.uv)
@@ -506,7 +512,7 @@ class Backends:
                     return subprocess.Popen(
                         python_argv(
                             str(interpreter), "-I",
-                            "-m", "feedbax.desktop.serve", "--fd", str(fd), "--owner", str(os.getpid()),
+                            "-m", self._entry, "--fd", str(fd), "--owner", str(os.getpid()),
                             "--desktop-record", str(record_path), "--control-fd", str(private_fd),
                         ),
                         env=env, cwd=root if root is not None else self._paths.workspace,

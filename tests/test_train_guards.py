@@ -5,10 +5,8 @@ import json
 import numpy as np
 import pytest
 from feedbax.contracts.studio_project import StudioProjectCreateFiles
-from feedbax.contracts.receipt_validity import ResultReplay
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.contracts.train_guard import Guard
-from feedbax.host.train_validity import recheck_train
 from feedbax.jobs import JobConflict, JobService, resumed_run
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -180,12 +178,9 @@ def test_a_launch_with_another_until_or_guards_attaches_to_the_live_attempt(inli
 
 
 @pytest.mark.parametrize("until", [3, _UPDATES - 3])
-def test_a_segment_shorter_than_five_updates_rechecks_equal(inline_host, tmp_path, monkeypatch, until):
-    """A Train stopped within five updates of its start or its end and resumed keeps a complete witness of each
-    segment, so its result's environment recheck is equal."""
+def test_a_train_stopped_near_its_start_or_end_resumes_to_success(inline_host, tmp_path, monkeypatch, until):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    registries = application_registries()
-    jobs = JobService(inline_host, registries)
+    jobs = JobService(inline_host, application_registries())
     folders = _folders(tmp_path, "short")
     reviewed = _saved(folders, name="short")
     (first,) = jobs.admit_plan(folders, reviewed, run_keys=(_TRAIN,), token=token("until"), until=until).items
@@ -193,12 +188,6 @@ def test_a_segment_shorter_than_five_updates_rechecks_equal(inline_host, tmp_pat
     assert _finished(inline_host, first.job_id)["checkpoint"]["completed_updates"] == until
     second = resume(jobs, reviewed, first.job_id, token("resume"), guards=saved_step_guards(folders))
     assert _finished(inline_host, second.job_id)["state"] == "succeeded"
-    success, _ = _losses(reviewed.store_path, second.job_id)
-    checked = recheck_train(ResultReplay(
-        store_root=reviewed.store_path, request_id=success.receipt.request.id, receipt=success.ref,
-        checks=("environment",),
-    ), registries)
-    assert checked.environment.outcome == "equal", checked
 
 
 @pytest.mark.real_process("The worker process must really stop at the update and leave a readable checkpoint.")

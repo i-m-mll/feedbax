@@ -1,9 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, FolderOpen, Plus, Search } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
-import {
-  createProjectFolder, deleteProjectFolder, listProjectExamples, listProjectFolders, openFolderInPlace, removeFromList,
-} from '@/api/projectFolders';
+import { createProjectFolder, deleteProjectFolder, listProjectExamples, listProjectFolders } from '@/api/projectFolders';
 import { shownError } from '@/api/shownErrors';
 import {
   studioAccessibleName, studioDateTime, studioFormat, studioName, studioReason, type StudioNameId,
@@ -21,18 +19,10 @@ import { StudioName } from '@/help/StudioName';
 
 const projectsKey = ['studio-home-projects'];
 
-/** What chooses a folder, whose project window then replaces this one: the desktop shell, or the Service. */
+/** What chooses a folder, whose project window then replaces this one: the desktop shell. */
 interface StartHost {
   openFolder(): Promise<void>;
 }
-
-/** The Service's host, which shows the system's folder dialog from the process that launched Studio. */
-const serviceStartHost: StartHost = {
-  async openFolder() {
-    const location = await openFolderInPlace();
-    if (location !== undefined) window.location.assign(location);
-  },
-};
 
 declare global {
   interface Window {
@@ -158,13 +148,8 @@ export function StartPage() {
   const [filter, setFilter] = useState('');
   const [naming, setNaming] = useState<Naming>();
   const [deleting, setDeleting] = useState<StudioProjectListEntry>();
-  const startHost = window.__FEEDBAX_STUDIO_START__ ?? (projects.data?.open_folder ? serviceStartHost : undefined);
+  const startHost = window.__FEEDBAX_STUDIO_START__;
   const openFolder = useMutation({ mutationFn: () => startHost!.openFolder() });
-  const queries = useQueryClient();
-  const unlist = useMutation({
-    mutationFn: (project: ListedProject) => removeFromList(project.project_id),
-    onSettled: () => queries.invalidateQueries({ queryKey: projectsKey }),
-  });
   const rows = [...projects.data?.projects ?? []].filter((project) => matches(project, filter))
     .sort((a, b) => modified(b) - modified(a));
   const actions: StartAction[] = [
@@ -189,7 +174,6 @@ export function StartPage() {
       <nav aria-label={studioName('studio')} className="grid min-w-0 content-start gap-1">
         {actions.map((action) => <ActionButton key={action.name} action={action} />)}
         {openFolder.isError && <p role="alert" className="[overflow-wrap:anywhere]">{shownError(openFolder.error)}</p>}
-        {unlist.isError && <p role="alert" className="[overflow-wrap:anywhere]">{shownError(unlist.error)}</p>}
       </nav>
       <div className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-2">
         <TextField aria-label={studioName('filter')} placeholder={studioName('filter')} leading={<Search />}
@@ -207,22 +191,17 @@ export function StartPage() {
               <TableHeaderCell scope="col"><StudioName id="folder" /></TableHeaderCell>
             </tr></thead>
             <tbody>{rows.map((project) => 'unreadable' in project ? (
-              <TableRow key={project.project_id} menu={project.place === 'opened' ? {
-                label: studioAccessibleName('project', folderName(project.folder)),
-                items: <MenuItem onClick={() => unlist.mutate(project)}>{studioFormat('removeFrom', { name: studioName('list') })}</MenuItem>,
-              } : undefined}>
-                <TableRowHeader><a href={project.location ?? projectHref(project.project_id)} className="block truncate">{folderName(project.folder)}</a></TableRowHeader>
+              <TableRow key={project.project_id}>
+                <TableRowHeader><a href={projectHref(project.project_id)} className="block truncate">{folderName(project.folder)}</a></TableRowHeader>
                 <TableCell colSpan={2} className="text-shell-muted">{studioReason('unreadable', studioName('project'))}</TableCell>
                 <TableCell className="text-shell-muted"><FolderPath folder={project.folder} /></TableCell>
               </TableRow>
             ) : (
               <TableRow key={project.project_id} menu={{
                 label: studioAccessibleName('project', project.name),
-                items: project.place === 'home'
-                  ? <MenuItem onClick={() => setDeleting(project)}><StudioName id="delete" /></MenuItem>
-                  : <MenuItem onClick={() => unlist.mutate(project)}>{studioFormat('removeFrom', { name: studioName('list') })}</MenuItem>,
+                items: <MenuItem onClick={() => setDeleting(project)}><StudioName id="delete" /></MenuItem>,
               }}>
-                <TableRowHeader><a href={project.location ?? projectHref(project.project_id)} className="block truncate">{project.name}</a></TableRowHeader>
+                <TableRowHeader><a href={projectHref(project.project_id)} className="block truncate">{project.name}</a></TableRowHeader>
                 <TableCell className="tabular-nums text-shell-muted">{studioDateTime(Date.parse(project.modified))}</TableCell>
                 <TableCell className="text-right tabular-nums text-shell-muted">{project.step_count}</TableCell>
                 <TableCell className="text-shell-muted"><FolderPath folder={project.folder} /></TableCell>

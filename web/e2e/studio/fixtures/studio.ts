@@ -1,12 +1,16 @@
-import { expect, test as base, type BrowserContext, type Page, type Response, type TestInfo } from '@playwright/test';
+import {
+  expect, test as base, type APIRequestContext, type Browser, type BrowserContext, type Page, type PlaywrightWorkerArgs,
+  type Response, type TestInfo,
+} from '@playwright/test';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { closeSync, openSync, readFileSync, rmSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { startFixtureRunner } from './python';
 import { checkedTrainRuns } from './checkedRuns';
@@ -16,6 +20,7 @@ import {
   type ComponentListResponse, type StudioSavedTrainRuns, type StudioStepTrials,
 } from '../../../src/generated/studioContracts';
 import { studioName } from '../../../src/components/activity/studioVocabulary';
+import { serviceTicket } from '../../../studio-window';
 
 export const repo = fileURLToPath(new URL('../../../../', import.meta.url));
 
@@ -24,7 +29,7 @@ export const pythonEnvironment = {
   ...process.env, PYTHONPATH: [`${repo}tests/support/plugins`, process.env.PYTHONPATH].filter(Boolean).join(':'),
 };
 
-/** The Python application each Studio instance serves. */
+/** The backend each Studio instance runs: Studio's own, or a stand-in for it. */
 export type StudioBackend = 'app' | 'remote' | 'held' | 'conditions';
 
 /** The file whose folder a Studio's folder dialog chooses; with no file, the dialog is cancelled. */
@@ -35,7 +40,7 @@ export function folderChoice(home: string) {
 export type StudioFrontend = 'preview' | 'dev';
 
 const backendModules: Record<StudioBackend, string> = {
-  app: 'scripts.studio_dev',
+  app: 'web.e2e.studio.fixtures.studio_service',
   remote: 'web.e2e.studio.fixtures.remote_runs_backend',
   held: 'web.e2e.studio.fixtures.held_compile_backend',
   conditions: 'web.e2e.studio.fixtures.step_conditions_backend',
@@ -52,44 +57,59 @@ export const jobTimeout = 90_000;
 const launchTimeout = 60_000;
 
 export type Studio = {
+  /** The origin of the Studio's pages: its home backend's, or Vite's in front of it. */
   origin: string;
   home: string;
+  /** The session cookie and origin a request from outside the browser sends, as a window's page does. */
+  headers: Record<string, string>;
   stopBackend(): Promise<void>;
   startBackend(): Promise<void>;
+  /** The Service's log and its backends', as written so far. */
   serviceLog(): string;
+  /** A reader of what `serviceLog` gains from now on. */
+  logMark(): () => string;
+  /** Gives `context`'s windows the Studio's session and the start window's host. */
+  connect(context: BrowserContext): Promise<void>;
 };
 
-function processId(text: string, owner: string): number {
-  const pid = Number(text.trim());
-  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error(`Invalid isolated ${owner} PID`);
-  return pid;
-}
+/** The session cookie, by origin, that this worker's requests to a Studio send, as its pages do. */
+const sessions = new Map<string, string>();
+const unauthenticatedFetch = globalThis.fetch;
+// A backend serves only a window's session: a request from the test itself carries it too.
+globalThis.fetch = async (input, init) => {
+  const request = new Request(input, init);
+  const { origin } = new URL(request.url);
+  const cookie = sessions.get(origin);
+  if (cookie !== undefined) {
+    request.headers.set('cookie', cookie);
+    request.headers.set('origin', origin);
+  }
+  return unauthenticatedFetch(request);
+};
 
-async function loopbackPorts(count: number) {
-  const servers = Array.from({ length: count }, () => createServer());
+async function loopbackPort() {
+  const server = createServer();
   try {
-    return await Promise.all(servers.map(async (server) => {
-      server.listen(0, '127.0.0.1');
-      await once(server, 'listening');
-      const address = server.address();
-      if (address === null || typeof address === 'string') throw new Error('Expected a loopback TCP port');
-      return address.port;
-    }));
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('Expected a loopback TCP port');
+    return address.port;
   } finally {
-    for (const server of servers) server.close();
+    server.close();
   }
 }
 
-async function stop(child: ChildProcess, log: () => string) {
+async function stop(child: ChildProcess, name: string, log: () => string) {
   if (child.exitCode === null && child.signalCode === null) {
     const exited = once(child, 'exit');
-    // A launcher paused for an outage takes the signal once it runs.
+    // A Service paused for an outage takes the signal once it runs.
     child.kill('SIGCONT');
     child.kill('SIGTERM');
     await exited;
   }
-  if (child.exitCode !== 0 && child.exitCode !== 143) {
-    throw new Error(`Studio launcher exited with ${child.exitCode ?? child.signalCode}\n${log().slice(-4000)}`);
+  if (child.exitCode !== 0 && child.exitCode !== 143 && child.signalCode !== 'SIGTERM') {
+    throw new Error(`${name} exited with ${child.exitCode ?? child.signalCode}\n${log().slice(-4000)}`);
   }
 }
 
@@ -102,78 +122,162 @@ function processesIn(home: string) {
   }
 }
 
+/** The Service's log, then each backend's, in the order they started. */
+function logs(home: string, service: string) {
+  const backends = join(home, 'cache', 'logs', 'backends');
+  const files = existsSync(backends)
+    ? readdirSync(backends, { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.log')).sort() : [];
+  return [service, ...files.map((name) => join(backends, name))];
+}
+
 /**
- * Starts one Studio (frontend, backend and lazily its job host) in a private home that is
- * removed after its jobs settle on close.
+ * Starts one Studio, its Service at a private home as the native client starts the installed one, and connects to its
+ * home backend as a window does. The Service starts the backend, its Host lazily, and for `dev` Vite stands in front of
+ * the backend. Closing it ends the Service, which ends the Host and its workers and removes the home.
  */
-export async function launchStudio(backend: StudioBackend, frontend: StudioFrontend) {
-  const [webPort, backendPort] = await loopbackPorts(2);
-  const origin = `http://127.0.0.1:${webPort}`;
-  const home = join(tmpdir(), `feedbax-studio-test-${randomUUID()}`);
-  // Launchers write to a file rather than to pipes, so a descendant that outlives its launcher
-  // cannot hold this worker open.
+export async function launchStudio(backend: StudioBackend, frontend: StudioFrontend, browser: Browser) {
+  const home = join(realpathSync(tmpdir()), `feedbax-studio-test-${randomUUID()}`);
+  // The Service writes to a file rather than to pipes, so a descendant that outlives it cannot hold this worker open.
   const logPath = `${home}.log`;
   const logFd = openSync(logPath, 'a');
   const log = () => readFileSync(logPath, 'utf8');
-  const python = join(repo, '.venv', 'bin', 'python');
-  const healthy = async () => {
-    try {
-      const response = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(1000) });
-      await response.arrayBuffer();
-      return response.ok;
-    } catch {
-      return false;
-    }
+  const serviceLog = () => logs(home, logPath).map((path) => readFileSync(path, 'utf8')).join('');
+  const logMark = () => {
+    const sizes = new Map(logs(home, logPath).map((path) => [path, statSync(path).size]));
+    return () => logs(home, logPath).map((path) => readFileSync(path).subarray(sizes.get(path) ?? 0).toString()).join('');
   };
+  const python = join(repo, '.venv', 'bin', 'python');
   const dist = process.env.FEEDBAX_STUDIO_E2E_DIST;
   if (frontend === 'preview' && dist === undefined) throw new Error('The Studio global setup did not build the frontend');
   const jaxCache = process.env.FEEDBAX_STUDIO_E2E_JAX_CACHE;
   if (jaxCache === undefined) throw new Error('The Studio global setup did not create the JAX cache');
-  // The launcher is this child, not a uv process around it, so that pausing it pauses its supervision of the backend.
-  const main = spawn(python, [
-    '-B', '-m', backendModules[backend], '--home', home, '--port', String(webPort), '--backend-port', String(backendPort),
-    '--folder-picker', `${python} -B ${join(repo, 'tests', 'support', 'folder_picker.py')} ${folderChoice(home)}`,
-    '--remove-test-home', '--jax-cache', jaxCache, ...(frontend === 'preview' ? ['--preview-from', dist!] : []),
+  // The Service is this child, not a uv process around it, so that pausing it pauses its supervision of the backend.
+  const service = spawn(python, [
+    '-B', '-m', backendModules[backend], 'service', '--home', home, '--jax-cache', jaxCache, '--ready-fd', '3',
+    ...(frontend === 'preview' ? ['--frontend', dist!] : []),
   ], {
     cwd: repo,
     env: { ...pythonEnvironment, FEEDBAX_OWNER_PID: String(process.pid), FEEDBAX_STUDIO_TEST_HOME: home },
-    stdio: ['ignore', logFd, logFd],
+    stdio: ['ignore', logFd, logFd, 'pipe'],
   });
-  while (!await healthy()) {
-    if (main.exitCode !== null || main.signalCode !== null) {
-      throw new Error(`Studio launcher exited with ${main.exitCode ?? main.signalCode}\n${log()}`);
+  const children: { name: string; child: ChildProcess }[] = [{ name: 'The Studio Service', child: service }];
+  const origins: string[] = [];
+  const close = async () => {
+    try {
+      for (const { name, child } of children.reverse()) await stop(child, name, log);
+    } finally {
+      closeSync(logFd);
     }
-    await new Promise((done) => setTimeout(done, 50));
-  }
-  const studio: Studio = {
-    origin,
-    home,
-    // The launcher starts a killed backend again, so it is paused until `startBackend` to hold the outage open.
-    stopBackend: async () => {
-      const recorded = await readFile(join(home, 'cache', 'backend.pid'), 'utf8');
-      main.kill('SIGSTOP');
-      process.kill(processId(recorded, 'backend'), 'SIGKILL');
-      await expect.poll(healthy).toBe(false);
-    },
-    startBackend: async () => {
-      main.kill('SIGCONT');
-      await expect.poll(healthy, { timeout: launchTimeout }).toBe(true);
-    },
-    serviceLog: log,
+    for (const origin of [...sessions.keys()]) if (origins.includes(origin)) sessions.delete(origin);
+    const survivors = processesIn(home);
+    if (survivors) throw new Error(`Studio processes outlived their Service in ${home}:\n${survivors}\n${log().slice(-4000)}`);
+    rmSync(logPath);
   };
-  return {
-    studio,
-    close: async () => {
-      try {
-        await stop(main, log);
-      } finally {
-        closeSync(logFd);
+  try {
+    let ready = '';
+    for await (const chunk of service.stdio[3] as Readable) ready += chunk;
+    if (!ready) throw new Error(`The Studio Service ended before it was ready\n${log()}`);
+    const { control } = JSON.parse(ready) as { control: string };
+    const start = await serviceTicket(control, {});
+    let origin = start.origin;
+    if (frontend === 'dev') {
+      const { VITE_FEEDBAX_E2E: _, ...viteEnvironment } = process.env;
+      const port = await loopbackPort();
+      const vite = spawn('bun', ['--bun', 'vite', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+        cwd: join(repo, 'web'),
+        env: { ...viteEnvironment, VITE_FEEDBAX_API_PORT: new URL(origin).port, FEEDBAX_VITE_CACHE_DIR: join(home, 'cache', 'vite') },
+        stdio: ['ignore', logFd, logFd],
+      });
+      children.push({ name: 'Vite', child: vite });
+      origin = `http://127.0.0.1:${port}`;
+      await expect.poll(async () => {
+        if (vite.exitCode !== null) throw new Error(`Vite exited with ${vite.exitCode}\n${log()}`);
+        return (await fetch(origin, { signal: AbortSignal.timeout(1000) }).catch(() => undefined))?.ok;
+      }, { timeout: launchTimeout }).toBe(true);
+    }
+    // The session cookie belongs to the host, whatever the port, so it reaches the backend through Vite too.
+    const context = await browser.newContext();
+    try {
+      const page = await context.newPage();
+      const exchanged = page.waitForResponse((response) => response.url().endsWith('/_desktop/exchange'));
+      await page.goto(`${origin}/_desktop/connect#${start.ticket}`);
+      const exchange = await exchanged;
+      if (!exchange.ok()) throw new Error(`The Studio backend refused its ticket with ${exchange.status()}`);
+      const cookies = await context.cookies(origin);
+      const session = cookies.find(({ name }) => name.startsWith('feedbax_studio_'));
+      if (session === undefined) throw new Error('The Studio backend set no session cookie');
+      for (const each of new Set([origin, start.origin])) {
+        origins.push(each);
+        sessions.set(each, `${session.name}=${session.value}`);
       }
-      const survivors = processesIn(home);
-      if (survivors) throw new Error(`Studio processes outlived their launcher in ${home}:\n${survivors}\n${log().slice(-4000)}`);
-      rmSync(logPath);
-    },
-  };
+    } finally {
+      await context.close();
+    }
+    const cookie = sessions.get(origin)!;
+    const healthy = async () => {
+      try {
+        const response = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(1000) });
+        await response.arrayBuffer();
+        return response.ok;
+      } catch {
+        return false;
+      }
+    };
+    const record = join(home, 'state', 'config', 'desktop-service', `b${new URL(start.origin).port}.json`);
+    const studio: Studio = {
+      origin,
+      home,
+      headers: { cookie, origin },
+      // The Service starts a killed backend again, so it is paused until `startBackend` to hold the outage open.
+      stopBackend: async () => {
+        const leader = processId(execFileSync('pgrep', ['-f', '--', `--desktop-record ${record}`]).toString(), 'backend');
+        service.kill('SIGSTOP');
+        process.kill(-leader, 'SIGKILL');
+        await expect.poll(healthy).toBe(false);
+      },
+      startBackend: async () => {
+        service.kill('SIGCONT');
+        await expect.poll(healthy, { timeout: launchTimeout }).toBe(true);
+      },
+      serviceLog,
+      logMark,
+      connect: (context) => connect(context, studio, control, start.origin),
+    };
+    return { studio, close };
+  } catch (error) {
+    await close().catch(() => undefined);
+    throw error;
+  }
+}
+
+function processId(text: string, owner: string): number {
+  const pid = Number(text.trim());
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error(`Invalid isolated ${owner} PID`);
+  return pid;
+}
+
+/**
+ * Gives `context`'s windows the Studio's session, and the start window's host as the native client gives it: Open
+ * Folder reads the folder the test chose and asks the Service to open it, and the window follows its ticket.
+ */
+async function connect(context: BrowserContext, studio: Studio, control: string, backend: string) {
+  const [name, value] = studio.headers.cookie.split('=');
+  await context.addCookies([{ name, value, url: studio.origin, httpOnly: true, sameSite: 'Strict' }]);
+  // A page's own requests name its origin; so do the ones a test sends with the page's request context.
+  await context.setExtraHTTPHeaders({ origin: studio.origin });
+  await context.exposeBinding('__feedbaxChooseFolder', async () => {
+    const folder = await readFile(folderChoice(studio.home), 'utf8').catch(() => undefined);
+    if (folder === undefined) return null;
+    const opened = await serviceTicket(control, { project_folder: folder.trim() });
+    return `${opened.origin === backend ? studio.origin : opened.origin}/_desktop/connect#${opened.ticket}`;
+  });
+  await context.addInitScript(() => {
+    const host = window as Window & { __feedbaxChooseFolder?(): Promise<string | null> };
+    Object.defineProperty(window, '__FEEDBAX_STUDIO_START__', {
+      configurable: true,
+      value: { openFolder: async () => { const connect = await host.__feedbaxChooseFolder!(); if (connect !== null) location.assign(connect); } },
+    });
+  });
 }
 
 /**
@@ -437,14 +541,32 @@ async function attachServiceLog(info: TestInfo, log: string) {
 
 const failed = (info: TestInfo) => info.status !== info.expectedStatus;
 
+/** Connects a test's windows to its Studio as a native window is connected. */
+async function connectedContext({ context, studio }: { context: BrowserContext; studio: Studio }, use: () => Promise<void>) {
+  await studio.connect(context);
+  await use();
+}
+
+/** A test's requests from outside the browser, with its Studio's session. */
+async function studioRequest(
+  { playwright, studio }: { playwright: PlaywrightWorkerArgs['playwright']; studio: Studio },
+  use: (request: APIRequestContext) => Promise<void>,
+) {
+  const request = await playwright.request.newContext({ baseURL: studio.origin, extraHTTPHeaders: studio.headers });
+  await use(request);
+  await request.dispose();
+}
+
 /** Each worker owns one Studio; tests in the worker share its home and job host, and each leaves the queue empty. */
-export const test = traced.extend<{ settledJobs: void; memberLabels: MemberLabels; serviceLog: void }, WorkerFixtures>({
+export const test = traced.extend<{ connectedContext: void; settledJobs: void; memberLabels: MemberLabels; serviceLog: void }, WorkerFixtures>({
+  connectedContext: [connectedContext, { auto: true }],
+  request: studioRequest,
   // The worker's Studio log from this test's start on. The checks that run as a test ends depend on it, so it is read
   // after them and a failure of theirs attaches it too.
   serviceLog: [async ({ studio }, use, info) => {
-    const start = studio.serviceLog().length;
+    const since = studio.logMark();
     await use();
-    if (failed(info)) await attachServiceLog(info, studio.serviceLog().slice(start) + await workerLogs(studio.home));
+    if (failed(info)) await attachServiceLog(info, since() + await workerLogs(studio.home));
   }, { auto: true }],
   memberLabels: [async ({ context, studio, serviceLog: _ }, use) => checkMemberLabels({ context, studio }, use), { auto: true }],
   settledJobs: [async ({ studio, serviceLog: _ }, use) => {
@@ -453,8 +575,8 @@ export const test = traced.extend<{ settledJobs: void; memberLabels: MemberLabel
   }, { auto: true }],
   studioBackend: ['app', { scope: 'worker', option: true }],
   studioFrontend: ['preview', { scope: 'worker', option: true }],
-  studio: [async ({ studioBackend, studioFrontend }, use) => {
-    const { studio, close } = await launchStudio(studioBackend, studioFrontend);
+  studio: [async ({ studioBackend, studioFrontend, browser }, use) => {
+    const { studio, close } = await launchStudio(studioBackend, studioFrontend, browser);
     try {
       await use(studio);
     } finally {
@@ -475,10 +597,12 @@ async function workerLogs(home: string) {
 }
 
 /** Each test owns its Studio, for tests that stop and restart the backend. */
-export const isolatedTest = traced.extend<{ studio: Studio; memberLabels: MemberLabels }>({
+export const isolatedTest = traced.extend<{ studio: Studio; connectedContext: void; memberLabels: MemberLabels }>({
+  connectedContext: [connectedContext, { auto: true }],
+  request: studioRequest,
   memberLabels: [checkMemberLabels, { auto: true }],
-  studio: [async ({}, use, info) => {
-    const { studio, close } = await launchStudio('app', 'preview');
+  studio: [async ({ browser }, use, info) => {
+    const { studio, close } = await launchStudio('app', 'preview', browser);
     try {
       await use(studio);
     } finally {

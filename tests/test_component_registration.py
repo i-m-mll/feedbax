@@ -14,16 +14,16 @@ from pydantic import BaseModel, Field, ConfigDict
 from feedbax.builtins.runtime.channel import Channel
 from feedbax.builtins.runtime.components import Gain
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
+from feedbax.builtins.templates.cde_templates import cde_controller_spec
+from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.compiler.builders import build_component
-from feedbax.compiler.serialization import graph_to_spec
-from feedbax.models.cde import cde_controller
 from feedbax.runtime.graph import Component
 from feedbax.contracts.portable import Ports, ComponentOptions
 from feedbax.contracts.component import PortType
 from feedbax.contracts.component_presentation import PresentationOverride
 from tests.support.graph_compiler_test_support import spec_to_graph
 from feedbax.contracts.representation import REPRESENTATION_SCHEMA_VERSION
-from tests.support.application_registry import application_registries, installed_component_registry
+from tests.support.application_registry import installed_component_registry
 
 
 class _PrototypeSource(Component):
@@ -158,7 +158,7 @@ def test_component_pack_collision_leaves_no_partial_registration() -> None:
 
     registry = installed_component_registry()
     register_owners(registry, "test", PluginGain)
-    with pytest.raises(ValueError, match="reserved"):
+    with pytest.raises(ValueError, match="already registered"):
         register_owners(registry, "test", _PluginGain, PluginGain)
     assert registry.get("test._PluginGain") is None
     register_owners(registry, "test", _PluginGain)
@@ -283,17 +283,17 @@ def test_cde_standard_template_matches_recurrent_cde_first_step() -> None:
     meta = registry.get("feedbax.CDEStandard")
     assert meta is not None
     graph = spec_to_graph(meta.template_graph, registry)
-    net = cde_controller(
-        obs_dim=1,
-        hidden_dim=1,
-        out_size=1,
-        vf_width=128,
-        vf_depth=1,
-        decay=0.0,
-        use_anti_nf=False,
-        key=jax.random.PRNGKey(42),
-        components=application_registries().components,
-    )
+    field_key, readout_key, _, _ = jax.random.split(jax.random.PRNGKey(42), 4)
+    net = compile_graph(
+        GraphDocument(
+            graph=cde_controller_spec(
+                obs_dim=1, hidden_dim=1, out_size=1, vf_width=128, vf_depth=1,
+                decay=0.0, use_anti_nf=False,
+            )
+        ),
+        registry,
+        initialization_keys={("vf",): field_key, ("linear",): readout_key},
+    ).graph
     graph = eqx.tree_at(lambda g: g.nodes["vf"].linears, graph, net.nodes["vf"].linears)
     graph = eqx.tree_at(lambda g: g.nodes["linear"].layer, graph, net.nodes["linear"].layer)
 
@@ -567,7 +567,7 @@ def test_absent_downstream_owner_fails_with_actionable_message() -> None:
     assert "rlrmp.LegacyGain" in message
 
 
-def test_loaded_owner_without_migration_edge_fails_with_version_context() -> None:
+def test_loaded_owner_refuses_a_type_it_does_not_declare() -> None:
     class CurrentGain(Gain):
         pass
 
@@ -575,21 +575,17 @@ def test_loaded_owner_without_migration_edge_fails_with_version_context() -> Non
     register_owners(registry, "rlrmp", CurrentGain)
     with pytest.raises(ValueError) as exc_info:
         spec_to_graph(_single_node_spec("rlrmp.UnsupportedGain", {"gain": 1.0}), registry)
-    message = str(exc_info.value)
-    assert "No component migration registered" in message
-    assert "owner='rlrmp'" in message
-    assert "rlrmp.UnsupportedGain" in message
+    assert "Unknown component type 'rlrmp.UnsupportedGain'" in str(exc_info.value)
 
 
-def test_unsupported_component_parameter_schema_fails_with_current_version() -> None:
+def test_other_revision_is_refused_with_both_revisions() -> None:
     registry = installed_component_registry()
 
     with pytest.raises(ValueError) as exc_info:
         registry.resolve_component_spec("feedbax.Gain", {"scale": 1.0}, revision=999)
-    message = str(exc_info.value)
-    assert "No component migration registered" in message
-    assert "999" in message
-    assert "current_revision=1" in message
+    assert str(exc_info.value) == (
+        "Component 'feedbax.Gain' is written at revision 999; its current revision is 1"
+    )
 
 
 class _TypedGainParams(BaseModel):
@@ -604,11 +600,7 @@ class _TypedGain(Gain):
 def test_downstream_typed_model_is_the_only_schema_source() -> None:
     registry = installed_component_registry()
     register_owners(registry, "downstream", _TypedGain)
-    graph = spec_to_graph(_single_node_spec("downstream._TypedGain", {"gain": 4.5}), registry)
-    serialized = graph_to_spec(graph, registry)
-    assert serialized.nodes["component"].type == "downstream._TypedGain"
-    assert serialized.nodes["component"].revision == 1
-    assert serialized.nodes["component"].params == {"gain": 4.5}
+    spec_to_graph(_single_node_spec("downstream._TypedGain", {"gain": 4.5}), registry)
     with pytest.raises(ValueError, match="valid number"):
         registry.resolve_component_spec("downstream._TypedGain", {"gain": "4.5"})
 

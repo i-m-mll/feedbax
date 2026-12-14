@@ -6,19 +6,13 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from feedbax.contracts.base import (
-    canonical_json_bytes,
-    sha256_bytes,
-)
+from feedbax.contracts.base import canonical_json_bytes, sha256_bytes
 from feedbax.contracts.manifest import (
     SpecPayload,
     load_manifest,
     migrate_spec_payload,
 )
 from feedbax.contracts.migrations import (
-    SchemaMigration,
-    SpecSchemaFamily,
-    SpecSchemaRegistry,
     UnknownSpecFamily,
     UnsupportedSpecVersion,
 )
@@ -110,49 +104,3 @@ def test_migrate_spec_payload_rejects_external_inline_schema_mismatch() -> None:
         )
 
     assert "training_spec" in str(excinfo.value)
-
-
-def test_generic_spec_payload_migration_records_non_graph_source_hash() -> None:
-    registry = SpecSchemaRegistry()
-    registry.register_family(
-        SpecSchemaFamily(
-            kind="DemoSpec",
-            schema_id="feedbax.spec.demo",
-            current_version="feedbax.spec.demo.v2",
-        )
-    )
-
-    def migrate_v1_to_v2(payload: dict[str, object]) -> dict[str, object]:
-        payload["renamed"] = payload.pop("old")
-        return payload
-
-    registry.register_migration(
-        "DemoSpec",
-        SchemaMigration(
-            source_version="demo.v1",
-            target_version="feedbax.spec.demo.v2",
-            migration_id="demo-spec-v1-to-v2",
-            migrate=migrate_v1_to_v2,
-        ),
-    )
-    legacy_inline = {"schema_version": "demo.v1", "old": 4}
-    source_sha256 = sha256_bytes(canonical_json_bytes(legacy_inline))
-
-    payload = migrate_spec_payload(
-        SpecPayload(
-            kind="DemoSpec",
-            inline=legacy_inline,
-            sha256=source_sha256,
-        ),
-        path="demo_spec",
-        registry=registry,
-    )
-
-    assert payload.schema_id == "feedbax.spec.demo"
-    assert payload.schema_version == "feedbax.spec.demo.v2"
-    assert payload.inline == {"schema_version": "feedbax.spec.demo.v2", "renamed": 4}
-    assert payload.sha256 == sha256_bytes(canonical_json_bytes(payload.inline))
-    assert payload.source_sha256 == source_sha256
-    assert [record.migration_id for record in payload.migration_records] == ["demo-spec-v1-to-v2"]
-    assert payload.migration_records[0].metadata["spec_payload_kind"] == "DemoSpec"
-    assert payload.migration_records[0].metadata["spec_payload_path"] == "demo_spec"

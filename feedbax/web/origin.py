@@ -44,7 +44,3 @@ def _loopback(host: str | None) -> bool:
     except ValueError:
         return False
 
-
-def frontend_origins(port: int) -> frozenset[str]:
-    """The origins of a Studio frontend served on loopback ``port``."""
-    return frozenset(f"http://{name}:{port}" for name in ("localhost", "127.0.0.1"))

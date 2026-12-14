@@ -167,7 +167,7 @@ def restore(store: ImmutableArtifactBlobProvider, record: str | None) -> Restore
         store.journal(*(f"objects/{path.rsplit('/', 1)[1]}" for path in files if path.startswith("artifacts/")))
         put = trash.put_back(store.root, name)
         refs, moved = [], []
-        for item in (*found.plan.attempts, *found.plan.releases):
+        for item in found.plan.subjects:
             for entry in item.refs:
                 if store.compare_and_swap_ref(entry.name, expected=entry.after, replacement=entry.before):
                     refs.append(entry.name)

@@ -153,17 +153,12 @@ def graph_at_model_precision(graph: GraphSpec) -> GraphSpec:
         else wire.model_copy(update={"recurrent_initializer": precise(wire.recurrent_initializer)})
         for wire in graph.wires
     ]
-    adapters = [
-        adapter if adapter.payload_dtype is None
-        else adapter.model_copy(update={"payload_dtype": _model_float_dtype(adapter.payload_dtype)})
-        for adapter in graph.additive_channel_adapters
-    ]
     subgraphs = graph.subgraphs and {
         name: graph_at_model_precision(subgraph) if isinstance(subgraph, GraphSpec) else subgraph
         for name, subgraph in graph.subgraphs.items()
     }
     converted = graph.model_copy(update={
-        "nodes": nodes, "wires": wires, "additive_channel_adapters": adapters, "subgraphs": subgraphs,
+        "nodes": nodes, "wires": wires, "subgraphs": subgraphs,
     })
     return graph if converted == graph else converted
 

@@ -18,9 +18,8 @@ from feedbax.web.serve import OWNER_VARIABLE, RULES_VARIABLE, end_with_owner, se
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
-    from starlette.types import ASGIApp
-
     from feedbax.desktop.release import Release
+    from feedbax.desktop.transport import DesktopTransport
     from feedbax.host import HostClient
     from feedbax.project_location import ProjectFolderLocation
     from feedbax.web.services.remote_runs import RemoteRunsOwner, StudioRemoteRuns
@@ -29,9 +28,13 @@ if TYPE_CHECKING:
 RECORD_VARIABLE = "FEEDBAX_STUDIO_DESKTOP_RECORD"
 
 
-def desktop_app() -> ASGIApp:
+DESKTOP_APP = "feedbax.desktop.serve:desktop_app"
+
+
+def desktop_app(*, remote_runs: RemoteRunsOwner | None = None) -> DesktopTransport:
     """Studio's application and frontend for the backend that the supervisor's record describes. The home backend of an
-    installed Studio first checks the release's runtime, and owns the app's remote runs."""
+    installed Studio first checks the release's runtime, and owns the app's remote runs; a browser test's stand-in gives
+    its own ``remote_runs``."""
     end_with_owner()
     from feedbax.host.source import host_source
 
@@ -61,10 +64,11 @@ def desktop_app() -> ASGIApp:
     # The home backend of an installed Studio runs the release's interpreter, which its Host runs.
     host = HostClient(interpreter=Path(sys.executable) if release is not None else None)
     owner = load_remote_runs(AppPaths.resolve(instance_root=release.fixture_root), release) if release is not None else None
-    remote_runs: RemoteRunsOwner | None = (
-        owner if owner is not None
-        else RemoteRunsClient(record.remote_runs, record.remote_records) if record.remote_runs is not None else None
-    )
+    if remote_runs is None:
+        remote_runs = (
+            owner if owner is not None
+            else RemoteRunsClient(record.remote_runs, record.remote_records) if record.remote_runs is not None else None
+        )
 
     def recorded_folders() -> Iterator[ProjectFolderLocation]:
         return (ProjectFolderLocation(folder.path, folder.inode) for folder in BackendRecord.read(path).folders)
@@ -140,7 +144,8 @@ def working(host: HostClient, remote_runs: StudioRemoteRuns | None, folders: Ite
     return any(job["project"] in projects for job in jobs)
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv: list[str] | None = None, *, app: str = DESKTOP_APP) -> None:
+    """Serve the application factory ``app`` names: `DESKTOP_APP`, or a browser test's stand-in for it."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fd", type=int, required=True, help="serve on this inherited listening socket")
     parser.add_argument("--owner", type=int, required=True, help="exit when this process exits")
@@ -158,7 +163,7 @@ def main(argv: list[str] | None = None) -> None:
         origin = Endpoint(listener.getsockname()[1], "").origin
         with socket.socket(fileno=args.control_fd) as control, rules_process({origin}) as rules:
             os.environ[RULES_VARIABLE] = rules
-            serve("feedbax.desktop.serve:desktop_app", [listener, control], supervise=not installed)
+            serve(app, [listener, control], supervise=not installed)
 
 
 if __name__ == "__main__":

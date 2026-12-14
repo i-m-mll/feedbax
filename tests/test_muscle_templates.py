@@ -17,13 +17,15 @@ import numpy as np
 import pytest
 
 from feedbax.compiler import GraphDocument, compile_graph
-from feedbax.compiler.serialization import graph_to_spec
 from tests.support.application_registry import application_registries, installed_component_registry
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
 from feedbax.runtime.graph import init_state_from_component
 from feedbax.builtins.mechanics.muscles.relu_muscle import ReluMuscle
 from feedbax.builtins.mechanics.muscles.thelen_muscle import RigidTendonHillMuscleThelen
-from feedbax.mechanics.templates import Arm6MuscleRigidTendon, PointMass8MuscleRelu
+from feedbax.builtins.templates.muscle_templates import (
+    arm_6muscle_rigid_tendon_graph,
+    point_mass_8muscle_relu_graph,
+)
 from feedbax.mechanics.geometry import (
     PointMassRadialGeometry,
     TwoLinkArmMuscleGeometry,
@@ -58,14 +60,18 @@ def thelen_muscle():
     )
 
 
+def _compiled(spec):
+    return compile_graph(GraphDocument(graph=spec), application_registries().components).graph
+
+
 @pytest.fixture
 def arm_template():
-    return Arm6MuscleRigidTendon(dt=0.01, components=application_registries().components)
+    return _compiled(arm_6muscle_rigid_tendon_graph(dt=0.01))
 
 
 @pytest.fixture
 def pointmass_template():
-    return PointMass8MuscleRelu(dt=0.01, components=application_registries().components)
+    return _compiled(point_mass_8muscle_relu_graph(dt=0.01))
 
 
 # ============================================================================
@@ -139,7 +145,7 @@ class TestReluMuscle:
 # ============================================================================
 
 
-def test_thelen_graph_rollout_and_roundtrip_match_independent_muscles(key):
+def test_thelen_graph_rollout_matches_independent_muscles(key):
     inputs = {
         "excitation": jnp.array([[0.8, 0.1], [0.2, 0.9], [0.5, 0.3]]),
         "musculotendon_length": jnp.array([[0.22, 0.18], [0.19, 0.23], [0.21, 0.20]]),
@@ -213,12 +219,6 @@ def test_thelen_graph_rollout_and_roundtrip_match_independent_muscles(key):
             )
 
     assert_rollout_matches(graph)
-    exported = GraphSpec.model_validate_json(graph_to_spec(graph, registry).model_dump_json())
-    exported_params = exported.nodes["muscle"].params
-    assert exported_params["n_muscles"] == 2
-    assert exported_params["initial_activation"] == pytest.approx(params["initial_activation"])
-    reloaded = compile_graph(GraphDocument(graph=exported), registry, input_prototypes).graph
-    assert_rollout_matches(reloaded)
 
 
 class TestThelenMuscle:
@@ -373,7 +373,7 @@ class TestArm6MuscleRigidTendon:
                 ),
             )
         )
-        arm = Arm6MuscleRigidTendon(geometry=geometry, components=application_registries().components)
+        arm = _compiled(arm_6muscle_rigid_tendon_graph(geometry=geometry))
         state = init_state_from_component(arm)
         angular_velocities = jnp.array([-0.2, 0.4], dtype=dtype)
         poses = jnp.array([[0.1, q] for q in (0.3, -0.3, 0.005, -0.005, 0.0)], dtype=dtype)

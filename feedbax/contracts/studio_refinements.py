@@ -214,22 +214,6 @@ CROSS_FIELD_REFINEMENTS: dict[str, tuple[CrossFieldRefinement, ...]] = {
     "StoredCompositeComponent": (_COMPOSITE_PHYSICAL_INTERFACE,),
     "ModelDocument": (_ROOT_SIGNAL_INTERFACE, _ROOT_MEMBERS_UNEXPOSED),
     "StoredModelDocument": (_ROOT_SIGNAL_INTERFACE, _ROOT_MEMBERS_UNEXPOSED),
-    "AdditiveGraphChannelTargetSpec": (
-        CrossFieldRefinement(
-            "additive-target.edge-source",
-            "edge additive channel adapters require source_node and source_port",
-            lambda value: value.kind == "edge"
-            and (value.source_node is None or value.source_port is None),
-            "value.kind === 'edge' && (value.source_node == null || value.source_port == null)",
-        ),
-        CrossFieldRefinement(
-            "additive-target.input-source",
-            "input additive channel adapters must not set source_node/source_port",
-            lambda value: value.kind == "input"
-            and (value.source_node is not None or value.source_port is not None),
-            "value.kind === 'input' && (value.source_node != null || value.source_port != null)",
-        ),
-    ),
     "StudioValueEnumerableSpec": (
         CrossFieldRefinement(
             "value-enumerable.list-values",

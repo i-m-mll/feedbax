@@ -5,12 +5,15 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from feedbax.compiler.serialization import graph_to_spec
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.mechanics.geometry import PointMassRadialGeometry, TwoLinkArmMuscleGeometry
 from feedbax.builtins.mechanics.muscles.relu_muscle import ReluMuscle
 from feedbax.builtins.mechanics.muscles.thelen_muscle import RigidTendonHillMuscleThelen
-from feedbax.mechanics.templates import Arm6MuscleRigidTendon, PointMass8MuscleRelu
+from feedbax.builtins.templates.muscle_templates import (
+    arm_6muscle_rigid_tendon_graph,
+    point_mass_8muscle_relu_graph,
+)
+from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.runtime.graph import Graph, init_state_from_component
 from tests.support.application_registry import application_registries, installed_component_registry
 from tests.support.graph_compiler_test_support import spec_to_graph
@@ -34,30 +37,24 @@ def test_native_muscles_match_independent_actuator_steps(registry, custom, arm):
                 [0.23, 0.22, 0.25],
             )
             params.update(optimal_muscle_length=0.11, tendon_slack_length=0.0)
-        graph = Arm6MuscleRigidTendon(**params, geometry=geometry, components=application_registries().components)
+        template = arm_6muscle_rigid_tendon_graph(**params, geometry=geometry)
         reference = RigidTendonHillMuscleThelen(**params)
         if not custom:
             portable = registry.get("feedbax.RigidTendonHillMuscleThelen").params.build({})
             assert portable.n_muscles == reference.n_muscles == 1
             assert portable.tendon_slack_length == reference.tendon_slack_length == 0.1
-            legacy = registry.resolve_component_spec(
-                "feedbax.RigidTendonHillMuscleThelen", {}, revision=1
-            )
-            assert legacy.params["n_muscles"] == 6
-            assert legacy.params["tendon_slack_length"] == 0.2
         output = "torques"
     else:
         if custom:
             params.update(tau_activation=0.024, tau_deactivation=0.039)
         n_pairs = 3 if custom else 4
         geometry = PointMassRadialGeometry(n_pairs)
-        graph = PointMass8MuscleRelu(**params, n_pairs=n_pairs, components=application_registries().components)
+        template = point_mass_8muscle_relu_graph(**params, n_pairs=n_pairs)
         reference = ReluMuscle(**params)
         output = "force_2d"
 
+    graph = compile_graph(GraphDocument(graph=template), application_registries().components).graph
     assert isinstance(graph, Graph)
-    spec = GraphSpec.model_validate_json(graph_to_spec(graph, registry).model_dump_json())
-    graph = spec_to_graph(spec, registry)
     graph_state = init_state_from_component(graph)
     count = geometry.n_muscles
     reference_states = [init_state_from_component(reference) for _ in range(count)]
@@ -126,20 +123,12 @@ def test_registry_muscle_template_executes_rewired_interior(registry, name, coun
         for wire in generator.wires
     ]})}})
     rewired = spec_to_graph(edited, registry)
-    restored_spec = GraphSpec.model_validate_json(
-        graph_to_spec(rewired, registry).model_dump_json()
-    )
-    restored = spec_to_graph(restored_spec, registry)
 
     key = jax.random.key(12)
     inputs = {"excitation": jnp.zeros(count).at[0].set(0.8)}
     before, _ = original(inputs, init_state_from_component(original), key=key)
     after, _ = rewired(inputs, init_state_from_component(rewired), key=key)
-    roundtripped, _ = restored(inputs, init_state_from_component(restored), key=key)
 
     assert before["activations"][0] > before["activations"][1]
     assert after["activations"][0] < after["activations"][1]
     assert not np.allclose(before[force_port], after[force_port])
-    assert restored_spec.nodes["generator"].params == {}
-    for port in original.output_ports:
-        np.testing.assert_array_equal(after[port], roundtripped[port])

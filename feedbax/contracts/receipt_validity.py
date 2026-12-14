@@ -1,14 +1,12 @@
 """Receipt-bound evidence of change and notices of provenance."""
 
-from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import RegistryBinding, SourceDifference, SourcePath
-from feedbax.contracts.computation_validity import ComputationChange, PrefixDrift
-from feedbax.contracts.request_refs import ContentRef, Name, ReferenceValue, RequestId, Sha256
+from feedbax.contracts.request_refs import ContentRef, Name, ReferenceValue, Sha256
 
 
 class RegistryDifference(ReferenceValue):
@@ -49,39 +47,6 @@ class OutputFormDifference(ReferenceValue):
     role: Name
     before: str
     after: str
-
-
-type CheckDomain = Literal["code", "environment"]
-
-
-type EnvironmentChange = Literal[
-    "arguments", "rejected_update", "output_shape_or_dtype", "numerical_drift", "nonfinite_outputs",
-]
-"""What a repeated computation found different under the present environment."""
-
-
-class CheckOutcome(ReferenceValue):
-    """A check's finding. Code that differs names its changes; a repeated prefix names its change and drift."""
-
-    outcome: Literal["equal", "different", "unavailable"]
-    detail: Name | None = None
-    changes: tuple[ComputationChange, ...] = ()
-    change: EnvironmentChange | None = None
-    drift: PrefixDrift | None = None
-
-
-class ValidityCheckEvidence(ReferenceValue):
-    code: CheckOutcome | None = None
-    environment: CheckOutcome | None = None
-
-
-class ResultReplay(ReferenceValue):
-    """One successful receipt to replay under the present code or environment."""
-
-    store_root: Path
-    request_id: RequestId
-    receipt: ContentObjectRef
-    checks: Annotated[tuple[CheckDomain, ...], Field(min_length=1)]
 
 
 type ValidityReason = Annotated[FileDifference | InputDifference | OutputFormDifference, Field(discriminator="kind")]

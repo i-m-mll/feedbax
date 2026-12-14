@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import ClassVar
-
 import pytest
 from pydantic import ValidationError
 
@@ -27,9 +25,8 @@ from feedbax.contracts.array_values import (
 from feedbax.contracts.migrations import (
     UnsupportedSpecVersion,
     migrate_graph_spec,
-    migrate_structured_spec_payload,
 )
-from tests.support.application_registry import installed_component_registry, registry_bundle_fixture as registry_bundle_fixture
+from tests.support.application_registry import registry_bundle_fixture as registry_bundle_fixture
 
 
 def _current_graph_payload() -> dict[str, object]:
@@ -116,55 +113,6 @@ def test_acausal_graph_spec_rejects_unknown_extra_fields() -> None:
         AcausalGraphSpec.model_validate({**_acausal_graph_payload(), "unknown": True})
 
 
-def test_nested_acausal_reader_preserves_component_revisions_through_containers(tmp_path):
-    from feedbax.contracts.component_history import Change, History
-    from tests.support.component_owners import register_owners
-    from feedbax.contracts.portable import Ports
-    from feedbax.runtime.graph import Component
-
-    class ReaderOwner(Component):
-        value: int = 0
-        ports: ClassVar = Ports({}, {})
-
-        def __call__(self, inputs, state, *, key):
-            return {}, state
-
-    from feedbax.builtins.acausal.translational import Mass
-
-    class ReaderMass(Mass):
-        def __init__(self, name: str, value: int = 0):
-            super().__init__(name=name)
-            self.value = value
-
-    history = History(Change(2, migrate=lambda params: {"value": params["value"] + 1}))
-    ReaderOwner.component_history = ReaderMass.component_history = history
-    registry = installed_component_registry()
-    register_owners(registry, "reader", ReaderOwner, ReaderMass)
-    physical_node = {"type": "reader.ReaderMass", "params": {"value": 0}, "revision": 1}
-    inner = {
-        "schema_id": ACAUSAL_GRAPH_SCHEMA_ID,
-        "physical_domain": "translational",
-        "nodes": {"owner": physical_node},
-        "solver": {"solver_type": "euler", "dt": 0.001},
-    }
-    acausal = {
-        **inner,
-        "schema_version": ACAUSAL_GRAPH_SCHEMA_VERSION,
-        "nodes": {"owner": physical_node, "child": {"type": "feedbax.AcausalSystem"}},
-        "subgraphs": {"child": inner},
-    }
-    direct = migrate_structured_spec_payload(
-        "AcausalGraphSpec", acausal, component_registry=registry
-    )
-    expected = {"type": "reader.ReaderMass", "params": {"value": 1}, "revision": 2}
-    graph = direct.payload
-    assert graph["schema_version"] == ACAUSAL_GRAPH_SCHEMA_VERSION
-    assert {key: graph["nodes"]["owner"][key] for key in expected} == expected
-    nested = graph["subgraphs"]["child"]
-    assert nested["schema_version"] == ACAUSAL_GRAPH_SCHEMA_VERSION
-    assert {key: nested["nodes"]["owner"][key] for key in expected} == expected
-
-
 @pytest.mark.parametrize("version", ["feedbax.spec.acausal_graph.v0", "feedbax.spec.acausal_graph.v1"])
 def test_older_acausal_graph_versions_are_refused_in_nested_graphs(version) -> None:
     with pytest.raises(UnsupportedSpecVersion) as excinfo:
@@ -181,8 +129,9 @@ def test_older_acausal_graph_versions_are_refused_in_nested_graphs(version) -> N
         )
 
     message = str(excinfo.value)
-    assert "family='AcausalGraphSpec'" in message
-    assert f"source_version={version!r}" in message
+    assert "kind='AcausalGraphSpec'" in message
+    assert f"found_version={version!r}" in message
+    assert f"expected_version={ACAUSAL_GRAPH_SCHEMA_VERSION!r}" in message
 
 
 def test_nested_acausal_subgraphs_validate_recursively() -> None:

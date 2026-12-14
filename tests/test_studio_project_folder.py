@@ -1189,8 +1189,8 @@ def test_list_projects_reads_authored_folders_without_opening_or_creating_them(t
     assert response.status_code == 200, response.text
     assert response.headers["Cache-Control"] == "no-store"
     listed, unreadable = response.json()["projects"]
-    assert {key: unreadable[key] for key in ("folder", "place", "unreadable")} == {
-        "folder": str(invalid.resolve()), "place": "home", "unreadable": True,
+    assert {key: unreadable[key] for key in ("folder", "unreadable")} == {
+        "folder": str(invalid.resolve()), "unreadable": True,
     }
     assert listed["name"] == "current-project-name"
     assert listed["folder"] == str(folder.resolve())

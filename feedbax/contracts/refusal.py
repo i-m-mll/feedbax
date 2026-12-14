@@ -1042,22 +1042,6 @@ class JobMissing(Refusal, code="job_missing", text="Studio has no record of it."
     job: Key
 
 
-class FolderBusy(Refusal, code="folder_busy", text="{detail}", kind="conflict"):
-    """The launcher is already changing folders."""
-
-    detail: ServerText
-
-
-class FolderRefused(Refusal, code="folder_refused", text="{detail}"):
-    """The launcher refused the folder."""
-
-    detail: ServerText
-
-
-class FolderNotListed(Refusal, code="folder_not_listed", text="That folder is not listed."):
-    pass
-
-
 class JobActivityStopped(
     Refusal, code="job_activity_stopped", text="Studio is not following runs now.", kind="unavailable",
 ):

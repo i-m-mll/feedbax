@@ -64,12 +64,12 @@ SERVER_TEXT_CODES = frozenset({
     "studio_not_running", "studio_unreachable", "unbound_required", "undeclared_metric",
     "unknown_address", "unknown_result", "unknown_row", "unknown_run", "unknown_schema", "unknown_selector",
     "unknown_side_run", "unsupported_plan",
-    "folder_busy", "folder_refused", "help_edit_refused", "replay_refused", "session_refused",
+    "help_edit_refused", "replay_refused", "session_refused",
     "admission_changed", "checkpoint_unreadable", "collected_attempt_unreadable", "host_database_unconvertible",
     "runtime_unavailable", "store_unreadable",
 })
 """The codes whose text is still a sentence the server wrote. A code leaves this list when its sentence becomes
-parameters; no code joins it except one that passes on another record's sentence by the plan (the launcher's, a machine session's, a help edit's, a replay's, and the Host's Store reads)."""
+parameters; no code joins it except one that passes on another record's sentence by the plan (a machine session's, a help edit's, a replay's, and the Host's Store reads)."""
 
 
 def test_no_new_code_states_its_problem_in_server_text() -> None:

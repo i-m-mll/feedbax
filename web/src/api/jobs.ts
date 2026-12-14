@@ -1,4 +1,4 @@
-import { ApiRequestError, asApiRequestError, requestJson, requestResponse, sentBody } from '@/api/request';
+import { ApiRequestError, asApiRequestError, requestDone, requestJson, sentBody } from '@/api/request';
 import {
   parseContract,
   type StudioSideRunLaunch,
@@ -152,7 +152,7 @@ export function promoteSideRun(project: string, sideRun: string, revision: strin
 /** Removes a side run from the list; its result stays under its request. */
 export async function dismissSideRun(project: string, sideRun: string) {
   const path = sideRunsPath(project, sideRun);
-  await requestResponse(path, { method: 'DELETE' }).catch((error: unknown) => { throw asApiRequestError(error, path); });
+  await requestDone(path, { method: 'DELETE' }).catch((error: unknown) => { throw asApiRequestError(error, path); });
 }
 
 export function fetchExecutionTargets(kinds: readonly TargetOption['run_kinds'][number][], signal?: AbortSignal) {
@@ -272,11 +272,11 @@ export function fetchStudioJobs(signal?: AbortSignal, machines = false) {
 }
 
 export async function warmStudioWorkers() {
-  await requestResponse('/api/jobs/warm', { method: 'POST' });
+  await requestDone('/api/jobs/warm', { method: 'POST' });
 }
 
 export async function closeStudioMachine(id: string) {
-  await requestResponse(`/api/sessions/${encodeURIComponent(id)}/close`, { method: 'POST' });
+  await requestDone(`/api/sessions/${encodeURIComponent(id)}/close`, { method: 'POST' });
 }
 
 /** Changes how machine spending is approved; the backend asks the owner for Touch ID first. */
@@ -285,7 +285,7 @@ export async function changeStudioMachineSpending(change: StudioSpendingEveryRun
   const body = change.mode === 'budget'
     ? sentBody('StudioSpendingBudget', change, path, 'PUT')
     : sentBody('StudioSpendingEveryRun', change, path, 'PUT');
-  await requestResponse(path, { method: 'PUT', body });
+  await requestDone(path, { method: 'PUT', body });
 }
 
 /** Asks RunPod to email a sign-in code; the service holds the attempt until its code is checked. */
@@ -398,7 +398,7 @@ export function resumeStudioJob(project: string, jobId: string, run: StudioSaved
 /** Dismiss on `project`'s saved row `run` whose machine opening failed: its row of that opening ends. */
 export async function dismissFailedOpening(project: string, run: StudioSavedTrainKey) {
   const path = `/api/projects/${encodeURIComponent(project)}/runs/dismiss`;
-  await requestResponse(path, {
+  await requestDone(path, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(run),
   }).catch((error: unknown) => { throw asApiRequestError(error, path); });
 }

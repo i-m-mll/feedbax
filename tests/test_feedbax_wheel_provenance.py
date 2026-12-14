@@ -113,8 +113,8 @@ import sys
 sys.path.append(sys.argv[1])
 import feedbax
 from feedbax import pca
-import feedbax.models.cde as cde
-import feedbax.models.feedback as feedback
+import feedbax.builtins.runtime.feedback as feedback
+import feedbax.builtins.templates.cde_templates as cde_templates
 from feedbax.revision import assert_feedbax_revision_exact, resolve_feedbax_revision
 from feedbax.application.composition import load_application
 
@@ -125,7 +125,7 @@ assert "feedbax.aligned_velocity" in registry.operations.keys()
 assert "feedbax.VelocitySummary" in registry.figure_templates.keys()
 print(json.dumps({
     "package_root": str(Path(feedbax.__file__).resolve().parent),
-    "models": [str(Path(module.__file__).resolve()) for module in (cde, feedback, pca)],
+    "modules": [str(Path(module.__file__).resolve()) for module in (cde_templates, feedback, pca)],
     "revision": resolve_feedbax_revision(),
 }))
 """
@@ -139,7 +139,7 @@ print(json.dumps({
     package_root = Path(observed["package_root"])
     assert package_root.is_relative_to(environment)
     assert not (package_root.parent / ".git").exists()
-    assert all(Path(path).is_relative_to(environment) for path in observed["models"])
+    assert all(Path(path).is_relative_to(environment) for path in observed["modules"])
     assert observed["revision"] == revision_id
     return package_root
 

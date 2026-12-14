@@ -31,7 +31,6 @@ from feedbax.project_location import ProjectFolderLocation
 from feedbax.web.api import (
     components,
     execution,
-    folders,
     help,
     jobs,
     projects,
@@ -40,7 +39,6 @@ from feedbax.home import CACHE_VARIABLE, studio_data_root
 from feedbax.web import start_phases
 from feedbax.web.boundary import RefusalBoundary, request_failed_contract
 from feedbax.web.families import family_refused
-from feedbax.web.launcher import StudioLauncher
 from feedbax.web.services.backend_journal import backend_journal
 from feedbax.web.services.job_activity import JobActivity
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -94,15 +92,14 @@ def create_app(
     remote_runs: RemoteRunsOwner | None = None,
     automatic_run: AutomaticRun = DEFAULT_AUTOMATIC_RUN,
     quick_duration: timedelta = QUICK_RECEIPT_DURATION,
-    launcher: StudioLauncher | None = None,
     rules: str | None = None,
     host: HostClient | None = None,
     recorded_folders: Callable[[], Iterable[ProjectFolderLocation]] = tuple,
 ) -> FastAPI:
-    """Serve Studio; ``launcher`` holds the project folders opened in place, wherever they lie, and opens more, and
-    ``rules`` is the origin of the rules process the Interface asks for structure draws. ``recorded_folders`` reads the
-    folders the backend's record lists, each opened when a request names its project. Without ``host``, Studio uses
-    the Host of the home the process names, and a Host it starts there ends with this process."""
+    """Serve Studio; ``rules`` is the origin of the rules process the Interface asks for structure draws.
+    ``recorded_folders`` reads the folders the backend's record lists, each opened when a request names its project.
+    Without ``host``, Studio uses the Host of the home the process names, and a Host it starts there ends with this
+    process."""
     project_root = projects_dir if projects_dir is not None else studio_data_root() / "projects"
 
     @asynccontextmanager
@@ -176,7 +173,6 @@ def create_app(
     )
     app.add_middleware(_Answering)
     app.add_middleware(RefusalBoundary, refuse=family_refused)
-    app.state.launcher = launcher
     app.state.rules = rules
 
     app.include_router(components.router, prefix="/api/components", tags=["components"])
@@ -189,8 +185,6 @@ def create_app(
         service_log.error("Studio error %s %s", report.ref, report.model_dump_json(exclude_defaults=True))
 
     app.include_router(jobs.router)
-    if launcher is not None:
-        app.include_router(folders.router)
     app.include_router(projects.router)
     app.include_router(execution.router, prefix="/api/execution", tags=["execution"])
     app.include_router(help.router)
@@ -201,7 +195,6 @@ def create_app(
 def create_studio_app(
     *,
     remote_runs: RemoteRunsOwner | None = None,
-    launcher: StudioLauncher | None = None,
     rules: str | None = None,
     host: HostClient | None = None,
     recorded_folders: Callable[[], Iterable[ProjectFolderLocation]] = tuple,
@@ -209,6 +202,5 @@ def create_studio_app(
     """Start a Studio Service on the same JAX cache as the workers it submits to."""
     jax_cache.install(jax_cache.directory_for_host(private_directory(default_root())))
     return create_app(
-        remote_runs=remote_runs, launcher=launcher,
-        rules=rules, host=host, recorded_folders=recorded_folders,
+        remote_runs=remote_runs, rules=rules, host=host, recorded_folders=recorded_folders,
     )
