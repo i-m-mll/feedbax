@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from hashlib import sha256
 from operator import itemgetter
 from typing import TYPE_CHECKING
@@ -14,9 +14,8 @@ from feedbax._secure_fs import directory_operation
 from feedbax.host.delivery import current_delivery
 from feedbax.contracts.artifact_custody import ContentTreeRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.code_validity import ComputationUnavailable
 from feedbax.contracts.effective_success import (
-    HeldTrainSubject, Product, RequestObject, Success, last_checkpoint, read_effective_request, read_success_request,
+    HeldTrainSubject, Product, RequestObject, last_checkpoint, read_success_request,
     success_content_ref,
 )
 from feedbax.contracts.jobs import JobReceipt
@@ -30,7 +29,7 @@ from feedbax.contracts.objective_document import ObjectiveDocument
 from feedbax.contracts.outputs import Custody, custody, produced
 from feedbax.contracts.project_sources import pointer as json_pointer
 from feedbax.contracts.request_refs import (
-    BestRank, ContentRef, LastMember, ProductRef, UpdateSeriesMember, is_synthesized_model_product,
+    BestRank, ContentRef, LastMember, ProductRef, UpdateSeriesMember,
 )
 from feedbax.contracts.rollout import (
     STATES_SCHEMA, ResolvedInitialRollout, ResolvedRolloutBinding, ResolvedRolloutMember, ResolvedSynthesizedRollout,
@@ -70,7 +69,7 @@ from feedbax.contracts.rollout_request import evaluation_checkpoint_coordinates,
 from feedbax.persistence.model_input import read_synthesized_model
 from feedbax.contracts.rollout import CannotRun
 from feedbax.persistence.canonical_train import ResolvedTrainBinding, train_input_driver
-from feedbax.contracts.live_evaluate import block_sizes, block_slot
+from feedbax.contracts.live_evaluate import block_slot
 from feedbax.host import progress
 from feedbax.host.io import append
 from feedbax.host.training_worker import MemoryRefused, _Events, _Result, _error
@@ -81,7 +80,6 @@ from feedbax.validity.recording import numerical_work, record_computation, set_e
 if TYPE_CHECKING:
     from feedbax.execution.trial_resolution import PreparedTrialExecution
     from feedbax.contracts.graph import GraphSpec
-    from feedbax.contracts.receipt_validity import ResultReplay, ValidityCheckEvidence
     from feedbax.contracts.task_document import TaskSource
     from feedbax.contracts.training import DocumentTrainingRequestSpec, TrialDocuments
     from feedbax.contracts.trial_bindings import InputDriver
@@ -503,26 +501,6 @@ def rollout_dataset(
     return dataset
 
 
-def _record_rollouts(
-    prepared: PreparedRollout, computation: EvaluationComputation, block: Mapping[str, int] | None,
-) -> None:
-    """Record, without compiling or running them, the calls of a rollout run in blocks of `block` elements of each
-    dimension, or whole."""
-    from feedbax.mapped_call import prepare
-
-    kernel = prepared.scorer.kernel(capture_state=prepared.layout.capture)
-    with numerical_work():
-        call = kernel.call(_replica_graphs(prepared))
-        mapped = prepare(call)
-        static = kernel.static(call)
-        coordinate = _coordinate(prepared)
-        reads = []
-        for planned in mapped.blocks(block or mapped.sizes):
-            computation.observe(coordinate, planned, static)
-            reads.append(block_slot(coordinate, planned.elements))
-        computation.observe_reductions(coordinate, mapped, tuple(reads))
-
-
 def _rollouts(
     prepared: PreparedRollout, params: RolloutParameters, stopped: Callable[[], bool],
     *, update_axis: str | None, computation: EvaluationComputation, executables: RolloutExecutables,
@@ -731,103 +709,6 @@ def _series_product(datasets, summaries, resolved_members, objectives, params, u
         objective=objectives.pop(),
     ) if resolved_members else None
     return dataset, summary, effective
-
-
-def _replay_preparations(
-    receipt: Success, store: ImmutableArtifactBlobProvider,
-) -> Iterator[PreparedRollout]:
-    from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
-    from feedbax.persistence.evaluation_subject import terminal_train_subject_at
-
-    decoded = read_effective_request(receipt, store.get_object)
-    _, params, subject = decode_rollout_request(decoded.id, store.get_object(receipt.request.object))
-    registry = load_application().bundle
-    kept = frozenset(product.name for product in receipt.products["states"]).__contains__
-    if isinstance(subject, ContentRef):
-        refs = initial_evaluation_references(decoded.inputs)
-        yield _prepare_initial_rollout(refs, params, kept=kept, registry=registry, store=store)
-        return
-    objective_override = read_evaluation_objective(decoded, store)
-    (bound,) = receipt.inputs["subject"]
-    if is_synthesized_model_product(subject):
-        if bound.selection is None:
-            raise ValueError("Evaluate receipt lacks its exact Synthesize model selection.")
-        synthesized, producer, _ = read_synthesized_model(store, bound.selection.receipt, subject)
-        yield _prepare_synthesized_rollout(
-            store, synthesized, producer.trial_documents, params, kept=kept, registry=registry,
-            objective_override=objective_override,
-        )
-        return
-    source = bound.evaluation_subject
-    if source is None:
-        raise ValueError("Evaluate receipt lacks its exact retained checkpoint subject")
-    if source.terminal_checkpoint is not None:
-        if source.terminal_receipt is None:
-            raise ValueError("Terminal Evaluate subject lacks its exact Train success")
-        pin = terminal_train_subject_at(store, source.terminal_receipt, source.producer.id)
-        train, spec = read_terminal_train_subject(store, pin, source.producer.id)
-        last = last_checkpoint(train)
-        if last is None or last.occurrence.provenance != source.terminal_checkpoint:
-            raise ValueError("Retained Train success names a different checkpoint")
-        yield _prepare_stored_rollout(
-            store, pin.model, spec, params, last.update, kept=kept, registry=registry,
-            objective_override=objective_override,
-        )
-        return
-    for publication in source.checkpoints:
-        checkpoint, spec = read_retained_checkpoint(store, publication, source.producer)
-        yield _prepare_stored_rollout(
-            store, model_product(checkpoint), spec, params, checkpoint.clock.completed_updates, kept=kept,
-            registry=registry, objective_override=objective_override,
-        )
-
-
-def check_evaluate(replay: ResultReplay) -> ValidityCheckEvidence:
-    """Re-lower the successful receipt's exact frozen rollout inputs."""
-    from feedbax.contracts.computation_validity import ComputationDifferent, ComputationTrace, ComputationUnconfirmable
-    from feedbax.contracts.receipt_validity import CheckOutcome, ValidityCheckEvidence
-    from feedbax.persistence.effective_success import SuccessView
-    from feedbax.persistence.evidence import read_result_evidence
-    from feedbax.validity.computation import UnrecordableArguments, compare_computation
-
-    code = None
-    if "code" in replay.checks:
-        store = ImmutableArtifactBlobProvider(replay.store_root)
-        receipt = SuccessView(store).read_owned_success(replay.receipt).receipt
-        if receipt.request.id != replay.request_id or not replay.request_id.startswith("evaluate:"):
-            raise ValueError("Validity check names a different Evaluate receipt")
-        evidence = read_result_evidence(store, receipt)
-        former = evidence.trace.computation if evidence is not None else None
-        present = EvaluationComputation()
-        try:
-            for prepared in _replay_preparations(receipt, store):
-                _record_rollouts(
-                    prepared, present,
-                    block_sizes(former, _coordinate(prepared)) if isinstance(former, ComputationTrace) else None,
-                )
-        except CannotRun as error:
-            code = CheckOutcome(outcome="different", detail=str(error))
-        except UnrecordableArguments as error:
-            code = CheckOutcome(outcome="unavailable", detail=str(error))
-        else:
-            replayed = present.snapshot()
-            if isinstance(replayed, ComputationUnavailable):
-                code = CheckOutcome(outcome="unavailable", detail=replayed.detail)
-            elif former is None or replayed is None:
-                code = CheckOutcome(outcome="unavailable", detail="Evaluate has no comparable lowered execution")
-            else:
-                comparison = compare_computation(former, replayed, read_blob=store.get_object)
-                if isinstance(comparison, ComputationDifferent):
-                    code = CheckOutcome(outcome="different", changes=comparison.changes)
-                elif isinstance(comparison, ComputationUnconfirmable):
-                    code = CheckOutcome(outcome="unavailable", detail=comparison.reason)
-                else:
-                    code = CheckOutcome(outcome="equal")
-    environment = (
-        CheckOutcome(outcome="unavailable", detail="Evaluate has no qualified environment comparison profile")
-        if "environment" in replay.checks else None
-    )
-    return ValidityCheckEvidence(code=code, environment=environment)
 
 
 def _bound_members(
