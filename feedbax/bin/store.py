@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from dataclasses import replace
 import json
 import os
@@ -124,6 +125,19 @@ def _show_plan(planned: Planned, output: CommandOutput) -> None:
         return
     items = plan.attempts
     output.write(f"Plan {plan.id}")
+    if (aside := plan.set_aside) is not None:
+        output.write(
+            f"Removes the {len(aside.requests)} results the conversion set aside: {len(plan.objects)} objects "
+            f"({_size(sum(ref.size_bytes for ref in plan.objects))}), {len(aside.files)} files, {len(aside.refs)} refs, "
+            f"{len(aside.manifest_rows)} manifest rows; keeps {len(plan.shared)} shared objects "
+            f"({_size(sum(ref.size_bytes for ref in plan.shared))})"
+        )
+        kinds = Counter(_REQUEST_KINDS.get(kind := request.partition(":")[0], kind) for request in aside.requests)
+        for kind, count in sorted(kinds.items()):
+            output.write(f"{count}\t{kind}")
+        for refusal in planned.refusals:
+            output.refused(RetirementRefused(detail=refusal.detail, at=Place(path=refusal.subject)))
+        return
     if (releases := planned.selection.releases) is not None:
         removed = {ref.sha256 for ref in plan.objects}
         output.write(
@@ -168,15 +182,18 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
     from feedbax.application.stored_regions import StoredRegionRegistries
     from feedbax.persistence.liveness import keep_removed
     from feedbax.persistence.retirement import (
-        plan_release, plan_retirement, removal_roots, select_attempts,
+        plan_release, plan_retirement, plan_set_aside, removal_roots, select_attempts,
     )
 
     if (args.since or args.until) and args.host_db is None:
         raise ValueError("--since and --until select jobs of --host-db")
-    if args.not_kept is not None and (args.attempt or args.request or args.host_db):
-        raise ValueError("--not-kept selects results by the project's marks, not by --attempt, --request or --host-db")
-    if not (args.attempt or args.request or args.host_db or args.not_kept is not None):
-        raise ValueError("Name the attempts to retire with --attempt, --request or --host-db, or use --not-kept")
+    selectors = sum(map(bool, (args.attempt or args.request or args.host_db, args.not_kept is not None, args.set_aside)))
+    if selectors > 1:
+        raise ValueError("Select by --attempt, --request or --host-db, by --not-kept, or by --set-aside, not by several")
+    if not selectors:
+        raise ValueError(
+            "Name the attempts to retire with --attempt, --request or --host-db, or use --not-kept or --set-aside"
+        )
     if args.apply is not None and not args.reason:
         raise ValueError("--apply requires --reason")
     from feedbax import phases
@@ -188,6 +205,13 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
     roots = removal_roots(store, text.project, StoredRegionRegistries(registries), host, summaries)
     if roots.finished is not None:
         output.write(f"Finished the interrupted retirement of {len(roots.finished.plan.attempts)} attempts")
+    if args.set_aside:
+        return _decide(
+            plan_set_aside(
+                store, documents=roots.documents, refusals=roots.refusals, bindings=roots.bindings, summaries=summaries,
+            ),
+            args, output, keep_removed(text.configuration.settings),
+        )
     if args.not_kept is not None:
         released = _not_kept(args, output, backend)
         if isinstance(released, int):
@@ -414,7 +438,10 @@ def _show_record(
             **plan_listing(store, plan, record.shared),
         }, indent=2), file=output.stdout)
         return
-    subjects = f"{len(plan.releases)} releases" if plan.releases else f"{len(plan.attempts)} attempts"
+    subjects = (
+        f"{len(plan.set_aside.requests)} results set aside" if plan.set_aside is not None
+        else f"{len(plan.releases)} releases" if plan.releases else f"{len(plan.attempts)} attempts"
+    )
     objects = (*plan.objects, *plan.unreferenced)
     output.write(
         f"{record.retired_at.isoformat()}\t{subjects}\t{len(objects)} objects "
@@ -440,6 +467,8 @@ def _retired(text: TextProject, args: argparse.Namespace, output: CommandOutput)
                 output.write(f"{item.attempt}\t{item.request or '-'}")
             for release in record.plan.releases:
                 output.write(f"{release.attempt}\t{release.request}\t{release.label or '-'}\treleased")
+            for request in record.plan.set_aside.requests if record.plan.set_aside is not None else ():
+                output.write(f"{request}\tset aside")
         return 0
     for name, record in records:
         _show_record(store, record, output, name[:16])
@@ -449,8 +478,6 @@ def _retired(text: TextProject, args: argparse.Namespace, output: CommandOutput)
 def _converted(text: TextProject, args: argparse.Namespace, output: CommandOutput) -> int:
     """What the Store's conversion of request ids restated and what it set aside, from the one record
     `read_conversion` reads."""
-    from collections import Counter
-
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.request_restatement import read_conversion
 

@@ -583,6 +583,32 @@ def status_converted(journey: Journey) -> None:
     resume_converted(journey)
 
 
+def retire_set_aside(journey: Journey) -> None:
+    """Retire the results the conversion set aside, once a status has converted the Store and the Host has settled
+    the conversion, as on an owner's machine after the install, and the side run it restated is dismissed and retired
+    as `status converted` does: the plan names each request `feedbax store converted` lists as set aside, and once applied the Store holds none of their
+    refs or attempt files and only those of their objects the plan keeps as shared, and `feedbax store retired` shows
+    the removal with its reason and requests. Caught: a set-aside result stays in the Store, its removal goes
+    unrecorded, or it takes an object a converted result reads (the checks after it)."""
+    from feedbax.persistence.request_restatement import SET_ASIDE_REF, read_conversion
+
+    journey.succeeds("status", ".")
+    journey.jobs()
+    _history_and_side_runs_converted(journey)
+    plan = journey.succeeds("store", "retire", ".", "--set-aside")
+    left = {item["request"] for item in journey.succeeds("store", "converted", ".")["set_aside"]}
+    assert left and not plan["refusals"] and set(plan["set_aside"]["requests"]) == left, (plan, left)
+    held = read_conversion(journey.store).held
+    applied = journey.succeeds(
+        "store", "retire", ".", "--set-aside", "--apply", plan["plan"], "--reason", "set aside by the conversion",
+    )
+    assert not (journey.store.root / SET_ASIDE).exists() and journey.store.read_ref(SET_ASIDE_REF) is None
+    kept = {item["path"].rsplit("/", 1)[1] for item in plan["keeps"]}
+    assert [ref.sha256 for ref in held if journey.store.holds(ref)] == [ref.sha256 for ref in held if ref.sha256 in kept]
+    shown = journey.succeeds("store", "retired", applied["record"])
+    assert shown["reason"] == "set aside by the conversion" and set(shown["set_aside"]["requests"]) == left, shown
+
+
 def _history_and_side_runs_converted(journey: Journey) -> None:
     """The retirement made before the conversion is unchanged, listed and not restored, and of the side runs made
     before it, the one whose request it restated is named by its new record id and states its new request, and the
@@ -1054,6 +1080,7 @@ OPERATIONS: dict[str, Callable[[Journey], object]] = {
     "resume": resume,
     "resume converted": resume_converted,
     "status converted": status_converted,
+    "retire set aside": retire_set_aside,
     "add set-aside reader": add_set_aside_reader,
     "retire and side run": retire_and_side_run,
     "add reader of the held checkpoint": add_held_reader,
