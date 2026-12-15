@@ -2049,17 +2049,27 @@ def _authored_variation_problem(problem: ProjectDiagnostic, names: tuple[str, ..
     return problem
 
 
-def _written_model_address(path: str, document: str | None) -> ModelAddress | None:
-    """The member of the Model ``document`` a sweep patch at ``path`` writes, by its address or its place in the file."""
+def _written_model_address(row: ExpandedRow, path: str, document: str | None) -> tuple[ModelAddress, ...]:
+    """The members of the Model ``document`` the row's patch at ``path`` writes, by its address or its place in the
+    file. A component that states no field is given its ``fields`` whole: each of them is a member written."""
     if (target := model_field_target(path)) is not None:
-        return target.address if target.scope in (None, ("documents", document)) else None
+        return (target.address,) if target.scope in (None, ("documents", document)) else ()
     prefix = f"documents.{document}.payload."
-    return ModelAddress.at_stored_path(path[len(prefix):].split(".")) if path.startswith(prefix) else None
+    if not path.startswith(prefix):
+        return ()
+    parts = path[len(prefix):].split(".")
+    address, patch = ModelAddress.at_stored_path(parts), row.patches.get(path)
+    if (
+        isinstance(element := address.element, FieldElement) and isinstance(element.parent, ComponentElement)
+        and element.path == ("fields",) and isinstance(patch, SetValue) and isinstance(patch.value, dict)
+    ):
+        return tuple(ModelAddress.at_stored_path((*parts, name)) for name in patch.value)
+    return (address,)
 
 
 def _written_model_addresses(row: ExpandedRow, document: str | None) -> tuple[ModelAddress, ...]:
     """The members of the Model ``document`` the row's sweep or Set writes."""
-    return tuple(filter(None, (_written_model_address(path, document) for path in row.patch_origins)))
+    return tuple(address for path in row.patch_origins for address in _written_model_address(row, path, document))
 
 
 def _raw_graph_target(value: object) -> bool:
@@ -2191,6 +2201,14 @@ def _evaluated_place(path: str, problem: Problem, *, named: bool, task: str = "/
     if problem.path[:2] == ("model", "inputs"):
         return task
     return "/trial_documents/model" if named else path
+
+
+def _changed_in(component: tuple[str, ...], changed: Iterable[ModelAddress]) -> ModelAddress | None:
+    """The first field an Evaluate itself ``changed`` of the component at path ``component``."""
+    return next((
+        address for address in changed if isinstance(element := address.element, FieldElement)
+        and isinstance(element.parent, ComponentElement) and (*address.composites, element.parent.id) == component
+    ), None)
 
 
 def _model_difference_problem(
@@ -4896,7 +4914,7 @@ class _Compiler:
                 path for path in row.patch_origins
                 if (target := model_field_target(path)) is not None and target.address == problem.model_address
                 or isinstance(problem, ProjectDiagnostic)
-                and _written_model_address(path, problem.document) == problem.model_address
+                and problem.model_address in _written_model_address(row, path, problem.document)
             ]
         elif key.step and (setting := problem.path.removeprefix("payload.")).startswith("settings."):
             parts = setting.split(".")
@@ -5694,12 +5712,15 @@ class _Compiler:
                     key, document_ids.get(EVALUATION_MODEL), changed, detail,
                 ), template, key, row),), document_ids=document_ids, document_uses=document_uses, pinned_model=pinned), {}
             if (effective_model != model or differences) and not isinstance(paired, tuple):
-                if detail := self.values_without_place(
+                if misfit := self.values_without_place(
                     source_graph, model, effective_model, task, settings.input_bindings, documents.get,
                     prototypes=paired.prototypes, differences=differences,
                 ):
-                    path = EVALUATION_MODEL
-                    raise ValueError(detail)
+                    component, detail = misfit
+                    changed = _changed_in(component, (*(item.address for item in differences), *written))
+                    return _LoweredRow(None, (self.locate_sweep_problem(_model_difference_problem(
+                        key, document_ids.get(EVALUATION_MODEL), changed, detail, path=EVALUATION_MODEL if changed is None else None,
+                    ), template, key, row),), document_ids=document_ids, document_uses=document_uses, pinned_model=pinned), {}
             set_origins = {}
             if fields or differences or effective_model != model:
                 payload, settings, attached = self.evaluate_model_variation(
@@ -6227,9 +6248,9 @@ class _Compiler:
         self, graph: GraphSpec, subject: ModelDocument, named: ModelDocument, task: TaskSource,
         bindings: Mapping[str, str | None], read: Callable[[str], Document | None],
         prototypes: Mapping[tuple[str, str], object] | None = None, differences: tuple[SetField, ...] = (),
-    ) -> str | None:
-        """Why the learned values of ``graph``, the subject run's, do not go into the Model ``named`` with the run's own
-        field ``differences``, or None.
+    ) -> tuple[tuple[str, ...], str] | None:
+        """The component at which the learned values of ``graph``, the subject run's, do not go into the Model ``named``
+        with the run's own field ``differences``, and why, or None.
 
         ``prototypes`` are the inputs a graph not yet resolved is resolved for."""
         from feedbax.application.task_signals import matched_task_inputs, model_task_signals
@@ -6240,7 +6261,7 @@ class _Compiler:
 
         components = self.registries.components
 
-        def check(_read: Callable[[str], Document | None]) -> str | None:
+        def check(_read: Callable[[str], Document | None]) -> tuple[tuple[str, ...], str] | None:
             evaluated = resolve_effective_model(
                 named, components, lower_model_difference_values(named, components, differences),
                 functions=self.registries.expression_functions,
@@ -6258,8 +6279,8 @@ class _Compiler:
                 return None
             label = _component_label(subject if found.held else evaluated, found.path)
             if not found.held:
-                return f"No values for {label}."
-            return {
+                return found.path, f"No values for {label}."
+            return found.path, {
                 "absent": f"No place for {label}.",
                 "type": f"{label} is another type of component here.",
                 "revision": f"{label} is another revision of its component here.",
@@ -6342,12 +6363,18 @@ class _Compiler:
                     key, model.document if model is not None and changed in model.changed else document, changed, detail,
                 )
             fitted = (model is not None or differences) and model_source.evaluation_graph is not None
-            if fitted and (detail := self.values_without_place(
+            if fitted and (misfit := self.values_without_place(
                 model_source.evaluation_graph, model_source.model, evaluated,
                 resolve_evaluation_task(source_task, params.variation), documents.input_bindings | params.input_bindings, read,
                 differences=differences,
             )):
-                return _model_difference_problem(key, document if model is None else model.document, None, detail, path=EVALUATION_MODEL)
+                component, detail = misfit
+                changed = _changed_in(component, (
+                    *(item.address for item in differences), *(model.changed if model is not None else ()),
+                ))
+                return _model_difference_problem(
+                    key, document if model is None else model.document, changed, detail, path=EVALUATION_MODEL if changed is None else None,
+                )
             stripped, settings, attached = self.evaluate_model_variation(
                 key, stripped, params, model_source.model, evaluated, differences, source_task, read,
                 source_graph=model_source.evaluation_graph, task_labels=task_labels, fields=fields,
