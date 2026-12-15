@@ -342,7 +342,7 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
                 "SELECT request FROM session_delegations WHERE session=?", (str(request.id),),
             ).fetchone()
         assert "files" not in json.loads(stored)
-        (listed,) = openings.visibility({request.id: driver.record(request.id)})
+        (listed,) = openings.visibility()
         assert {row.job_id for row in listed.rows} == {train_id, evaluation_id}
         local_jobs = _jobs(host)
         for attempt in attempts:
