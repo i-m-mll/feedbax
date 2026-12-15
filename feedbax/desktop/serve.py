@@ -47,7 +47,7 @@ def desktop_app(*, remote_runs: RemoteRunsOwner | None = None) -> DesktopTranspo
     from feedbax.desktop.backends import BackendRecord
     from feedbax.desktop.last_seen import register_last_seen
     from feedbax.desktop.preferences import register_preferences
-    from feedbax.desktop.read_again import register_read_again
+    from feedbax.desktop.read_again import register_read_again, used_projects
     from feedbax.desktop.release import AppPaths, Release
     from feedbax.desktop.transport import DesktopTransport
     from feedbax.host import HostClient
@@ -84,11 +84,13 @@ def desktop_app(*, remote_runs: RemoteRunsOwner | None = None) -> DesktopTranspo
         register_remote_runs_control(app, remote_runs, lambda: app.state.job_service)
     register_last_seen(app, record.last_seen)
     register_command_route(app)
-    register_read_again(app)
     transport = DesktopTransport(
         app, Endpoint(record.port, record.generation), session=record.session, use=Use(record.idle_seconds),
     )
-    transport.register_end_unused(lambda: working(host, owner, recorded_folders(), app.state.project_uses))
+    transport.register_end_unused(
+        lambda: working(host, owner, recorded_folders(), app.state.project_uses), lambda: used_projects(app.state),
+    )
+    register_read_again(transport)
     transport.register_ticket_route(
         lambda: False, rebind_arrangement=register_preferences(app, record.preferences), source=source,
     )

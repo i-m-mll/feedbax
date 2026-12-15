@@ -73,13 +73,17 @@ class Writer:
         with _answers.changed:
             _answers.changed.wait_for(lambda: not _answers.underway or _answers.finishing)
 
+    def wait(self) -> None:
+        """Wait for every write submitted so far."""
+        self._thread.submit(lambda: None).result()
+
     def flush(self) -> None:
         """Wait for every write submitted so far, which no longer waits for what is underway."""
         with _answers.changed:
             _answers.finishing += 1
             _answers.changed.notify_all()
         try:
-            self._thread.submit(lambda: None).result()
+            self.wait()
         finally:
             with _answers.changed:
                 _answers.finishing -= 1

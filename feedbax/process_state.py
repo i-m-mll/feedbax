@@ -264,6 +264,10 @@ class Use:
     def used(self) -> None:
         self._last = self._clock()
 
+    @property
+    def in_use(self) -> bool:
+        return self._holders > 0
+
     def idle_in(self) -> float:
         """Seconds until the process could be idle: the whole period while something holds it, zero once it is."""
         if self._holders:

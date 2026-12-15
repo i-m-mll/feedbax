@@ -16,11 +16,13 @@ from fastapi.testclient import TestClient
 import psutil
 import pytest
 
+from feedbax._private_json import write_private_json
 from feedbax.desktop import backends
 from feedbax.desktop.backends import BackendRecord, Backends, ProjectWindow
 from feedbax.desktop.control import REMOTE_RUNS_ROUTE, Endpoint, _LocalConnection, call
 from feedbax.desktop.connection import open_window
-from feedbax.desktop.in_use import InUse, UsedProject
+from feedbax.desktop.last_use import LastUses, UsedProject
+from feedbax.desktop.preferences import plan_after_update
 from feedbax.desktop.release import FIXTURE_BUNDLE_PREFIX, AppPaths, ServiceRuntime, addressed_home
 from feedbax.desktop.serve import working
 from feedbax.desktop.transport import DesktopTransport
@@ -28,7 +30,7 @@ from feedbax.host import HostClient
 from feedbax.host.python import same_python_argv
 from feedbax.process_state import ProjectUses, Use
 from feedbax.project_environment import UvProject, environment_root
-from feedbax.project_location import ProjectFolderLocation
+from feedbax.project_location import ProjectFolderLocation, ProjectLocations
 from tests.support.desktop_idle_remote import Controller
 from tests.support.environment_project import environment_project
 from tests.support.hang import HANG_SECONDS
@@ -64,7 +66,9 @@ class _Clients:
     def end_unused(self) -> dict:
         reply = self.control.post(_END_UNUSED, json={})
         assert reply.status_code == 200, reply.text
-        return reply.json()
+        answer = reply.json()
+        assert answer.pop("projects") == []
+        return answer
 
     def exchange(self, ticket: str) -> None:
         assert self.browser.post(
@@ -191,7 +195,7 @@ class _Stubbed:
 
         def control(path, action, *, body, timeout):
             assert action == "end-unused"
-            return end_unused(self, path)
+            return {"projects": []} | end_unused(self, path)
 
         monkeypatch.setattr(backends, "project_environment", lambda project, **_: UvProject(
             environment_root(project), Path(sys.executable), tmp_path / "feedbax", {"package": "", "sha256": "current"},
@@ -635,61 +639,118 @@ def test_the_home_backend_lives_while_a_states_stream_is_held_and_ends_after_it_
             HostClient(paths.host, interpreter=None).shutdown()
 
 
+def test_a_backend_that_only_the_read_after_an_update_used_ends_at_once_and_one_a_window_asked_for_does_not():
+    """Caught: each project read after an update holds its backend for the idle period, or a window that arrives during
+    the read loses its backend when the read ends."""
+    app = _app()
+    app.state.project_folders = SimpleNamespace(locations=ProjectLocations(Path("/absent")))
+    transport = DesktopTransport(app, Endpoint.create(41236), use=Use(10, clock=lambda: 0.0))
+    transport.register_ticket_route(lambda: False)
+    transport.register_end_unused(lambda: False)
+    with ExitStack() as stack:
+        backend = _Clients(transport, stack)
+
+        def ticket() -> str:
+            reply = backend.control.post("/_desktop/ticket", json={"activity": True})
+            return json.loads(reply.text.splitlines()[-1])["ticket"]
+
+        own, window = ticket(), ticket()
+        transport.spend_ticket(own)
+        backend.exchange(window)
+        assert backend.end_unused() == {"ended": False, "idle_in": 10}
+        transport.asked = 0
+        backend.control.post("/_desktop/ticket", json={"project_file": "/absent/none.feedbax"})
+        transport.spend_ticket(ticket())
+        with transport.use.held():
+            assert backend.end_unused() == {"ended": False, "idle_in": 10}
+        assert backend.end_unused() == {"ended": True}
+
+
+def test_an_update_reads_the_projects_used_within_the_settings_period_whatever_services_ran_since(tmp_path):
+    """Caught: a use is lost with the Service that recorded it, whether it stopped or crashed; a project is read on a
+    restart, once older than Plan After Update, or at zero; the latest used is not first; or old uses stay for good."""
+    settings, path = tmp_path / "studio.json", tmp_path / "last-use.json"
+    day, now = 24 * 3600, time.time()
+
+    def use(name: str, days: float) -> UsedProject:
+        return UsedProject(path=tmp_path / name, inode=1, used=now - days * day)
+
+    def service(source: str) -> tuple[LastUses, list[str]]:
+        uses = LastUses(path, lambda: plan_after_update(settings))
+        return uses, [project.path.name for project in uses.started(source)]
+
+    first, again = service("a")
+    assert again == []
+    first.used([use("monday", 6), use("last month", 30), use("yesterday", 1)])
+    second, again = service("a")  # the first ended without a word
+    assert again == []
+    second.used([use("today", 0), use("monday", 6.5)])
+    assert service("b")[1] == ["today", "yesterday", "monday"]
+    assert service("b")[1] == []
+    write_private_json(settings, {"app": {"planAfterUpdate": 2}})
+    assert service("c")[1] == ["today", "yesterday"]
+    assert "monday" not in path.read_text()
+    write_private_json(settings, {"app": {"planAfterUpdate": 0}})
+    uses, again = service("d")
+    uses.used([use("today", 0)])
+    assert again == [] and service("e")[1] == []
+
+
 @pytest.mark.real_process(
-    "A real Service leaves the projects in use when it stops, and the Service that starts on other code starts a real"
-    " backend that reads them again."
+    "Real Services record their projects' uses, one of them killed, and the Service that starts on other code starts a"
+    " real backend for each project and ends it before the next."
 )
-def test_a_service_started_by_an_update_reads_again_only_the_projects_in_use_when_the_last_one_stopped(tmp_path):
-    """Caught: an update reads no project again, or one last used before the idle period, or a restart on the same code
-    reads any; or the read counts as a use, so that each update repeats it."""
+def test_a_service_started_by_an_update_reads_the_used_projects_one_backend_at_a_time(tmp_path):
+    """Caught: an update reads no project again, or not the latest used first; it holds a backend for each; a project
+    whose folder is gone stops the others; or the read counts as a use."""
     from feedbax.bin.project_commands import invoke
 
-    used, earlier = environment_project(tmp_path / "used"), environment_project(tmp_path / "earlier")
-    long_ago = ProjectFolderLocation.selected(earlier)
+    earlier, latest = environment_project(tmp_path / "earlier"), environment_project(tmp_path / "latest")
     with TemporaryDirectory(prefix="fbx-", dir="/tmp") as workspace:
         root = Path(workspace).resolve()
         paths = addressed_home(root).paths
-        left = paths.control / "in-use.json"
+
+        def lines(text: str) -> list[str]:
+            return [line for line in (tmp_path / "service.log").read_text().splitlines() if text in line]
 
         def reads() -> list[str]:
-            return [
-                log.parent.name for log in (paths.logs / "backends").glob("*/*.log")
+            found = [
+                (line, log.parent.name.rpartition("-")[0]) for log in (paths.logs / "backends").glob("*/*.log")
                 for line in log.read_text().splitlines() if "again after an update in" in line
             ]
+            return [name for _, name in sorted(found)]
+
+        def recorded() -> dict:
+            return json.loads(paths.last_use.read_text())
 
         @contextmanager
-        def service() -> Iterator[None]:
+        def service(*, killed: bool = False) -> Iterator[int]:
             process = _short_period_service(root, 2 * HANG_SECONDS, tmp_path / "service.log", installed=True)
             try:
-                wait_until(lambda: _health(paths))
-                yield
+                yield wait_until(lambda: _health(paths))["pid"]
             finally:
-                process.terminate()
+                process.kill() if killed else process.terminate()
                 process.wait(HANG_SECONDS)
 
-        def updated(projects: tuple[UsedProject, ...] | None = None) -> InUse:
-            """What the Service that just stopped left, as it would be had it run other code."""
-            found = InUse.take(left)
-            assert found is not None
-            InUse(source="other", projects=found.projects if projects is None else projects).write(left)
-            return found
-
         try:
+            for project in (earlier, latest):
+                with service(killed=project is earlier):
+                    assert invoke("status", [str(project), "--home", str(root)]) == 0
+            left = recorded()
+            assert [Path(each["path"]) for each in left["projects"]] == [latest, earlier]
+            gone = {"path": str(tmp_path / "gone"), "inode": 1, "used": time.time()}
+            write_private_json(paths.last_use, left | {"source": "other", "projects": [gone, *left["projects"]]})
+            for record in paths.control.glob("b*.json"):
+                record.unlink()  # the killed Service's, of a backend that ended with it
+            ended = len(lines("Ending the backend"))
             with service():
-                assert invoke("status", [str(used), "--home", str(root)]) == 0
-            (project,) = updated().projects
-            assert project.path == used
-            updated((project, UsedProject(
-                path=long_ago.path, inode=long_ago.inode, used=project.used - 2 * HANG_SECONDS,
-            )))
-            with service():
-                wait_until(reads)
-            assert [name.rpartition("-")[0] for name in reads()] == [used.parent.name]
-            again = InUse.take(left)
-            assert again is not None and again.projects == (project,), "the read was not a use"
-            again.write(left)
-            with service():
-                assert invoke("status", [str(used), "--home", str(root)]) == 0
-            assert len(reads()) == 1
+                def settled() -> bool:
+                    assert len(list(paths.control.glob("b*.json"))) <= 1
+                    return len(lines("Ending the backend")) == ended + 2
+
+                wait_until(settled)
+            assert reads() == ["latest", "earlier"]
+            assert len(lines("Could not read")) == 1 and str(tmp_path / "gone") in lines("Could not read")[0]
+            assert recorded() == left | {"projects": [gone, *left["projects"]]}, "a read is no use"
         finally:
             HostClient(paths.host, interpreter=None).shutdown()
