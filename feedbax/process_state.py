@@ -24,10 +24,12 @@ from __future__ import annotations
 import fcntl
 import os
 import time
-from collections.abc import Callable, Iterator
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 
 IDLE_SECONDS = 600.0
 """The idle period of every kind of process: long enough to keep a process warm for work resumed minutes after the
@@ -200,6 +202,37 @@ def reach[I](
         if time.monotonic() - began >= WAIT_NOTICE_SECONDS:
             notice()
         time.sleep(POLL_SECONDS)
+
+
+class ProjectUses:
+    """When each project a process serves was last used, by the clock of the day; one is in use while it is held."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._held: Counter[str] = Counter()
+        self._last: dict[str, float] = {}
+
+    def used(self, project: str) -> None:
+        with self._lock:
+            self._last[project] = time.time()
+
+    @contextmanager
+    def held(self, projects: Iterable[str]) -> Iterator[None]:
+        """Use ``projects`` for the block; its end is a use."""
+        projects = tuple(projects)
+        with self._lock:
+            self._held.update(projects)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._held.subtract(projects)
+                self._last |= dict.fromkeys(projects, time.time())
+
+    def last(self) -> dict[str, float]:
+        """The time of each project's last use, which is now for one held."""
+        with self._lock:
+            return self._last | dict.fromkeys(+self._held, time.time())
 
 
 class Use:

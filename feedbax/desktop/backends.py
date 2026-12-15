@@ -4,6 +4,7 @@ Activity windows and every project with no environment of its own to the home ba
 from __future__ import annotations
 
 import http.client
+import json
 import logging
 import os
 import secrets
@@ -28,7 +29,8 @@ from feedbax.contracts.refusal import (
     BackendExited, BackendFailed, BackendUnavailable, HostDidNotStart, HostDisconnected, HostSourceDiffers, HostUnanswered,
     ProtocolVersionDiffers, Refused, RunningServiceDiffers, ServiceStopping, WindowMustReconnect, declared_refusals,
 )
-from feedbax.desktop.control import Endpoint, _LocalConnection, bind_studio, call_control, call_ticket, forward
+from feedbax.desktop.control import CONTROL_ROUTE, Endpoint, _LocalConnection, bind_studio, call_control, call_ticket, forward
+from feedbax.desktop.in_use import InUse, UsedProject, used_within
 from feedbax.desktop.release import AppPaths, ServiceRuntime
 from feedbax.host import HostClient, require_matching_host
 from feedbax.host.python import python_argv
@@ -254,12 +256,14 @@ class Backends:
     remote session is live and forwards to it every call of the remote runs, starting it if none runs. It holds itself
     while a session is live, and otherwise ends by the same rule as any backend.
 
+    ``used`` are the projects an earlier Service left as in use, each with its own last use.
+
     ``entry`` is the module each backend runs: `BACKEND_ENTRY`, or a browser test's stand-in for it."""
 
     def __init__(
         self, paths: AppPaths, runtime: ServiceRuntime, *,
         idle_seconds: float = IDLE_SECONDS, holds_window: Callable[[Path | None], bool] = lambda root: False,
-        entry: str = BACKEND_ENTRY,
+        entry: str = BACKEND_ENTRY, used: tuple[UsedProject, ...] = (),
     ) -> None:
         self._paths = paths
         self._entry = entry
@@ -270,6 +274,9 @@ class Backends:
         self._runtime = runtime
         self.feedbax = StudioFeedbax(host_source(), runtime.feedbax_project)
         self._supervisor = BackendSupervisor[_Backend]()
+        self._used = used
+        """The last ticket of each project that a window or a command asked for within the idle period."""
+        self._used_lock = Lock()
         self._forwarding = 0
         """Requests of the remote runs sent to the home backend that it has not yet begun to answer, which keep it from
         ending."""
@@ -318,6 +325,17 @@ class Backends:
         """The ready state of a ticket for ``window`` from the backend of the project's environment, or from the home
         backend; ``routed`` hears that environment's root, None for the home backend, before the backend is asked,
         while no backend of it can end."""
+        if isinstance(window, ProjectWindow):
+            location = window.location
+            use = UsedProject(path=location.path, inode=location.inode, used=time.time())
+            with self._used_lock:
+                self._used = used_within(self.idle_seconds, (*self._used, use))
+        return self._ticket(window, preparing, starting, routed)
+
+    def _ticket(
+        self, window: Window, preparing: Callable[[], None], starting: Callable[[], None],
+        routed: Callable[[Path | None], None],
+    ) -> dict:
         if isinstance(window, ProjectWindow) and (root := environment_root(window.location.path)) is not None:
             timed = _Phases(root)
             with self._gated(root, timed):
@@ -341,6 +359,50 @@ class Backends:
         with self._gated(None, timed):
             routed(None)
             return self._ready(None, window, self._runtime.python, self.feedbax.source, starting, timed)
+
+    def in_use(self) -> InUse:
+        """The projects that a window, a command or a job used within the idle period, as the Service's tickets and
+        each running backend know them."""
+        with self._used_lock:
+            used = list(self._used)
+        for backend in self._supervisor.active():
+            with backend.lock:
+                if not backend.answered:
+                    continue
+            try:
+                answer = call_control(backend.control, "in-use")
+            except (OSError, http.client.HTTPException, ValueError, Refused) as error:
+                _LOG.warning("Could not ask a backend which projects are in use: %s", error)
+                continue
+            used.extend(UsedProject.model_validate(project) for project in answer["projects"])
+        return InUse(source=self.feedbax.source["sha256"], projects=used_within(self.idle_seconds, used))
+
+    def read_again(self, projects: tuple[UsedProject, ...]) -> None:
+        """Have the backend of each of ``projects`` read it again, one after another, each backend started if none
+        runs. It is no use of the project, and holds no window."""
+        for project in projects:
+            location = project.location
+            try:
+                window = ProjectWindow(location, location.verify_declaration().name)
+                routed: list[Path | None] = []
+                self._ticket(window, lambda: None, lambda: None, routed.append)
+                backend = self._supervisor.kept(routed[-1])
+                if backend is None:
+                    raise Refused(BackendUnavailable())
+                connection = _LocalConnection(backend.control, timeout=None)
+                try:
+                    connection.request(
+                        "POST", f"{CONTROL_ROUTE}/read-again", body=json.dumps({"project_id": location.project_id}),
+                        headers={"Content-Type": "application/json"},
+                    )
+                    with connection.getresponse() as response:
+                        states = [line for line in map(json.loads, response) if "seconds" not in line]
+                finally:
+                    connection.close()
+                if states != [{"state": "read"}]:
+                    raise Refused(BackendUnavailable())
+            except (OSError, http.client.HTTPException, ValueError, Refused) as error:
+                _LOG.warning("Could not read %s again after the update: %s", location.path, error)
 
     def _ready(
         self, root: Path | None, window: Window, interpreter: Path, source: HostSource, starting: Callable[[], None],

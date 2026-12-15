@@ -20,12 +20,13 @@ from feedbax.desktop import backends
 from feedbax.desktop.backends import BackendRecord, Backends, ProjectWindow
 from feedbax.desktop.control import REMOTE_RUNS_ROUTE, Endpoint, _LocalConnection, call
 from feedbax.desktop.connection import open_window
+from feedbax.desktop.in_use import InUse, UsedProject
 from feedbax.desktop.release import FIXTURE_BUNDLE_PREFIX, AppPaths, ServiceRuntime, addressed_home
 from feedbax.desktop.serve import working
 from feedbax.desktop.transport import DesktopTransport
 from feedbax.host import HostClient
 from feedbax.host.python import same_python_argv
-from feedbax.process_state import Use
+from feedbax.process_state import ProjectUses, Use
 from feedbax.project_environment import UvProject, environment_root
 from feedbax.project_location import ProjectFolderLocation
 from tests.support.desktop_idle_remote import Controller
@@ -432,7 +433,7 @@ def test_a_backend_in_use_costs_one_control_request_a_period_and_no_host_questio
         ready = stubbed.ticket(service, used)
         (control,) = (path for path, transport in stubbed.transports.items() if transport.endpoint.origin == ready["origin"])
         host = hosts[control] = _Host()
-        stubbed.transports[control].register_end_unused(lambda: working(host, None, (used,)))
+        stubbed.transports[control].register_end_unused(lambda: working(host, None, (used,), ProjectUses()))
         registered.add(stubbed.transports[control])
         clients = stubbed.clients[control]
         clients.exchange(ready["ticket"])
@@ -469,9 +470,11 @@ import shutil, sys
 from pathlib import Path
 import feedbax.revision
 from feedbax.desktop import backends, release as installed
+from feedbax.host import HostClient
 from feedbax.host.python import python_argv
 
 feedbax.revision.assert_feedbax_revision_exact = lambda locked: locked
+HostClient.retire_runtime = lambda *_: {{"status": "released"}}  # the Host knows no such release
 fixture = installed.Release(Path({contents!r}), {document!r}, "fixture")
 installed.ServiceRuntime.checkout = classmethod(
     lambda cls, frontend: cls(Path(sys.executable), Path(shutil.which("uv")), None, fixture.contents, fixture)
@@ -629,4 +632,64 @@ def test_the_home_backend_lives_while_a_states_stream_is_held_and_ends_after_it_
         finally:
             service.terminate()
             service.wait(HANG_SECONDS)
+            HostClient(paths.host, interpreter=None).shutdown()
+
+
+@pytest.mark.real_process(
+    "A real Service leaves the projects in use when it stops, and the Service that starts on other code starts a real"
+    " backend that reads them again."
+)
+def test_a_service_started_by_an_update_reads_again_only_the_projects_in_use_when_the_last_one_stopped(tmp_path):
+    """Caught: an update reads no project again, or one last used before the idle period, or a restart on the same code
+    reads any; or the read counts as a use, so that each update repeats it."""
+    from feedbax.bin.project_commands import invoke
+
+    used, earlier = environment_project(tmp_path / "used"), environment_project(tmp_path / "earlier")
+    long_ago = ProjectFolderLocation.selected(earlier)
+    with TemporaryDirectory(prefix="fbx-", dir="/tmp") as workspace:
+        root = Path(workspace).resolve()
+        paths = addressed_home(root).paths
+        left = paths.control / "in-use.json"
+
+        def reads() -> list[str]:
+            return [
+                log.parent.name for log in (paths.logs / "backends").glob("*/*.log")
+                for line in log.read_text().splitlines() if "again after an update in" in line
+            ]
+
+        @contextmanager
+        def service() -> Iterator[None]:
+            process = _short_period_service(root, 2 * HANG_SECONDS, tmp_path / "service.log", installed=True)
+            try:
+                wait_until(lambda: _health(paths))
+                yield
+            finally:
+                process.terminate()
+                process.wait(HANG_SECONDS)
+
+        def updated(projects: tuple[UsedProject, ...] | None = None) -> InUse:
+            """What the Service that just stopped left, as it would be had it run other code."""
+            found = InUse.take(left)
+            assert found is not None
+            InUse(source="other", projects=found.projects if projects is None else projects).write(left)
+            return found
+
+        try:
+            with service():
+                assert invoke("status", [str(used), "--home", str(root)]) == 0
+            (project,) = updated().projects
+            assert project.path == used
+            updated((project, UsedProject(
+                path=long_ago.path, inode=long_ago.inode, used=project.used - 2 * HANG_SECONDS,
+            )))
+            with service():
+                wait_until(reads)
+            assert [name.rpartition("-")[0] for name in reads()] == [used.parent.name]
+            again = InUse.take(left)
+            assert again is not None and again.projects == (project,), "the read was not a use"
+            again.write(left)
+            with service():
+                assert invoke("status", [str(used), "--home", str(root)]) == 0
+            assert len(reads()) == 1
+        finally:
             HostClient(paths.host, interpreter=None).shutdown()

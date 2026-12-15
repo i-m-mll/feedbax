@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from feedbax.desktop.release import Release
     from feedbax.desktop.transport import DesktopTransport
     from feedbax.host import HostClient
+    from feedbax.process_state import ProjectUses
     from feedbax.project_location import ProjectFolderLocation
     from feedbax.web.services.remote_runs import RemoteRunsOwner, StudioRemoteRuns
 
@@ -46,6 +47,7 @@ def desktop_app(*, remote_runs: RemoteRunsOwner | None = None) -> DesktopTranspo
     from feedbax.desktop.backends import BackendRecord
     from feedbax.desktop.last_seen import register_last_seen
     from feedbax.desktop.preferences import register_preferences
+    from feedbax.desktop.read_again import register_read_again
     from feedbax.desktop.release import AppPaths, Release
     from feedbax.desktop.transport import DesktopTransport
     from feedbax.host import HostClient
@@ -82,10 +84,11 @@ def desktop_app(*, remote_runs: RemoteRunsOwner | None = None) -> DesktopTranspo
         register_remote_runs_control(app, remote_runs, lambda: app.state.job_service)
     register_last_seen(app, record.last_seen)
     register_command_route(app)
+    register_read_again(app)
     transport = DesktopTransport(
         app, Endpoint(record.port, record.generation), session=record.session, use=Use(record.idle_seconds),
     )
-    transport.register_end_unused(lambda: working(host, owner, recorded_folders()))
+    transport.register_end_unused(lambda: working(host, owner, recorded_folders(), app.state.project_uses))
     transport.register_ticket_route(
         lambda: False, rebind_arrangement=register_preferences(app, record.preferences), source=source,
     )
@@ -124,9 +127,12 @@ def installed_runtime(release: Release) -> None:
             raise RuntimeError("Studio numerical distributions do not match the installed release")
 
 
-def working(host: HostClient, remote_runs: StudioRemoteRuns | None, folders: Iterable[ProjectFolderLocation]) -> bool:
+def working(
+    host: HostClient, remote_runs: StudioRemoteRuns | None, folders: Iterable[ProjectFolderLocation],
+    uses: ProjectUses,
+) -> bool:
     """Whether a job needs this backend: a live remote session of the remote runs it owns, or a live job at the home's
-    Host of a project it has opened. The Host is asked in the background, so that the question neither keeps it alive nor starts it; a Host
+    Host of a project it has opened, which is a use of that project in ``uses``. The Host is asked in the background, so that the question neither keeps it alive nor starts it; a Host
     that does not answer runs no job."""
     from feedbax.contracts.refusal import HostDisconnected, HostUnanswered, Refused
 
@@ -136,11 +142,14 @@ def working(host: HostClient, remote_runs: StudioRemoteRuns | None, folders: Ite
     if not projects:
         return False
     try:
-        return not projects.isdisjoint(host.live_projects())
+        live = projects.intersection(host.live_projects())
     except Refused as refused:
         if isinstance(refused.refusals[0], (HostDisconnected, HostUnanswered)):
             return False
         raise
+    for project in live:
+        uses.used(project)
+    return bool(live)
 
 
 def main(argv: list[str] | None = None, *, app: str = DESKTOP_APP) -> None:

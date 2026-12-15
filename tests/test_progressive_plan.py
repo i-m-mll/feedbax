@@ -19,6 +19,8 @@ import pytest
 from feedbax.contracts.refusal import HostDidNotStart, HostDisconnected, Refused
 from feedbax import project_folder
 from feedbax.contracts.jobs import StudioPlanCheckFailed, StudioPlanStepChecked, StudioPlanStructure
+from feedbax.desktop.read_again import read_again
+from feedbax.home import CACHE_VARIABLE
 from feedbax.host import HostClient
 from feedbax.contracts.project import Project
 from feedbax.planner import collection
@@ -392,3 +394,25 @@ def test_a_window_receives_a_compiles_plan_events_while_the_host_is_refused(tmp_
         refusal["code"] for frame in frames if frame.event == "plan_check_failed" for refusal in frame.data["refusals"]
     } == {"host_did_not_start"}
     assert not [thread for thread in threading.enumerate() if thread.name == "studio-job-activity"]
+
+
+def test_a_backend_started_after_the_read_an_update_makes_computes_nothing(tmp_path, monkeypatch):
+    """Caught: the read after an update leaves a step uncompiled or what it compiled unwritten, so that the next
+    backend computes it while a command waits; or it asks for a check, which admits runs, or counts as a use."""
+    monkeypatch.setenv(CACHE_VARIABLE, str(tmp_path / "cache"))
+    monkeypatch.setattr(ProjectPlanService, "check", None)
+    folder = tmp_path / "saved"
+    saved_project(SMALL, folder)
+
+    def computed(client: TestClient) -> int:
+        state = client.app.state
+        return sum(state.project_folders.read_plan(project_id(client), revision=None).computed.values())
+
+    with TestClient(open_in_place(tmp_path, folder)) as client:
+        state = client.app.state
+        read_again(state, project_id(client))
+        assert computed(client) > 0
+        assert state.project_uses.last() == {}
+        state.project_folders.compiles.writer.flush()
+    with TestClient(open_in_place(tmp_path, folder)) as client:
+        assert computed(client) == 0

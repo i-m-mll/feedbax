@@ -26,6 +26,7 @@ from feedbax.desktop.transport import ControlRouter
 from feedbax.feeds import Cursor
 from feedbax.host import HostClient
 from feedbax.host.store import Store
+from feedbax.process_state import ProjectUses
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import vm_steps, wait_until
 from tests.support.inline_host import inline_host_at
@@ -293,7 +294,7 @@ def test_a_backend_is_needed_by_a_live_job_of_its_project_at_any_number_of_live_
     """Caught: a backend ended under its project's live job, or kept by another project's; and a reply that carries
     every live job's row."""
     def needed(host: _CountedHost, project: str) -> bool:
-        return working(host, None, (SimpleNamespace(project_id=project),))  # type: ignore[arg-type]
+        return working(host, None, (SimpleNamespace(project_id=project),), ProjectUses())  # type: ignore[arg-type]
 
     replies = []
     for live in (10, 1000):

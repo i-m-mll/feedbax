@@ -37,6 +37,7 @@ from feedbax.web.api import (
     projects,
 )
 from feedbax.home import CACHE_VARIABLE, studio_data_root
+from feedbax.process_state import ProjectUses
 from feedbax.web import start_phases
 from feedbax.web.boundary import RefusalBoundary, request_failed_contract
 from feedbax.web.families import family_refused
@@ -182,6 +183,7 @@ def create_app(
     app.add_middleware(_Answering)
     app.add_middleware(RefusalBoundary, refuse=family_refused)
     app.state.rules = rules
+    app.state.project_uses = ProjectUses()
     # Read at each submission. An app that serves a home's settings file reads it there (`register_preferences`).
     app.state.long_run_threshold = lambda: LONG_RUN_THRESHOLD
 
