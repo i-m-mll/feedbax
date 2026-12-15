@@ -837,6 +837,43 @@ def test_a_slow_store_read_delays_no_other_request(tmp_path, monkeypatch):
     assert _run_host(tmp_path, probe) == ((os.getpid(), [], {"value": 1}, []), True, [])
 
 
+def test_a_read_by_id_waits_behind_no_read_of_a_whole_project(tmp_path, monkeypatch):
+    """Caught: a read of three jobs by id waited 105 s for a thread behind four slow reads, and `feedbax status` with
+    it."""
+    from feedbax.host.daemon import READERS
+    from feedbax.host.store import Store
+
+    _, release = _held(monkeypatch, "jobs_snapshot", lambda **filters: filters.get("project") == "slow")
+    reading, snapshot = [], Store.jobs_snapshot
+
+    def counted(self, **filters):
+        if filters.get("project") == "slow":
+            reading.append(None)
+        return snapshot(self, **filters)
+
+    monkeypatch.setattr(Store, "jobs_snapshot", counted)
+
+    async def probe(host, task):
+        client = HostClient(host.root, interpreter=None)
+        client.prohibit_start()
+        cursor = await asyncio.to_thread(stream_start, client)
+        slow = [asyncio.create_task(asyncio.to_thread(client.jobs_snapshot, project="slow")) for _ in range(READERS + 1)]
+        try:
+            await wait_until_async(lambda: len(reading) == READERS)
+            answered = await asyncio.to_thread(lambda: (
+                client.jobs(job_id="absent"), client.jobs_snapshot(job_ids=["absent"])["jobs"],
+                client.touched_requests(project="other", after=cursor)["requests"],
+                client.events(cursor, wait=0)["events"], client.record_get("absent"),
+            ))
+            waiting = not any(read.done() for read in slow)
+        finally:
+            release.set()
+        await asyncio.gather(*slow)
+        return answered, waiting
+
+    assert _run_host(tmp_path, probe) == (([], [], [], [], None), True)
+
+
 def test_an_idle_host_closes_its_address_then_answers_the_requests_it_accepted(tmp_path, monkeypatch):
     """Caught: an idle Host aborting a read it had accepted, so its client reported the Host unanswered."""
     from feedbax.host.io import OWNER_ENV

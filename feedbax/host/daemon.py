@@ -58,11 +58,14 @@ SHUTDOWN_MODES = ("defer", "checkpoint", "force", "interrupt")
 RESERVE_BYTES = 2 * 1024 * 1024
 SLOW_OPERATION_SECONDS = 1.0
 _WAITING_OPERATIONS = {"events", "job_log", "shutdown"}
-# Threads that answer reads, each with its own read-only connection.
+# Threads that answer reads, each with its own read-only connection: those of rows by id or cursor have threads of
+# their own, so that none waits behind reads that derive what they return from a Store or from many jobs.
 READERS = 4
+KEYED_READERS = 2
+_KEYED_READS = {"touched_requests", "record_get", "record_get_many", "address_requests"}
 _READS = {
     "jobs_snapshot", "touched_requests", "jobs", "submissions", "address_requests", "record_get", "record_get_many",
-    "output_facts", "bindings",
+    "output_facts", "bindings", "held_totals", "live_projects",
     "stopped_checkpoint", "checkpoint_for_export", "continuation", "job_events", "job_frame", "job_log",
 }
 # Session operations answered before the caller authenticates.
@@ -70,7 +73,7 @@ _UNAUTHENTICATED = {"session_epoch", "adopt_session", "recover_session_close"}
 _SESSION_READS = {
     "ping", "events", "jobs_snapshot", "touched_requests", "stopped_checkpoint", "output_facts", "jobs", "submissions",
     "address_requests", "record_get", "record_get_many", "checkpoint_for_export", "continuation", "job_frame",
-    "job_log",
+    "job_log", "held_totals",
 }
 
 
@@ -91,6 +94,14 @@ def _store_parameters(op: str) -> tuple[tuple[str, object], ...]:
 def _named_roots(op: str, message: dict) -> set[str]:
     """The paths of the Stores a call's arguments name, by the types of its operation's parameters."""
     return {root for name, kind in _store_parameters(op) for root in store_roots(kind, message.get(name))}
+
+
+def _is_keyed(op: str, message: dict) -> bool:
+    """Whether a read returns rows by id or cursor, deriving nothing from a Store."""
+    return op in _KEYED_READS or (
+        op in {"jobs", "jobs_snapshot"} and bool(message.get("job_ids") or message.get("job_id"))
+        and not _named_roots(op, message)
+    )
 
 
 @dataclass(slots=True)
@@ -187,9 +198,9 @@ class Host:
 
     The event loop's thread does transport only: it accepts connections, answers `ping` from memory, waits in
     `events`, and passes work on. It holds no database connection and opens no file under a project Store. Reads run
-    on `READERS` threads, each in one read transaction of its own read-only connection. Writes and the scheduler's
-    tick run in arrival order on one writer thread, which owns the read-write connection and the Host's in-memory
-    state (workers, profiles, retirement).
+    on `READERS` threads, and those of rows by id or cursor on `KEYED_READERS` others, each in one read transaction of
+    its own read-only connection. Writes and the scheduler's tick run in arrival order on one writer thread, which owns
+    the read-write connection and the Host's in-memory state (workers, profiles, retirement).
     """
 
     def __init__(
@@ -244,6 +255,9 @@ class Host:
         self.readers = ThreadPoolExecutor(
             READERS, thread_name_prefix="feedbax-host-reader", initializer=self._open_reader,
         )
+        self.keyed_readers = ThreadPoolExecutor(
+            KEYED_READERS, thread_name_prefix="feedbax-host-keyed-reader", initializer=self._open_reader,
+        )
         self.reader = threading.local()
         # The write running on the writer thread, and when it started, for `ping`.
         self.writing: tuple[str, float] | None = None
@@ -295,7 +309,8 @@ class Host:
                 _log.warning("Host database was made at another place: ended %d jobs that might still run there.", ended)
             # The record of each converted Store's conversion the Host has settled, by the Store's key.
             self.conversions = conversions.settled(store.db)
-            self._settle_reached(store.db, conversions.UNFINISHED)
+            self._settle_reached(store.db, conversions.unfinished_roots(store.db))
+            self.queued_stores = conversions.QueuedStores(store.db)
             self._settle_custody(store)
             if self.session is not None:
                 self._bind_session_stream(store, self.session.state.session_id)
@@ -313,14 +328,15 @@ class Host:
         """Wake the scheduler, from any thread."""
         self.loop.call_soon_threadsafe(self.wake.set)
 
-    async def _read(self, operation):
-        """Run `operation(store)` on a reader thread, in one read transaction."""
+    async def _read(self, operation, *, keyed: bool = False):
+        """Run `operation(store)` on a reader thread, one of those for reads by id or cursor if `keyed`, in one read
+        transaction."""
         def run():
             store = self.reader.store
             with directory_operation(), store.reading():
                 return operation(store)
 
-        return await self._on(self.readers, run)
+        return await self._on(self.keyed_readers if keyed else self.readers, run)
 
     async def _write(self, name: str, operation, /, *args, **kwargs):
         """Run `operation` on the writer thread after the writes before it, then announce any new events."""
@@ -980,7 +996,7 @@ class Host:
                 self._host_line(row, error)
 
     def _tick(self, *, recovering: bool = False) -> None:
-        self._settle_reached(self.store.db, ("queued",))
+        self._settle_reached(self.store.db, self.queued_stores.roots())
         for stopped in self.store.db.execute(
             """SELECT DISTINCT j.* FROM jobs j JOIN live_evaluations d ON j.id=d.evaluation
                JOIN jobs p ON p.id=d.producer WHERE j.stop_mode IS NOT NULL
@@ -1169,7 +1185,7 @@ class Host:
             raise MalformedCall("Invalid event limit, wait, or project filter.")
         deadline = self.loop.time() + wait
         while True:
-            page = await self._read(lambda store: store.events(after, projects, limit))
+            page = await self._read(lambda store: store.events(after, projects, limit), keyed=True)
             if "read_again" in page or page["events"] or not self.accepting or self.loop.time() >= deadline:
                 return page
             seen = page["head"]["position"]
@@ -1180,7 +1196,7 @@ class Host:
                         max(0, deadline - self.loop.time()),
                     )
                 except TimeoutError:
-                    return await self._read(lambda store: store.events(after, projects, limit))
+                    return await self._read(lambda store: store.events(after, projects, limit), keyed=True)
 
     @staticmethod
     def _collection_receipts(store: Store, job_id: str | None = None) -> dict[str, str]:
@@ -1262,7 +1278,7 @@ class Host:
         if op == "job_log":
             return await self._job_log(**message)
         if op in _READS:
-            return await self._read(lambda store: getattr(store, op)(**message))
+            return await self._read(lambda store: getattr(store, op)(**message), keyed=_is_keyed(op, message))
         match op:
             case "ping":
                 identity: JsonObject = {"stream_id": self.store.instance}
@@ -1293,10 +1309,10 @@ class Host:
         """Settle the conversion of the Store at ``root``, on the writer thread."""
         self._settled(db, root, conversions.settle_conversion(db, root))
 
-    def _settle_reached(self, db: sqlite3.Connection, states: tuple[str, ...]) -> None:
-        """Settle each Store a job in ``states`` names, without converting it, on the writer thread. A Store this
-        release cannot read is logged once and its rows are left."""
-        for root in conversions.unfinished_roots(db, states):
+    def _settle_reached(self, db: sqlite3.Connection, roots: list[str]) -> None:
+        """Settle the Stores at ``roots``, which job rows name, without converting them, on the writer thread. A Store
+        this release cannot read is logged once and its rows are left."""
+        for root in roots:
             ended = conversions.settle_reached(db, root)
             if isinstance(ended, conversions.StoreUnreadable):
                 if root not in self.unreadable_stores:
@@ -1440,7 +1456,8 @@ class Host:
                 self.address.unlink(missing_ok=True)
             finally:
                 # A failed shutdown step must not leave the root held against the next Host.
-                self.readers.shutdown(wait=False, cancel_futures=True)
+                for readers in (self.readers, self.keyed_readers):
+                    readers.shutdown(wait=False, cancel_futures=True)
                 try:
                     self.writer.submit(self.store.db.close).result()
                 finally:

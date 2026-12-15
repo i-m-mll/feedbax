@@ -284,7 +284,11 @@ class ApprovedRunVisibility:
 _STAGED_COLUMNS = """a.session, json_extract(a.approval,'$.request'),
     json_extract(a.approval,'$.authorization.expires_at_ms'), json_extract(a.approval,'$.hourly_microusd'),
     d.failure, a.close_reason, json_remove(d.request,'$.files'), d.submission, d.ended_rows"""
-_STAGED_FROM = "FROM session_openings a JOIN session_delegations d ON d.session=a.session AND d.token=a.session"
+_SHOWN = f"""SELECT s.state, {_STAGED_COLUMNS} FROM session_delegations d INDEXED BY session_delegations_project
+    JOIN session_openings a ON a.session=d.session LEFT JOIN sessions s ON s.id=a.session
+    WHERE d.token=d.session AND {DELEGATION_SHOWN}"""
+"""The approved openings with a row not ended, each with its session's state if one is recorded; read through the
+partial index `session_delegations_project`, so only the openings shown are read, and not those whose rows have ended."""
 
 
 def _visible(
@@ -330,10 +334,17 @@ _FAILED = """(d.failure IS NOT NULL OR a.close_reason IS NOT NULL
     OR json_extract(s.state, '$.opening_failure') IS NOT NULL)"""
 """Whether an approved opening failed or closed before its runs reached a machine, or its session failed to open."""
 
-_FAILED_OF_PROJECT = f"""SELECT s.state, {_STAGED_COLUMNS} {_STAGED_FROM} LEFT JOIN sessions s ON s.id=a.session
-    WHERE json_extract(d.request, '$.project')=? AND json_extract(d.request, '$.local_store')=? AND {DELEGATION_SHOWN}
-    AND d.token=d.session AND {_FAILED}"""
+_FAILED_OF_PROJECT = f"""{_SHOWN} AND json_extract(d.request, '$.project')=? AND json_extract(d.request, '$.local_store')=?
+    AND {_FAILED}"""
 """The failed openings of a project for a Store with a row not ended, read through `session_delegations_project`."""
+
+
+def _shown(db: sqlite3.Connection, select: str, parameters: tuple[str, ...] = ()) -> tuple[ApprovedRunVisibility, ...]:
+    """The openings ``select`` (`_SHOWN` or a narrowing of it) reads, in the order they were approved."""
+    return tuple(
+        _visible(*row, strict_model_validate_json(SessionRecord, state) if state is not None else None)
+        for state, *row in db.execute(f"{select} ORDER BY a.rowid", parameters)
+    )
 
 
 def recorded_failed_openings(root: Path, project: str, store: Path) -> tuple[ApprovedRunVisibility, ...]:
@@ -343,11 +354,7 @@ def recorded_failed_openings(root: Path, project: str, store: Path) -> tuple[App
     with recorded_db(root) as db:
         if db is None or not {"session_openings", "session_delegations", "sessions"} <= recorded_tables(db):
             return ()
-        rows = db.execute(f"{_FAILED_OF_PROJECT} ORDER BY a.rowid", (project, str(store))).fetchall()
-    return tuple(
-        _visible(*row, strict_model_validate_json(SessionRecord, state) if state is not None else None)
-        for state, *row in rows
-    )
+        return _shown(db, _FAILED_OF_PROJECT, (project, str(store)))
 
 
 class ApprovedSessionRuns:
@@ -468,13 +475,11 @@ class ApprovedSessionRuns:
         with self.driver.connection() as db:
             return tuple(UUID(session) for (session, _) in db.execute(UNSETTLED_OPENINGS))
 
-    def visibility(self, records: Mapping[UUID, SessionRecord]) -> tuple[ApprovedRunVisibility, ...]:
-        """Read approved row state from the staged delegation, before a Host attempt is visible."""
+    def visibility(self) -> tuple[ApprovedRunVisibility, ...]:
+        """Read approved row state from the staged delegation, before a Host attempt is visible: every opening with a
+        row not ended, whatever its project."""
         with self.driver.connection() as db:
-            staged = db.execute(
-                f"SELECT {_STAGED_COLUMNS} {_STAGED_FROM} WHERE {DELEGATION_SHOWN} ORDER BY a.rowid",
-            ).fetchall()
-        return tuple(_visible(*row, records.get(UUID(row[0]))) for row in staged)
+            return _shown(db, _SHOWN)
 
     def _reject(self, session_id: UUID, message: str) -> Never:
         with self.driver.connection() as db:

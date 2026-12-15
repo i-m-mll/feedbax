@@ -63,7 +63,7 @@ class _ReplacedJobs:
     def _row(job: str) -> StudioActivityJob:
         return StudioActivityJob.model_construct(job_id=job, project_id="p")
 
-    def activity_snapshot(self, *, project=None) -> ActivitySnapshot:
+    def activity_snapshot(self) -> ActivitySnapshot:
         return self._read(lambda store: ActivitySnapshot(
             Cursor(store.instance, store.head()),
             tuple(self._row(row[0]) for row in store.db.execute("SELECT id FROM jobs")),

@@ -1,56 +1,95 @@
-"""What the menu-bar item's Activity read costs the Host, and whether it keeps an idle Host alive.
+"""What following the Host for the menu-bar item costs the Host, and that no Service request waits on it.
 
-Studio's menu-bar item reads `background_activity` twice a second for as long as Studio runs. Its Host work
-follows the live jobs and the events since its cursor, never the Host's finished jobs or earlier history, and its reads
-do not count as use of the Host.
+Studio's menu-bar item reads the Service's background Activity twice a second for as long as Studio runs. The Service
+answers from memory; its one follower's Host work is the rows of the jobs an event admits or ends, never the other live
+jobs, the Host's finished jobs or earlier history, and does not count as use of the Host.
 """
 
 import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager
 import json
 from pathlib import Path
-import time
+import threading
+from types import SimpleNamespace
 
+from fastapi import FastAPI
+import httpx
 import pytest
 
-from feedbax.contracts.refusal import Refused
+from feedbax.contracts.refusal import HostClientClosed, HostDisconnected, Refused
+from feedbax.contracts.jobs import JobStatus
+from feedbax.desktop import activity as background
+from feedbax.desktop.activity import BackgroundActivity, register_activity
+from feedbax.desktop.serve import working
+from feedbax.desktop.transport import ControlRouter
 from feedbax.feeds import Cursor
 from feedbax.host import HostClient
 from feedbax.host.store import Store
-from feedbax.contracts.jobs import JobStatus
-from feedbax.desktop.activity import background_activity
 from tests.support.hang import HANG_SECONDS
-from tests.support.host import vm_steps
+from tests.support.host import vm_steps, wait_until
+from tests.support.inline_host import inline_host_at
 
 GROWTH = 400
 """Rows added along one dimension at a time: a cost that follows them grows by at least this many steps."""
 
 
 class _CountedHost:
-    """The two Host reads `background_activity` makes, answered by a Store reader as the Host's reader threads answer
-    them, counting the SQLite virtual-machine steps they take."""
+    """The reads the follower makes, answered by a Store reader as the Host's reader threads answer them, counting the
+    calls and the SQLite virtual-machine steps they take. `events` waits for `changed`, as the Host's wait for an
+    event does. With no `database` there is no Host."""
 
-    def __init__(self, database: Path):
+    def __init__(self, database: Path | None):
         self.database = database
+        self.calls = 0
         self.steps = 0
+        self._closed = False
+        self._changed = threading.Semaphore(0)
 
     def _read(self, read):
+        if self.database is None:
+            raise Refused(HostDisconnected()) from FileNotFoundError()
         reader = Store.reader(self.database)
         try:
             with reader.reading():
                 steps, value = vm_steps(reader.db, lambda: read(reader))
         finally:
             reader.db.close()
+        self.calls += 1
         self.steps += steps
         return value
 
-    def jobs_snapshot(self, *, start_host: bool, background: bool = False, job_ids=(), **filters) -> dict:
-        assert not start_host
+    def changed(self, database: Path | None) -> None:
+        self.database = database
+        self._changed.release()
+
+    def close(self) -> None:
+        self._closed = True
+        self._changed.release()
+
+    def jobs_snapshot(self, *, start_host: bool, background: bool, job_ids=(), **filters) -> dict:
+        assert not start_host and background
         arguments = dict(project=None, request=None, job_id=None, include_launch=False) | filters
         return self._read(lambda store: store.jobs_snapshot(job_ids=list(job_ids), **arguments))
 
-    def events(self, after: dict, *, start_host: bool, background: bool = False) -> dict:
-        assert not start_host
+    def events(self, after: dict, *, wait: float, start_host: bool, background: bool) -> dict:
+        assert not start_host and background
+        assert self._changed.acquire(timeout=HANG_SECONDS)
+        if self._closed:
+            raise Refused(HostClientClosed())
         return self._read(lambda store: store.events(after=after, projects=[], limit=256))
+
+    def live_projects(self) -> list[str]:
+        return self._read(lambda store: store.live_projects())
+
+
+@contextmanager
+def _following(host) -> Iterator[BackgroundActivity]:
+    activity = BackgroundActivity(host)
+    try:
+        yield activity
+    finally:
+        activity.close()
 
 
 def _add(database: Path, state: str, *, count: int, studio: bool = True, events: int = 1) -> list[str]:
@@ -84,73 +123,214 @@ def _cursor(database: Path) -> Cursor:
         store.db.close()
 
 
-def _counted(root: Path, *, live: int, finished: int, history: int) -> tuple[int, tuple]:
-    """The steps of one read on a Host with `live` running jobs and `finished` succeeded ones, holding `history` more
-    events before the cursor, after which a foreign job stopped and a Studio job failed; and what the read returned."""
+def _end(database: Path, job: str, state: str) -> None:
+    store = Store(database)
+    with store.db:
+        store.db.execute("UPDATE jobs SET state=? WHERE id=?", (state, job))
+        store.db.execute(
+            "INSERT INTO events(job, project, kind, data, time) VALUES (?,?,?,?,?)", (job, "probe", "terminal", "{}", 0.0),
+        )
+    store.db.close()
+
+
+def _cost_of_ended_jobs(root: Path, *, live: int, finished: int = 5, history: int = 5, ended: int = 1) -> tuple[int, int]:
+    """The steps of listing a Host with `live` running jobs and `finished` succeeded ones, holding `history` more
+    events, and then of following the failure of `ended` of its running jobs."""
     root.mkdir()
     database = root / "host.sqlite"
     running = _add(database, "running", count=live)
     _add(database, "succeeded", count=finished)
     _add(database, "succeeded", count=1, events=history + 1)
-    after = _cursor(database)
-    _add(database, "stopped", count=1, studio=False)
-    (failed,) = _add(database, "failed", count=1)
     host = _CountedHost(database)
-    cursor, active, terminal = background_activity(host, after)  # type: ignore[arg-type]
-    assert sorted(active) == sorted(running)
-    assert terminal == (failed, "probe", "Train", JobStatus.FAILED)
-    assert cursor == _cursor(database)
-    return host.steps, (cursor.position - after.position, terminal[3])
+    with _following(host) as activity:
+        activity.read(None)
+        wait_until(lambda: activity.read(None)[1] == live)
+        start, count, _ = activity.read(None)
+        listing, host.steps, host.calls = host.steps, 0, 0
+        for _ in range(50):
+            assert activity.read(start) == (start, live, None)
+        assert host.calls == 0
+        for job in running[:ended]:
+            _end(database, job, "failed")
+        host.changed(database)
+        wait_until(lambda: activity.read(None)[1] == live - ended)
+        return listing, host.steps
 
 
-def test_the_activity_read_follows_live_jobs_and_new_events_not_the_hosts_history(tmp_path):
-    """Caught: each of the menu-bar item's reads, twice a second, snapshots every job the Host has ever run (about
-    1 ms a job on the owner's Host, 1,280 jobs on 9 Dec)."""
-    base, shown = _counted(tmp_path / "base", live=3, finished=5, history=5)
+def test_following_an_ended_job_reads_that_job_and_a_menu_bar_read_reads_nothing(tmp_path):
+    """Caught: each of the menu-bar item's reads, twice a second, snapshots every live job (1.6 MB at 1,000 open on
+    the owner's Host), or following one event does."""
+    listing, base = _cost_of_ended_jobs(tmp_path / "base", live=10)
     grown = {
-        "finished": _counted(tmp_path / "finished", live=3, finished=5 + GROWTH, history=5),
-        "history": _counted(tmp_path / "history", live=3, finished=5, history=5 + GROWTH),
+        "live": _cost_of_ended_jobs(tmp_path / "live", live=1000),
+        "finished": _cost_of_ended_jobs(tmp_path / "finished", live=10, finished=5 + GROWTH),
+        "history": _cost_of_ended_jobs(tmp_path / "history", live=10, history=5 + GROWTH),
     }
-    for dimension, (steps, result) in grown.items():
-        assert result == shown, dimension
+    for dimension, (_, steps) in grown.items():
         # An index one level deeper may add a step; a step per added row is a scan.
         assert steps - base < GROWTH // 10, (dimension, base, steps)
-    live, _ = _counted(tmp_path / "live", live=3 + GROWTH, finished=5, history=5)
-    assert live - base >= GROWTH, (base, live)
+    assert grown["live"][0] - listing >= GROWTH, "the count cannot see a read of every live job"
+    _, two = _cost_of_ended_jobs(tmp_path / "two", live=10, ended=2)
+    assert two > base
 
 
-@pytest.mark.real_process("An idle Host must really run out its idle limit on the clock while the Activity read polls it.")
-def test_an_idle_host_exits_while_the_activity_read_polls_it(tmp_path, monkeypatch):
-    """Caught: each poll's connection counted as use of the Host, so neither the Host nor its warm workers ever
+def test_the_count_and_notices_follow_the_host_through_its_absence_and_replacement(tmp_path, monkeypatch):
+    """Caught: a run counted after it ended, a finished run noticed twice or never, as when another submission
+    redefines its address, and a count kept from a Host that
+    has gone or whose database was replaced."""
+    monkeypatch.setattr(background, "_PROBE_SECONDS", 0.01)
+    database = tmp_path / "host.sqlite"
+    (earlier,) = _add(database, "running", count=1)
+    before = _cursor(database)
+    _end(database, earlier, "failed")
+    running = _add(database, "running", count=3)
+    _add(database, "running", count=1, studio=False)
+    host = _CountedHost(None)
+    with _following(host) as activity:
+        assert activity.read(before) == (before, 0, None)
+        host.database = database
+        wait_until(lambda: activity.read(before)[1] == 3)
+
+        host.changed(database)
+        wait_until(lambda: activity.read(before)[2])
+        seen, _, notice = activity.read(before)
+        assert notice is not None and (notice.job, notice.status) == (earlier, JobStatus.FAILED)
+        # The two jobs end together, beside an admission and a foreign job's end: each Studio run is noticed, in order.
+        _end(database, running[0], "failed")
+        _end(database, running[1], "failed")
+        _end(database, running[2], "stopped")
+        _add(database, "stopped", count=1, studio=False)
+        (admitted,) = _add(database, "queued", count=1)
+        admission = Store(database)
+        with admission.db:
+            admission.db.execute("UPDATE events SET kind='queued' WHERE job=?", (admitted,))
+        admission.db.close()
+        host.changed(database)
+        wait_until(lambda: activity.live() == [admitted])
+        noticed = []
+        while (found := activity.read(seen))[2] is not None:
+            seen = found[0]
+            noticed.append(found[2].job)
+        assert noticed == running[:2]
+        assert activity.read(None) == (_cursor(database), 1, None)
+
+        redefined = Store(database)
+        with redefined.db:
+            for job in (running[0], admitted):
+                redefined.append(redefined.get(job), "redefined", {})
+        redefined.db.close()
+        host.changed(database)
+        wait_until(lambda: activity.read(seen)[0] == _cursor(database))
+        assert activity.read(seen) == (_cursor(database), 1, None) and activity.live() == [admitted]
+
+        host.changed(None)
+        wait_until(lambda: activity.read(seen)[1] == 0)
+        _end(database, admitted, "failed")
+        (later,) = _add(database, "running", count=1)
+        host.database = database
+        wait_until(lambda: activity.live() == [later])
+        host.changed(database)
+        wait_until(lambda: activity.read(seen)[2])
+        notice = activity.read(seen)[2]
+        assert notice is not None and notice.job == admitted
+
+        other = tmp_path / "other.sqlite"
+        replaced = _add(other, "running", count=2)
+        host.changed(other)
+        wait_until(lambda: activity.live() == sorted(replaced))
+        assert activity.read(seen) == (_cursor(other), 2, None)
+
+
+def test_no_service_request_waits_for_a_host_that_holds_its_reads(tmp_path, monkeypatch):
+    """Caught: each menu-bar read holding one of asyncio's threads for as long as the Host does not answer (30 to
+    100 s on 13 Dec), until Stop All, Quit Service and the menu bar's own reads wait for a thread."""
+    entered, release = threading.Event(), threading.Event()
+    snapshot = Store.jobs_snapshot
+
+    def held(self, **arguments):
+        entered.set()
+        assert release.wait(HANG_SECONDS)
+        return snapshot(self, **arguments)
+
+    class _Backends:
+        def represented(self, generation, body):
+            return {"declaration": None}
+
+    async def requests(client: HostClient, activity: BackgroundActivity) -> None:
+        app = FastAPI()
+        router = ControlRouter(app)
+        router.register_ticket_route(lambda: False, backends=_Backends(), locations=None)  # type: ignore[arg-type]
+        register_activity(app, "fixture", client, activity)
+
+        async def unix_socket(scope, receive, send):
+            await router({**scope, "server": None}, receive, send)
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=unix_socket), base_url="http://localhost",
+            headers={"X-Feedbax-Release": "fixture"},
+        ) as service:
+            prefix = "/_desktop/activity"
+            # More than the threads of asyncio's executor, which has at most 32.
+            reads = await asyncio.gather(*(service.get(prefix) for _ in range(40)))
+            await asyncio.to_thread(entered.wait, HANG_SECONDS)
+            window = await service.post(f"{prefix}/window", json={"pid": 1, "project": None, "ready": True})
+            represented = await service.post("/_desktop/represented-project", json={
+                "project_id": "probe", "folder_inode": 1, "generation": "g",
+            })
+            assert {reply.status_code for reply in (*reads, window, represented)} == {200}
+            assert not release.is_set()
+
+    with inline_host_at(tmp_path / "host") as client:
+        monkeypatch.setattr(Store, "jobs_snapshot", held)
+        try:
+            with _following(HostClient(client.root, interpreter=None)) as activity:
+                asyncio.run(asyncio.wait_for(requests(client, activity), HANG_SECONDS))
+        finally:
+            release.set()
+
+
+def test_a_backend_is_needed_by_a_live_job_of_its_project_at_any_number_of_live_jobs(tmp_path):
+    """Caught: a backend ended under its project's live job, or kept by another project's; and a reply that carries
+    every live job's row."""
+    def needed(host: _CountedHost, project: str) -> bool:
+        return working(host, None, (SimpleNamespace(project_id=project),))  # type: ignore[arg-type]
+
+    replies = []
+    for live in (10, 1000):
+        database = tmp_path / f"{live}.sqlite"
+        _add(database, "running", count=live)
+        host = _CountedHost(database)
+        assert needed(host, "probe")
+        assert not needed(host, "other")
+        replies.append(host.live_projects())
+    assert replies == [["probe"], ["probe"]]
+    ended = tmp_path / "ended.sqlite"
+    _add(ended, "succeeded", count=3)
+    assert not needed(_CountedHost(ended), "probe")
+    assert not needed(_CountedHost(None), "probe")
+
+
+@pytest.mark.real_process("An idle Host must really run out its idle limit on the clock while the Service follows its events.")
+def test_an_idle_host_exits_while_the_service_follows_it(tmp_path, monkeypatch):
+    """Caught: the follower's connection counted as use of the Host, so neither the Host nor its warm workers ever
     exited while Studio ran."""
     from feedbax.host.daemon import Host
     from feedbax.host.io import OWNER_ENV
 
     monkeypatch.delenv(OWNER_ENV, raising=False)
     client = HostClient(tmp_path / "host", interpreter=None)
-    idle = 0.5
+    asked = []
+    events = Store.events
+    monkeypatch.setattr(Store, "events", lambda self, *args, **named: (asked.append(1), events(self, *args, **named))[1])
 
-    async def scenario() -> int:
-        host = Host(client.root, idle_exit_seconds=idle)
-        serving = asyncio.create_task(host.run())
-        polls = 0
-
-        def poll() -> None:
-            nonlocal polls
-            while not serving.done():
-                try:
-                    background_activity(client, None)
-                    polls += 1
-                except Refused:
-                    if not serving.done():
-                        time.sleep(0.01)  # real clock: a refused poll must recur within the idle limit
-                time.sleep(idle / 10)  # real clock: polls must recur several times within the idle limit
-
+    async def scenario(activity: BackgroundActivity) -> None:
+        serving = asyncio.create_task(Host(client.root, idle_exit_seconds=0.5).run())
         try:
-            await asyncio.wait_for(asyncio.gather(serving, asyncio.to_thread(poll)), HANG_SECONDS)
+            activity.read(None)
+            await asyncio.wait_for(serving, HANG_SECONDS)
         finally:
             serving.cancel()
-        return polls
 
-    # The Host answered polls for longer than its idle limit before it exited.
-    assert asyncio.run(scenario()) > 10
+    with _following(client) as activity:
+        asyncio.run(scenario(activity))
+        assert asked and activity.read(None)[0] is not None
