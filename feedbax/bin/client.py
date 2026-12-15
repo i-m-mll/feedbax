@@ -1,4 +1,4 @@
-"""Forward a project command to the project's backend, through the Service of the addressed home."""
+"""Forward a command to the backend it runs in, through the Service of the addressed home."""
 
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ from feedbax.bin.project_commands import CommandOutput, client_environment
 COMMAND_ROUTE = "/api/commands"
 
 
-def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path, json: bool) -> int:
-    """Run ``feedbax <name> <argv>`` in the backend of the project at ``project``, print what it writes, and return
-    its exit code."""
+def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path | None, json: bool) -> int:
+    """Run ``feedbax <name> <argv>`` in the backend of the project at ``project``, or in the home backend when it is
+    None, print what it writes, and return its exit code."""
     import httpx
 
     from feedbax.desktop.connection import SessionRefused, open_window
@@ -25,13 +25,8 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
 
     output = CommandOutput(name, json=json)
     cwd = Path.cwd()
-    where = str(cwd / project)
+    where = None if project is None else str(cwd / project)
     addressed = addressed_home(home)
-
-    def refuse(refusal) -> int:
-        from feedbax.contracts.refusal import Place
-
-        return output.refused(refusal.within(Place(file=where)))
 
     states: list[str] = []
 
@@ -41,22 +36,22 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
 
     def relay(state: str) -> None:
         states.append(state)
-        notice(f"Studio is {state} the project's backend.")
+        notice(f"Studio is {state} its backend.")
 
     def send() -> int | str:
         """The command's exit code once it has printed what the command wrote, or why the backend did not give one."""
         states.clear()
         service = service_at(addressed, on_busy=lambda: notice("Studio is busy; waiting."))
         with open_window(
-            service.control, {"project_path": where}, client=f"feedbax {name}", timeout=STREAM_SILENCE_SECONDS,
-            on_state=relay,
+            service.control, {} if where is None else {"project_path": where}, client=f"feedbax {name}",
+            timeout=STREAM_SILENCE_SECONDS, on_state=relay,
         ) as window, window.client.stream(
             "POST", COMMAND_ROUTE,
             json={"argv": [name, *argv], "cwd": str(cwd), "environment": client_environment()},
             timeout=httpx.Timeout(60, read=None),
         ) as response:
             if response.status_code != 200:
-                return f"the project's backend answered HTTP {response.status_code}: {response.read().decode()}"
+                return f"Studio's backend answered HTTP {response.status_code}: {response.read().decode()}"
             return _relayed(response.iter_lines())
 
     def settled() -> int | str:
@@ -80,13 +75,16 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
         response = error
     if isinstance(response, int):
         return response
+    refusal = _refusal(response, states)
+    if where is None:
+        return output.refused(refusal)
     from feedbax.contracts.refusal import Place
 
-    return output.refused(_refusal(response, states).within(Place(file=where)))
+    return output.refused(refusal.within(Place(file=where)))
 
 
 def _refusal(answer: BaseException | str, states: list[str]):
-    """Why the command has no exit code from the project's backend: what reaching it raised, or what the backend
+    """Why the command has no exit code from its backend: what reaching it raised, or what the backend
     answered in its place."""
     from feedbax.contracts import refusal
     from feedbax.contracts.refusal import Refused
@@ -117,10 +115,10 @@ def _relayed(lines: Iterator[str]) -> int | str:
         try:
             event = json.loads(line)
         except ValueError:
-            return f"the project's backend answered in a form this command does not read: {line[:200]}"
+            return f"Studio's backend answered in a form this command does not read: {line[:200]}"
         if "exit_code" in event:
             return event["exit_code"]
         stream = streams[event["stream"]]
         stream.write(event["text"])
         stream.flush()
-    return "the project's backend ended before the command did; Studio's log says why."
+    return "Studio's backend ended before the command did; Studio's log says why."

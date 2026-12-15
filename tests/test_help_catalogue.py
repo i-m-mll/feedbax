@@ -55,12 +55,14 @@ def test_applied_edits_reach_each_catalogue_and_leave_nothing_pending(tmp_path):
 
 
 def test_the_help_command_reads_the_backends_catalogue_and_applies_the_backends_pending_edits(
-    tmp_path, backend_at, monkeypatch,
+    tmp_path, backend_at, monkeypatch, capsys,
 ):
     """Caught: `stale` that exits 0 with stale entries, an unknown package taken for none, `apply` that writes where
-    the backend runs instead of the client's checkout or applies edits of a Studio not started for editing help."""
+    the backend runs instead of the client's checkout or applies edits of a Studio not started for editing help, or
+    `apply` that takes a project it does not use."""
     import json
 
+    from feedbax.bin.project_commands import invoke
     from feedbax.help import PENDING_VARIABLE, save_pending_help
     from tests.support.commands import command
 
@@ -70,6 +72,9 @@ def test_the_help_command_reads_the_backends_catalogue_and_applies_the_backends_
     assert code == 0 and json.loads(out) == sorted(json.loads(out))
     code, _, err = command(state, "help", "stale", "--package", "absent")
     assert code == 2 and "absent" in err
+
+    assert invoke("help", ["apply", "checkout", "--project-dir", str(tmp_path)]) == 2
+    assert "unrecognized arguments: --project-dir" in capsys.readouterr().err
 
     checkout = tmp_path / "client" / "checkout"
     vocabulary = _checkout(checkout)
