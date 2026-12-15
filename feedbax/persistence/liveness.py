@@ -551,11 +551,17 @@ class CollectionPlan:
     """Removals the trash has held for the Keep Removed period: the collection deletes their files."""
 
     @property
-    def frees(self) -> int:
-        """What the collection takes out of the Store, into the trash or deleted at once."""
+    def removes(self) -> int:
+        """What the collection takes out of the Store: into the trash, or deleted at once when it holds nothing. It is
+        freed when the trash is deleted, which `freed` counts for the earlier removals."""
         return sum(item.size for item in self.due) + sum(ref.size_bytes for ref in self.unreferenced) + sum(
             item.size for item in self.leftovers
         )
+
+    @property
+    def freed(self) -> int:
+        """What the collection frees at once: the files of the removals in ``emptied``."""
+        return sum(item.size for item in self.emptied)
 
     @property
     def id(self) -> str:
