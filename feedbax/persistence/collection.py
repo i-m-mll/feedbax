@@ -1,11 +1,11 @@
 """Keep a collection plan for its review, apply it, put a removal back from the trash, and empty the trash.
 
 A plan is the list that was reviewed (`CollectionList`), kept in the Store's folder as ``collection-plans/<id>.json``
-until it is applied or seven days old. An apply takes the Store lock, computes the plan again and removes what is both
-on the list and in the plan as it is then: what came back into use stays, and so does what became removable since. It
-retires the due results through the retirement's planning, with the refusals every removal has (`removal_roots`), and
-writes one retirement record that also lists the unreferenced objects and leftovers it removes; every file it removes
-goes to ``trash/<record>/``.
+until an apply removes something on it or it is seven days old. An apply takes the Store lock, computes the plan again
+and removes what is both on the list and in the plan as it is then: what came back into use stays, and so does what
+became removable since. It retires the due results through the retirement's planning, with the refusals every removal
+has (`removal_roots`), and writes one retirement record that also lists the unreferenced objects and leftovers it
+removes; every file it removes goes to ``trash/<record>/``.
 """
 
 from __future__ import annotations
@@ -62,14 +62,14 @@ def _drop_old_plans(store: ImmutableArtifactBlobProvider, now: datetime) -> None
             continue
 
 
-def keep_plan(store: ImmutableArtifactBlobProvider, plan: CollectionPlan) -> None:
-    """Keep what ``plan``, a plan of ``store``, lists, so that its id can be applied for seven days. A folder that is
-    not a Store yet, and a Store reached through a record, keep none."""
-    if store.recorded or plan.stored_id is None:
-        return
-    _drop_old_plans(store, datetime.now(UTC))
+def keep_plan(store: ImmutableArtifactBlobProvider, plan: CollectionPlan) -> CollectionList:
+    """Keep what ``plan``, a plan of ``store``, lists, so that its id can be applied for seven days; the list. A
+    folder that is not a Store yet, and a Store reached through a record, keep none."""
     listed = plan.listed
-    write_bytes_atomic(_plan_path(store, listed.id), listed.stored())
+    if not store.recorded and plan.stored_id is not None:
+        _drop_old_plans(store, datetime.now(UTC))
+        write_bytes_atomic(_plan_path(store, listed.id), listed.stored())
+    return listed
 
 
 def read_plan(store: ImmutableArtifactBlobProvider, plan: str) -> CollectionList:
@@ -82,8 +82,8 @@ def read_plan(store: ImmutableArtifactBlobProvider, plan: str) -> CollectionList
         data = _plan_path(store, plan).read_bytes()
     except FileNotFoundError:
         raise ValueError(
-            f"The Store keeps no collection plan {plan}: a plan is kept until it is applied, for at most "
-            f"{PLAN_KEPT.days} days. Nothing was removed"
+            f"The Store keeps no collection plan {plan}: a plan is kept until an apply removes something on it, "
+            f"for at most {PLAN_KEPT.days} days. Nothing was removed"
         ) from None
     try:
         listed = CollectionList.model_validate_json(data)
@@ -146,6 +146,8 @@ class Applied:
     emptied: tuple[Removal, ...]
     left: tuple[Left, ...]
     unlisted: Unlisted
+    usable_until: datetime | None
+    """Until when the plan can still be applied; None once an apply removed something on it."""
 
 
 def _left(
@@ -225,13 +227,16 @@ def apply_collection(
     now: datetime | None = None,
     summaries: ReceiptSummaries | None = None,
 ) -> Applied:
-    """Remove what ``listed`` (`read_plan`) names and the plan computed under the Store lock still removes, then drop the
-    kept plan.
+    """Remove what ``listed`` (`read_plan`) names and the plan computed under the Store lock still removes. The
+    removal of anything uses up the kept plan; an apply that removes nothing leaves it to be applied again.
 
-    ``source`` is the digest of the code that applies it. Raises `RetirementRefused` when retiring a listed result is
-    refused; nothing is removed then, and the plan is kept."""
+    ``source`` is the digest of the code that applies it. Raises `ValueError` when the Store no longer keeps the
+    plan, and `RetirementRefused` when retiring a listed result is refused; nothing is removed then."""
     summaries = summaries if summaries is not None else ReceiptSummaries(None)
     with store._exclusive_lock(create=False), inspect_without_recording():
+        listed = read_plan(store, listed.id)
+        kept = _plan_path(store, listed.id)
+        usable_until = datetime.fromtimestamp(kept.stat().st_mtime, UTC) + PLAN_KEPT
         held = removals(store)
         plan = plan_collection(
             store, stated=stated, documents=documents, refusals=refusals, bindings=bindings, keep=keep,
@@ -264,7 +269,10 @@ def apply_collection(
                 reason=(
                     f"Results past for {keep.days} days, objects no root holds and crash leftovers older than a day"
                 ),
+                recorded=kept.unlink,
             )
+        elif emptied:
+            kept.unlink()
         for removal in emptied:
             trash.empty(store.root, removal.record)
         removed: tuple[ContentObjectRef, ...] = ()
@@ -274,13 +282,12 @@ def apply_collection(
             store, listed, plan, {*(ref.sha256 for ref in removed), *(item.path for item in leftovers)},
             {removal.record for removal in emptied}, held, summaries,
         )
-        _plan_path(store, listed.id).unlink(missing_ok=True)
     if record is not None:
         forget_removed(store, removed, summaries)
     return Applied(record, emptied, left, Unlisted(
         len(plan.unlisted), len(plan.unreferenced) - len(unreferenced), len(plan.leftovers) - len(leftovers),
         len(plan.emptied) - len(emptied),
-    ))
+    ), usable_until if record is None and not emptied else None)
 
 
 def empty_trash(store: ImmutableArtifactBlobProvider) -> tuple[Removal, ...]:
