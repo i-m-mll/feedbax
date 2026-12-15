@@ -10,7 +10,9 @@ the time of one full collection, and a digest of the request ids, which two chec
 The second form reads the plan in a backend's folder service, then again after each of N saved edits, and reports the
 garbage collections of the edits by generation, their longest, and the memory and tracked objects after every 10 edits.
 Each edit writes a new number at MEMBER, a dotted path in the project's FILE; the fixture needs no `--edit`. With
-`--collect`, garbage is collected before each of those measures, so that they show what is kept alone.
+`--collect`, garbage is collected before each of those measures, so that they show what is kept alone. `memory_MB` is
+what the system charges the process, which includes freed pages it has not taken back; `in_use_MB` is what is
+allocated. Run with `PYTHONMALLOC=malloc`, so that the second counts Python's small objects too.
 
 The folder is copied without its saved results, and nothing is written to it. It runs in this process, so run it with
 the project's own interpreter and this checkout on `PYTHONPATH`. Instructions hardly change with the machine's load;
@@ -126,6 +128,18 @@ def _footprint() -> int | None:
     return usage[2 + 7]
 
 
+def _in_use() -> int | None:
+    """The bytes allocated from the system's allocator and not freed, where it tells."""
+    if sys.platform != "darwin":
+        return None
+    import ctypes
+
+    # `malloc_statistics_t`: blocks_in_use, size_in_use, max_size_in_use, size_allocated; no zone is all of them.
+    statistics = (ctypes.c_size_t * 4)()
+    ctypes.CDLL(None).malloc_zone_statistics(None, ctypes.byref(statistics))
+    return statistics[1]
+
+
 def _open(source: Source, root: Path, edit: tuple[str, str] | None) -> tuple[Path, Callable[[int], None]]:
     """A copy of ``source`` in ``root``, and what saves its edit of a given number."""
     if not isinstance(source, Path):
@@ -181,7 +195,7 @@ def _read_after_edits(source: Source, edits: int, edit: tuple[str, str] | None, 
         project = folders.open_native_folder(folder)[0].snapshot.project_id
         runs = len(folders.read_plan(project, revision=None).plan.runs)
         quiet()
-        memory, tracked, waits = {}, {}, []
+        memory, in_use, tracked, waits = {}, {}, {}, []
         with _collections() as collections:
             started = _instructions()
             for number in range(1, edits + 1):
@@ -196,7 +210,9 @@ def _read_after_edits(source: Source, edits: int, edit: tuple[str, str] | None, 
                     if collect:
                         gc.collect()
                     footprint = _footprint()
+                    allocated = _in_use()
                     memory[number] = None if footprint is None else round(footprint / 1e6)
+                    in_use[number] = None if allocated is None else round(allocated / 1e6, 1)
                     tracked[number] = len(gc.get_objects())
             instructions = _retired_since(started)
         waits.sort()
@@ -206,7 +222,7 @@ def _read_after_edits(source: Source, edits: int, edit: tuple[str, str] | None, 
             "collections": [len(each) for each in collections],
             "longest_s": [round(max(each, default=0.0), 2) for each in collections],
             "wait_median_s": round(waits[len(waits) // 2], 2), "wait_longest_s": round(waits[-1], 2),
-            "memory_MB": memory, "tracked": tracked,
+            "memory_MB": memory, "in_use_MB": in_use, "tracked": tracked,
         }
 
 

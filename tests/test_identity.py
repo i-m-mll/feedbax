@@ -1,12 +1,13 @@
-"""Content keys stay the same while identity lookups are dropped; a payload is checked when first read, and a refusal
+"""A content keeps its key whichever values are alive; a payload is checked when first read, and a refusal
 names its place; equal shared values are one object."""
 
+import gc
 import pickle
+import weakref
 
 import pytest
 from pydantic import BaseModel, ConfigDict, JsonValue
 
-from feedbax.contracts import identity
 from feedbax.contracts.base import SharedModel
 from feedbax.contracts.canonical_json import CanonicalJsonError, CanonicalJsonErrorCode
 from feedbax.contracts.identity import content_key, freeze_json, read_payload
@@ -19,13 +20,29 @@ class _Frozen(BaseModel):
     value: int
 
 
-def test_values_held_for_identity_lookup_overflowing_keep_every_content_its_key(monkeypatch):
-    """Caught: dropping the objects held for lookup by identity also drops contents, so a cache keyed earlier misses."""
-    monkeypatch.setattr(identity, "_HELD_LIMIT", 8)
-    before = content_key({"document": [1, 2]})
-    for value in range(64):
+def test_a_content_keeps_its_key_when_the_values_that_had_it_have_ended():
+    """Caught: a key that depends on which values are alive, so a cache keyed earlier misses."""
+    before = content_key(_Frozen(value=1)), content_key({"document": [1, 2]})
+    gc.collect()
+    for value in range(2, 64):
         content_key(_Frozen(value=value))
-    assert content_key({"document": [1, 2]}) == before
+    assert (content_key(_Frozen(value=1)), content_key({"document": [1, 2]})) == before
+
+
+def test_a_value_ends_though_its_encoded_form_is_the_payload_it_was_read_from():
+    """Caught: what is derived from a value is held outside it, so a payload and the value read from it keep each other
+    alive, and a backend keeps every edit it ever read."""
+
+    class _Read(SharedModel):
+        names: dict[str, str]
+
+    payload = freeze_json({"names": {"a": "b"}})
+    value = read_payload(_Read, payload)
+    assert value.encoded() is payload
+    ended = weakref.ref(value)
+    del payload, value
+    gc.collect()
+    assert ended() is None
 
 
 def test_a_payload_read_again_is_not_checked_again():

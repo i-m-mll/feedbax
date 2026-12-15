@@ -14,7 +14,8 @@ def _refuse(self: object, *_args: Any, **_kwargs: Any) -> NoReturn:
 
 
 class FrozenObject(dict[str, Any]):
-    __slots__ = ("__weakref__",)
+    # `__derived__` holds what `identity.derived_once` computed from the object.
+    __slots__ = ("__derived__", "__weakref__")
 
     __setitem__ = __delitem__ = clear = pop = popitem = setdefault = update = __ior__ = _refuse
 
