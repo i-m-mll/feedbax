@@ -354,11 +354,13 @@ def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(inlin
     project = "compatibility"
     save_project(folders.root / project, _saved_variants())
     reviewed = folders.read_plan(project, revision=None)
-    assert not reviewed.plan.diagnostics
+    (misfit,) = reviewed.plan.diagnostics
+    assert (misfit.step, misfit.path) == ("different-dtype", "payload.trial_documents.model")
+    assert misfit.detail.endswith("have another number type here.")
     ((step, (problem,)),) = [(run.key.step, run.problems) for run in reviewed.plan.runs if run.problems]
     assert (step, problem.path) == ("incompatible", "/params/variation/select-task")
     planned = {run.key.step: run for run in reviewed.plan.runs}
-    cases = ["baseline", "replacement", "perturbed", "different-dtype", "check"]
+    cases = ["baseline", "replacement", "perturbed", "check"]
     assert len({planned[name].request_id for name in cases}) == len(cases)
     for name in cases:
         assert planned[name].inputs["subject"].producer == planned["train"].key
@@ -401,13 +403,6 @@ def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(inlin
     for name, item in zip(cases, started.items, strict=True):
         row = settled(item.job_id)
         assert row["edges"][0]["binding"]["terminal"]["receipt"] == trained["outcome"]["store_success"]
-        if name == "different-dtype":
-            assert row["state"] == "failed"
-            error = row["outcome"]["error"]
-            assert error["code"] == "cannot_run"
-            assert error["path"].startswith("/inputs/subject/checkpoint/v1/model/value/")
-            assert "receipt" not in row["outcome"]
-            continue
         assert row["state"] == "succeeded", row["outcome"]
         result = jobs.read_evaluation_result(store=reviewed.store_path, job_id=item.job_id)
         results[name] = result

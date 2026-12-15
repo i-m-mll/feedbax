@@ -518,7 +518,6 @@ class StudioEvaluateValueSource(StrictModel):
 class EvaluateModelState(StrictModel):
     revision: Sha256
     editable: bool
-    effective: tuple[ModelAttachmentDifference, ...]
     resolved_model: StoredModelDocument | None = None
     source: StudioEvaluateValueSource | None = None
     field_sources: dict[str, StudioEvaluateValueSource] = Field(default_factory=dict)

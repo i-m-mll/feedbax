@@ -8,10 +8,8 @@ import numpy as np
 import pytest
 from pydantic import BaseModel
 
-from feedbax.compiler.model_document import lower_model_document
 from feedbax.compiler.set_fields import lower_trial_sets
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID, ImportedModelSource, encode_imported_model_document
-from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
 from feedbax.contracts.project import DocumentReference, LoadedModelDocument, Project, RootDocument
 from feedbax.contracts.project_resolution import BaseReaders
@@ -20,10 +18,9 @@ from feedbax.contracts.effective_success import Product
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import ContentRef
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec, EvaluationRequestSpec
-from feedbax.contracts.rollout import CannotRun, RolloutParameters
+from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.task_document import StoredTaskDocument, TaskDocument
-from feedbax.contracts.training import lower_stored_trial_documents
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.execution.trial_execution import sample_evaluation_trials
 from feedbax.host.evaluate_worker import _prepare_initial_rollout, _prepare_stored_rollout
@@ -37,10 +34,9 @@ from feedbax.persistence.project_subject import imported_model_reader
 from feedbax.planner.project_plan import compile_project
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from feedbax.tasks.document import TaskParameters
-from feedbax.training.evaluation_variant import resolve_evaluation_variant
 from feedbax.training.methods import TrainingMethodRegistry, TrainingState, register_training_method, training_method
 from tests.support.application_registry import application_registries
-from tests.support.managed_train_fixture import managed_evaluation_step, managed_stored_train_payload, managed_train_project
+from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.model_input_defaults import _model
 from tests.support.rollout_evaluation import evaluate_trials
 
@@ -356,12 +352,3 @@ def test_placed_evaluate_uses_its_tasks_binding_of_a_defaulted_input(driven_port
     np.testing.assert_array_equal(
         trace(replay.paired, replay.graph), trace(expected, use_weights(expected.executable.graph, values)),
     )
-
-
-def test_evaluate_variation_refuses_removing_a_required_public_input():
-    registry = application_registries()
-    documents = lower_stored_trial_documents(managed_stored_train_payload()["trial_documents"])
-    source = lower_model_document(documents.model.with_keyed_root_ports(), registry.components).graph
-    patch = OverridePatch(path="graph.input_ports", op="replace", value=[])
-    with pytest.raises(CannotRun, match="Only generated intervention inputs can change"):
-        resolve_evaluation_variant(source, documents.task, (patch,), components=registry.components)
