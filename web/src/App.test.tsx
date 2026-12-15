@@ -85,7 +85,9 @@ it('has the native host find the represented document once the project is read o
       <App projectId="reach" />
     </QueryClientProvider>,
   );
-  const retry = await screen.findByRole('button', { name: studioName('retry') });
+  // While it loads, the window may offer another Retry, for a Service that does not answer.
+  await screen.findByText('Replaced');
+  const retry = screen.getByRole('button', { name: studioName('retry') });
   await waitFor(() => expect(windowAction.mock.calls).toEqual([[{ kind: 'representedDocument' }]]));
   fireEvent.click(retry);
   await screen.findByText('Reaching');
