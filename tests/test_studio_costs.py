@@ -50,7 +50,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.compile_counts import UNDIGESTED, Derivation, Target, counting, distinct_arguments
 from feedbax.planner.project_analyze import lower_analyze
-from feedbax.planner.project_plan import ProjectPlan, compile_project
+from feedbax.planner.project_plan import ProjectPlan, compile_project, row_inputs
 from feedbax.project_folder import _SAVED_PLAN_CACHE_SIZE, ProjectFolder
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -62,6 +62,7 @@ from tests.support.compile_projects import analyzed_model, kept_runs, repeated_r
 from tests.support.device_number import boot
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.populated_project import NAME, SMALL
+from tests.support.project_files import changing
 from tests.support.studio_costs import URL, _plan, studio
 from tests.support.studio_costs import absent_host  # noqa: F401 -- autouse pytest fixture
 from tests.support.saved_project import save_project
@@ -3197,11 +3198,15 @@ def test_kept_work_is_not_used_once_a_store_object_it_read_reads_differently(kep
     registries = application_registries()
     project = ProjectFolder(kept_code, registries).read("branching").project
     at = ("default", "wide")
+
+    def no_holding(read):
+        raise AssertionError(read)
+
     compiles = KeptCompiles(tmp_path / "cache", lambda _root: "code")
     kept = compiles.project("branching")
     kept.bind(kept_code / "branching", registries)
     work = _PlanWork()
-    reads = _PlanReads(BaseReaders(terminal_train=lambda _name: "before"))
+    reads = _PlanReads(BaseReaders(terminal_train=lambda _name: "before"), no_holding)
     readers = reads.recording(BaseReaders(terminal_train=lambda _name: "before"))
     _work(
         None, work.group(at), "compositions", at, (), _AuthoredInputs(project), reads,
@@ -3215,7 +3220,8 @@ def test_kept_work_is_not_used_once_a_store_object_it_read_reads_differently(kep
         group = _StepWork()
         _work(
             kept.read().groups.get(at), group, "compositions", at, (), _AuthoredInputs(project),
-            _PlanReads(BaseReaders(terminal_train=lambda _name, stored=stored: stored)), lambda _read, _previous, stored=stored: stored,
+            _PlanReads(BaseReaders(terminal_train=lambda _name, stored=stored: stored), no_holding),
+            lambda _read, _previous, stored=stored: stored,
         )
         assert (group.computed == 0) == reused
 
@@ -4692,7 +4698,7 @@ def _compile_reads(monkeypatch) -> Iterator[dict[str, Any]]:
     """Count, on every thread, the plan parts read (by object), the steps composed, the entries read from the
     reverse edges, the variant rows applied and expanded, and the steps whose kept work is read from disk."""
     from feedbax.planner import project_plan
-    from feedbax.planner.kept_compile import _KeptGroups
+    from feedbax.planner.project_plan import EarlierGroups
     from feedbax.planner.project_plan import PlanPart
 
     counts: dict[str, Any] = {
@@ -4731,7 +4737,7 @@ def _compile_reads(monkeypatch) -> Iterator[dict[str, Any]]:
         counts["expanded"] += 1
         return expand(self, *args, **kwargs)
 
-    get = _KeptGroups.get
+    get = EarlierGroups.get
 
     def kept(self, at, default=None):
         if at not in self:
@@ -4745,7 +4751,7 @@ def _compile_reads(monkeypatch) -> Iterator[dict[str, Any]]:
         patch.setattr(project_plan._Compiler, "apply_row", applied)
         patch.setattr(project_plan._Compiler, "expand_variants", expanded)
         patch.setattr(project_plan._Compiler, "compile_step", compiled)
-        patch.setattr(_KeptGroups, "get", kept)
+        patch.setattr(EarlierGroups, "get", kept)
         yield counts
 
 
@@ -4835,6 +4841,113 @@ def test_a_saved_document_compiles_and_admits_only_its_readers_and_the_rows_admi
     assert {at for at, entries in computed.items() if entries} == {("default", step) for step in changed}, computed
     assert counts["edges"] <= 12 * edited, counts["edges"]
     assert not counts["expanded"] and not counts["kept"]
+
+
+@pytest.mark.parametrize(("steps", "revisions", "edited"), [(10, 0, 1), (30, 0, 1), (10, 3, 1), (10, 0, 2)])
+def test_a_saved_step_compiles_only_its_readers_though_every_report_asks_which_card_holds_its_figure(
+    tmp_path, monkeypatch, steps, revisions, edited,
+):
+    """Caught: an edit of any step compiles again each step that selects an element of an Analyze card, because which
+    card holds it was learned from every step."""
+    project = _edited_analyses(steps, 1)
+
+    def rename(project: Project) -> None:
+        for group in range(edited):
+            project.steps[f"wide-analysis-{group}"].label = "Renamed"
+            project.steps[f"velocity-analysis-{group}"].label = "Renamed"
+
+    counts, _, _ = _saved_change(
+        tmp_path, project, revisions, rename, {("default", step) for step in project.steps}, monkeypatch,
+    )
+    assert set(counts["composed"]) == {
+        f"{kind}-{group}" for group in range(edited) for kind in ("wide-analysis", "velocity-analysis", "report")
+    }, counts["composed"]
+
+
+def _save_steps(folder: Path, project: Project) -> None:
+    """Save ``project`` in ``folder``, without the files of steps it does not have."""
+    ended = [path for path in (folder / "steps").glob("*.json") if path.stem not in project.steps]
+    with changing(*ended):
+        for path in ended:
+            path.unlink()
+    save_project(folder, project)
+
+
+def test_a_step_compiles_again_when_the_card_that_holds_its_element_changes(tmp_path):
+    """Caught: a Report keeps a figure of a card that no longer holds it, or a Problem about a card that now does,
+    after an edit of a card its file does not name."""
+    from tests.support.compile_projects import branching
+
+    def saved(**cards: str) -> Project:
+        """`branching()`, whose Report names `wide` for the element `profile`, with ``cards``' Analysis documents."""
+        raw = branching().model_dump(mode="json", by_alias=True, exclude_unset=True)
+        raw["documents"]["empty-analysis"] = {
+            "label": "Empty", "schema": raw["documents"]["velocity-analysis"]["schema"],
+            "payload": {"inputs": raw["documents"]["velocity-analysis"]["payload"]["inputs"]},
+        }
+        raw["steps"]["report"]["inputs"]["velocity_summary"]["step"] = "wide"
+        for card, document in cards.items():
+            raw["steps"][card] = raw["steps"]["wide"] | {"label": card, "base": {"document": document}}
+        return Project.model_validate(raw)
+
+    folders, project = ProjectFolder(tmp_path, application_registries()), "branching"
+    figures = {}
+    for name, cards in {
+        "elsewhere": {"wide": "empty-analysis"}, "unrelated": {"wide": "empty-analysis", "more": "empty-analysis"},
+        "ambiguous": {"wide": "empty-analysis", "more": "velocity-analysis"}, "here": {"more": "velocity-analysis"},
+        "nowhere": {"wide": "empty-analysis", "velocity": "empty-analysis"}, "again": {"wide": "empty-analysis"},
+    }.items():
+        _save_steps(tmp_path / project, saved(**cards))
+        with counting(Derivation(compose_step, key=lambda arguments: arguments["step"])) as counts:
+            plan = folders.read_plan(project, revision=folders.read(project).revision).plan
+        fresh = compile_project(saved(**cards), application_registries())
+        assert {row.key for row in plan.rows} == {row.key for row in fresh.rows}
+        assert set(plan.requests) == set(fresh.requests), name
+        assert Counter(plan.diagnostics) == Counter(fresh.diagnostics), name
+        figures[name] = {
+            item.producer.step for run in plan.parts["default", "report"].runs for item in row_inputs(run) if item.producer
+        }
+        if name == "unrelated":
+            assert dict(counts["compose_step"].inputs) == {"more": 1}
+    assert figures == {
+        "elsewhere": {"velocity"}, "unrelated": {"velocity"}, "ambiguous": set(), "here": {"wide"}, "nowhere": set(),
+        "again": {"velocity"},
+    }
+    folders.close()
+
+
+def test_a_session_keeps_the_work_of_the_steps_its_held_revisions_have_and_a_restored_step_reuses_it(tmp_path):
+    """Caught: a backend's memory grows with each step renamed or deleted, or a step restored an edit later compiles
+    from nothing."""
+    from tests.support.compile_projects import branching
+
+    folders, project = _branching_folder(tmp_path)
+
+    def read(edited: Project):
+        _save_steps(tmp_path / project, edited)
+        read = folders.read(project)
+        return read.project_id, folders.read_plan(project, revision=read.revision).computed
+
+    for number in range(16):
+        renamed = branching()
+        renamed.steps[f"alone-{number}"] = renamed.steps.pop("alone")
+        project_id, _ = read(renamed)
+    held = [state.state.compiler for state in folders.plan_memo(project_id).states.values()]
+    named = [
+        {step for work in (compiler.work, compiler.previous) if work is not None for _, step in work.groups}
+        for compiler in held
+    ]
+    assert len(held) == _SAVED_PLAN_CACHE_SIZE
+    assert named == [branching().steps.keys() - {"alone"} | {f"alone-{number}"} for number in range(16 - len(held), 16)]
+
+    without = branching()
+    del without.steps["alone"]
+    read(without)
+    restored = branching()
+    restored.steps["alone-15"] = restored.steps.pop("alone")
+    restored.steps["wide"].label = "Wide, renamed"
+    assert not read(restored)[1]["default", "alone-15"]
+    folders.close()
 
 
 def test_a_saved_documents_reads_do_not_grow_with_the_project_or_its_history(tmp_path, monkeypatch):

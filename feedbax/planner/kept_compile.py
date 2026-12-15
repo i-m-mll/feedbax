@@ -25,12 +25,11 @@ import os
 from pathlib import Path
 import shutil
 import stat
-from typing import Any
 
 from feedbax.host import cache as caches
 from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.keeping import Writer, dumps, load
-from feedbax.planner.project_plan import _PlanWork, _StepWork, _WorkEntry
+from feedbax.planner.project_plan import EarlierGroups, _PlanWork, _StepWork, _WorkEntry
 
 type StepAt = tuple[str, str]
 
@@ -108,7 +107,7 @@ class KeptProject:
                 self._sent[at] = group.entries()
             return group
 
-        return _PlanWork(_KeptGroups(read))
+        return _PlanWork(EarlierGroups(read))
 
     def keep(self, work: _PlanWork, steps: tuple[StepAt, ...], complete: bool) -> None:
         """Write each of ``steps``, just compiled, whose entries in ``work`` differ from its file. With ``complete`` (the session has compiled every step), drop the files of steps ``work`` does not
@@ -125,6 +124,8 @@ class KeptProject:
             if sent is None or len(sent) != len(held) or {*map(id, sent)} != {*map(id, held)}:
                 changed[at] = group.kept()
                 self._sent[at] = held
+        if complete:
+            self._sent = {at: entries for at, entries in self._sent.items() if at in work.groups}
         if not changed and not complete:
             return
         held_steps = frozenset(work.groups) if complete else None
@@ -158,20 +159,6 @@ def _write_steps(
             if other != folder:
                 shutil.rmtree(other, ignore_errors=True)
     compiles.cache.wrote(written)
-
-
-class _KeptGroups(dict[StepAt, _StepWork | None]):
-    """Each step's kept group, read from disk on its first lookup; None for a step with no file, or a damaged one."""
-
-    def __init__(self, load: Callable[[StepAt], _StepWork | None]) -> None:
-        super().__init__()
-        self._load = load
-
-    def get(self, at: StepAt, default: object = None) -> Any:
-        if at not in self:
-            self[at] = self._load(at)
-        group = super().get(at)
-        return group if group is not None else default
 
 
 @cache
