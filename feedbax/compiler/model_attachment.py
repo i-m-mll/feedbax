@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
@@ -17,15 +17,14 @@ from feedbax.contracts.graph import ComponentSpec, GraphSpec, StudioTaskBindingS
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.model_address import AttachmentElement, FieldElement, ModelAddress, WireElement
 from feedbax.contracts.model_attachment import (
-    AddModelAttachment, AddModelComponent, ChangeModelAttachment, ModelAttachmentDifference, ModelDifference,
-    ModelWireDifference, SetField, is_generated_attachment_node, is_trial_binding,
+    SetField, is_generated_attachment_node, is_trial_binding,
 )
-from feedbax.contracts.model_document import InterventionAttachment, ModelDocument, ModelWire, PhysicalInterior
+from feedbax.contracts.model_document import InterventionAttachment, ModelDocument, PhysicalInterior
 from feedbax.contracts.model_edit import ModelEditState
 from feedbax.contracts.project import Document
 from feedbax.contracts.project_sweep import TrialSetField
 from feedbax.contracts.task_document import TaskDocument
-from feedbax.contracts.stored_model import lower_model_attachment, lower_model_component, lower_model_field_value
+from feedbax.contracts.stored_model import lower_model_field_value
 from feedbax.compiler.evaluated_model import port_edits
 from feedbax.compiler.model_edit import ModelEditDraft
 from feedbax.compiler.model_ports import ModelRegistryPorts
@@ -64,157 +63,55 @@ def _chain(draft: dict, address: ModelAddress, ports: ModelRegistryPorts) -> lis
     raise ValueError("Attachment owner port no longer exists")
 
 
-def _check_attachment_site(owner: ModelAddress, difference: ModelAttachmentDifference) -> None:
-    if isinstance(owner.element, WireElement) or not isinstance(difference, (AddModelAttachment, ChangeModelAttachment)):
-        return
-    kind = difference.attachment.kind
-    end = owner.element.end
-    if kind == "delay":
-        raise ValueError("A delay attaches to a wire")
-    if kind == "intervention" and not (end.owner == "inputs" or end.owner == "component" and end.direction == "output"):
-        raise ValueError("An intervention attaches to a source port")
-
-
-@dataclass
-class _Chain:
-    original: list[dict]
-    items: dict[str, dict] = field(init=False)
-    positions: dict[str, tuple[str | None, ModelAddress]] = field(default_factory=dict)
-    known: set[str] = field(init=False)
-
-    def __post_init__(self):
-        self.items = {item["id"]: item for item in self.original}
-        self.known = set(self.items)
-
-    def apply(self, difference: ModelAttachmentDifference) -> None:
-        address = difference.address
-        identity = address.element.id
-        if isinstance(difference, AddModelAttachment):
-            if identity in self.known:
-                raise ValueError("Attachment ID repeats on this wire or port")
-            self.known.add(identity)
-        elif identity not in self.items:
-            raise ValueError("The addressed attachment no longer exists")
-        elif not isinstance(difference, ChangeModelAttachment):
-            del self.items[identity]
-            self.positions.pop(identity, None)
-            return
-        elif self.items[identity]["kind"] != difference.attachment.kind:
-            raise ValueError("Changing an attachment must preserve its kind")
-        self.items[identity] = lower_model_attachment(identity, difference.attachment).model_dump(mode="json")
-        if "after" in difference.model_fields_set:
-            self.positions.pop(identity, None)
-            self.positions[identity] = (difference.after, address)
-
-    def finish(self) -> None:
-        children = {}
-        for identity, (anchor, address) in self.positions.items():
-            if anchor is not None and anchor not in self.items:
-                raise ModelCompilationProblem(address, f"Attachment anchor {anchor!r} no longer exists on this wire or port")
-            children.setdefault(anchor, []).append(identity)
-        roots = [item["id"] for item in self.original if item["id"] in self.items and item["id"] not in self.positions]
-        ordered = []
-        pending = [*reversed(roots), *reversed(children.get(None, ()))]
-        while pending:
-            identity = pending.pop()
-            ordered.append(identity)
-            pending.extend(reversed(children.get(identity, ())))
-        if unresolved := self.items.keys() - set(ordered):
-            identity = next(name for name in self.positions if name in unresolved)
-            raise ModelCompilationProblem(self.positions[identity][1], "Attachment positions form an anchor cycle")
-        self.original[:] = [self.items[identity] for identity in ordered]
-
-
 def lower_model_difference_values(
-    model: ModelDocument, components: ComponentRegistry | None, differences: tuple[ModelDifference, ...],
-) -> tuple[ModelDifference, ...]:
+    model: ModelDocument, components: ComponentRegistry | None, differences: tuple[SetField, ...],
+) -> tuple[SetField, ...]:
     """Lower addressed field values before they reach the typed Model compiler."""
     lowered = []
     for item in differences:
-        if isinstance(item, SetField):
-            try:
-                value = lower_model_field_value(model, item.address, item.value, components)
-                item = item.model_copy(update={"value": value})
-            except ValueError as error:
-                raise ModelCompilationProblem(item.address, str(error)) from error
-        lowered.append(item)
+        try:
+            value = lower_model_field_value(model, item.address, item.value, components)
+        except ValueError as error:
+            raise ModelCompilationProblem(item.address, str(error)) from error
+        lowered.append(item.model_copy(update={"value": value}))
     return tuple(lowered)
 
 
 def resolve_effective_model(
-    model: ModelDocument, components: ComponentRegistry,
-    differences: tuple[ModelDifference, ...], *, functions=None,
+    model: ModelDocument, components: ComponentRegistry, differences: tuple[SetField, ...], *, functions=None,
 ) -> ModelDocument:
     if not differences:
         return model
     ports = ModelRegistryPorts(components)
     edit = ModelEditDraft(ModelEditState(document=model), ports.port)
     draft = edit.document
-    chains: dict[str, _Chain] = {}
-
-    def chain_for(element: AttachmentElement, address: ModelAddress) -> _Chain:
-        owner = address.model_copy(update={"element": element.parent})
-        key = owner.to_text()
-        if key not in chains:
-            chains[key] = _Chain(_chain(draft, owner, ports))
-        return chains[key]
-
     for difference in differences:
         address = difference.address
         element = address.element
         try:
-            if isinstance(difference, AddModelComponent):
-                _, graph = edit.context(address)
-                if element.id in graph["components"]:
-                    raise ValueError("The addressed component already exists")
-                graph["components"][element.id] = lower_model_component(difference.component, components).model_dump(
-                    mode="json",
+            if not isinstance(element, FieldElement):
+                raise ValueError("A Model difference must name a field")
+            attachment = None
+            if isinstance(element.parent, AttachmentElement):
+                owner = address.model_copy(update={"element": element.parent.parent})
+                attachment = next(
+                    (item for item in _chain(draft, owner, ports) if item["id"] == element.parent.id), None,
                 )
-                continue
-            if isinstance(difference, ModelWireDifference):
+                if attachment is None:
+                    raise ValueError("The addressed attachment no longer exists")
+            elif element.parent.kind == "component":
                 _, graph = edit.context(address)
-                wires = graph["wires"]
-                if difference.op == "add_wire":
-                    if element.id in wires:
-                        raise ValueError("The addressed wire already exists")
-                    wires[element.id] = ModelWire(
-                        source=difference.source, target=difference.target,
-                    ).model_dump(mode="json")
-                else:
-                    if element.id not in wires:
-                        raise ValueError("The addressed wire no longer exists")
-                    wires[element.id].update(
-                        source=difference.source.model_dump(mode="json"),
-                        target=difference.target.model_dump(mode="json"),
-                    )
-                continue
-            if isinstance(difference, SetField):
-                if not isinstance(element, FieldElement):
-                    raise ValueError("A Model difference must name a field")
-                attachment = None
-                if isinstance(element.parent, AttachmentElement):
-                    attachment = chain_for(element.parent, address).items.get(element.parent.id)
-                    if attachment is None:
-                        raise ValueError("The addressed attachment no longer exists")
-                elif element.parent.kind == "component":
-                    _, graph = edit.context(address)
-                    component = graph["components"].get(element.parent.id)
-                    if component is not None and component["kind"] == "leaf" and len(element.path) > 1:
-                        name = element.path[1]
-                        declaration = components.get(component["type"])
-                        declared = declaration is not None and name in declaration.params.model.model_fields
-                        _, metadata = split_lowering_metadata(component["type"], {name: difference.value}, declaration)
-                        if name not in component["fields"] and not declared and name not in metadata:
-                            raise ValueError("The addressed component field no longer exists")
-                edit.set_field(address, difference.value, functions=functions, attachment=attachment)
-                continue
-            owner = address.model_copy(update={"element": element.parent})
-            _check_attachment_site(owner, difference)
-            chain_for(element, address).apply(difference)
+                component = graph["components"].get(element.parent.id)
+                if component is not None and component["kind"] == "leaf" and len(element.path) > 1:
+                    name = element.path[1]
+                    declaration = components.get(component["type"])
+                    declared = declaration is not None and name in declaration.params.model.model_fields
+                    _, metadata = split_lowering_metadata(component["type"], {name: difference.value}, declaration)
+                    if name not in component["fields"] and not declared and name not in metadata:
+                        raise ValueError("The addressed component field no longer exists")
+            edit.set_field(address, difference.value, functions=functions, attachment=attachment)
         except ValueError as error:
             raise ModelCompilationProblem(address, str(error)) from error
-    for chain in chains.values():
-        chain.finish()
     try:
         return ModelDocument.model_validate(draft)
     except ValueError as error:
@@ -338,7 +235,7 @@ class LoweredEvaluateAttachments:
 
 def lower_evaluate_attachments(
     trained: ModelDocument, evaluated: ModelDocument, binding: StudioTaskBindingSpec | None,
-    components: ComponentRegistry, differences: tuple[ModelDifference, ...], *, functions=None,
+    components: ComponentRegistry, differences: tuple[SetField, ...], *, functions=None,
     source_graph: GraphSpec | None = None,
     trained_task: TaskDocument | None = None, evaluated_task: TaskDocument | None = None,
     sets: tuple[Mapping[str, TrialSetField], Callable[[str], Document | None]] | None = None,

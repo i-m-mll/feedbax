@@ -37,7 +37,7 @@ from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.identity import content_digest, content_key, optional_digest, read_payload
 from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE, LOADED_MODEL_SCHEMA_ID, ImportedModelSource
 from feedbax.contracts.model_address import AttachmentElement, ComponentElement, FieldElement, ModelAddress, WireElement
-from feedbax.contracts.model_attachment import AttachmentDifference, MODEL_ATTACHMENTS, MODEL_DIFFERENCE_BATCHES, ModelDifference, SetField
+from feedbax.contracts.model_attachment import MODEL_ATTACHMENTS, MODEL_DIFFERENCE_BATCHES, SetField
 from feedbax.contracts.matrix_core import apply_stored_patch_in_place, apply_value_patch_in_place
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.model_document import ModelDocument
@@ -2030,7 +2030,7 @@ class _EvaluationModel:
     """The fields the run's own sweep or Set writes in the document."""
 
 
-def _model_differences(payload: Payload) -> tuple[Payload, tuple[ModelDifference, ...]]:
+def _model_differences(payload: Payload) -> tuple[Payload, tuple[SetField, ...]]:
     if MODEL_ATTACHMENTS not in payload:
         return payload, ()
     batches = MODEL_DIFFERENCE_BATCHES.validate_python(payload[MODEL_ATTACHMENTS])
@@ -2126,8 +2126,6 @@ def _producer_model_definition(
     batches = definition.payload.get(MODEL_ATTACHMENTS, {})
     for batch, differences in batches.items():
         for index, difference in enumerate(differences):
-            if difference["op"] != "set_field":
-                continue
             address = ModelAddress.model_validate(difference["address"])
             source = sources.get(pointer(("payload", MODEL_ATTACHMENTS, batch, str(index), "value")))
             if source is None or address.element.parent.kind == "attachment":
@@ -5459,13 +5457,13 @@ class _Compiler:
         return payload | {"params": lowered}, model, has_task_slot, task_origins, authored_task
 
     def evaluated_step_seconds(
-        self, model: ModelDocument, differences: tuple[ModelDifference, ...],
+        self, model: ModelDocument, differences: tuple[SetField, ...],
     ) -> float | UnresolvedValue:
         """The clock of ``model`` with a run's own field ``differences``."""
         from feedbax.compiler.model_attachment import lower_model_difference_values, resolve_effective_model
 
         clocked = tuple(
-            item for item in differences if isinstance(item, SetField) and isinstance(item.address.element, FieldElement)
+            item for item in differences if isinstance(item.address.element, FieldElement)
             and item.address.element.parent.kind == "graph" and item.address.element.path == ("step_seconds",)
         )
         components = self.registries.components
@@ -5508,7 +5506,7 @@ class _Compiler:
         return result
 
     def initial_model_source(
-        self, reference: InitialModelReference, document: RootDocument, differences: tuple[ModelDifference, ...],
+        self, reference: InitialModelReference, document: RootDocument, differences: tuple[SetField, ...],
     ) -> InitialModelSource:
         from feedbax.compiler.model_attachment import lower_model_difference_values, resolve_effective_model
 
@@ -5689,18 +5687,17 @@ class _Compiler:
                 task_labels=(task_labels := _task_field_labels(authored_task, row.set_variable_labels)),
             )
             source_graph = None if isinstance(paired, tuple) else paired.lowered.graph
-            shaping = tuple(item for item in differences if not isinstance(item, AttachmentDifference))
             if source_graph is not None and (learned := self.learned_difference(source_graph, effective_model, (
-                *(item.address for item in shaping if isinstance(item, SetField)), *written,
+                *(item.address for item in differences), *written,
             ))) is not None:
                 changed, detail = learned
                 return _LoweredRow(None, (self.locate_sweep_problem(_model_difference_problem(
                     key, document_ids.get(EVALUATION_MODEL), changed, detail,
                 ), template, key, row),), document_ids=document_ids, document_uses=document_uses, pinned_model=pinned), {}
-            if (effective_model != model or shaping) and not isinstance(paired, tuple):
+            if (effective_model != model or differences) and not isinstance(paired, tuple):
                 if detail := self.values_without_place(
                     source_graph, model, effective_model, task, settings.input_bindings, documents.get,
-                    prototypes=paired.prototypes, differences=shaping,
+                    prototypes=paired.prototypes, differences=differences,
                 ):
                     path = EVALUATION_MODEL
                     raise ValueError(detail)
@@ -6161,7 +6158,7 @@ class _Compiler:
 
     def evaluate_model_variation(
         self, key: RunKey, payload: Payload, settings: RolloutSettings, source: ModelDocument, evaluated: ModelDocument,
-        differences: tuple[ModelDifference, ...], task: TaskSource,
+        differences: tuple[SetField, ...], task: TaskSource,
         read: Callable[[str], Document | None], *, source_graph: GraphSpec | None, task_labels: TaskFieldLabels,
         fields: Mapping[str, TrialSetField],
     ) -> tuple[Payload, RolloutSettings, LoweredEvaluateAttachments]:
@@ -6222,7 +6219,7 @@ class _Compiler:
     def values_without_place(
         self, graph: GraphSpec, subject: ModelDocument, named: ModelDocument, task: TaskSource,
         bindings: Mapping[str, str | None], read: Callable[[str], Document | None],
-        prototypes: Mapping[tuple[str, str], object] | None = None, differences: tuple[ModelDifference, ...] = (),
+        prototypes: Mapping[tuple[str, str], object] | None = None, differences: tuple[SetField, ...] = (),
     ) -> str | None:
         """Why the learned values of ``graph``, the subject run's, do not go into the Model ``named`` with the run's own
         field ``differences``, or None.
@@ -6306,7 +6303,7 @@ class _Compiler:
 
         address = None
         document = model_source.document if model_source is not None else None
-        differences: tuple[ModelDifference, ...] = ()
+        differences: tuple[SetField, ...] = ()
         try:
             stripped, differences = _model_differences(payload)
             if differences:
@@ -6326,10 +6323,9 @@ class _Compiler:
             evaluated = model_source.model if model is None else model.model
             params = authored_rollout_settings(payload.get("params"))
             source_task = documents.task_source
-            shaping = tuple(item for item in differences if not isinstance(item, AttachmentDifference))
             if model_source.evaluation_graph is not None and (
                 learned := self.learned_difference(model_source.evaluation_graph, evaluated, (
-                    *(item.address for item in shaping if isinstance(item, SetField)),
+                    *(item.address for item in differences),
                     *(model.changed if model is not None else ()),
                 ))
             ) is not None:
@@ -6337,11 +6333,11 @@ class _Compiler:
                 return _model_difference_problem(
                     key, model.document if model is not None and changed in model.changed else document, changed, detail,
                 )
-            fitted = (model is not None or shaping) and model_source.evaluation_graph is not None
+            fitted = (model is not None or differences) and model_source.evaluation_graph is not None
             if fitted and (detail := self.values_without_place(
                 model_source.evaluation_graph, model_source.model, evaluated,
                 resolve_evaluation_task(source_task, params.variation), documents.input_bindings | params.input_bindings, read,
-                differences=shaping,
+                differences=differences,
             )):
                 return _model_difference_problem(key, document if model is None else model.document, None, detail, path=EVALUATION_MODEL)
             stripped, settings, attached = self.evaluate_model_variation(

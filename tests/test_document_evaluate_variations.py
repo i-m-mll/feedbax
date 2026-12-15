@@ -65,7 +65,7 @@ def test_saved_model_differences_evaluate_the_document_train_model(inline_host, 
 
     steps["curl"] = step([])
     read_changed_model(
-        raw, "curl", _curl_addition(), base=steps["train"]["base"]["inline"]["trial_documents"]["model"]["document"],
+        raw, "curl", _add_curl, base=steps["train"]["base"]["inline"]["trial_documents"]["model"]["document"],
         components=registry.components,
     )
     steps["learned"] = step({"kernel": {
@@ -404,25 +404,14 @@ def test_saved_evaluate_refuses_undeclared_subject_owner(inline_host, tmp_path, 
     ]
 
 
-def _curl_addition():
-    return [
-        {
-            "op": "add_component",
-            "address": {"composites": [], "element": {"kind": "component", "id": "curl"}},
-            "component": {
-                "kind": "leaf", "label": "Curl field", "type": "feedbax.CurlField",
-                "fields": {"active": True, "scale": 2.0},
-            },
-        },
-        *(
-            {"op": op, "address": attachment_owner(wire) | {"composites": []}, "source": source, "target": target}
-            for op, wire, source, target in (
-                ("rewire", "plant-wire", _end("wrapper", "force"), _end("curl", "force")),
-                ("add_wire", "curl-drive", _end("curl", "force"), _end("plant", "force")),
-                ("add_wire", "curl-feedback", _end("plant", "effector"), _end("curl", "effector")),
-            )
-        ),
-    ]
+def _add_curl(payload):
+    interior = payload["interior"]
+    interior["components"]["curl"] = {
+        "kind": "leaf", "label": "Curl field", "type": "feedbax.CurlField", "fields": {"active": True, "scale": 2.0},
+    }
+    interior["wires"]["plant-wire"] |= _wire(_end("wrapper", "force"), _end("curl", "force"))
+    interior["wires"]["curl-drive"] = _wire(_end("curl", "force"), _end("plant", "force"))
+    interior["wires"]["curl-feedback"] = _wire(_end("plant", "effector"), _end("curl", "effector"))
 
 
 def test_native_subject_refuses_before_backend_realization():

@@ -4,14 +4,12 @@ from copy import deepcopy
 
 import pytest
 
-from feedbax.compiler.model_attachment import resolve_effective_model
 from feedbax.contracts.model_address import ModelAddress
-from feedbax.contracts.model_attachment import MODEL_DIFFERENCE_BATCHES
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.contracts.project_sweep import Sweep, SweepExpansionError, axis_to_list, expand_sweep, model_field_path
 from feedbax.contracts.request_identity import decode_request
-from tests.support.application_registry import application_registries, installed_component_registry, new_application_registry_bundle
+from tests.support.application_registry import application_registries, new_application_registry_bundle
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.saved_project import save_project
 from tests.support.document_train_pair import authored, document_project
@@ -168,26 +166,11 @@ def test_addressed_rules_list_conversion_and_scoped_variant(authored):
     assert not plan.runs
 
 
-def test_vector_operand_member_edit_does_not_reset_attachment_anchors(authored):
-    _, model, _, _ = authored
-    owner = attachment_owner("read")
-    first = add_attachment(owner, "first", None)
-    first["attachment"]["operands"]["factor"]["value"] = "vector(0.1, 0.8)"
+def test_a_vector_operand_and_its_member_are_not_both_written():
     address = _wire_field("first", "operands", "factor", "value", 0)
-    records = [
-        first, add_attachment(owner, "second", "first"),
-        {"op": "set_field", "address": address.model_dump(mode="json"), "value": 0.2},
-        add_attachment(owner, "third", "first"),
-    ]
-    differences = tuple(MODEL_DIFFERENCE_BATCHES.validate_python({"batch": records})["batch"])
-    effective = resolve_effective_model(model, installed_component_registry(), differences)
-    chain = _controller(effective).wires["read"].attachments
-    assert [attachment.id for attachment in chain] == ["first", "second", "third"]
-    assert chain[0].operands["factor"].value == (0.2, 0.8)
-
     whole = _wire_field("first", "operands", "factor", "value")
     sweep = Sweep.model_validate({
-        "axes": {"draw": {"path": model_field_path(whole), "values": [first["attachment"]["operands"]["factor"]["value"]]}},
+        "axes": {"draw": {"path": model_field_path(whole), "values": ["vector(0.1, 0.8)"]}},
         "exceptions": {"part": {"where": {"rule": ""}, "patches": {model_field_path(address): {"value": 0.2}}}},
     })
     with pytest.raises(SweepExpansionError, match="already writes"):
