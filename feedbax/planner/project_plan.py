@@ -7636,8 +7636,21 @@ class _Compiler:
         source = self.analyze_sources[producer] = DatasetStepSource(
             spec, name, ports, member_name(self.variants[row.key.variant].steps, row.key.step),
             step_label_name(step, row.key.step), row.field_items,
+            self.rollout_condition(spec) if isinstance(spec, EvaluationRequestSpec)
+            and spec.evaluation_type == ROLLOUT_TYPE else None,
         )
         return source
+
+    def rollout_condition(self, spec: EvaluationRequestSpec) -> str:
+        """The condition a decoded rollout Evaluate ran in, derived once for the requests that share its edits."""
+        params = spec.params
+        # Decoded requests share equal edits, and the share keeps them, so their identity names them.
+        edits = tuple(params.get(name) for name in ("variation", "best_variant_tasks"))
+        _, condition = self.share(
+            ("condition", *map(id, edits)), lambda _: None,
+            lambda _: (edits, read_payload(RolloutParameters, params).condition_id()),
+        )
+        return condition
 
     def analyze_model_document(self, model: PlannedInput) -> ModelDocument:
         if model.producer is not None:
@@ -7824,6 +7837,11 @@ class _Compiler:
             predicate = operation.signal_predicates.get(setting) if selector != "model_wires" else None
             return shared("address", role, (paired_with, selector, predicate), compute)
 
+        analysis = content_key(resolved.payload)
+
+        def shared_analysis[T](part: tuple[str, ...], compute: Callable[[], T]) -> T:
+            return self.share(("analysis", analysis, *part), read_document, lambda _: compute())
+
         datasets = {
             source.producer: self.analyze_source(source.producer, reference.request_id)
             for sources in inputs.values() for source in sources
@@ -7853,6 +7871,7 @@ class _Compiler:
             task_trial_fields=trial_fields,
             model_state_field=state_field,
             model_address_choices=address_choices,
+            shared=shared_analysis,
         )
         original = self.rows[key]
         run = PlannedAnalyzeRun(
