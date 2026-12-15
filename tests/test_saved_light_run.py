@@ -42,7 +42,7 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, read_settled_project_plan
 from feedbax.validity.admission import LONG_RUN_THRESHOLD
-from tests.support.checked_runs import whole_train_runs, with_run_details
+from tests.support.checked_runs import requested_train_runs, whole_train_runs, with_run_details
 from tests.support.commands import command
 from tests.support.saved_project import save_project
 from tests.support.finite_train import install_inline_finite_gate
@@ -1044,6 +1044,8 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         assert {job["id"] for job in inline_host.jobs(project=project_id)} == set(by_id)
         assert projection(rev) == (elements, report)
 
+        # A window's reads keep the request's check here and the address's at the edit, which the undone edit joins.
+        requested_train_runs(client, project_id, rev)
         definition["documents"]["velocity-analysis"]["payload"]["operations"]["summarize"]["params"]["bounds_scale"] = 2.0
         save_project(folders.root / project, Project.model_validate(definition))
         edited = revision()
@@ -1075,8 +1077,17 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
 
         params = analysis["operations"]["summarize"]["params"]
         del params["bounds_scale"]
+        train_label = definition["steps"]["train"]["label"]
+        requested_train_runs(client, project_id, edited)
+        definition["steps"]["train"]["label"] = f"{train_label} again"
         save_project(folders.root / project, Project.model_validate(definition))
-        assert projection(revision()) == (elements, report), "an undone edit leaves a result named as its own previous one"
+        undone = requested_train_runs(client, project_id, revision())["window_map"]
+        shown = {element["name"]: request for element in undone["analysis_elements"] for request in element["requests"]}
+        (shown["report"],) = (row["light"] for row in undone["rows"] if row["key"]["step"] == "report")
+        for name, first in {**elements, "report": report["light"]}.items():
+            assert shown[name]["result"]["job_id"] == first["result"]["job_id"]
+            assert shown[name].get("previous") is None, f"{name} names its result as its own previous one"
+        definition["steps"]["train"]["label"] = train_label
         params["bounds_scale"] = 2.0
         save_project(folders.root / project, Project.model_validate(definition))
         assert revision() == edited

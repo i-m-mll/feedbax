@@ -42,6 +42,7 @@ from feedbax.contracts.request_identity import decode_request, encode_request, r
 from feedbax.execution.trial_resolution import PAIRS
 from feedbax.expression_compile import COMPILED
 from feedbax.home import WEB_DATA_VARIABLE
+from feedbax.host.client import HostClient
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.compile_counts import UNDIGESTED, Derivation, Target, counting, distinct_arguments
@@ -1355,6 +1356,63 @@ def test_a_plan_read_of_results_not_kept_calls_the_host_and_opens_objects_as_one
         costs[kept] = (dict(calls), opened.total())
     assert not_kept is not None and not_kept.descriptor_object.sha256 not in opened
     assert costs[True] == costs[False] and costs[True][0] == {"jobs_snapshot": 1}, costs
+
+
+def test_a_plan_read_states_where_each_attempt_runs_and_what_it_allows_with_no_read_more(tmp_path, inline_host, monkeypatch):
+    """Caught: what a run's commands read of its attempt, on this Mac or held from a machine, asking the Host or the
+    home backend for more than the read's own evidence."""
+    from dataclasses import replace
+    from uuid import uuid4
+
+    from tests.support.failed_openings import CountedOwner, FailedOpenings
+    from tests.support.held import interrupted
+    from tests.support.host import admit, held_until_released, inline_job, token
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    controller = FailedOpenings(tmp_path / "controller")
+    owner = CountedOwner((controller.driver.root,))
+    with studio(tmp_path / "projects", LARGE, owner) as (client, store, revision):
+        project = client.get(URL).json()["project_id"]
+        settled = client.app.state.project_folders.read_plan(project, revision=revision)
+        requests = {run.key.step: run.request_id for run in settled.plan.runs}
+
+        def read() -> tuple[dict, Counter[str], int]:
+            calls: Counter[str] = Counter()
+            call, asked = HostClient._call, owner.asked
+
+            def counted(self, op, **request):
+                calls[op] += 1
+                return call(self, op, **request)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(HostClient, "_call", counted)
+                forget_read_objects(patch)
+                runs = whole_train_runs(client, project, revision)
+            return {row["key"]["step"]: row["attempts"] for row in runs["rows"]}, calls, owner.asked - asked
+
+        read()  # The first read opens the project's evidence.
+        release = tmp_path / "release"
+        job = replace(
+            inline_job("live", held_until_released(release), project=project, request=requests["train-0"]),
+            data={"manifest_root": str(store), "label": "Train"},
+        )
+        admit(inline_host, token("live"), job)
+        try:
+            wait_until(lambda: job_row(inline_host, job.id, "running"))
+            session = uuid4()
+            held = interrupted("held") | {"project": project, "request": requests["train-1"]}
+            held["data"]["target"] = {
+                "kind": "session", "profile": "cpu", "driver": "local", "session_id": str(session),
+            }
+            controller.history.record_custody(session, held, store=store, sha256="0" * 64)
+            rows, host, machines = read()
+        finally:
+            release.touch()
+    (live,), (lost,) = rows["train-0"], rows["train-1"]
+    assert "target" not in live and live["allowed_actions"] == ["checkpoint", "force"]
+    assert lost["job_id"] == "held" and "allowed_actions" not in lost and lost["target"]["kind"] == "session", lost
+    # What any read asks after a job has moved: which requests did, and the jobs of those it reads.
+    assert host == {"touched_requests": 1, "jobs_snapshot": 1} and machines == 0, (host, machines)
 
 
 @pytest.mark.parametrize("kept", [True, False])

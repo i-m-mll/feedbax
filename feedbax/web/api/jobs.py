@@ -27,7 +27,6 @@ from feedbax.contracts.jobs import (
     StudioEvaluationObjectiveSeries,
     StudioEventWatermark,
     StudioMachinesChanged,
-    StudioJobEventHistory,
     StudioJobLog,
     StudioJobResumeRequest,
     StudioJobSnapshot,
@@ -39,7 +38,6 @@ from feedbax.contracts.jobs import (
     StudioRunFrame,
     StudioLocalSession,
     StudioRemoteSession,
-    StudioVenueStream,
     StudioMachineApproval,
     StudioMachineApprovalReceipt,
     StudioMachineQuote,
@@ -83,7 +81,7 @@ from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.host import logs
 from feedbax.host.client import HostClient
 from feedbax.contracts.refusal import (
-    MachineApprovalUnavailable, MachineQuoteUnapproved, Place, PlanHasNoRun, ReplayStartAfterBoundary, Refused,
+    MachineApprovalUnavailable, MachineQuoteUnapproved, Place, PlanHasNoRun, Refused,
     StoreRefused,
 )
 from feedbax.jobs import JobService, stream_events
@@ -779,25 +777,12 @@ def change_run_memory(body: RunMemoryChange, request: Request) -> RunMemory:
     )
 
 
-@router.get("/events/history")
-def venue_event_history(
-    request: Request,
-    project: Annotated[str, Query(min_length=1)],
-    through: Annotated[int, Query(ge=0)],
-    venue: UUID,
-    stream: Annotated[str, Query(min_length=1)],
-    after: Annotated[int, Query(ge=0)] = 0,
-) -> StudioJobEventHistory:
-    """One project's events of a machine's Host stream after ``after`` and up to ``through``."""
-    if after > through:
-        raise Refused(ReplayStartAfterBoundary())
-    return _remote_runs(request).venue_history(
-        StudioVenueStream(session_id=venue, stream_id=stream), after=after, through=through, projects=(project,),
-    )
-
-
 @router.get("/jobs/{job_id}/events")
 def run_events(job_id: str, request: Request) -> StudioRunEvents:
+    """One run's events. A job a machine ran is answered from its events as kept here, a job of this Mac by its Host."""
+    cursor = request.app.state.journal.cursor
+    if _on_machine(request, job_id) and (events := request.app.state.remote_runs.venue_run_events(job_id)) is not None:
+        return StudioRunEvents(cursor=studio_cursor(cursor), events=events)
     return _activity(request).run_events(job_id)
 
 
