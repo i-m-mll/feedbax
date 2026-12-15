@@ -31,6 +31,7 @@ from feedbax.compiler.model_document import COMPLETED
 from feedbax.compiler.model_signals import model_wire_paths
 from feedbax.contracts._request_codec import encode
 from feedbax.contracts.request_specs import TrialDocuments
+from feedbax.contracts.model_address import _address_text
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.expression_check import CHECKED
 from feedbax.contracts.expression_text import _parsed_stored_text, parse_stored_expression
@@ -38,6 +39,7 @@ from feedbax.contracts.project import Project
 from feedbax.contracts.studio_project import StudioProjectFilePatch, StudioProjectPatchBatch
 from feedbax.contracts.train_guard import Guard
 from feedbax.contracts.project_resolution import StepTemplate, compose_step
+from feedbax.contracts.task_document import ValidationTrial, Variable
 from feedbax.contracts.request_identity import decode_request, encode_request, restore_encoded_spec
 from feedbax.execution.trial_resolution import PAIRS
 from feedbax.expression_compile import COMPILED
@@ -1205,6 +1207,40 @@ def test_a_swept_evaluate_and_its_analysis_derive_each_distinct_input_once_whate
     seeded = {name: sizes[2, 4, 2][name] for name in ("resolve_trial_ids", "compile_objective", "_evaluation_field_port")}
     assert seeded == {name: sizes[2, 2, 2][name] for name in seeded}, sizes
     assert sizes[2, 4, 2]["restore_encoded_spec"][0] == 2 * sizes[2, 2, 2]["restore_encoded_spec"][0] - 1, sizes
+
+
+_LOWERED_MEMBERS = ("lower_model_component", "lower_model_wire")
+
+
+def test_models_that_differ_in_one_member_share_their_other_members_their_task_and_its_addresses(first_compile):
+    """Caught: each Model an Evaluate derives lowers every component and wire of its source again, or reads and walks for
+    its key its own copy of the one Task they all run, or an address is spelled again for each row or Model."""
+    from tests.support.compile_projects import swept_evaluate
+
+    def work(entries: int, seeds: int, masses: int) -> dict[str, int]:
+        _address_text.cache_clear()
+        counts = _compile_cold(
+            swept_evaluate(entries, seeds, masses), first_compile,
+            "feedbax.contracts.stored_members:project_member", _address_text,
+            *(f"feedbax.contracts.stored_model:{name}" for name in _LOWERED_MEMBERS),
+            Derivation("feedbax.contracts.identity:_intern", key=lambda arguments: arguments["content"][0]),
+        )
+        walks = counts["_intern"].inputs
+        return {name: count.calls for name, count in counts.derivations.items() if name != "_intern"} | {
+            f"walks of {kind.__name__}": walks[kind] for kind in (Variable, ValidationTrial)
+        }
+
+    # Builds the application's registries, which a compile does not repeat.
+    compile_project(swept_evaluate(1, 1, 1), application_registries())
+    small = work(2, 2, 2)
+    assert all(small.values()), small
+    assert work(2, 4, 2) == small
+    assert work(2, 2, 4) == small
+    more_entries = work(4, 2, 2)
+    # An entry changes one wire of the Model, and nothing else of it.
+    assert more_entries["lower_model_wire"] == small["lower_model_wire"] + 2, (small, more_entries)
+    del small["lower_model_wire"], more_entries["lower_model_wire"], small["project_member"], more_entries["project_member"]
+    assert more_entries == small
 
 
 def test_a_compile_deep_copies_nothing(first_compile):
