@@ -209,7 +209,7 @@ sharedTest('a mounted Model render failure reports to the service and retries on
 });
 
 test('reopens the same live run and restores loss after backend and host restart', { tag: '@jobs' }, async ({
-  browser, page, request, studio,
+  page, request, studio,
 }) => {
   const batches = 6000;
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', String(batches)), studio.origin);
@@ -255,10 +255,10 @@ test('reopens the same live run and restores loss after backend and host restart
   await expect.poll(() => processExists(originalHost)).toBe(false);
   expect(await hostPid(studio.home)).not.toBe(originalHost);
 
+  const reopened = await page.context().newPage();
   await page.close();
-  const reopened = await browser.newPage({ baseURL: studio.origin });
   try {
-    await reopened.goto(mounted);
+    await reopened.goto(studio.origin + mounted);
     await mapStep(reopened, 'train').click();
     await reopened.getByRole('tab', { name: studioName('runs'), exact: true }).click();
     const plan = await trainPlan(request, projectPath, snapshot.revision);

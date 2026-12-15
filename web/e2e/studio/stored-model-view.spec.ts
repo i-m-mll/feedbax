@@ -189,9 +189,9 @@ test('an Evaluate attachment for the step is stored in a document based on the s
   const seeded = await seedManagedProject(request, []);
   const { projectPath } = seeded;
   await runProjectFixture('web.e2e.studio.fixtures.stored_model', studio.home, seeded.configuration.project, 'sweep');
-  const opened = await request.get(`${projectPath}/open`);
-  expect(opened.ok(), await opened.text()).toBe(true);
-  const { snapshot } = await opened.json() as StudioProjectDocument;
+  // Studio hears of the files the fixture wrote a moment after they are written.
+  await expect.poll(async () => documentKeys(await readSaved(request, projectPath))).not.toEqual([]);
+  const snapshot = await readSaved(request, projectPath);
   const url = `/?project=${encodeURIComponent(snapshot.project_id)}`;
   const inspector = windowInspector(page);
   await page.goto(url);

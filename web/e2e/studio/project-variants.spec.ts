@@ -66,7 +66,7 @@ test('a Model value edit changes only its authored variant and keeps exact share
   await enter(mass, '2');
   const saved = await write;
   expect(saved.ok(), await saved.text()).toBe(true);
-  const edited = await saved.json() as StudioProjectSnapshot;
+  const edited = await snapshot();
   expect(storedMembers(edited)).toEqual(storedMembers(before));
   expect(edited.file_revisions.filter(({ address }) => !(address.kind === 'variant' && address.id === 'compare')))
     .toEqual(before.file_revisions.filter(({ address }) => !(address.kind === 'variant' && address.id === 'compare')));
