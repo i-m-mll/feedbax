@@ -21,7 +21,7 @@ from tests.support.environment_project import environment_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.home_service import end_service
 
-COLD_TICKET_SECONDS = 2.64  # 1.5 times the floor, 1.76 s: 60 runs alone, in three sessions, on b7d22a919
+COLD_TICKET_SECONDS = 3.0  # set by the owner on a median of 2.74 s: ten runs at a load of 6 to 9, on 5d9e4a138c
 
 
 def _ticket(control: Path, folder: Path) -> tuple[float, dict]:
