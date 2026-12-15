@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
 from typing import Literal
@@ -288,10 +289,14 @@ def marks_kept(project: Project, regions: StoredRegionResolver, step: str, eleme
 class ResultKeeping:
     """The keep commands of the projects a backend serves."""
 
-    def __init__(self, folders: ProjectFolderService, plans: ProjectPlanService, jobs: JobService) -> None:
+    def __init__(
+        self, folders: ProjectFolderService, plans: ProjectPlanService, jobs: JobService,
+        long_run_threshold: Callable[[], timedelta],
+    ) -> None:
         self.folders = folders
         self.plans = plans
         self.jobs = jobs
+        self._long_run_threshold = long_run_threshold
 
     def _target(self, project: Project, step: str, element: str | None) -> str | None:
         """Check that ``step`` is an Analyze step and ``element`` one of its operations, or an Evaluate step and
@@ -610,8 +615,8 @@ class ResultKeeping:
                 return None
             self.hold(project_id, [row.request_id], start_host=True)
             return admit_run_selection(
-                read, (run,), self.folders, self.jobs, token=token, named=(run,), viewed={run: viewed},
-                actor=actor,
+                read, (run,), self.folders, self.jobs, token=token, long_run=self._long_run_threshold(),
+                named=(run,), viewed={run: viewed}, actor=actor,
             )
         released = [
             (node, history.result.job_id) for node in read.settled.plan.elements_of({(run.variant, run.step)})
@@ -627,7 +632,8 @@ class ResultKeeping:
             start_host=True,
         )
         return admit_run_selection(
-            read, (run,), self.folders, self.jobs, token=token, named=(run,), again=[node.key for node, _ in released],
+            read, (run,), self.folders, self.jobs, token=token, long_run=self._long_run_threshold(),
+                named=(run,), again=[node.key for node, _ in released],
             actor=actor,
         )
 

@@ -1802,6 +1802,11 @@ export type LockStale = {
   "at"?: Place;
 };
 
+export type LongReason = {
+  "cause": "train" | "last_run" | "other_run" | "failed" | "interrupted";
+  "seconds"?: number | null;
+};
+
 export type MachineApprovalUnavailable = {
   "code": "machine_approval_unavailable";
   "at"?: Place;
@@ -3511,6 +3516,7 @@ export type RunsUnconfirmed = {
   "code": "runs_unconfirmed";
   "at"?: Place;
   "runs": Array<ModelProductKey>;
+  "reasons": Array<LongReason>;
 };
 
 export type RuntimeOwnedElsewhere = {
@@ -8848,7 +8854,8 @@ export const refusalTexts = {
     "kind": "refused",
     "template": "Confirm the long runs {runs} to start them.",
     "slots": {
-      "runs": "run"
+      "runs": "run",
+      "reasons": "record"
     }
   },
   "trial_view_unavailable": {
@@ -10034,6 +10041,8 @@ export const stepKinds: Readonly<Record<StepKind, StepKindRecord>> = {
 };
 
 export const gpuComputeSlots = 1;
+
+export const defaultLongRunThreshold = 30;
 
 export const projectWindowViews = ["runs", "model", "task", "objective", "set", "training", "scene", "results", "analysis", "figures", "document"] as const;
 
@@ -12786,6 +12795,13 @@ export const LockStaleSchema: z.ZodType<LockStale> = z.lazy(() =>
   }).strict()
 );
 
+export const LongReasonSchema: z.ZodType<LongReason> = z.lazy(() =>
+  z.object({
+    "cause": z.union([z.literal("train"), z.literal("last_run"), z.literal("other_run"), z.literal("failed"), z.literal("interrupted")]),
+    "seconds": z.union([z.number().int().safe().min(0), z.null()]).optional(),
+  }).strict()
+);
+
 export const MachineApprovalUnavailableSchema: z.ZodType<MachineApprovalUnavailable> = z.lazy(() =>
   z.object({
     "code": z.literal("machine_approval_unavailable"),
@@ -15070,6 +15086,7 @@ export const RunsUnconfirmedSchema: z.ZodType<RunsUnconfirmed> = z.lazy(() =>
     "code": z.literal("runs_unconfirmed"),
     "at": PlaceSchema.optional(),
     "runs": z.array(ModelProductKeySchema),
+    "reasons": z.array(LongReasonSchema),
   }).strict()
 );
 
@@ -21566,6 +21583,7 @@ export interface ContractTypeMap {
   LocalTargetProfile: LocalTargetProfile;
   LocatedSpan: LocatedSpan;
   LockStale: LockStale;
+  LongReason: LongReason;
   MachineApprovalUnavailable: MachineApprovalUnavailable;
   MachineQuoteUnapproved: MachineQuoteUnapproved;
   MakeAbsent: MakeAbsent;
@@ -22868,6 +22886,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   LocalTargetProfile: LocalTargetProfileSchema,
   LocatedSpan: LocatedSpanSchema,
   LockStale: LockStaleSchema,
+  LongReason: LongReasonSchema,
   MachineApprovalUnavailable: MachineApprovalUnavailableSchema,
   MachineQuoteUnapproved: MachineQuoteUnapprovedSchema,
   MakeAbsent: MakeAbsentSchema,

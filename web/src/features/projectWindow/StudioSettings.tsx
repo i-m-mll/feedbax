@@ -14,7 +14,7 @@ import { ValueField } from '@/components/values/ValueField';
 import { rawField } from '@/components/values/adapters/raw';
 import type { JsonValue } from '@/generated/studioContracts';
 import type { PlanRunView, PlanStepView } from '@/features/pipeline/planView';
-import { setRemovalThreshold, useRemovalThreshold } from '@/features/projectFolder/runRemoval';
+import { setLongRunThreshold, useLongRunThreshold } from '@/features/projectFolder/runRemoval';
 import {
   appearanceChoices, resolveAppearance, setAppearance, subscribeAppearance, type AppearanceChoice, type AppearanceValue,
 } from '@/appearance/appearance';
@@ -126,13 +126,13 @@ function HelpRow() {
 }
 
 function ThresholdRow() {
-  const seconds = useRemovalThreshold();
+  const seconds = useLongRunThreshold();
   const [draft, setDraft] = useState<number | null>();
   return (
-    <SettingRow {...studioLabel('removalThreshold')}>
-      <NumberField aria-label={studioName('removalThreshold')} className="w-20" min={0} step={1} value={draft === undefined ? seconds : draft}
+    <SettingRow {...studioLabel('longRunThreshold')}>
+      <NumberField aria-label={studioName('longRunThreshold')} className="w-20" min={0} step={1} value={draft === undefined ? seconds : draft}
         onValueChange={setDraft}
-        onValueCommitted={(next) => { setDraft(undefined); if (next !== null) setRemovalThreshold(next); }} />
+        onValueCommitted={(next) => { setDraft(undefined); if (next !== null) setLongRunThreshold(next); }} />
       <span className="text-shell-muted">{studioUnit('second')}</span>
     </SettingRow>
   );

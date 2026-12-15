@@ -21,8 +21,8 @@ class DeferredReuse:
     receipt: ContentObjectRef
     policy: ReusePolicy
     threshold_seconds: float
-    """The last attempt's duration beyond which the run may not start under ``policy``: the quick duration of an
-    automatic run, the long duration of an unconfirmed one."""
+    """The last attempt's duration beyond which an ``automatic`` run may not start. An ``unconfirmed`` run, which the
+    admission found long, may not start whatever its duration."""
 
 
 @dataclass(frozen=True, slots=True)

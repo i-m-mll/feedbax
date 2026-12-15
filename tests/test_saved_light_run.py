@@ -41,6 +41,7 @@ from feedbax.validity.project_admission import ProjectValidity
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, read_settled_project_plan
+from feedbax.validity.admission import LONG_RUN_THRESHOLD
 from tests.support.checked_runs import whole_train_runs, with_run_details
 from tests.support.commands import command
 from tests.support.saved_project import save_project
@@ -461,7 +462,7 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(inline_host, tmp_pa
     (edge,) = read.window_map().edges
     assert edge.from_key.step == train.step and edge.to_key.step == evaluate.step
     assert edge.settled
-    (item,) = admit_run_selection(read, (evaluate,), folders, jobs, token=token("exact-checkpoint"), named=(evaluate,)).items
+    (item,) = admit_run_selection(read, (evaluate,), folders, jobs, token=token("exact-checkpoint"), long_run=LONG_RUN_THRESHOLD, named=(evaluate,)).items
     assert item.run_key == plan_attempt_key(evaluate)
     assert item.disposition == "admitted"
     evaluated = wait_until(lambda: (
@@ -778,7 +779,7 @@ def test_a_late_host_refusal_prunes_only_descendants(inline_host, tmp_path, monk
 
         monkeypatch.setattr(inline_host, "admit", admit_after_live_binding)
         ran = (run(target), run("independent"))
-        submitted = admit_run_selection(read, ran, folders, jobs, token=token(edge), named=ran, confirmed=(run("train"),))
+        submitted = admit_run_selection(read, ran, folders, jobs, token=token(edge), long_run=LONG_RUN_THRESHOLD, named=ran, confirmed=(run("train"),))
         (independent,) = [item for item in submitted.items if item.run_key == name("independent")]
         assert independent.disposition == "admitted"
 
@@ -962,7 +963,9 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         assert {row["on_run"] for row in cold["rows"]} == {"submit"}
         body = {"revision": rev, "token": token("run-report"), "run_keys": [key("report")]}
         refused = expect(client.post(runs, json=body), 422)
-        assert refused.json() == {"refusals": [{"code": "runs_unconfirmed", "at": {"path": "/runs"}, "runs": [key("train")]}]}
+        assert refused.json() == {"refusals": [{
+            "code": "runs_unconfirmed", "at": {"path": "/runs"}, "runs": [key("train")], "reasons": [{"cause": "train"}],
+        }]}
         assert cli_json("analyze", code=2) == refused.json()["refusals"][0]
         assert not inline_host.jobs(project=project_id)
         assert not (projects / project / "results").exists()

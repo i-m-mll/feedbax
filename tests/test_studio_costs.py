@@ -62,6 +62,7 @@ from tests.support.studio_costs import URL, _plan, studio
 from tests.support.studio_costs import absent_host  # noqa: F401 -- autouse pytest fixture
 from tests.support.saved_project import save_project
 from feedbax.application.stored_regions import StoredRegionRegistries
+from feedbax.validity.admission import LONG_RUN_THRESHOLD
 from tests.support.application_registry import application_registries
 from tests.support.plan_steps import subscribed_steps
 from tests.support.refusals import placed
@@ -2536,7 +2537,7 @@ def _admission_visits(root: Path, steps: int, asked: int, monkeypatch) -> int:
             patch.setattr(JobService, "_admit_decided", admit)
             with visited.counted(), pytest.raises(Admitted):
                 admit_run_selection(
-                    read, targets, folders, client.app.state.job_service, token="visits", named=targets,
+                    read, targets, folders, client.app.state.job_service, token="visits", long_run=LONG_RUN_THRESHOLD, named=targets,
                     confirmed=trains,
                 )
     return visited.count
@@ -3562,7 +3563,7 @@ def test_stop_keeping_result_compiles_and_reads_only_the_steps_it_reaches(tmp_pa
 
     receipts = _kept_history(_lone_analysis(tmp_path / "projects", steps, monkeypatch), history)
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
-    keeping = ResultKeeping(folders, None, None)
+    keeping = ResultKeeping(folders, None, None, lambda: LONG_RUN_THRESHOLD)
     revision = folders.read("edited").revision
     store = tmp_path / "projects" / "edited" / "results"
     monkeypatch.setenv(CACHE_VARIABLE, str(tmp_path / "cache"))
@@ -3597,7 +3598,7 @@ def test_the_list_of_results_marked_not_kept_compiles_no_step_a_backend_has_comp
     from feedbax.web.services.result_keeping import ResultKeeping
 
     folders = _lone_analysis(tmp_path / "projects", steps, monkeypatch, keep=keep)
-    keeping = ResultKeeping(folders, None, None)
+    keeping = ResultKeeping(folders, None, None, lambda: LONG_RUN_THRESHOLD)
     evaluates = {
         name for authored in folders.read_plan("edited", revision=None, steps=()).plan.variant_projects.values()
         for name, step in authored.steps.items() if step.kind == "evaluate"
@@ -4357,7 +4358,7 @@ def _saved_change(
                     patch.setattr(JobService, "_retry", lambda *_, **__: None)
                     patch.setattr(JobService, "_admit_decided", admitted)
                     admit_run_selection(
-                        read, targets, folders, client.app.state.job_service, token="change", named=targets,
+                        read, targets, folders, client.app.state.job_service, token="change", long_run=LONG_RUN_THRESHOLD, named=targets,
                         confirmed=trains,
                     )
         whole = folders.read_plan(project_id, revision=revision).plan
@@ -4522,3 +4523,69 @@ def test_a_step_with_parts_is_sent_its_new_status_when_its_last_parts_job_ends(t
             _host_event(client, project, parts[-1], "terminal")
             wait_until(lambda: received() and _drained(client))
             assert received() == [("analyze", "succeeded")], sent
+
+
+def test_asking_whether_runs_are_long_reads_each_other_run_of_their_step_once(tmp_path, monkeypatch, budget_bundle, inline_host):
+    """Caught: deciding whether the runs about to start are long reads what a step's runs took once for each of them, or
+    reads other steps' results or earlier attempts; or reads any for rows that do not start; or a submission reads the
+    home's settings more than once, or not at all."""
+    from feedbax.desktop import preferences
+    from feedbax.host import HostClient
+    from feedbax.jobs import JobService
+    from feedbax.validity import project_admission
+    from tests.support.commands import backend, command
+    from tests.support.asking_makes_current import saved_calibrations
+    from tests.support.train_dataset_inputs import run_budgets
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    elapsed = project_admission.elapsed
+    read: Counter[str] = Counter()
+    settings = preferences.read_private_json
+    settings_read: list[Path] = []
+
+    def counted_settings(path, **kwargs):
+        settings_read.append(path)
+        return settings(path, **kwargs)
+
+    def counted(receipt, view, **kwargs):
+        if not kwargs:
+            read[receipt.request.id] += 1
+        return elapsed(receipt, view, **kwargs)
+
+    class Admitted(Exception):
+        pass
+
+    def admitted(*_, **__):
+        raise Admitted
+
+    def reads(name: str, *, classes: int, others: int = 0, earlier: int = 0) -> tuple[Counter[str], set[str]]:
+        folders, review = saved_calibrations(budget_bundle, tmp_path / name, classes=classes, others=others)
+        rows = [row.key for row in review.plan.rows if row.key.step == "calibration"]
+        made = [f"calibration:{key.row}" for key in rows[2:]] + [f"other-{index}" for index in range(others)]
+        for again in (False, *[True] * earlier):
+            run_budgets(inline_host, folders, review, *made, again=again)
+        home = tmp_path / name / "studio.json"
+
+        def ask(*runs: str) -> Counter[str]:
+            read.clear()
+            settings_read.clear()
+            with backend(folders.root, host=HostClient(inline_host.root, interpreter=None), settings=home) as state:
+                with monkeypatch.context() as patch, pytest.raises(Admitted):
+                    patch.setattr(project_admission, "elapsed", counted)
+                    patch.setattr(preferences, "read_private_json", counted_settings)
+                    patch.setattr(JobService, "_admit", admitted)
+                    command(state, "run", folders.root / "budgets", *runs)
+            assert settings_read == [home], name
+            return Counter(read)
+
+        assert not ask(*[f"calibration:{key.row}" for key in rows[2:]]), "current rows"
+        return ask("campaign"), {
+            node.request_id for key, node in review.plan.elements.items() if key.run in rows[2:]
+        }
+
+    for name, sizes in {
+        "first": {"classes": 4}, "asked": {"classes": 6}, "project": {"classes": 4, "others": 3},
+        "history": {"classes": 4, "earlier": 2},
+    }.items():
+        counts, made = reads(name, **sizes)
+        assert counts == Counter(made) and len(made) == sizes["classes"] - 2, (name, counts)

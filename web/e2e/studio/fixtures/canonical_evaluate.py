@@ -223,6 +223,20 @@ def seed_mean_figure(home: str, project_id: str):
     return _seed(home, project_id, _mean_figure_project())
 
 
+def seed_swept_mean_figure(home: str, project_id: str):
+    """The Speed by trial Analyze of each of two Trains, which differ in their batch size."""
+    raw = _mean_figure_project()
+    raw["steps"]["train"]["sweep"] = {"axes": {"batch": {"values": {
+        name: {"value": size, "patches": {"training_config.batch_size": {"value": size}}}
+        for name, size in (("small", 2), ("large", 4))
+    }}}}
+    raw["steps"]["baseline"]["sweep"] = {"axes": {"trained": {"input": "subject"}}}
+    raw["steps"]["analyze"]["sweep"] = {"axes": {"trained": {"input": "states"}}}
+    for step in ("conditions", "unsupported", "finite"):
+        del raw["steps"][step]
+    return _seed(home, project_id, raw)
+
+
 def seed_not_kept_mean_figure(home: str, project_id: str):
     """The Speed by trial Analyze over a baseline that keeps only its Task's fields and the positions its Scene draws,
     so the velocity the figure's Mean reads is not kept."""
@@ -558,6 +572,7 @@ ACTIONS = {
     "seed-two-replicates": HomeSeed(seed_two_replicates),
     "seed-mean-conditions": HomeSeed(seed_mean_conditions),
     "seed-mean-figure": HomeSeed(seed_mean_figure),
+    "seed-swept-mean-figure": HomeSeed(seed_swept_mean_figure),
     "seed-selected-figure": HomeSeed(seed_selected_figure),
     "seed-not-kept-mean-figure": HomeSeed(seed_not_kept_mean_figure),
     "seed-member-figure": HomeSeed(seed_member_figure),

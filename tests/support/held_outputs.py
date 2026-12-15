@@ -20,6 +20,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.project_plan import RunKey
 from feedbax.web.app import create_app
 from feedbax.web.services.project_plan import admit_run_selection
+from feedbax.validity.admission import LONG_RUN_THRESHOLD
 from tests.support.checked_runs import whole_train_runs
 from tests.support.host import ended, token
 from tests.support.project_report_plan import report_project
@@ -166,7 +167,7 @@ class Session:
         state = self.client.app.state
         submission = admit_run_selection(
             state.project_plan.read(self.project, revision=revision, steps={(key.variant, key.step) for key in keys}),
-            keys, state.project_folders, state.job_service, token=token(f"{self.project}-{name}"), named=keys,
+            keys, state.project_folders, state.job_service, token=token(f"{self.project}-{name}"), long_run=LONG_RUN_THRESHOLD, named=keys,
             again=keys[:1] if again_baseline else (),
         )
         return submission.model_dump(mode="json")

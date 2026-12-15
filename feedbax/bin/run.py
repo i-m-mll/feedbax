@@ -173,7 +173,8 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput, backend: 
         confirmed = [row.key for row in plan.runs] if args.start_long else []
         submission = admit_run_selection(
             view, tuple(selected), backend.state.project_folders, backend.state.job_service, token=uuid4().hex,
-            named=selected if args.runs else (), confirmed=confirmed, again=selected if args.again else (), until=args.until,
+            long_run=backend.state.long_run_threshold(), named=selected if args.runs else (), confirmed=confirmed,
+            again=selected if args.again else (), until=args.until,
             actor=StudioSubmissionActor(
                 client="cli", label=args.label if args.label is not None else backend.environment.get("FEEDBAX_ACTOR_LABEL"),
             ),

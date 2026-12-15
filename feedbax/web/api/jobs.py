@@ -229,7 +229,8 @@ def run_saved_train(
             project_id, revision=body.revision, steps={(key.variant, key.step) for key in ran},
         )
         return admit_run_selection(
-            reviewed, ran, folders, _jobs(request), token=body.token, named=ran,
+            reviewed, ran, folders, _jobs(request), token=body.token,
+            long_run=request.app.state.long_run_threshold(), named=ran,
             confirmed={RunKey(key.variant, key.step, key.row) for key in body.confirmed},
             again=ran if body.again else (), until=body.until,
         )

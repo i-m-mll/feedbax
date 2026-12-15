@@ -28,12 +28,24 @@ test('changing Density in Settings changes the specimen row height at once', asy
   await expect(settings).toBeVisible();
 });
 
+/** Catches a browser window keeping settings where the backend, which judges whether a run is long, cannot read them. */
+test("a setting changed in Settings is stored in the home's file", async ({ page, request }) => {
+  const settings = await openSettings(page, request);
+  const threshold = settings.getByRole('textbox', { name: studioName('longRunThreshold'), exact: true });
+  await threshold.fill('5');
+  await threshold.press('Enter');
+  await expect.poll(async () => (await request.get('/api/desktop/preferences/app')).json()).toEqual({ longRunThreshold: 5 });
+  await page.reload();
+  await page.getByRole('button', { name: studioName('settings'), exact: true }).click();
+  await expect(threshold).toHaveValue('5');
+});
+
 /** Catches a search that leaves unmatched rows, or their emptied sections, on the page. */
 test('the search field hides the rows that do not match', async ({ page, request }) => {
   const settings = await openSettings(page, request);
   await settings.getByRole('searchbox', { name: studioName('searchSettings') }).fill('density');
   await expect(settings.getByRole('group', { name: studioName('density'), exact: true })).toBeVisible();
   await expect(settings.getByRole('group', { name: studioName('theme'), exact: true })).toBeHidden();
-  await expect(settings.getByRole('spinbutton', { name: studioName('removalThreshold') })).toBeHidden();
+  await expect(settings.getByRole('textbox', { name: studioName('longRunThreshold'), exact: true })).toBeHidden();
   await expect(settings.getByRole('heading', { name: studioName('shortcuts') })).toBeHidden();
 });

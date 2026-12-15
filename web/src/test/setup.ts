@@ -17,6 +17,9 @@ if (typeof window !== 'undefined' && globalThis.localStorage === undefined && 'j
   Object.defineProperty(globalThis, 'localStorage', { value: (window as unknown as { jsdom: { window: Window } }).jsdom.window.localStorage, configurable: true });
 }
 
+// No home serves a test's window, so it starts with no stored settings.
+if (typeof window !== 'undefined') window.__FEEDBAX_SETTINGS__ = {};
+
 // jsdom scrolls nothing, and does not define scrollIntoView.
 if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => {};
