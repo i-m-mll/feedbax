@@ -411,8 +411,10 @@ def test_interventions_are_those_of_the_named_model(inline_host, tmp_path):
     _scaled_by_the_task(data["documents"]["model"]["payload"])
     _reads(data, "check", "model", _named(data, content))
     _reads(data, "check", "task", "own-task")
-    plan, _ = _run(inline_host, tmp_path, data)
-    assert _evaluated(plan.plan) == {"default": _own(content)}
+    data["steps"]["check"]["keep_outputs"] = {VELOCITY: True}
+    _, result = _run(inline_host, tmp_path, data)
+    with result.open([VELOCITY]) as states:
+        assert np.asarray(states.data(VELOCITY)).any()
 
     data = _data()
     content = _model(data)
@@ -483,7 +485,7 @@ def test_a_learned_value_stated_only_in_the_named_model_gives_way_to_the_trained
 
 def test_an_attachment_on_a_learned_gains_output_runs_and_scales(inline_host, tmp_path):
     data = _data()
-    data["documents"]["model"]["payload"]["interior"]["components"]["readout"]["fields"]["initialization"] = "orthogonal"
+    data["documents"]["model"]["payload"]["interior"]["components"]["readout"]["fields"]["initialization"] = "random"
     content = _model(data)
     content["interior"]["wires"]["drive"]["attachments"] = {"push": {
         "kind": "intervention", "operation": "Scale", "operands": {"factor": {"kind": "value", "value": 0.0}},

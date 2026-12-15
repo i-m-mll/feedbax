@@ -39,7 +39,7 @@ class StartedGain(Component):
         self.matrix = jnp.asarray(gain, dtype=jnp.float32)
 
     def configuration_values(self):
-        return {}
+        return {"gain": self.matrix}
 
     def __call__(self, inputs, state, *, key):
         return {"output": self.matrix @ inputs["input"]}, state
