@@ -18,7 +18,7 @@ from pydantic import (
     model_validator,
 )
 
-from feedbax.contracts.base import StrictModel
+from feedbax.contracts.base import SharedModel, StrictModel
 from feedbax.contracts.expression_values import UnresolvedValue
 from feedbax.contracts.request_refs import CheckpointBatches, CheckpointCadence, Name, UpdateRule
 from feedbax.contracts.run_rule import RuleRefusal, SweepCoordinate, choose, parse
@@ -85,7 +85,7 @@ def _require_row_list(rows: object) -> object:
     return rows
 
 
-class SelectedAxisValue(StrictModel):
+class SelectedAxisValue(SharedModel):
     model_config = ConfigDict(frozen=True)
 
     id: AxisValueId

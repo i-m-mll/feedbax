@@ -191,8 +191,8 @@ class Dataset:
 
     @property
     def descriptor(self) -> DatasetDescriptor:
-        """Return a metadata snapshot for inspection or serialization."""
-        return self._descriptor.model_copy(deep=True)
+        """The metadata, read-only: an edit builds its own with ``model_copy(update=...)``."""
+        return self._descriptor
 
     def field_dtype(self, name: str) -> FieldDType | None:
         """The semantic type of the stored values, without consulting their declared type."""

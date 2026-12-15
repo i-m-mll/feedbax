@@ -135,8 +135,12 @@ def fresh_checkout_revisions() -> Iterator[None]:
 def first_compile() -> Callable[[], None]:
     """Forget the work earlier compiles in this process shared, and return how to forget it again."""
     from feedbax._recent import forget_every_recent
+    from feedbax.contracts import identity
 
-    forget = forget_every_recent
+    def forget() -> None:
+        forget_every_recent()
+        identity._SEQUENCES.clear()
+
     forget()
     return forget
 

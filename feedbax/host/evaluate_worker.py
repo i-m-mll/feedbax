@@ -579,10 +579,14 @@ def _checkpoint_dataset(datasets, *, axis="checkpoint"):
 
     from feedbax.dataset import Dataset, Variable
 
-    descriptors = [dataset.descriptor.model_copy(deep=True) for dataset in datasets]
-    base = descriptors[0]
-    member_graphs = [descriptor.attrs.pop("effective_graph_sha256", None) for descriptor in descriptors]
-    if any(descriptor != base for descriptor in descriptors[1:]):
+    member_graphs = [dataset.descriptor.attrs.get("effective_graph_sha256") for dataset in datasets]
+    base, *others = (
+        dataset.descriptor.model_copy(update={"attrs": {
+            name: value for name, value in dataset.descriptor.attrs.items() if name != "effective_graph_sha256"
+        }})
+        for dataset in datasets
+    )
+    if any(descriptor != base for descriptor in others):
         raise CannotRun("/inputs/subject/checkpoint", "selected checkpoints have different dataset layouts")
 
     def join(name, field):

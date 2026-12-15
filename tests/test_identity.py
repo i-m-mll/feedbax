@@ -1,13 +1,15 @@
 """Content keys stay the same while identity lookups are dropped; a payload is checked when first read, and a refusal
-names its place."""
+names its place; equal shared values are one object."""
+
+import pickle
 
 import pytest
 from pydantic import BaseModel, ConfigDict, JsonValue
 
-from feedbax._frozen_json import freeze_json
 from feedbax.contracts import identity
+from feedbax.contracts.base import SharedModel
 from feedbax.contracts.canonical_json import CanonicalJsonError, CanonicalJsonErrorCode
-from feedbax.contracts.identity import content_key, read_payload
+from feedbax.contracts.identity import content_key, freeze_json, read_payload
 from feedbax.planner.compile_counts import counting
 
 
@@ -75,3 +77,24 @@ def test_a_non_string_key_is_refused_whether_or_not_its_spelling_was_read():
     read_payload(_Read, {"names": {"1": "x"}})
     with pytest.raises(CanonicalJsonError):
         read_payload(_Read, {"names": {1: "x"}})
+
+
+class _Value(SharedModel):
+    value: bool | int | float | list[JsonValue] | dict[str, JsonValue] | tuple[JsonValue, ...] = 0
+    inner: "_Value | None" = None
+
+
+def test_equal_shared_values_are_one_object_and_values_that_spell_differently_are_not():
+    """Caught: a copy of a compiler value is kept beside it, or a value takes the place of one that is written, stated
+    or ordered differently."""
+    for content in (1, 0.5, [1, {"a": [2]}], {"a": 1, "b": [0.0]}):
+        kept = _Value(inner=_Value(value=content))
+        assert _Value.model_validate({"inner": {"value": content}}) is kept
+        assert _Value().model_copy(update={"inner": _Value(value=content)}) is kept
+        assert pickle.loads(pickle.dumps(kept)) is kept
+    for first, second in (
+        (1, True), (1, 1.0), (0.0, -0.0), ([1], [True]), ([0.0], [-0.0]), ({"a": 1, "b": 2}, {"b": 2, "a": 1}),
+    ):
+        one, other = _Value(value=first), _Value(value=second)
+        assert one is not other and repr(one) != repr(other)
+    assert _Value().model_fields_set == set() and _Value(value=0).model_fields_set == {"value"}
