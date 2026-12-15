@@ -7,6 +7,8 @@ from contextlib import suppress
 import gc
 import json
 from pathlib import Path
+import subprocess
+import sys
 import threading
 from threading import Barrier, BrokenBarrierError, Event, Thread, current_thread
 from urllib.parse import urlencode
@@ -20,7 +22,7 @@ from feedbax.contracts.jobs import StudioPlanCheckFailed, StudioPlanStepChecked,
 from feedbax.host import HostClient
 from feedbax.contracts.project import Project
 from feedbax.planner import collection
-from feedbax.planner.collection import collect_less_often
+from feedbax.planner.collection import collecting_for_compile
 from feedbax.jobs import JobService
 from feedbax.web.api import projects as project_routes
 from feedbax.web.services.project_plan import ProjectPlanService
@@ -296,7 +298,7 @@ def test_the_structure_is_answered_while_the_results_are_read_and_cannot_state_o
 @pytest.fixture
 def no_compile():
     """Wait out a compile still in progress, such as the read-ahead an earlier test's Studio leaves running."""
-    wait_until(lambda: not collection._compiles)
+    wait_until(lambda: not collection._from_nothing)
 
 
 @pytest.fixture
@@ -310,14 +312,14 @@ def default_collector(no_compile):
 @pytest.mark.usefixtures("default_collector")
 def test_the_collector_returns_to_its_usual_setting_after_overlapping_compiles():
     usual = gc.get_threshold()
-    early, page = collect_less_often(), collect_less_often()
-    early.__enter__()
-    page.__enter__()
-    early.__exit__(None, None, None)
-    assert gc.get_threshold()[0] > usual[0]
+    first, edited = collecting_for_compile(from_nothing=True), collecting_for_compile(from_nothing=False)
+    first.__enter__()
+    edited.__enter__()
+    first.__exit__(None, None, None)
+    assert gc.get_threshold()[0] > usual[0] and gc.get_threshold()[1:] == usual[1:]
     failed = OSError("The Store cannot be read.")
     with suppress(OSError):
-        page.__exit__(OSError, failed, None)
+        edited.__exit__(OSError, failed, None)
     assert gc.get_threshold() == usual
 
 
@@ -326,10 +328,34 @@ def test_a_compile_never_makes_the_collector_run_more_often():
     rare = gc.get_threshold()
     gc.set_threshold(1_000_000, *rare[1:])
     try:
-        with collect_less_often():
+        with collecting_for_compile(from_nothing=False):
             assert gc.get_threshold()[0] == 1_000_000
     finally:
         gc.set_threshold(*rare)
+
+
+_KEPT_IN_A_COMPILE = """
+import gc
+from feedbax.planner.collection import collecting_for_compile
+
+walked = []
+gc.collect()
+with collecting_for_compile(from_nothing=True):
+    kept = [[number] for number in range(1_000_000)]
+    gc.callbacks.append(lambda phase, info: phase == "stop" or walked.append(sum(map(gc.is_tracked, gc.get_objects(1)))))
+after = [[number] for number in range(50_000)]
+print(len(walked), max(walked))
+"""
+
+
+@pytest.mark.real_process("The test process keeps frozen objects, which no compile in it may thaw; a backend keeps none.")
+def test_the_collections_after_a_first_compile_do_not_walk_what_it_kept():
+    """Caught: the first collection after a project's first compile walks all it kept, and the read waits for it."""
+    ran = subprocess.run(
+        [sys.executable, "-c", _KEPT_IN_A_COMPILE], capture_output=True, text=True, timeout=HANG_SECONDS, check=True,
+    )
+    collections, most = map(int, ran.stdout.split())
+    assert collections > 11 and most < 100_000
 
 
 def test_a_window_receives_a_compiles_plan_events_while_the_host_is_refused(tmp_path, monkeypatch):

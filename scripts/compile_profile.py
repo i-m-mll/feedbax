@@ -5,8 +5,8 @@
 Each measurement opens a copy of the folder without its saved results in a new process, with this checkout's
 Feedbax on the project's own interpreter (its uv project's `.venv`, else this one), and reads the plan once:
 
-- the first `read_plan`, wall, CPU and instructions retired, with garbage collection as Feedbax sets it and with
-  collection off;
+- the first `read_plan`, wall, CPU and instructions retired, the time inside garbage collections, and the process's peak
+  memory, with garbage collection as Feedbax sets it and with collection off;
 - inclusive direct times of `TIMED`;
 - calls and distinct inputs of each of `COUNTED`, and deep copies, from `feedbax.planner.compile_counts`.
 
@@ -198,6 +198,36 @@ def _instructions() -> int | None:
 
 
 @contextmanager
+def _collections() -> Iterator[list[float]]:
+    """The seconds each garbage collection in the block took."""
+    import gc
+    from time import perf_counter
+
+    seconds: list[float] = []
+    started = 0.0
+
+    def seen(phase: str, _: dict) -> None:
+        nonlocal started
+        if phase == "start":
+            started = perf_counter()
+        else:
+            seconds.append(perf_counter() - started)
+
+    gc.callbacks.append(seen)
+    try:
+        yield seconds
+    finally:
+        gc.callbacks.remove(seen)
+
+
+def _peak_memory() -> int:
+    """The most memory this process has held, in bytes."""
+    import resource
+
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+
+
+@contextmanager
 def _reader(source: Source) -> Iterator[Callable[[], ProjectPlan]]:
     """What compiles ``source`` whole for the first time in this process."""
     from feedbax.application.composition import load_application
@@ -269,14 +299,18 @@ def _measure(mode: str, source: Source, step: str | None) -> dict:
             gc.disable()
         # The hook watches every deep copy once entered, so the first-read times are taken without it.
         whole = counting(*derivations) if derivations is not None and step is None else nullcontext(None)
-        with whole as counts:
+        with whole as counts, _collections() as collections:
             wall, cpu, retired = perf_counter(), process_time(), _instructions()
             plan = read()
             wall, cpu = perf_counter() - wall, process_time() - cpu
             instructions = None if retired is None else _instructions() - retired
         if counted:
             (counts,) = counted
-    measured = {"wall": wall, "cpu": cpu, "instructions": instructions, "rows": len(plan.rows), "requests": len(plan.requests), "steps": steps}
+    measured = {
+        "wall": wall, "cpu": cpu, "instructions": instructions, "collecting": sum(collections),
+        "longest_collection": max(collections, default=0.0), "peak": _peak_memory(),
+        "rows": len(plan.rows), "requests": len(plan.requests), "steps": steps,
+    }
     if counts is None:
         return measured
     return measured | {
@@ -300,6 +334,10 @@ def _report(timed: dict[str, dict], counted: dict) -> None:
         retired = measured["instructions"]
         giga = f"{retired / 1e9:8.2f} G instructions" if retired is not None else ""
         print(f"{name:17s} {measured['wall']:6.2f} s wall  {measured['cpu']:6.2f} s CPU  {giga}   ({note})")
+        print(
+            f"{'':17s} {measured['collecting']:6.2f} s collecting, {measured['longest_collection']:.2f} s the longest; "
+            f"peak memory {measured['peak'] / 1e6:.0f} MB"
+        )
     print(f"{'':17s} {timed['timed']['wall']:6.2f} s wall   (with the timers below)")
     if collected["steps"]:
         print(f"\n{'Own thread CPU per step':55s} {'collected':>9s} {'off':>8s}")

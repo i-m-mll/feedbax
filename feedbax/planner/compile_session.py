@@ -24,7 +24,7 @@ import logging
 from threading import Condition, Lock, RLock, Thread
 from weakref import WeakSet
 
-from feedbax.planner.collection import collect_less_often
+from feedbax.planner.collection import collecting_for_compile
 from feedbax.planner.project_plan import (
     ProjectDiagnostic, ProjectPlan, RunKey, SelectedRunDefinition, _Compiler, _PlanWork,
 )
@@ -328,7 +328,12 @@ class CompileSession:
         """Start the thread if it is not running. Called holding ``_changed``."""
         if not self._running and not self._closed:
             self._running = True
-            self._thread = Thread(target=self._compile, name="compile-session", daemon=True)
+            from_nothing = any(
+                state.compiler is None for state in (*self._waiting, self._head) if state is not None
+            )
+            self._thread = Thread(
+                target=self._compile, args=(from_nothing,), name="compile-session", daemon=True,
+            )
             self._thread.start()
 
     def _next(self) -> StepAt | Held | None:
@@ -355,8 +360,9 @@ class CompileSession:
         self._stepping = head
         return at
 
-    def _compile(self) -> None:
-        with collect_less_often():
+    def _compile(self, from_nothing: bool) -> None:
+        """Compile until nothing is left. ``from_nothing`` is whether a state to compile was opened, not advanced."""
+        with collecting_for_compile(from_nothing=from_nothing):
             while True:
                 with self._changed:
                     if self._closed:
