@@ -438,7 +438,9 @@ class BindingSource(Protocol):
 
 def job_bindings(host: BindingSource, store: ImmutableArtifactBlobProvider) -> tuple[tuple[JobBinding, ...], tuple[str, ...]]:
     """The Host's jobs of ``store`` that may still run, which every removal treats as roots; or why the Host could not
-    say, which refuses it."""
+    say, which refuses it. A job may still run when it is live, or ended without success with reads in `job_reads`,
+    and was admitted under the Store's current rule for request ids: a job from before a conversion of the Store
+    (`feedbax.host.conversions`) is history and holds nothing."""
     if (store_id := store.read_store_id()) is None:
         return (), ()
     try:

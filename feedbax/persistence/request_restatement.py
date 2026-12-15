@@ -202,6 +202,8 @@ class Conversion:
     """Every object of the results set aside."""
     retired: frozenset[str] = frozenset()
     """The retirement records the Store held when it was converted, which state the ids before it."""
+    at: datetime | None = None
+    """When the record was written; nothing for a conversion not yet recorded."""
     tally: Tally = field(default_factory=Tally)
 
 
@@ -659,7 +661,8 @@ def _record(store: ImmutableArtifactBlobProvider, done: Conversion) -> None:
 
 def read_conversion(store: ImmutableArtifactBlobProvider) -> Conversion:
     """What the Store's record states was converted: each request's new id by its old, each request left with why,
-    every object of the results set aside, and the retirement records made before the conversion."""
+    every object of the results set aside, the retirement records made before the conversion, and when the record was
+    written."""
     value, aside = store.read_ref(RECORD_REF), store.read_ref(SET_ASIDE_REF)
     held = () if aside is None else cast(tuple[ContentObjectRef, ...], StoreClosureRef.model_validate(aside).roots)
     if value is None:
@@ -670,6 +673,7 @@ def read_conversion(store: ImmutableArtifactBlobProvider) -> Conversion:
         left={item["request"]: item["reason"] for item in record["left"]},
         held=held,
         retired=frozenset(record.get("retired", ())),
+        at=datetime.fromisoformat(record["at"]),
     )
 
 
