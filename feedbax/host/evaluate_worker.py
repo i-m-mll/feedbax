@@ -135,6 +135,7 @@ def resolve_rollout(
 ) -> ResolvedRollout:
     import jax
 
+    from feedbax.compiler.evaluated_model import has_input
     from feedbax.execution.trial_resolution import resolve_trial_objective
     from feedbax.execution.evaluation_fields import rollout_places
     from feedbax.tasks.document import DocumentTask
@@ -167,19 +168,22 @@ def resolve_rollout(
         source_graph = source_pair.executable.resolved.graph
     validate_evaluation_source(source_graph, registry.components)
     variant = resolve_evaluation_variant(source_graph, task, params.variation, components=registry.components)
+    varied_bindings = {
+        port: signal for port, signal in input_bindings.items() if has_input(variant.graph, port)
+    } | params.input_bindings
     paired = source_pair
-    if score_after_variation or source_driver is not None or variant.graph != source_graph or variant.task != task \
+    if score_after_variation or source_driver is not None or variant.graph != source_graph or variant.ports or variant.task != task \
             or varied_bindings != input_bindings:
         varied = prepare_model_task(
             initial, variant.task, objective=chosen, objective_use=objective_use,
-            input_bindings=varied_bindings, registry=registry, artifacts=model_assets, graph_override=variant.graph,
+            input_bindings=varied_bindings, registry=registry, artifacts=model_assets, graph_override=variant.evaluated,
         )
         if isinstance(varied, tuple):
             raise objective_refusal(varied[0]) or variant.task_refusal(varied[0])
         paired = varied.paired
     try:
         places = rollout_places(
-            paired.objective, paired.execution.task, initial.document, registry.components, paired.signal_scope,
+            paired.objective, paired.execution.task, paired.model, registry.components, paired.signal_scope,
         )
         task = paired.execution.task
         cohort = task if isinstance(task, DocumentTask) else paired.task_source

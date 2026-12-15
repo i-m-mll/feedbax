@@ -30,14 +30,13 @@ from feedbax.contracts.model_checkpoint import (
 )
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.model_occurrence import graph_leaf_occurrences
-from feedbax.contracts.model_values import ModelOwnerProblem, model_owner_problems, scalar_source_parameters
+from feedbax.contracts.model_values import ModelOwnerProblem, model_array_dtype_fits, model_owner_problems, scalar_source_parameters
 from feedbax.contracts.project import diff
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.execution.trial_resolution import declared_model_input_prototypes
 from feedbax.host.model_checkpoint import (
     ArchiveSlotPrecision, ModelCheckpointError, ModelSlotFitLayout, SemanticModelSlot, effective_model_graph,
-    model_array_dtype_fits,
 )
 from feedbax.persistence.array_container import ArrayContainerError, DecodedArrayContainer, decode_array_container
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider

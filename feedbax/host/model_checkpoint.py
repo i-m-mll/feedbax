@@ -54,7 +54,7 @@ from feedbax.persistence.model_tree import (
     read_model_tree,
 )
 from feedbax.runtime.graph import ComponentBinding, Graph
-from feedbax.contracts.model_values import model_owner_problem, model_value_schema
+from feedbax.contracts.model_values import model_array_dtype_fits, model_owner_problem, model_value_schema
 from feedbax.persistence.checkpoint_errors import CheckpointCustodyError
 
 if TYPE_CHECKING:
@@ -67,10 +67,6 @@ if TYPE_CHECKING:
 
 type ModelSlotPrecision = Literal["exact", "synthesized"]
 type ArchiveSlotPrecision = Literal["exact", "imported"]
-
-
-def model_array_dtype_fits(saved: str, destination: str) -> bool:
-    return saved == destination or (saved, destination) == ("float32", "float64")
 
 
 class ModelCheckpointError(CheckpointCustodyError):

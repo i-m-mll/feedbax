@@ -81,7 +81,7 @@ from feedbax.contracts.time_units import TimeValue, length_steps
 from feedbax.contracts.objective_document import (
     ObjectiveDocument, StoredObjectiveDocument, StoredObjectiveTerm,
 )
-from feedbax.contracts.graph import GraphSpec
+from feedbax.compiler.evaluated_model import EvaluatedGraph
 from feedbax.contracts.training import TrialDocuments, lower_stored_trial_documents
 from feedbax.contracts.trial_bindings import selected_signal_id
 from feedbax.contracts.window import StoredWindowPosition, window_offset_sites
@@ -416,7 +416,7 @@ def _authored_trial_problem(problem: Problem) -> Problem:
 
 def _task_choices(
     folders: ProjectFolderService, project: Project, documents: TrialDocuments | _InitialTrialDocuments,
-    bundle: ApplicationRegistryBundle, graph: GraphSpec | None, objective_use: ObjectiveUse,
+    bundle: ApplicationRegistryBundle, graph: EvaluatedGraph | None, objective_use: ObjectiveUse,
 ) -> tuple[list[StudioTaskChoice], list[Problem]]:
     """Project the available Tasks and share equal problems across their pairings."""
     choices = []
@@ -902,9 +902,9 @@ def _evaluate_documents(plan, key, definition, bundle, regions: StoredRegionReso
         edits = tuple(authored_variation(params.variation))
         source_graph = projection.pair.lowered.graph
         graph_edits = tuple(patch for _, patch in edits if patch.path.split(".", 1)[0] != "task")
-        graph = resolve_evaluation_variant(source_graph, task, graph_edits, components=bundle.components).graph if (
+        graph = resolve_evaluation_variant(source_graph, task, graph_edits, components=bundle.components).evaluated if (
             graph_edits
-        ) else source_graph
+        ) else EvaluatedGraph(graph=source_graph)
         run = next((row for row in plan.runs if row.key == key), None)
         if run is not None:
             effective = decode_request(plan.requests[run.request_id], plan.documents.__getitem__)
@@ -919,7 +919,7 @@ def _evaluate_documents(plan, key, definition, bundle, regions: StoredRegionReso
                     lowered = resolve_evaluation_variant(
                         source_graph, documents.task_source, settings.variation, components=bundle.components,
                     )
-                    graph = lowered.graph
+                    graph = lowered.evaluated
                     if any(patch.path.split(".", 1)[0] == "task"
                            for _, patch in authored_variation(settings.variation)):
                         task = _with_authored_task_details(lowered.task, authored_task)
@@ -1322,7 +1322,7 @@ def _pairing_documents(plan, key, bundle, regions: StoredRegionResolver, definit
 
 def read_run_trial_sample(
     folders: ProjectFolderService, project: str, revision: str, key: RunKey, bundle: ApplicationRegistryBundle,
-) -> tuple[TrialDocuments | _InitialTrialDocuments, GraphSpec | None]:
+) -> tuple[TrialDocuments | _InitialTrialDocuments, EvaluatedGraph | None]:
     """Read the selected run's model and trial inputs, including its effective Set and Evaluate changes."""
     plan = folders.read_plan(project, revision=revision, source_runs=(key,), steps={(key.variant, key.step)}).plan
     definition = _definition(plan, key)
