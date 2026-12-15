@@ -12,6 +12,7 @@ import time
 from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
+import pytest
 
 from feedbax.desktop import transport as desktop_transport
 from feedbax.desktop.control import CONTROL_ROUTE, Endpoint
@@ -89,6 +90,7 @@ def test_the_results_store_part_of_a_cold_run_says_where_its_cpu_went(tmp_path, 
     assert sum(map(float, attributed.values())) <= float(cpu) + 0.005, line
 
 
+@pytest.mark.real_process("A wait for a lock has a length, and the disk is read by the process that counts it.")
 def test_a_part_says_what_it_waited_for(tmp_path):
     """Caught: a part that took long without using a processor, whose line does not tell a wait for the Store's lock or
     a read from disk from any other."""
