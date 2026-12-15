@@ -21,11 +21,17 @@ def _load_provenance_codec(root: Path) -> ModuleType:
 
 
 class CustomBuildHook(BuildHookInterface):
-    """Map task-private provenance material into either distribution target."""
+    """Map task-private provenance material into an sdist or a wheel that carries the package.
+
+    An editable wheel carries none of the package: its code, and so its revision, is the checkout's when it is read.
+    """
 
     PLUGIN_NAME = "custom"
 
     def initialize(self, version: str, build_data: dict[str, object]) -> None:
+        self._temporary_directory = None
+        if version == "editable":
+            return
         root = Path(self.root)
         codec = _load_provenance_codec(root)
         provenance = codec.provenance_for_distribution_build(root)
@@ -44,4 +50,5 @@ class CustomBuildHook(BuildHookInterface):
     def finalize(
         self, version: str, build_data: dict[str, object], artifact_path: str
     ) -> None:
-        self._temporary_directory.cleanup()
+        if self._temporary_directory is not None:
+            self._temporary_directory.cleanup()
