@@ -197,7 +197,7 @@ _Events.append = append
     )
     assert job_row(host, evaluation)["data"]["placement"] == "live"
     assert job_row(host, ordinary)["data"]["placement_detail"]["reason"] == "driver_occupied"
-    assert {row.job_id: row.placement for row in jobs.activity_snapshot(project=plan.project_id).rows}[evaluation] == "live"
+    assert {row.job_id: row.placement for row in jobs.activity_snapshot().rows}[evaluation] == "live"
     running = job_row(host, producer)
     assert running["request"] == rows["train"].request_id
     os.killpg(running["worker_pid"], signal.SIGKILL)

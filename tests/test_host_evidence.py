@@ -1,10 +1,11 @@
 from collections.abc import Callable
 from contextlib import closing
+from dataclasses import replace
 import json
 import sqlite3
 
 from feedbax.contracts.project import Project
-from feedbax.host import memory
+from feedbax.host import AdmissionItem, memory
 from feedbax.host.client import HostClient
 from feedbax.host.held_outputs import HeldOutputs
 from feedbax.jobs import JobService
@@ -204,6 +205,25 @@ def test_kept_evidence_equals_evidence_read_from_nothing_after_every_kind_of_wri
         )
         store.append(store.get("reader-1"), "dependency_bound", {"bound": 1})
 
+    def submit(name: str, *items: tuple[AdmissionItem, str]) -> Write:
+        return lambda store: store.admit(name, [item.to_payload() for item, _ in items], {
+            "project": PROJECT, "continues": None, "command": {"store": opened.store}, "runs": {
+                item.run_key: {"request_id": request} | (
+                    {"reused_job_id": request.removeprefix("evaluate:")} if item.disposition == "reused" else {}
+                ) for item, request in items
+            },
+        })
+
+    def new(address: str, request: str) -> tuple[AdmissionItem, str]:
+        made = replace(
+            inline_job(f"{request.partition(":")[2]}-{address}", "pass", project=PROJECT, request=request),
+            data={"run_key": address, "manifest_root": opened.store},
+        )
+        return AdmissionItem(address, made), request
+
+    def reused(address: str, request: str) -> tuple[AdmissionItem, str]:
+        return AdmissionItem(address, disposition="reused"), request
+
     def release(store: Store) -> None:
         held = HeldOutputs(store.db, tmp_path / "held")
         store.db.execute("DELETE FROM job_reads WHERE request='evaluate:held-0'")
@@ -232,6 +252,15 @@ def test_kept_evidence_equals_evidence_read_from_nothing_after_every_kind_of_wri
         "dismiss": lambda store: store.record_put("activity/seen/reader-3", {"seen": True}),
         "release": release,
         "admit again": lambda store: job(store, "again", "evaluate:reader-3", "producer"),
+        "submit a new job": submit("new", new("row-held-1", "evaluate:late-2")),
+        "submit a new job and a reuse": submit(
+            "new and reused", new("row-new", "evaluate:late-3"), reused("row-held-1", "evaluate:held-1"),
+        ),
+        "submit a new job and attach a live one": submit(
+            "new and attached", new("row-newer", "evaluate:late-4"), new("row-held-1", "evaluate:late-3"),
+        ),
+        "submit a reuse": submit("reused", reused("row-held-1", "evaluate:held-1")),
+        "submit what is current": submit("unchanged", reused("row-held-1", "evaluate:held-1")),
     }
     readers = [f"evaluate:reader-{n}" for n in range(4)]
     _check_each_write(

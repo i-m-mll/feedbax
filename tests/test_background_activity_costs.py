@@ -175,7 +175,8 @@ def test_following_an_ended_job_reads_that_job_and_a_menu_bar_read_reads_nothing
 
 
 def test_the_count_and_notices_follow_the_host_through_its_absence_and_replacement(tmp_path, monkeypatch):
-    """Caught: a run counted after it ended, a finished run noticed twice or never, and a count kept from a Host that
+    """Caught: a run counted after it ended, a finished run noticed twice or never, as when another submission
+    redefines its address, and a count kept from a Host that
     has gone or whose database was replaced."""
     monkeypatch.setattr(background, "_PROBE_SECONDS", 0.01)
     database = tmp_path / "host.sqlite"
@@ -212,6 +213,15 @@ def test_the_count_and_notices_follow_the_host_through_its_absence_and_replaceme
             noticed.append(found[2].job)
         assert noticed == running[:2]
         assert activity.read(None) == (_cursor(database), 1, None)
+
+        redefined = Store(database)
+        with redefined.db:
+            for job in (running[0], admitted):
+                redefined.append(redefined.get(job), "redefined", {})
+        redefined.db.close()
+        host.changed(database)
+        wait_until(lambda: activity.read(seen)[0] == _cursor(database))
+        assert activity.read(seen) == (_cursor(database), 1, None) and activity.live() == [admitted]
 
         host.changed(None)
         wait_until(lambda: activity.read(seen)[1] == 0)
