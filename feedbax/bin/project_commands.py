@@ -44,7 +44,10 @@ class ProjectCommand:
 
 
 PROJECT_COMMANDS = {
-    "check": ProjectCommand("check", "Check and advise on authored project files, or verify the Store or one result closure."),
+    "check": ProjectCommand(
+        "check", "Check and advise on authored project files, or verify the Store or one result closure.",
+        configure="configure_check_parser", backend=True,
+    ),
     "plan": ProjectCommand("project_plan", "Compile an authored text project for review."),
     "status": ProjectCommand(
         "project_plan", "Show saved project run and element states.",
@@ -494,6 +497,31 @@ def add_until_argument(parser: argparse.ArgumentParser) -> None:
 
 
 _PROJECT_DIR_HELP = "Project declaration file or directory (default: search from current directory)."
+
+
+def configure_check_parser(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "project_dir", nargs="?", type=Path, default=Path("."),
+        help="Project declaration file or directory to search upward (default: current directory).",
+    )
+    add_home_argument(parser)
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument(
+        "--store", action="store_true",
+        help="Also verify every object in the Store, every closure its references reach, and every tensor.",
+    )
+    action.add_argument("--attempt", help="Verify only this committed result and its bound inputs.")
+    action.add_argument("--fix-declaration", action="store_true", help="Re-save the project declaration in canonical form.")
+    parser.description = (
+        "Check the project's files and advise on them, and report damage already recorded in its Store. "
+        "Store objects are read only with --store or --attempt."
+    )
+    parser.epilog = (
+        "Exit codes:\n"
+        "  0  Success. The requested scope checked.\n"
+        "  1  Damaged objects: recorded in the Store, or found by --store or --attempt.\n"
+        "  2  Invalid project, selection, or incomplete check scope."
+    )
 
 
 def configure_store_parser(parser: argparse.ArgumentParser) -> None:

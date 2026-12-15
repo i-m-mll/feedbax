@@ -71,11 +71,9 @@ from feedbax.contracts.project_io import (
     TextProjectExternalInputs,
     authored_declaration_revision,
     changed_project_files,
-    parse_text_project_files,
     parse_text_project_member,
     project_declaration_name,
     read_text_project_declaration,
-    read_text_project_snapshot,
     project_semantic_root,
     replay_text_project_declaration,
     require_text_declaration,
@@ -1338,29 +1336,6 @@ def _delete_project_folder(location: ProjectFolderLocation, parent: int) -> None
 def check_revision(resource: _Resource, expected: str, current: str) -> None:
     if expected != current:
         raise revision_changed(resource, current)
-
-
-def resave_project_declaration(project: TextProject) -> TextProject:
-    """Publish the declaration's canonical bytes against the caller's authored snapshot."""
-    declaration = project.declaration
-    data = write_project_file(project.manifest, source=declaration)
-    if data == project.files[declaration]:
-        return project
-    updated = parse_text_project_files(project.root, project.files | {declaration: data})
-    pending = _PendingFile(
-        address=AuthoredFileAddress(kind="declaration", id=project.configuration.project),
-        before=project.file_revisions[declaration],
-        data=data.decode(),
-    )
-
-    def guard() -> None:
-        current = read_text_project_snapshot(project.root, declaration=declaration)
-        check_revision("project", project.revision, current.revision)
-
-    location = ProjectFolderLocation.selected(project.root)
-    with _folder_lock(location, declaration=declaration) as folder:
-        _publish_patch(folder, [pending], guard)
-    return updated
 
 
 def _read_presentation(root: Path) -> tuple[bytes | None, str]:
@@ -2937,6 +2912,25 @@ class ProjectFolder:
                     for relative, data in changes.items()
                 ], guard)
             return self._saved(folder, found)
+
+    def resave_declaration(self, project: TextProject) -> TextProject:
+        """Write the declaration of ``project``, a revision read from its folder, in canonical form; the project then,
+        or ``project`` itself when it is already in that form."""
+        declaration = project.declaration
+        data = write_project_file(project.manifest, source=declaration)
+        with _folder_lock(self.locations.folder(project.root), declaration=declaration, tell=self._wrote) as folder:
+
+            def guard() -> None:
+                check_revision("project", project.revision, self._load(folder.location, exact=True).revision)
+
+            guard()
+            if data == project.files[declaration]:
+                return project
+            _publish_patch(folder, [_PendingFile(
+                address=AuthoredFileAddress(kind="declaration", id=project.configuration.project),
+                before=project.file_revisions[declaration], data=data.decode(),
+            )], guard)
+            return self._held(self._state(folder.location))
 
     def write_presentation(
         self, project_id: str, body: StudioPresentationWrite
