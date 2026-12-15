@@ -4,6 +4,7 @@ import asyncio
 import os
 import signal
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
@@ -15,11 +16,13 @@ import pytest
 from feedbax.contracts.refusal import Refused
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.host import AdmissionItem, HostClient, Job, Launch
+from feedbax.host import session
 from feedbax.host.client import StdioAttachment
 from feedbax.process_state import Launched
 from feedbax.host.daemon import Host
 from feedbax.host.protocol import VERSION, SessionAccess
 from feedbax.host.session import SessionFence, initialize_session
+from tests.support.hang import HANG_SECONDS
 from tests.support.host import held_until_released, host_identity, restart, wait_until
 from tests.support.inline_host import InlineHost, inline_host_at
 
@@ -175,6 +178,45 @@ def test_adoption_and_close_recovery_start_the_host_of_a_venue_whose_host_ended(
     finally:
         for host in served:
             host.stop()
+
+
+def test_a_controller_is_answered_while_its_fence_is_saved_and_no_write_of_it_runs_after_an_adoption(
+    tmp_path, monkeypatch,
+):
+    """Caught: a request that arrived while the venue's Host saved its fence, as it does for every acknowledged
+    collection, was refused as if the record could not be read; and a write that waited behind an adoption ran for the
+    controller the adoption had replaced."""
+    root = tmp_path / "venue"
+    initialize(root)
+    saving, saved, waiting = threading.Event(), threading.Event(), threading.Event()
+    write, save = Host._write, session.write_json
+
+    def held(*args, **kwargs):
+        saving.set()
+        assert saved.wait(HANG_SECONDS)
+        return save(*args, **kwargs)
+
+    async def arrived(host, name, operation, /, *args, **kwargs):
+        if name == "record_put":
+            waiting.set()
+        return await write(host, name, operation, *args, **kwargs)
+
+    monkeypatch.setattr(session, "write_json", held)
+    monkeypatch.setattr(Host, "_write", arrived)
+    with inline_host_at(root), ThreadPoolExecutor(max_workers=2) as pool:
+        old = scoped(root, SessionAccess(SESSION, 0, INITIAL))
+        try:
+            adoption = pool.submit(scoped(root).adopt_session, SESSION, OPERATOR, 0, ADOPTION, NEXT)
+            assert saving.wait(HANG_SECONDS)
+            assert old.session_status()["epoch"] == 0
+            late = pool.submit(old.record_put, "late", {})
+            assert waiting.wait(HANG_SECONDS)
+        finally:
+            saved.set()
+        assert adoption.result() == 1
+        expect_code("session_fenced", late.result)
+        expect_code("session_fenced", old.session_status)
+        assert scoped(root, SessionAccess(SESSION, 1, NEXT)).record_get_many(["late"]) == {}
 
 
 def test_close_requires_exact_acknowledgements_and_retains_evidence(tmp_path, monkeypatch):
