@@ -113,3 +113,25 @@ def test_equal_shared_values_are_one_object_and_values_that_spell_differently_ar
         one, other = _Value(value=first), _Value(value=second)
         assert one is not other and repr(one) != repr(other)
     assert _Value().model_fields_set == set() and _Value(value=0).model_fields_set == {"value"}
+
+
+def test_a_compiled_port_and_its_input_names_cannot_change():
+    """Caught: a port shared by every run that names it, or kept for a later process, changes in one of them."""
+    from feedbax.contracts.dataset import FieldDescriptor
+    from feedbax.contracts.dataset_readers import DatasetInputNames
+    from feedbax.contracts.operation import DatasetOutputPort
+
+    def port(**fields):
+        return DatasetOutputPort(
+            schema_ids=("states",), label="States", value_labels={"trial": {"0": "First"}},
+            variables={"x": FieldDescriptor(dims=("trial",), dtype="float")}, **fields,
+        )
+
+    made, names = port(), DatasetInputNames(fields={"x": "Position"})
+    for change in (
+        lambda: made.variables.update(y=made.variables["x"]), lambda: made.value_labels["trial"].update({"1": "Second"}),
+        lambda: names.fields.clear(), lambda: setattr(made, "label", "Other"),
+    ):
+        with pytest.raises((TypeError, ValueError)):
+            change()
+    assert port() is made and port(carries="states") is not made

@@ -1574,11 +1574,17 @@ def test_an_analyze_row_reads_nothing_again_that_its_producers_seed_does_not_cha
 
 def test_rows_that_share_their_edits_encode_them_once_and_add_only_the_objects_that_name_the_seed(first_compile):
     """Caught: each seed encoding its Task and Model edits again, or keeping its own JSON of them in its request."""
+    from feedbax.contracts.dataset import FieldDescriptor
     from tests.support.compile_projects import many_models
 
     def names(arguments) -> tuple[str, ...] | None:
         value = arguments["value"]
-        return tuple(value) if isinstance(value, dict) else None
+        # A port's fields are no request's JSON, and its labels name each run and seed under a key that holds a digest.
+        if not isinstance(value, dict) or any(
+            isinstance(item, FieldDescriptor) or re.search("[0-9a-f]{64}", key) for key, item in value.items()
+        ):
+            return None
+        return tuple(value)
 
     def made(seeds: int) -> tuple[int, Counter[tuple[str, ...]]]:
         counts = _compile_cold(
