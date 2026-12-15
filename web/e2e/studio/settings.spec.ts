@@ -38,6 +38,11 @@ test("a setting changed in Settings is stored in the home's file", async ({ page
   await page.reload();
   await page.getByRole('button', { name: studioName('settings'), exact: true }).click();
   await expect(threshold).toHaveValue('5');
+  const period = settings.getByRole('textbox', { name: studioName('planAfterUpdate'), exact: true });
+  await expect(period).toHaveValue('7');
+  await period.fill('0');
+  await period.press('Enter');
+  await expect.poll(async () => (await request.get('/api/desktop/preferences/app')).json()).toEqual({ longRunThreshold: 5, planAfterUpdate: 0 });
 });
 
 /** Catches a search that leaves unmatched rows, or their emptied sections, on the page. */

@@ -45,6 +45,8 @@ _SLOW_SECONDS = 1.0
 _CONNECT = CONTROL_ROUTE + "/connect"
 _EXCHANGE = CONTROL_ROUTE + "/exchange"
 _END_UNUSED = CONTROL_ROUTE + "/end-unused"
+_TICKET = CONTROL_ROUTE + "/ticket"
+READ_AGAIN = CONTROL_ROUTE + "/read-again"
 _BOOTSTRAP = """<!doctype html>
 <meta charset="utf-8"><title>Feedbax Studio</title>
 <p id="status">Connecting to Feedbax Studio…</p>
@@ -477,7 +479,8 @@ class ControlRouter(_Transport):
 
 class DesktopTransport(_Transport):
     """A backend's transport: its windows at ``endpoint``, and the Service's calls on its control socket. Each ticket
-    it issues is also a use; once it has ended as unused it refuses every request."""
+    it issues is also a use; once it has ended as unused it refuses every request. The Service's read of a project after
+    an update is no one's use: a backend that has served nothing else has no idle period to wait out."""
 
     def __init__(self, app, endpoint: Endpoint, *, session: str | None = None, use: Use | None = None) -> None:
         super().__init__(app, use)
@@ -487,10 +490,19 @@ class DesktopTransport(_Transport):
         self.cookie = f"feedbax_studio_{endpoint.port}"
         self.tickets: dict[str, _Ticket] = {}
         self.ended = False
+        self.asked = 0
+        """How many tickets were issued and other requests came, but for the Service's questions and its reads after an
+        update."""
+
+    def spend_ticket(self, token: str) -> None:
+        """Take back the ticket with which the Service opened a project for its read."""
+        self.tickets.pop(token, None)
+        self.asked -= 1
 
     def issue_ticket(self, destination: str | HomeWindow) -> str:
         now = time.monotonic()
         self.use.used()
+        self.asked += 1
         self.tickets = {token: ticket for token, ticket in self.tickets.items() if ticket.expires > now}
         if len(self.tickets) >= 32:
             del self.tickets[next(iter(self.tickets))]
@@ -498,26 +510,27 @@ class DesktopTransport(_Transport):
         self.tickets[token] = _Ticket(now + 20, destination)
         return token
 
-    def register_end_unused(self, working: Callable[[], bool]) -> None:
+    def register_end_unused(
+        self, working: Callable[[], bool], used: Callable[[], list[dict]] = list,
+    ) -> None:
         """Serve ``end-unused`` on the control socket: end as unused, and refuse every later request, when no request is
         in flight, no issued ticket is unexpired, the idle period has run out and ``working`` (asked only then, on a
-        thread) says no job needs this backend; otherwise answer the seconds to wait before asking again."""
+        thread) says no job needs this backend; otherwise answer the seconds to wait before asking again. Each answer
+        gives the ``projects`` ``used`` and when."""
 
         def idle_in() -> float:
             now = time.monotonic()
             unexchanged = max((ticket.expires - now for ticket in self.tickets.values()), default=0.0)
-            return max(self.use.idle_in(), unexchanged)
+            return max(self.use.idle_in() if self.asked or self.use.in_use else 0.0, unexchanged)
 
         @self.app.post(_END_UNUSED, include_in_schema=False)
         async def end_unused() -> dict:
-            if (wait := idle_in()) > 0:
-                return {"ended": False, "idle_in": wait}
-            if await run_in_threadpool(working):
-                return {"ended": False, "idle_in": self.use.period}
-            if (wait := idle_in()) > 0:
-                return {"ended": False, "idle_in": wait}
+            needed = idle_in() <= 0 and await run_in_threadpool(working)
+            projects = await run_in_threadpool(used)
+            if (wait := self.use.period if needed else idle_in()) > 0:
+                return {"ended": False, "idle_in": wait, "projects": projects}
             self.ended = True
-            return {"ended": True}
+            return {"ended": True, "projects": projects}
 
     def register_ticket_route(
         self, is_stopping: Callable[[], bool],
@@ -572,13 +585,20 @@ class DesktopTransport(_Transport):
             return {"declaration": str(path)}
 
     async def __call__(self, scope, receive, send) -> None:
-        """Route the request; ``end-unused`` holds no use, and every request is refused once the backend has ended."""
+        """Route the request; ``end-unused`` holds no use, and every other is refused once the backend has ended. The
+        Service's read after an update holds its own."""
         if scope["type"] != "lifespan" and scope["path"] == _END_UNUSED:
             await self._route(scope, receive, send)
             return
         if scope["type"] != "lifespan" and self.ended:
             await _refuse_ended(scope, receive, send)
             return
+        if scope["type"] != "lifespan":
+            if scope["path"] == READ_AGAIN:
+                await self._route(scope, receive, send)
+                return
+            if scope["path"] != _TICKET:
+                self.asked += 1
         await super().__call__(scope, receive, send)
 
     async def _route(self, scope, receive, send) -> None:

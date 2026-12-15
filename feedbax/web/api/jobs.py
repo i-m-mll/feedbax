@@ -829,6 +829,7 @@ async def job_events(
 
     async def journal_frames() -> AsyncIterator[str]:
         with ExitStack() as held:
+            held.enter_context(request.app.state.project_uses.held(folders))
             moved = asyncio.Event()
             machines_cursor = remote.journal.cursor if remote is not None else None
             if remote is not None:

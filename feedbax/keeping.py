@@ -47,6 +47,18 @@ def underway() -> Iterator[None]:
             _answers.changed.notify_all()
 
 
+def wait_until_quiet(also: Callable[[], bool]) -> None:
+    """Wait until nothing is `underway` and ``also`` holds, which is asked again after each `noted`."""
+    with _answers.changed:
+        _answers.changed.wait_for(lambda: not _answers.underway and also())
+
+
+def noted() -> None:
+    """Something a `wait_until_quiet` asks about has changed."""
+    with _answers.changed:
+        _answers.changed.notify_all()
+
+
 class Writer:
     """One thread that writes what is kept, in the order given, while nothing is `underway`."""
 
@@ -61,13 +73,17 @@ class Writer:
         with _answers.changed:
             _answers.changed.wait_for(lambda: not _answers.underway or _answers.finishing)
 
+    def wait(self) -> None:
+        """Wait for every write submitted so far."""
+        self._thread.submit(lambda: None).result()
+
     def flush(self) -> None:
         """Wait for every write submitted so far, which no longer waits for what is underway."""
         with _answers.changed:
             _answers.finishing += 1
             _answers.changed.notify_all()
         try:
-            self._thread.submit(lambda: None).result()
+            self.wait()
         finally:
             with _answers.changed:
                 _answers.finishing -= 1

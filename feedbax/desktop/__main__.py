@@ -17,7 +17,9 @@ import sys
 import time
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext, suppress
+from functools import partial
 from pathlib import Path
+from threading import Thread
 from typing import TYPE_CHECKING
 
 from feedbax.desktop.control import CONTROL_ROUTE
@@ -313,6 +315,8 @@ async def _serve(service: ServiceRuntime, paths: AppPaths, entry: str | None) ->
 
     from feedbax.desktop.activity import BackgroundActivity, register_activity
     from feedbax.desktop.backends import BACKEND_ENTRY, Backends
+    from feedbax.desktop.last_use import LastUses
+    from feedbax.desktop.preferences import plan_after_update
     from feedbax.desktop.transport import ControlRouter, ScriptedWindows
     from feedbax.process_state import Use
     from feedbax.project_location import ProjectLocations
@@ -326,7 +330,15 @@ async def _serve(service: ServiceRuntime, paths: AppPaths, entry: str | None) ->
     app = FastAPI(exception_handlers={RequestValidationError: request_failed_contract})
     app.add_middleware(RefusalBoundary)
     windows = ScriptedWindows()
-    backends = Backends(paths, service, holds_window=windows.holds, entry=entry or BACKEND_ENTRY)
+    # Only an installed release is updated; the code of a Service at another home changes as its checkout does.
+    last_uses = (
+        LastUses(paths.last_use, partial(plan_after_update, paths.settings / "studio.json"))
+        if release is not None else None
+    )
+    backends = Backends(
+        paths, service, holds_window=windows.holds, entry=entry or BACKEND_ENTRY, last_uses=last_uses,
+    )
+    again = last_uses.started(backends.feedbax.source["sha256"]) if last_uses is not None else ()
     transport = ControlRouter(app, use=Use(backends.idle_seconds))
 
     class Server(uvicorn.Server):
@@ -337,6 +349,8 @@ async def _serve(service: ServiceRuntime, paths: AppPaths, entry: str | None) ->
             await super().startup(sockets)
             if unused is not None and self.started:
                 self.ending = asyncio.create_task(unused.end())
+            if again and self.started:
+                Thread(target=backends.read_again, args=(again,), name="read-again", daemon=True).start()
 
     server = Server(
         uvicorn.Config(
