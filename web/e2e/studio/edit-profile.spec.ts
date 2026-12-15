@@ -28,7 +28,7 @@ function instrument() {
     revisions, parsing: 0, bytes: 0, structureRows: 0, statusRows: 0, mutated: 0,
     drawn: async (before) => {
       const now = () => performance.timeOrigin + performance.now();
-      const whole = (read: Read) => read.replies === 2 && !!read.order && read.order.every((step) =>
+      const whole = (read: Read) => read.replies >= 2 && !!read.order && read.order.every((step) =>
         read.compiled.has(step) && (read.checked.get(step) ?? -1) >= read.started);
       for (;;) {
         const latest = [...revisions].at(-1);
@@ -80,11 +80,9 @@ function instrument() {
   JSON.parse = (text: string, reviver?: Parameters<typeof JSON.parse>[1]) => {
     const started = performance.now();
     const value = parse(text, reviver);
-    if (text.length > 1000) {
-      state.parsing += performance.now() - started;
-      state.bytes += text.length;
-      note(value);
-    }
+    state.parsing += performance.now() - started;
+    state.bytes += text.length;
+    note(value);
     return value;
   };
   Response.prototype.json = async function json(this: Response) { return JSON.parse(await this.text()); };

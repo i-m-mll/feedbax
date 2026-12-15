@@ -696,7 +696,7 @@ class PlannedRun(PlannedRow):
         """Every role's members."""
         return {**{role: (binding,) for role, binding in self.inputs.items()}, **self.repeated}
 
-    @property
+    @cached_property
     def kept_bytes(self) -> int | None:
         """The bytes an Evaluate run stores of the outputs its step marks kept."""
         return self.kept_size.kept(self.produces) if self.kept_size is not None else None

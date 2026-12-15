@@ -221,6 +221,7 @@ from feedbax.web.services.axis_values import gather_axes
 from feedbax.web.services.set_authoring import trial_set_choices
 from feedbax.web.services.job_activity import HostEvent, JobActivity
 from feedbax.web.services.kept_statuses import KeptStatuses
+from feedbax.web.services.plan_parts import PlanPart, held_parts, joined_lists, next_part
 from feedbax.web.services.project_folder import ProjectFolderService, SettledProjectPlan
 from feedbax.project_location import ProjectFolderInvalid
 from feedbax.project_members import figure_role_names
@@ -743,14 +744,13 @@ def plan_step_structure(
     )
 
 
-_HEADER_ONLY = frozenset({"variants", "regroup_refused"})
 _LIVE_ANALYSIS = frozenset({JobStatus.STARTING, JobStatus.RUNNING})
 
 
-def _with_packages(window_map, settled: SettledProjectPlan):
-    """A step's share of the window map as it is sent alone: with the Problem of each package its own name, which
-    belongs to no step and is known only once one that names it has compiled, so the header may lack it."""
-    named = {problem.package for problem in window_map.problems if problem.code == "missing_package"}
+def _with_packages(window_map, settled: SettledProjectPlan, whole: StudioPlanMap):
+    """What is sent of ``whole``, a step's share of the window map, alone: with the Problem of each package its own
+    name, which belongs to no step and is known only once one that names it has compiled, so the header may lack it."""
+    named = {problem.package for problem in whole.problems if problem.code == "missing_package"}
     if not named:
         return window_map
     return window_map.model_copy(update={"problems": [
@@ -761,29 +761,25 @@ def _with_packages(window_map, settled: SettledProjectPlan):
     ]})
 
 
-def _sent_structure(part: StudioPlanStructure, settled: SettledProjectPlan) -> StudioPlanStructure:
-    """``part`` as a ``plan_step`` event carries it."""
-    return part.model_copy(update={"window_map": _with_packages(part.window_map, settled)})
+def _step_packages(settled: SettledProjectPlan, part: PlanPart, sent):
+    """``sent``, what a reader is sent of ``part`` alone, with the Problem of each package the part names."""
+    return sent.model_copy(update={"window_map": _with_packages(sent.window_map, settled, part.share.window_map)})
 
 
 def joined_structure(
     header: StudioPlanStructure, parts: Iterable[StudioPlanStructure], pending: Iterable[StepAt],
     order: Iterable[StepAt],
 ) -> StudioPlanStructure:
-    """``header`` with each step's share added in pipeline ``order``, and ``pending`` the steps that have none yet."""
+    """``header`` with what is sent of each step added in pipeline ``order``, and ``pending`` the steps that have no
+    part yet."""
     parts = tuple(parts)
-    lists = {
-        name: [*getattr(header.window_map, name), *(
-            item for part in parts for item in getattr(part.window_map, name)
-        )] if name not in _HEADER_ONLY else getattr(header.window_map, name)
-        for name in StudioPlanMap.model_fields
-    }
     return StudioPlanStructure(
         revision=header.revision,
         rows=[*header.rows, *(row for part in parts for row in part.rows)],
-        window_map=StudioPlanMap(**lists),
+        window_map=StudioPlanMap(**joined_lists((part.window_map for part in parts), header.window_map)),
         pending=_addresses(pending),
         order=_addresses(order),
+        parts=[stated for part in parts for stated in part.parts],
     )
 
 
@@ -946,13 +942,17 @@ class _SessionStructure:
     """What one compile session has said of its revision's plan structure, and its latest statuses."""
 
     header: StudioPlanStructure | None = None
-    steps: dict[StepAt, StudioPlanStructure] = field(default_factory=dict)
+    steps: dict[StepAt, PlanPart[StudioPlanStructure]] = field(default_factory=dict)
+    steps_before: dict[StepAt, PlanPart[StudioPlanStructure]] = field(default_factory=dict)
+    """For each step the state did not carry, the part the state before it held: what its own part is sent against."""
     published: list[StepAt] = field(default_factory=list)
     settled: SettledProjectPlan | None = None
     """The plan once the steps published so far had compiled."""
     order: tuple[StepAt, ...] = ()
-    checked: dict[StepAt, tuple[int, StudioSavedTrainRuns]] = field(default_factory=dict)
-    """Each step's share of the checked plan, with the number of the check it came from."""
+    checked: dict[StepAt, tuple[int, PlanPart[StudioSavedTrainRuns]]] = field(default_factory=dict)
+    """Each step's part of the checked plan, with the number of the latest check that gave it."""
+    checked_before: dict[StepAt, PlanPart[StudioSavedTrainRuns]] = field(default_factory=dict)
+    """The checked part each step had before that one: in this state, or in the state before it."""
     check: _Check | None = None
     """The session's checks, once its statuses have been asked for."""
     failed: dict[StepAt, tuple[int, StudioCheckFailure]] = field(default_factory=dict)
@@ -966,29 +966,21 @@ def _held_check(kept: _SessionStructure, at: StepAt) -> int:
     return max(share[0] if share is not None else 0, failure[0] if failure is not None else 0)
 
 
-_RUNS_HEADER_ONLY = frozenset({"variants", "regroup_refused"})
-
-
 def joined_runs(
     revision: str, header: StudioPlanMap, shares: Iterable[tuple[StepAt, int, StudioSavedTrainRuns]],
     failed: Iterable[tuple[StepAt, int, StudioCheckFailure]], pending: Iterable[StepAt], started_check: int, order: Iterable[StepAt],
 ) -> StudioSavedTrainRuns:
-    """The variants of ``header`` with each step's checked share added in pipeline ``order``, ``failed`` the steps
-    whose latest check failed, ``pending`` the steps that have neither, and ``started_check`` the check the request
-    started."""
+    """The variants of ``header`` with what is sent of each checked step added in pipeline ``order``, ``failed`` the
+    steps whose latest check failed, ``pending`` the steps that have neither, and ``started_check`` the check the
+    request started."""
     shares = tuple(shares)
-    maps = [share.window_map for _, _, share in shares]
-    assert all(map is not None for map in maps)
+    maps = [share.window_map for _, _, share in shares if share.window_map is not None]
     return StudioSavedTrainRuns(
         revision=revision,
         host_answered=all(share.host_answered for _, _, share in shares),
         rows=[row for _, _, share in shares for row in share.rows],
-        window_map=StudioProjectWindowMap(**{
-            name: getattr(header, name) if name in _RUNS_HEADER_ONLY else [
-                *(header.problems if name == "problems" else ()), *(item for map in maps for item in getattr(map, name)),
-            ]
-            for name in StudioProjectWindowMap.model_fields
-        }),
+        window_map=StudioProjectWindowMap(**joined_lists(maps, header)),
+        parts=[stated for _, _, share in shares for stated in share.parts],
         pending=_addresses(pending),
         step_checks=[
             StudioPlanStepCheck(variant=variant, step_id=step, check=check) for (variant, step), check, _ in shares
@@ -1949,28 +1941,55 @@ class ProjectPlanService:
                     self._structures.popitem(last=False)
             return kept
 
+    def _kept_parts[ShareT: (StudioPlanStructure, StudioSavedTrainRuns)](
+        self, parts_of: Callable[[_SessionStructure], Iterable[Mapping[StepAt, PlanPart[ShareT]]]],
+    ) -> list[Mapping[StepAt, PlanPart[ShareT]]]:
+        """What ``parts_of`` takes of each compile state kept, as it stands."""
+        with self._structures_lock:
+            states = tuple(self._structures.values())
+        found = []
+        for state in states:
+            with state.lock:
+                found.extend(dict(parts) for parts in parts_of(state))
+        return found
+
     def _states_advanced(self, settled: SettledProjectPlan, advanced: Advanced) -> None:
         """Give the advanced compile state the shares and statuses of the steps it carried: its base's, and a share
         made now for a carried step whose base has none kept."""
         with self._structures_lock:
             base = self._structures.get(advanced.base)
-        steps: dict[StepAt, StudioPlanStructure] = {}
-        checked: dict[StepAt, tuple[int, StudioSavedTrainRuns]] = {}
+        steps: dict[StepAt, PlanPart[StudioPlanStructure]] = {}
+        steps_before: dict[StepAt, PlanPart[StudioPlanStructure]] = {}
+        checked: dict[StepAt, tuple[int, PlanPart[StudioSavedTrainRuns]]] = {}
+        checked_before: dict[StepAt, PlanPart[StudioSavedTrainRuns]] = {}
         failed: dict[StepAt, tuple[int, StudioCheckFailure]] = {}
         if base is not None:
+            def planned(at: StepAt) -> bool:
+                return (project := settled.plan.variant_projects.get(at[0])) is not None and at[1] in project.steps
+
             with base.lock:
-                steps = {at: share for at, share in base.steps.items() if at in advanced.carried}
-                checked = {at: share for at, share in base.checked.items() if at in advanced.carried}
+                steps = {at: part for at, part in base.steps.items() if at in advanced.carried}
+                steps_before = {
+                    at: part for at, part in (base.steps_before | base.steps).items()
+                    if at not in advanced.carried and planned(at)
+                }
+                checked = {at: part for at, part in base.checked.items() if at in advanced.carried}
+                checked_before = {
+                    at: part for at, part in (base.checked_before | {at: part for at, (_, part) in base.checked.items()}).items()
+                    if at not in checked and planned(at)
+                }
                 failed = {at: failure for at, failure in base.failed.items() if at in advanced.carried}
         for at in advanced.carried - steps.keys():
-            steps[at] = plan_step_structure(
+            steps[at] = next_part(at, plan_step_structure(
                 settled, at, settled.plan.parts[at].diagnostics, evaluation_tasks=self.jobs.registries.python_tasks,
-            )
+            ), None)
         kept = self._session_structure(advanced.session)
         with kept.lock:
             kept.settled = settled
             kept.steps.update(steps)
+            kept.steps_before.update(steps_before)
             kept.checked.update(checked)
+            kept.checked_before.update(checked_before)
             kept.failed.update(failed)
             kept.published.extend(at for at in settled.plan.parts if at in advanced.carried)
 
@@ -1979,14 +1998,16 @@ class ProjectPlanService:
         step to the revision's check."""
         kept = self._session_structure(compiled.session)
         for at in compiled.steps:
-            part = plan_step_structure(
+            share = plan_step_structure(
                 settled, at, compiled.diagnostics[at], evaluation_tasks=self.jobs.registries.python_tasks,
             )
+            before = kept.steps_before.get(at)
+            part = next_part(at, share, before)
             with kept.lock:
                 kept.steps[at] = part
             self.folders.step_events.publish(StudioPlanStepCompiled(
                 project_id=settled.project_id, step=StudioPlanStepAddress(variant=at[0], step_id=at[1]),
-                structure=_sent_structure(part, settled),
+                structure=_step_packages(settled, part, part.sent(before, settled.revision)),
             ))
         self._follow_store(settled.store_path)
         with kept.lock:
@@ -2002,25 +2023,32 @@ class ProjectPlanService:
             self._start_drain(kept, check)
 
     def check(
-        self, project_id: str, *, revision: str,
+        self, project_id: str, *, revision: str, held: frozenset[int] = frozenset(), start: bool = True,
     ) -> StudioSavedTrainRuns:
-        """At once, one saved revision's statuses: each step's latest checked share, and the others pending.
+        """At once, one saved revision's statuses: each step's latest checked part, and the others pending. A reader
+        that holds the parts ``held`` is sent what differs from them.
 
-        Starts the revision's compile if none is running, and a check of its statuses that supersedes the one before.
+        Starts the revision's compile if none is running, and a check of its statuses that supersedes the one before;
+        without ``start``, only when none has been started.
         The check reads each step's requests once the step has compiled, and sends each step's share to the event
         connections. Validity maintenance runs per step; automatic runs are admitted once every step is checked.
         """
         progress = self.folders.plan_progress(project_id, revision=revision)
         kept = self._session_structure(progress.session)
+        before = held_parts(self._kept_parts(lambda other: (
+            other.checked_before, {at: part for at, (_, part) in other.checked.items()},
+        )), held)
+        drains = False
         with kept.lock:
             header = self._header(kept, progress)
             kept.order = progress.order
             check = kept.check
-            if check is None:
-                check = kept.check = _Check(0, progress.prepared.project_id, [], admits=True)
-            check.anew, check.admits, check.whole = True, True, check.whole + 1
-            check.first, check.automatic = None, AutomaticRuns()
-            start = self._queue(check, kept.published)
+            if check is None or start:
+                if check is None:
+                    check = kept.check = _Check(0, progress.prepared.project_id, [], admits=True)
+                check.anew, check.admits, check.whole = True, True, check.whole + 1
+                check.first, check.automatic = None, AutomaticRuns()
+                drains = self._queue(check, kept.published)
             number = check.number
             shares, failed, pending = [], [], []
             for at in progress.order:
@@ -2033,11 +2061,11 @@ class ProjectPlanService:
                     pending.append(at)
         with self._structures_lock:
             self._shown[progress.prepared.project_id] = kept
-        if start:
+        if drains:
             self._start_drain(kept, check)
-        return joined_runs(
-            progress.prepared.revision, header.window_map, shares, failed, pending, number, progress.order,
-        )
+        revision = progress.prepared.revision
+        sent = [(at, checked, part.sent(before.get(at), revision)) for at, checked, part in shares]
+        return joined_runs(revision, header.window_map, sent, failed, pending, number, progress.order)
 
     def recheck(
         self, project_id: str, requests: Collection[RequestId], *, readers: bool, admits: bool = False,
@@ -2128,7 +2156,7 @@ class ProjectPlanService:
                 checked = None if check.anew else check.read
                 check.anew = False
                 settled = kept.settled
-                planned = {at: kept.steps[at].window_map for at in batch}
+                planned = {at: kept.steps[at].share.window_map for at in batch}
             assert settled is not None
             try:
                 with underway():
@@ -2182,11 +2210,18 @@ class ProjectPlanService:
             at: view.response(include_window_map=True, evaluation_tasks=evaluation_tasks, steps={at}, planned=map)
             for at, map in planned.items()
         }
+        # Only the thread that drains the session's checks gives its steps a checked part.
+        parts = {}
+        for at, share in shares.items():
+            before = kept.checked[at][1] if at in kept.checked else kept.checked_before.get(at)
+            parts[at] = next_part(at, share, before), before
         with kept.lock:
             check.read = view
-            shares = {at: share for at, share in shares.items() if _held_check(kept, at) < number}
-            for at, share in shares.items():
-                kept.checked[at] = number, share
+            parts = {at: part for at, part in parts.items() if _held_check(kept, at) < number}
+            for at, (part, before) in parts.items():
+                kept.checked[at] = number, part
+                if before is not None:
+                    kept.checked_before[at] = before
             whole = False
             scoped = AutomaticRuns()
             if batch_of.whole == check.whole and check.admits:
@@ -2202,11 +2237,11 @@ class ProjectPlanService:
                 scoped = replace(automatic, keys=tuple(
                     key for key in automatic.keys if (key.variant, key.step) in batch_of.scope
                 ))
-        for (variant, step), share in shares.items():
+        for (variant, step), (part, before) in parts.items():
             self.folders.step_events.publish(StudioPlanStepChecked(
                 project_id=check.project_id, revision=settled.revision,
                 step=StudioPlanStepAddress(variant=variant, step_id=step), check=number,
-                runs=share.model_copy(update={"window_map": _with_packages(share.window_map, settled)}),
+                runs=_step_packages(settled, part, part.sent(before, settled.revision)),
             ))
         if scoped.keys:
             self.jobs.admit_automatic(self.folders, settled, scoped)
@@ -2262,8 +2297,11 @@ class ProjectPlanService:
             at = None
         return StudioStoppedCheckpoint(at=at)
 
-    def structure(self, project_id: str, *, revision: str) -> StudioPlanStructure:
-        """At once, one saved revision's plan structure: the steps compiled so far, and the others pending.
+    def structure(
+        self, project_id: str, *, revision: str, held: frozenset[int] = frozenset(),
+    ) -> StudioPlanStructure:
+        """At once, one saved revision's plan structure: the steps compiled so far, and the others pending. A reader
+        that holds the parts ``held`` is sent what differs from them.
 
         Starts the revision's compile if none is running, and compiles nothing itself.
         """
@@ -2272,8 +2310,9 @@ class ProjectPlanService:
         with kept.lock:
             header = self._header(kept, progress)
             parts = dict(kept.steps)
+        before = held_parts(self._kept_parts(lambda other: (other.steps_before, other.steps)), held)
         return joined_structure(
-            header, (parts[at] for at in progress.order if at in parts),
+            header, (parts[at].sent(before.get(at), progress.prepared.revision) for at in progress.order if at in parts),
             (at for at in progress.order if at not in parts), progress.order,
         )
 
@@ -2290,7 +2329,7 @@ class ProjectPlanService:
             raise Refused(PlanHasNoStep(at=Place(variant=variant, step=step)))
         return StudioPlanStepCompiled(
             project_id=self.folders.project_id(project_id), step=StudioPlanStepAddress(variant=variant, step_id=step),
-            structure=_sent_structure(part, settled),
+            structure=_step_packages(settled, part, part.sent(None, settled.revision)),
         )
 
     def run_followed(self, project_id: str, *, revision: str, variant: str, step: str, row: str) -> StudioRunFollowed:
@@ -2338,7 +2377,7 @@ class ProjectPlanService:
             raise Refused(PlanHasNoStep(at=Place(variant=variant, step=step)))
         return view.response(
             include_window_map=True, evaluation_tasks=self.jobs.registries.python_tasks, steps={at},
-            planned=part.window_map,
+            planned=part.share.window_map,
         )
 
     def response(self, view: ProjectPlanRead, *, include_window_map: bool) -> StudioSavedTrainRuns:

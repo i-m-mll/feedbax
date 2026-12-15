@@ -52,8 +52,8 @@ _CHECKOUT = Path(__file__).resolve().parents[1]
 _QUIET = 120
 """Seconds without a step event after which an edit is taken to have stopped."""
 
-COMPILE, STRUCTURE, STATUSES, BUILT, ENCODED, KEPT, REST = PARTS = (
-    "compile", "structure built", "statuses read", "statuses built", "replies and events encoded",
+COMPILE, STRUCTURE, STATUSES, BUILT, DIFFERING, ENCODED, KEPT, REST = PARTS = (
+    "compile", "structure built", "statuses read", "statuses built", "what differs found", "replies and events encoded",
     "compiled work written to the cache", "the rest",
 )
 
@@ -115,6 +115,8 @@ def _charge(parts: Parts) -> None:
     from feedbax.planner.compile_session import CompileSession
     from feedbax.project_folder import ProjectFolder
     from feedbax.web.api import jobs
+    from feedbax.web.services import project_plan
+    from feedbax.web.services.plan_parts import PlanPart
     from feedbax.web.services.project_plan import ProjectPlanRead, ProjectPlanService
 
     for owner, name, part in (
@@ -126,6 +128,8 @@ def _charge(parts: Parts) -> None:
         (ProjectPlanService, "_check_steps", STATUSES),
         (ProjectPlanService, "check", BUILT),
         (ProjectPlanRead, "response", BUILT),
+        (project_plan, "next_part", DIFFERING),
+        (PlanPart, "sent", DIFFERING),
         (jobs, "sent_json", ENCODED),
         (kept_compile, "_write_steps", KEPT),
     ):
@@ -152,6 +156,8 @@ class _Window:
         state.job_activity.snapshot()
         self._arrived = threading.Condition()
         self.events: list[tuple[float, Any, int]] = []
+        self._held: dict[str, dict[tuple[str, str], int]] = {"structure": {}, "statuses": {}}
+        """Of the plan's structure and of its statuses, the part of each step the window holds."""
         threading.Thread(target=self._follow, args=(state.journal, state.journal.cursor), daemon=True).start()
 
     def _follow(self, journal, cursor) -> None:
@@ -177,8 +183,9 @@ class _Window:
         self.events.clear()
         started = perf_counter()
         revision = self.folders.read(self.project).revision
-        structure = self.plans.structure(self.project, revision=revision)
-        runs = self.plans.check(self.project, revision=revision)
+        held = {kind: frozenset(parts.values()) for kind, parts in self._held.items()}
+        structure = self.plans.structure(self.project, revision=revision, held=held["structure"])
+        runs = self.plans.check(self.project, revision=revision, held=held["statuses"])
         replies = len(_Sent(structure).body) + len(_Sent(runs).body)
         replied = perf_counter() - started
         order = {(at.variant, at.step_id) for at in runs.order}
@@ -196,6 +203,8 @@ class _Window:
             events = tuple(self.events)
         self.folders.compiles and self.folders.compiles.writer.flush()
         compiled = [event for _, event, _ in events if isinstance(event, StudioPlanStepCompiled)]
+        self._take("structure", structure, *(event.structure for event in compiled))
+        self._take("statuses", runs, *(event.runs for _, event, _ in events if isinstance(event, StudioPlanStepChecked)))
         plan = self.folders.read_plan(self.project, revision=revision).plan
         return {
             "plan": plan,
@@ -216,6 +225,14 @@ class _Window:
                 "MB sent": (replies + sum(sent for *_, sent in events)) / 1e6,
             },
         }
+
+
+    def _take(self, kind: str, *sent: Any) -> None:
+        """Hold the parts of a reply and of the events after it, each of which completes one the window holds."""
+        for number, message in enumerate(sent):
+            for stated in message.parts:
+                assert stated.since is None or stated.since in self._held[kind].values() or number == 0
+                self._held[kind][stated.variant, stated.step_id] = stated.part
 
 
 def _edits_of(source: Path | None, edits: Path | None, root: Path) -> tuple[Path, Edits]:

@@ -9,6 +9,7 @@ import type {
 } from '@/generated/studioContracts';
 import type { StudioJobMessage, StudioJobPort } from '@/jobs/studioJobConnection';
 import { StudioJobsProvider } from '@/hooks/useStudioJobs';
+import { withParts } from '@/test/planReplies';
 import { ProjectWindowPalette } from '@/features/projectWindow/ProjectWindow';
 
 const ports = vi.hoisted(() => [] as StudioJobPort[]);
@@ -91,7 +92,7 @@ async function checkOneStep(count: number) {
     const { pathname } = new URL(String(input), 'http://localhost');
     requests.push(pathname);
     const body = pathname.endsWith('/plan-structure') ? project.structure : pathname.endsWith('/train-runs') ? project.full : undefined;
-    return body ? Response.json(body) : new Response(null, { status: 404 });
+    return body ? Response.json(withParts(body)) : new Response(null, { status: 404 });
   }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const { container } = render(
@@ -111,7 +112,7 @@ async function checkOneStep(count: number) {
 
   const step = project.steps[3];
   const checked: StudioPlanStepChecked = {
-    project_id: 'reach', revision, step: { variant: 'base', step_id: step }, check: 1, runs: project.reply([step], 'succeeded'),
+    project_id: 'reach', revision, step: { variant: 'base', step_id: step }, check: 1, runs: withParts(project.reply([step], 'succeeded')),
   };
   const before = requests.length;
   cards.renders = 0;
