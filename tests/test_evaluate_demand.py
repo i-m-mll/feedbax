@@ -111,7 +111,7 @@ def test_a_results_kept_outputs_stay_held_when_the_readers_that_caused_a_later_a
         due = {item.attempt for item in plan.due}
         assert reader_attempts | {evaluate["id"]} <= due and later["id"] not in due, plan.due
         apply_collection(
-            store, plan.id, source="test", stated={request}, keep=Days(0), keep_removed=Days(14), now=later_on,
+            store, plan.listed, source="test", stated={request}, keep=Days(0), keep_removed=Days(14), now=later_on,
             summaries=summaries,
         )
 

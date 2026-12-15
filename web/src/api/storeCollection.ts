@@ -16,7 +16,7 @@ export function collectionPlan(project: string) {
   return ask(storePath(project, 'collection'), 'StudioCollectionPlan', {});
 }
 
-/** Remove Past Results: remove what the plan `plan` lists; refused when the Store changed since. */
+/** Remove Past Results: remove what the plan `plan` lists and is still removable. */
 export function applyCollection(project: string, plan: string) {
   const path = storePath(project, 'collection');
   return ask(path, 'StudioCollectionApplied', { method: 'POST', body: sentBody('StudioCollectionApply', { plan }, path) });
