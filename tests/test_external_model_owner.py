@@ -53,10 +53,8 @@ def test_external_owner_trains_checkpoints_and_records_an_evaluate_difference(ho
             "op": "add_component",
             "address": address | {"element": {"kind": "component", "id": "probe"}},
             "component": {
-                "kind": "leaf", "label": "Probe", "type": owner_type, "revision": 1,
-                "fields": {
-                    "input_size": 2, "output_size": 2, "initialization": "zeros", "bias_init": 0.125,
-                },
+                "kind": "leaf", "label": "Probe", "type": "entry_point_provider.ScaledRecord", "revision": 1,
+                "fields": {"gain": 0.5},
             },
         },
         {
@@ -131,9 +129,10 @@ def test_external_owner_trains_checkpoints_and_records_an_evaluate_difference(ho
     )
     with result.open([f"/v1/model/state/{name}" for name in ("probe/last", "readout/last", "cell/output")]) as states:
         probe = states.data("/v1/model/state/probe/last", (0, 0, 0))
-        np.testing.assert_array_equal(probe[0], np.zeros(2))
-        np.testing.assert_array_equal(probe[1:], np.full((task["fixed_steps"], 2), 0.125))
         readout = states.data("/v1/model/state/readout/last", (0, 0, 0))
+        np.testing.assert_array_equal(probe[0], np.zeros(2))
+        np.testing.assert_allclose(probe[1:], 0.5 * readout[1:], rtol=1e-6)
+        assert probe[1:].any()
         controller = states.data("/v1/model/state/cell/output", (0, 0, 0))
         np.testing.assert_allclose(
             readout[1:], controller[1:] @ expected_weights.T + expected_bias,
