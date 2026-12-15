@@ -32,62 +32,62 @@ EXIT_CODES = (
 
 @dataclass(frozen=True)
 class ProjectCommand:
+    """A command that runs in a backend: this module configures its parser, so that a client parses its arguments
+    without importing ``module``, whose ``execute`` takes the backend's state. The parser's ``project_dir`` chooses the
+    project whose backend it is; a command that reads no project sets it to None, and runs in the home backend."""
+
     module: str
     summary: str
-    configure: str = "configure_parser"
+    configure: str
     execute: str = "run"
     intermixed: bool = False
     """Selectors and options may alternate on the command line."""
-    backend: bool = False
-    """The command runs in a backend: this module configures its parser, so that a client parses its arguments without
-    importing ``module``, and ``execute`` takes the backend's state. The parser's ``project_dir`` chooses the project
-    whose backend it is; a command that reads no project sets it to None, and runs in the home backend."""
 
 
 PROJECT_COMMANDS = {
     "check": ProjectCommand(
         "check", "Check and advise on authored project files, or verify the Store or one result closure.",
-        configure="configure_check_parser", backend=True,
+        configure="configure_check_parser",
     ),
     "plan": ProjectCommand(
         "project_plan", "Compile an authored text project for review.",
-        configure="configure_plan_parser", execute="run_plan", backend=True,
+        configure="configure_plan_parser", execute="run_plan",
     ),
     "status": ProjectCommand(
         "project_plan", "Show saved project run and element states.",
-        configure="configure_status_parser", execute="run_status", backend=True,
+        configure="configure_status_parser", execute="run_status",
     ),
     "run": ProjectCommand(
         "run", "Submit saved project rows for local admission and print their dispositions.",
-        configure="configure_run_parser", execute="run_saved_project", intermixed=True, backend=True,
+        configure="configure_run_parser", execute="run_saved_project", intermixed=True,
     ),
     "resume": ProjectCommand(
         "resume", "Resume the latest attempt of saved Train rows and print the attempts it starts.",
-        configure="configure_resume_parser", execute="resume_saved_project", intermixed=True, backend=True,
+        configure="configure_resume_parser", execute="resume_saved_project", intermixed=True,
     ),
     "side-run": ProjectCommand(
         "side_run", "List, promote or dismiss the side runs of a project.",
-        configure="configure_side_run_parser", backend=True,
+        configure="configure_side_run_parser",
     ),
     "jobs": ProjectCommand(
         "jobs", "Dismiss a finished job, which lets go of the past results only it holds, or a failed machine opening.",
-        configure="configure_jobs_parser", backend=True,
+        configure="configure_jobs_parser",
     ),
     "result": ProjectCommand(
         "result", "Keep or stop keeping outputs, recompute Analyze and Evaluate results, list kept outputs marked not kept, or list the outputs of results.",
-        configure="configure_result_parser", backend=True,
+        configure="configure_result_parser",
     ),
     "describe": ProjectCommand(
         "describe", "Show authored schemas and registry declarations.",
-        configure="configure_describe_parser", backend=True,
+        configure="configure_describe_parser",
     ),
     "help": ProjectCommand(
         "help", "List Studio help ids without help text or catalogue entries that name nothing, or apply help edited in Studio.",
-        configure="configure_help_parser", backend=True,
+        configure="configure_help_parser",
     ),
     "store": ProjectCommand(
         "store", "Inspect the project Store, retire results from it, or transfer a local receipt packet.",
-        configure="configure_store_parser", backend=True,
+        configure="configure_store_parser",
     ),
 }
 
@@ -665,12 +665,7 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
 
 def _configure(parser: argparse.ArgumentParser, command: ProjectCommand) -> None:
     parser.add_argument("--json", action="store_true", help="Write the shared response contract as JSON.")
-    configure = globals()[command.configure] if command.backend else getattr(_module(command), command.configure)
-    configure(parser)
-
-
-def _module(command: ProjectCommand):
-    return import_module(f"feedbax.bin.{command.module}")
+    globals()[command.configure](parser)
 
 
 def register_engine_commands(subparsers) -> None:
@@ -708,17 +703,13 @@ def _parse(
 
 
 def invoke(name: str, argv: Sequence[str]) -> int:
-    """Run the command ``name`` from this process: in it, or as a client of the backend it runs in."""
+    """Run the command ``name`` from this process, as a client of the backend it runs in."""
     args = _parse(name, argv)
     if isinstance(args, int):
         return args
-    command = PROJECT_COMMANDS[name]
-    if command.backend:
-        from feedbax.bin.client import forward
+    from feedbax.bin.client import forward
 
-        return forward(name, argv, home=args.home, project=args.project_dir, json=args.json)
-    output = CommandOutput(name, json=args.json)
-    return answered(output, lambda: getattr(_module(command), command.execute)(args, output))
+    return forward(name, argv, home=args.home, project=args.project_dir, json=args.json)
 
 
 def run_project_command(
@@ -729,7 +720,7 @@ def run_project_command(
     ``environment`` holds the client's values of `CLIENT_VARIABLES`."""
     name = argv[0] if argv else ""
     command = PROJECT_COMMANDS.get(name)
-    if command is None or not command.backend:
+    if command is None:
         from feedbax.contracts.refusal import UnknownCommand
 
         output = CommandOutput(name, json=wants_json(argv), stdout=stdout, stderr=stderr)
@@ -744,9 +735,8 @@ def run_project_command(
 
     output = CommandOutput(name, json=args.json, stdout=stdout, stderr=stderr)
     with answering(), phases.logged(f"Command {shlex.join(argv)}", last="answer"):
-        return answered(
-            output, lambda: getattr(_module(command), command.execute)(args, output, CommandBackend(state, cwd, environment)),
-        )
+        execute = getattr(import_module(f"feedbax.bin.{command.module}"), command.execute)
+        return answered(output, lambda: execute(args, output, CommandBackend(state, cwd, environment)))
 
 
 def _usage_error(
