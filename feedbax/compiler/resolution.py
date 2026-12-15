@@ -172,7 +172,7 @@ def _prototype_signature(proto: Any) -> Any:
     )
 
 
-def _prototype_key(prototypes: Mapping[tuple[str, str], Any]) -> Any:
+def prototype_key(prototypes: Mapping[tuple[str, str], Any]) -> Any:
     """What resolution reads of prototypes: the shapes and dtypes of array leaves, and other leaves' values."""
     leaves, structure = jt.flatten(dict(prototypes))
     return structure, tuple(
@@ -713,7 +713,7 @@ def resolve_graph_parameters(
     """
     registry = component_registry
     key = (
-        id(registry), content_key(graph), _prototype_key(input_prototypes), identities_resolved,
+        id(registry), content_key(graph), prototype_key(input_prototypes), identities_resolved,
         jax.config.jax_enable_x64,
     )
     if (kept := RESOLUTIONS.get(key)) is None:

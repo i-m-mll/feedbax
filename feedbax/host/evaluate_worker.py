@@ -42,7 +42,7 @@ from feedbax.persistence.completion import CompletionFileError, read_bound_input
 from feedbax.persistence.store_damage import Unreadable, opening
 from feedbax.contracts.refusal import Refused
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.dataset import hold_dataset, open_stored_dataset, publish_dataset
+from feedbax.persistence.dataset import encode_dataset, hold_dataset, open_stored_dataset, publish_encoded
 from feedbax.persistence.evidence import stage_outputs
 from feedbax.persistence.evaluation_subject import read_terminal_train_subject, terminal_train_provenance
 from feedbax.application.composition import load_application
@@ -843,8 +843,9 @@ def main(argv: Sequence[str]) -> int:
                 name: hold_dataset(store, scratch, output, job_id) for name, output in outputs.items()
                 if custody(request.produces, name) is Custody.NOT_KEPT
             }
+            encoded = {name: encode_dataset(output) for name, output in outputs.items() if name not in held}
             with store._exclusive_lock():
-                refs = {name: publish_dataset(store, output) for name, output in outputs.items() if name not in held}
+                refs = {name: publish_encoded(store, items) for name, items in encoded.items()}
                 resolved = (
                     store.store_object(canonical_json_v2_bytes(effective.model_dump(mode="json")))
                     if effective is not None else None

@@ -311,7 +311,7 @@ async def _serve(service: ServiceRuntime, paths: AppPaths, entry: str | None) ->
     from fastapi import FastAPI
     from fastapi.exceptions import RequestValidationError
 
-    from feedbax.desktop.activity import register_activity
+    from feedbax.desktop.activity import BackgroundActivity, register_activity
     from feedbax.desktop.backends import BACKEND_ENTRY, Backends
     from feedbax.desktop.transport import ControlRouter, ScriptedWindows
     from feedbax.process_state import Use
@@ -322,6 +322,7 @@ async def _serve(service: ServiceRuntime, paths: AppPaths, entry: str | None) ->
     release = service.release
     runtime = _runtime(service)
     host = HostClient(paths.host, interpreter=service.python)
+    activity = BackgroundActivity(HostClient(paths.host, interpreter=None))
     app = FastAPI(exception_handlers={RequestValidationError: request_failed_contract})
     app.add_middleware(RefusalBoundary)
     windows = ScriptedWindows()
@@ -366,7 +367,7 @@ async def _serve(service: ServiceRuntime, paths: AppPaths, entry: str | None) ->
         outdated=unused.outdated if unused is not None else lambda: False,
     )
     if release is not None:
-        register_activity(app, release.digest, host)
+        register_activity(app, release.digest, host, activity)
         _register_remote_runs(app, backends)
     retiring = Retirement(host, service, backends.live_sessions)
     _register_stop(app, server, windows, retiring)
@@ -390,6 +391,7 @@ async def _serve(service: ServiceRuntime, paths: AppPaths, entry: str | None) ->
             if not server.started:
                 raise RuntimeError("Studio failed before entering its ready state")
         finally:
+            activity.close()
             backends.close()
             control_socket_path.unlink(missing_ok=True)
             for signum in signals:

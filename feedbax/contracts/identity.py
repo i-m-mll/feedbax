@@ -14,11 +14,12 @@ from enum import Enum
 from functools import wraps
 from hashlib import sha256
 from itertools import count
+import marshal
 from typing import Any, Concatenate, cast
 from weakref import ReferenceType, finalize, ref
 
 from pydantic import BaseModel, JsonValue, TypeAdapter
-from pydantic_core import PydanticSerializationError, to_json
+from pydantic_core import PydanticSerializationError, to_json, to_jsonable_python
 
 from feedbax._recent import Recent
 from feedbax.contracts.canonical_json import refuse_non_string_keys, refuse_unspellable_text
@@ -234,21 +235,15 @@ _READS: Recent[tuple[object, bytes], BaseModel] = Recent(2048)
 def read_payload[ModelT: BaseModel](model: type[ModelT] | TypeAdapter[ModelT], payload: JsonValue) -> ModelT:
     """``model`` validated from ``payload``, once for each distinct payload; equal payloads share the value read.
 
-    ``model`` is a frozen model, or an adapter whose values are frozen models. A payload is known by its JSON spelling.
-    Every read refuses a non-string key, which that spelling would merge with a string key; text that cannot be spelled
-    fails in the spelling, and a payload not read before is walked for it.
+    ``model`` is a frozen model, or an adapter whose values are frozen models. A payload not read before is
+    refused for a non-string key or for text that JSON cannot spell; one read before is known by its content, which
+    tells the key ``1`` from ``"1"``, and is not checked again.
     """
     if not isinstance(model, TypeAdapter):
         _require_frozen(model)
-    refuse_non_string_keys(payload)
-    try:
-        spelled = to_json(payload, inf_nan_mode="constants")
-    except PydanticSerializationError:
-        refuse_unspellable_text(payload)
-        raise
-    digest = sha256(spelled).digest()
+    digest = sha256(_payload_content(payload)).digest()
     if (value := _READS.get((model, digest))) is None:
-        refuse_unspellable_text(payload)
+        _refuse_payload(payload)
         if isinstance(model, TypeAdapter):
             value = model.validate_python(payload)
             # The value an adapter reads is the one its own type reads from the same payload.
@@ -259,6 +254,28 @@ def read_payload[ModelT: BaseModel](model: type[ModelT] | TypeAdapter[ModelT], p
         _require_frozen(type(value))
         _READS.put((model, digest), value)
     return cast(ModelT, value)
+
+
+_MARSHAL_VERSION = 2
+"""The last whose bytes depend on content alone: from 3, they also tell which equal strings are one object."""
+
+
+def _payload_content(payload: JsonValue) -> bytes:
+    try:
+        return marshal.dumps(payload, _MARSHAL_VERSION)
+    except ValueError:  # It holds a read-only object or array, or another subclass, which `marshal` does not write.
+        _refuse_payload(payload)
+        return marshal.dumps(to_jsonable_python(payload), _MARSHAL_VERSION)
+
+
+def _refuse_payload(payload: JsonValue) -> None:
+    """Raise canonical JSON's error for a non-string key or a lone surrogate in ``payload``."""
+    refuse_non_string_keys(payload)
+    try:
+        to_json(payload, inf_nan_mode="constants")
+    except PydanticSerializationError:
+        refuse_unspellable_text(payload)
+        raise
 
 
 _DERIVED: dict[int, dict[tuple, object]] = {}
@@ -287,3 +304,24 @@ def derived_once[**P, T](method: Callable[Concatenate[Any, P], T]) -> Callable[C
         return cast(T, results[key])
 
     return derived
+
+
+def shared_by_content[**P, T](kept: Recent[tuple, Any]) -> Callable[[Callable[P, T]], Callable[P, T]]:
+    """Compute a function of one compiler value once per distinct content of it, and keep the results in ``kept``.
+
+    The function's other arguments compare by equality. Its result is shared, so it must be immutable.
+    """
+
+    def share(function: Callable[P, T]) -> Callable[P, T]:
+        @wraps(function)
+        def shared(*args: P.args, **kwargs: P.kwargs) -> T:
+            value, *context = args
+            key = (function, content_key(value), *context, *sorted(kwargs.items()))
+            if (result := kept.get(key)) is None:
+                result = function(*args, **kwargs)
+                kept.put(key, result)
+            return result
+
+        return shared
+
+    return share

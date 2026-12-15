@@ -6,6 +6,7 @@ from itertools import combinations
 import numpy as np
 import pytest
 
+from feedbax._recent import forget_every_recent
 from feedbax.compiler.model_attachment import _graph_edits
 from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.model_address import ModelAddress
@@ -17,7 +18,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.application_registry import application_registries
 from tests.support.builtin_operations import VELOCITY
 from tests.support.evaluate_observations import _output
-from tests.support.evaluate_documents import TASK, _data, _evaluated, _model, _model_problems, _own, _plan, _reads
+from tests.support.evaluate_documents import TASK, _data, _evaluated, _model, _model_problems, _own, _plan, _reads, with_mass
 from tests.support.host import run_rows
 from tests.support.saved_project import save_project
 
@@ -391,6 +392,52 @@ def test_outputs_and_inherited_bindings_are_those_of_the_named_model():
     (run,) = (run for run in _plan(data).runs if run.key.step == "check")
     assert not run.problems, run.problems
     assert _output("command") not in run.dataset_port.variables
+
+
+@pytest.mark.parametrize("scored", [False, True])
+def test_evaluates_of_one_subject_that_name_different_models_share_nothing_one_declares_otherwise(scored):
+    """Caught: a plan's shared work joining two Evaluates over one subject that name different Models, so that one has
+    the outputs, units, labels or Problems of the other."""
+    newton = {"shape": [2], "unit": "N"}
+
+    def unit(content):
+        content["ports"]["outputs"]["command"]["type"] = newton
+
+    def added(content):
+        content["ports"]["outputs"]["drive"] = {"label": "Drive", "type": newton}
+        content["interior"]["wires"]["driven"] = _wire(_port("readout", "output"), {"owner": "outputs", "port": "drive"})
+
+    def renamed(content):
+        content["ports"]["outputs"]["command"]["label"] = "Pull"
+
+    changes = {
+        "same": lambda content: None, "unit": unit, "added": added, "renamed": renamed, "gone": _no_command,
+        "inside": lambda content: _gated(content, 1.0, fixed=True), "number": lambda content: with_mass(content, 2.0),
+    }
+
+    def planned(names):
+        forget_every_recent()
+        data = _data()
+        if scored:
+            _scores(data, _end("outputs", "command"))
+        check = data["steps"].pop("check")
+        for name in names:
+            content = _model(data)
+            changes[name](content)
+            data["steps"][name] = deepcopy(check)
+            _reads(data, name, "model", _named(data, content, f"{name}-model"))
+        plan = _plan(data)
+        runs = {run.key.step: run for run in plan.runs}
+        return {name: (
+            [problem.detail for problem in plan.diagnostics if problem.step == name],
+            (run := runs.get(name)) and (run.request_id, run.dataset_port, run.kept_size, run.output_labels, run.problems),
+        ) for name in names}
+
+    together = planned(changes)
+    for name in changes:
+        assert planned([name])[name] == together[name], name
+    planned_ports = {name for name, (problems, run) in together.items() if not problems and run is not None and run[1]}
+    assert planned_ports == ({"unit"} if scored else set(changes) - {"unit"}), together
 
 
 def _scaled_by_the_task(content):

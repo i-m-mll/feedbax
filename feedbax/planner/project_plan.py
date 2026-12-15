@@ -18,7 +18,7 @@ from pydantic_core import to_json, to_jsonable_python
 from feedbax._recent import Recent
 from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.checkpoint_coordinates import MAX_CHECKPOINT_COORDINATE
-from feedbax.planner.collection import collect_less_often
+from feedbax.planner.collection import collecting_for_compile
 from feedbax.plugins.declarations import UnknownDeclaration, missing_declaration
 from feedbax.contracts import request_identity
 from feedbax.contracts._request_codec import same_typed_value
@@ -4158,7 +4158,7 @@ class _Compiler:
             )
 
     def plan(self) -> ProjectPlan:
-        with collect_less_often():
+        with collecting_for_compile(from_nothing=self.previous is None):
             self.prepare()
             for at in self.order():
                 self.step(*at, ())
@@ -5085,16 +5085,15 @@ class _Compiler:
                             train_rows.prepared = trial, prepared
                 if prepared_train is None:
                     payload, authored_model = self.lower_producer_model(key, payload, document_ids, document_pointers)
-                from feedbax.compiler.set_fields import SetFieldProblem, lower_trial_sets
+                from feedbax.compiler.set_fields import SetFieldProblem, place_in_trials
 
                 if isinstance(payload, dict) and authored_model is not None and fields:
                     trial = payload if flat else payload["trial_documents"]
                     try:
                         stored_task = read_payload(StoredTaskDocument, trial.get("task"))
-                        model, task, set_origins = lower_trial_sets(
-                            authored_model.model, stored_task.lower(), fields,
-                            read, self.registries.components,
-                            functions=self.registries.expression_functions,
+                        model, task, set_origins = place_in_trials(
+                            authored_model.model, stored_task.lower(), self.registries.components,
+                            functions=self.registries.expression_functions, sets=(fields, read),
                         )
                     except StoredTaskDraftError as error:
                         problem = _task_draft_problem(
@@ -5941,6 +5940,7 @@ class _Compiler:
         """Resolve the trials and fields of a rollout. ``display`` is the Model that labels its outputs, where the
         Evaluate names one."""
         from feedbax.compiler.evaluated_model import has_input
+        from feedbax.compiler.interface_part import interface_model
         from feedbax.execution.trial_resolution import resolve_python_task
         from feedbax.tasks.document import DocumentTask
         from feedbax.contracts.rollout import CannotRun
@@ -6100,17 +6100,19 @@ class _Compiler:
                 compiled = self.objective_in_trials(
                     scored, pairing, read, inherited=objective is None,
                 ) if scored is not None else None
+                shown = display or model_source.model
                 _, evaluation = self.share(
-                    ("evaluation port", id(pairing), update_axis,
-                     content_key(scored), objective is None, content_key(trials), content_key(variant.task),
-                     to_json(task_labels), content_key(labels), names_key, replicates, updates, model_source.stamp, content_key(display)),
+                    ("evaluation port", id(pairing.model), id(pairing.task), content_key(interface_model(pairing.document)),
+                     update_axis, content_key(scored), objective is None, content_key(trials), content_key(variant.task),
+                     to_json(task_labels), content_key(labels), names_key, replicates, updates, model_source.stamp,
+                     content_key(interface_model(shown))),
                     read,
                     lambda _: (pairing, _evaluation_field_port(
                         pairing, update_axis,
                         components=self.registries.components,
                         objective=scored, compiled=compiled, trials=trials, task=variant.task,
                         task_labels=task_labels, variable_labels=labels, replicate=replicate,
-                        copies=replicates * updates, value_labels=value_labels, display=display or model_source.model,
+                        copies=replicates * updates, value_labels=value_labels, display=shown,
                     )),
                 )
             else:
@@ -6193,8 +6195,13 @@ class _Compiler:
             )
             variation = (*edits, *attached.edits)
             if attached.task is not None and attached.task != chosen_task:
-                value = attached.task.for_execution(step_seconds=attached.model.step_seconds).model_dump(mode="json")
-                variation = (*variation, OverridePatch(path="task", op="replace", value=value))
+                evaluated_task, step = attached.task, attached.model.step_seconds
+                variation = (*variation, self.share(
+                    ("task edit", content_key(evaluated_task), content_key(step)), read,
+                    lambda _: OverridePatch(path="task", op="replace", value=evaluated_task.for_execution(
+                        step_seconds=step,
+                    ).model_dump(mode="json")),
+                ))
             stored = [edit.model_dump(mode="json", exclude_unset=True) for edit in variation]
             return attached, labels, variation, stored
 
@@ -6298,6 +6305,7 @@ class _Compiler:
         from feedbax.compiler.resolution import resolve_graph_parameters
         from feedbax.application.task_signals import matched_task_inputs, model_task_signals
         from feedbax.compiler.graph_schema import SchemaValidationIssue, validate_graph_connection_schema
+        from feedbax.compiler.interface_part import interface_resolution, interface_resolution_key
         from feedbax.contracts.rollout import CannotRun
         from feedbax.training.evaluation_variant import resolve_evaluation_task, resolve_evaluation_variant
 
@@ -6358,10 +6366,17 @@ class _Compiler:
                     port.name: signal.type for port, signal in bound
                 })
                 resolution = resolve_graph_parameters(effective.graph, prototypes, components, allow_incomplete=True)
-                issues = validate_graph_connection_schema(
-                    effective.graph, "/graph", component_registry=components, _resolution=resolution,
+                part = interface_resolution(resolution)
+
+                def refusal(_read: Callable[[str], Document | None]) -> SchemaValidationIssue | None:
+                    return next((issue for issue in validate_graph_connection_schema(
+                        part.graph, "/graph", component_registry=components, _resolution=part,
+                    ) if issue.severity == "error"), None)
+
+                # An error's reason can state a number, so only a graph without errors shares its check.
+                return refusal(read) if resolution.errors else self.share(
+                    ("connection schema", interface_resolution_key(part)), read, refusal,
                 )
-                return next((issue for issue in issues if issue.severity == "error"), None)
 
             # `attached` is kept by the work shared above for the whole compile, so its identity names it.
             issue = self.share(
@@ -7648,14 +7663,16 @@ class _Compiler:
     ) -> ObjectiveExecutor | tuple[Problem, ...]:
         """``objective`` compiled in the trials of ``pairing`` and the outputs of its Model, once in a compile;
         ``inherited`` rebinds the Objective its subject was trained with."""
+        from feedbax.compiler.interface_part import interface_model
         from feedbax.compiler.model_signals import model_measure_scope
         from feedbax.execution.trial_resolution import compile_trial_objective
         from feedbax.objectives.document import ObjectiveUse
 
         use = ObjectiveUse.INHERITED if inherited else ObjectiveUse.TRAIN
-        # The share keeps `pairing`, so its identity names it for the whole compile.
+        # The share keeps `pairing`, so the identities of its Model and Task name them for the whole compile.
         _, compiled = self.share(
-            ("objective in trials", content_key(objective), id(pairing), use), read,
+            ("objective in trials", content_key(objective), content_key(interface_model(pairing.document)), id(pairing.model),
+             id(pairing.task), use), read,
             lambda _: (pairing, compile_trial_objective(
                 objective, model_measure_scope(pairing.document, pairing.model.signals), pairing.task,
                 self.registries.expression_functions, use=use,
@@ -7736,8 +7753,21 @@ class _Compiler:
         source = self.analyze_sources[producer] = DatasetStepSource(
             spec, name, ports, member_name(self.variants[row.key.variant].steps, row.key.step),
             step_label_name(step, row.key.step), row.field_items,
+            self.rollout_condition(spec) if isinstance(spec, EvaluationRequestSpec)
+            and spec.evaluation_type == ROLLOUT_TYPE else None,
         )
         return source
+
+    def rollout_condition(self, spec: EvaluationRequestSpec) -> str:
+        """The condition a decoded rollout Evaluate ran in, derived once for the requests that share its edits."""
+        params = spec.params
+        # Decoded requests share equal edits, and the share keeps them, so their identity names them.
+        edits = tuple(params.get(name) for name in ("variation", "best_variant_tasks"))
+        _, condition = self.share(
+            ("condition", *map(id, edits)), lambda _: None,
+            lambda _: (edits, read_payload(RolloutParameters, params).condition_id()),
+        )
+        return condition
 
     def analyze_model_document(self, model: PlannedInput) -> ModelDocument:
         if model.producer is not None:
@@ -7924,6 +7954,11 @@ class _Compiler:
             predicate = operation.signal_predicates.get(setting) if selector != "model_wires" else None
             return shared("address", role, (paired_with, selector, predicate), compute)
 
+        analysis = content_key(resolved.payload)
+
+        def shared_analysis[T](part: tuple[str, ...], compute: Callable[[], T]) -> T:
+            return self.share(("analysis", analysis, *part), read_document, lambda _: compute())
+
         datasets = {
             source.producer: self.analyze_source(source.producer, reference.request_id)
             for sources in inputs.values() for source in sources
@@ -7953,6 +7988,7 @@ class _Compiler:
             task_trial_fields=trial_fields,
             model_state_field=state_field,
             model_address_choices=address_choices,
+            shared=shared_analysis,
         )
         original = self.rows[key]
         run = PlannedAnalyzeRun(
@@ -8879,7 +8915,7 @@ def compile_project(
     if steps is None:
         plan = compiler.plan()
     else:
-        with collect_less_often():
+        with collecting_for_compile(from_nothing=compiler.previous is None):
             compiler.prepare()
             for at in steps:
                 compiler.step(*at, ())

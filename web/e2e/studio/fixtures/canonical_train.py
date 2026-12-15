@@ -26,7 +26,6 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.browser_seed_actions import FileSeed, HomeSeed, NonSeed, print_action
-from tests.support.host import stream_start
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.saved_project import save_project
 
@@ -186,16 +185,10 @@ def write_project(home: str, project_id: str, project: Project) -> str:
     return ProjectFolderService(root.parent, application_registries()).open(project_id).snapshot.project_id
 
 
-def last_train_loss(events, attempt: str):
-    """The train loss reduction of an attempt's last progress interval."""
-    interval = next(
-        event["data"]["metric_interval"]
-        for event in reversed(events)
-        if event["job_id"] == attempt
-        and event["kind"] == "progress"
-        and "metric_interval" in event["data"]
-    )
-    return next(series["reduction"] for series in interval["series"] if series["path"] == ["train_loss"])
+def last_train_loss(job):
+    """The train loss reduction of the last progress interval of a succeeded Train, which its row keeps."""
+    series = job["progress"]["metric_interval"]["series"]
+    return next(item["reduction"] for item in series if item["path"] == ["train_loss"])
 
 
 def train_success(job, store):
@@ -250,10 +243,6 @@ def observe(
     assert (stopped["state"], child_job["continues"]) == ("stopped", stopped_attempt)
     assert child_job["launch"]["payload"]["resume"] == stopped["checkpoint"]
     source_ref, _ = train_success(job, store)
-    (edge,) = stopped["edges"]
-    assert edge["satisfied"] and edge["authenticated_completion"]
-    assert edge["binding"]["terminal"]["receipt"] == source_ref.model_dump(mode="json")
-    assert not any(edge["authenticated_completion"] for edge in child_job["edges"])
     child_completion = child_job["outcome"]["completion"]
     child_binding = verify_bound_training_completion(store.root, child_completion)
     assert child_completion["producer_job_id"] == successor_attempt
@@ -261,6 +250,7 @@ def observe(
     joined_stopped, joined_child = view.attempts_by_run[successor]
     assert joined_child.job_id == successor_attempt
     assert joined_stopped.job_id == stopped_attempt
+    assert joined_stopped.checkpoint_source is not None and joined_stopped.checkpoint_source.job_id == attempt
     assert joined_child.checkpoint_source == joined_stopped.checkpoint_source
     assert joined_child.successful_receipt.model_dump(mode="json") == child_completion["receipt"]
     assert view.history[successor].result.receipt == joined_child.successful_receipt
@@ -279,9 +269,6 @@ def observe(
         stopped_attempt, stopped_checkpoint.pointer.manifest_sha256,
     )
 
-    terminal_loss = last_train_loss(
-        host.events(stream_start(host), projects=(project,), limit=1024)["events"], successor_attempt,
-    )
     return {
         "project": project, "revision": revision, "semantic_root": view.settled.semantic_root,
         "request": launch.request_id, "attempt": attempt, "delivery": job["delivery"],
@@ -294,7 +281,7 @@ def observe(
             "receipt": child_completion["receipt"], "joined_status": joined_child.status,
             "initialization": child_binding.spec.checkpoint_initialization,
             "resumed_from": stopped["checkpoint"]["completed_updates"],
-            "terminal_loss": terminal_loss,
+            "terminal_loss": last_train_loss(child_job),
         },
         "checkpoint_input": checkpoint.reference.model_dump(mode="json"),
     }
@@ -313,7 +300,6 @@ def observe_swept(home: Path, project: str, successors: list[str]):
     paths = AppPaths.resolve(instance_root=home)
     host = HostClient(paths.host, interpreter=None)
     jobs = {job["id"]: job for job in host.jobs_snapshot(project=project, start_host=False)["jobs"]}
-    events = host.events(stream_start(host), projects=(project,), limit=1024)["events"]
     root = ProjectFolderService(paths.web / "projects", application_registries()).read_plan(project, revision=None).store_path
     result = {}
     for attempt in successors:
@@ -338,7 +324,7 @@ def observe_swept(home: Path, project: str, successors: list[str]):
         checkpoint = completion_checkpoint(root, completion["checkpoint"])
         manifest = read_method_checkpoint_manifest(checkpoint.checkpoint_root, checkpoint.pointer)
         assert manifest.clock.segment_start == predecessor.completed_updates
-        loss = last_train_loss(events, attempt)
+        loss = last_train_loss(job)
         result[attempt] = {
             "producer": producer,
             "receipt": completion["receipt"],

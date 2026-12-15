@@ -1123,20 +1123,15 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const workspaceSettled = connectionKind !== 'connecting' && !busy && !(pending && !snapshot.error) && !snapshot.saving &&
     !plans.waiting && !machinePending && analyze.settled;
   useHeldGestures(workspaceSettled, !!snapshot.error);
-  const jobsById = new Map(jobs.data?.jobs.map((job) => [job.job_id, job]));
-  const evaluationRequests = new Map(evaluationRows.map(({ key, request_id }) => [savedRunId(key), request_id]));
-  const selectedJobs = state.selection ? [
-    ...runRows.flatMap((item) => {
-      const latest = item.attempts?.at(-1);
-      const job = latest && jobsById.get(latest.job_id);
-      return job ? [job] : [];
-    }),
-    ...(jobs.data?.jobs.filter((job) => job.kind === 'evaluate' && job.target?.kind === 'session' &&
-      job.project_id === saved.project_id && evaluationRequests.get(job.run_key) === job.request_id) ?? []),
-  ] : [];
+  /** The latest attempt of each selected Train run, and of each selected Evaluate run on a machine, as the check states it. */
+  const selectedAttempts = state.selection ? [
+    ...runRows.map(({ key, attempts }) => ({ run: savedRunId(key), attempt: attempts?.at(-1) })),
+    ...evaluationRows.map(({ key, attempt }) => ({
+      run: savedRunId(key), attempt: attempt?.target?.kind === 'session' ? attempt : undefined,
+    })),
+  ].flatMap(({ run, attempt }) => attempt ? [{ run, attempt }] : []) : [];
   const exactRow = row ?? (runRows.length === 1 && state.selection ? runRows[0] : undefined);
-  const exactJob = exactRow?.attempts?.at(-1);
-  const resumable = exactJob && jobsById.get(exactJob.job_id);
+  const exactAttempt = exactRow?.attempts?.at(-1);
   const sideRunStep = step && stepKinds[step.kind].side_runs ? step : undefined;
   const selectedOne = step ? selectedRuns(step, state.selection) : [];
   /** Asks about the runs a refusal names, and starts again with those confirmed before and these. */
@@ -1266,19 +1261,19 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
 
   /** Resume the selected stopped Train run, to update `until` when given. */
   function resume(until?: number) {
-    if (!resumable || !exactRow) return;
-    const job = resumable;
+    if (!exactAttempt || !exactRow) return;
+    const { job_id } = exactAttempt;
     const key = exactRow.key;
     void perform(async () => {
       if (!remoteMachine) {
-        await actions.resume({ ...job, run_key: JSON.stringify([key.variant, key.step, key.row]) }, until);
+        await actions.resume({ project_id: saved.project_id, job_id, run_key: JSON.stringify([key.variant, key.step, key.row]) }, until);
         return;
       }
       if (!shown || await editor.flush() !== shown.revision) throw new Error('The project changed before the run was submitted.');
       setMachineQuote(await quoteSavedRun(editor.getSnapshot().saved.project_id, {
-        revision: shown.revision, run_keys: [key], target: remoteMachine, continues: job.job_id, until,
+        revision: shown.revision, run_keys: [key], target: remoteMachine, continues: job_id, until,
       }));
-    }, refuseRuns([job.run_key]));
+    }, refuseRuns([savedRunId(key)]));
   }
 
   function approveMachine() {
@@ -1290,16 +1285,14 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     }, (reason) => ({ kind: 'quote', reason }));
   }
 
-  function stop(jobIds: string[], mode: 'checkpoint' | 'force') {
-    const runOf = (jobId: string) => jobsById.get(jobId)?.run_key;
+  /** Stops `attempts`, each of the run `run`, which a refusal of it is shown on. */
+  function stop(attempts: readonly { job_id: string; run: string }[], mode: 'checkpoint' | 'force') {
+    const runOf = new Map(attempts.map(({ job_id, run }) => [job_id, run]));
     void perform(async () => {
-      const result = await actions.stop(jobIds, mode);
-      const refused = result.flatMap(({ job_id, error }) => {
-        const run = error && runOf(job_id);
-        return run ? [[run, error.message] as const] : [];
-      });
+      const result = await actions.stop([...runOf.keys()], mode);
+      const refused = result.flatMap(({ job_id, error }) => error ? [[runOf.get(job_id)!, error.message] as const] : []);
       if (refused.length) setRefusal({ kind: 'runs', reasons: Object.fromEntries(refused) });
-    }, refuseRuns(jobIds.flatMap((id) => runOf(id) ?? [])));
+    }, refuseRuns([...runOf.values()]));
   }
 
   const problemPanel = panel?.kind === 'problems' ? panel : null;
@@ -2434,7 +2427,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     enabled: applies && !machineQuote && (runHeld === 'wait' || !!readiness && !readiness.block),
     hold: runHeld === 'wait' && !(applies && !machineQuote) ? undefined : runHeld,
     reason: block && runBlockReason(block),
-    name: selectedJobs.length === 1 && selectedJobs[0].target?.kind === 'session' && selectedJobs[0].status === 'failed'
+    name: selectedAttempts.length === 1 && selectedAttempts[0].attempt.target?.kind === 'session' &&
+      selectedAttempts[0].attempt.status === 'failed'
       ? 'rerun' : 'run',
   });
   const blockAgain = applies ? againBlock(readiness?.block) : undefined;
@@ -2445,24 +2439,30 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   });
   const nextStep = newStepCommand();
   const runCommands: StudioCommand[] = [runCommand, runAgainCommand];
+  /** A command on the selected runs' attempts waits for the check that states them. */
+  const attemptHold = (variant === null ? !plans.complete : targetSteps.some((id) => plans.stepCheck(variant, id) === 'pending'))
+    ? 'wait' : undefined;
   for (const [id, mode] of [['stop', 'checkpoint'], ['forceStop', 'force']] as const) {
-    const eligible = selectedJobs.filter((job) => jobAllowsCommand(job, id)).map(({ job_id }) => job_id);
+    const eligible = selectedAttempts.filter(({ attempt }) => jobAllowsCommand(attempt, id))
+      .map(({ attempt: { job_id }, run }) => ({ job_id, run }));
     if (!eligible.length && id === 'forceStop') continue;
-    runCommands.push(bindStudioCommand(id, () => stop(eligible, mode), { enabled: eligible.length > 0 }));
+    runCommands.push(bindStudioCommand(id, () => stop(eligible, mode), {
+      enabled: eligible.length > 0 || attemptHold === 'wait', hold: attemptHold,
+    }));
   }
-  const canResume = !!step && stepKinds[step.kind].checkpoints && !!resumable && !!exactRow && jobAllowsCommand(resumable, 'resume');
+  const canResume = !!step && stepKinds[step.kind].checkpoints && !!exactAttempt && jobAllowsCommand(exactAttempt, 'resume');
   const resumeEnabled = !machineQuote && (!remoteMachine || machineReady);
   const runUntilCommand = step && stepKinds[step.kind].checkpoints ? bindStudioCommand('runUntil', () => setUntil({ command: 'runUntil', update: null }), {
     enabled: runCommand.enabled, reason: runCommand.reason,
   }) : undefined;
   const resumeUntilCommand = canResume
-    ? bindStudioCommand('resumeUntil', () => setUntil({ command: 'resumeUntil', update: null }), { enabled: resumeEnabled })
+    ? bindStudioCommand('resumeUntil', () => setUntil({ command: 'resumeUntil', update: null }), { enabled: resumeEnabled, hold: attemptHold })
     : undefined;
   if (sideRuns.runWithChanges) runCommands.splice(1, 0, sideRuns.runWithChanges);
   if (step?.kind === 'train') {
     if (runUntilCommand) runCommands.splice(1, 0, runUntilCommand);
-    if (canResume) runCommands.push(bindStudioCommand('resume', () => resume(), { enabled: resumeEnabled }), resumeUntilCommand!);
-    runCommands.push(bindStudioCommand('openRun', () => { if (exactRow) showRun(exactRow.key); }, { enabled: !!exactJob }));
+    if (canResume) runCommands.push(bindStudioCommand('resume', () => resume(), { enabled: resumeEnabled, hold: attemptHold }), resumeUntilCommand!);
+    runCommands.push(bindStudioCommand('openRun', () => { if (exactRow) showRun(exactRow.key); }, { enabled: !!exactAttempt }));
   }
   const exactRun = exactRow && step?.runs.find(({ id }) => id === savedRunId(exactRow.key));
   if (exactRun?.failedOpening) runCommands.push(dismissOpening(exactRun));

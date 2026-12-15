@@ -231,6 +231,7 @@ def test_close_requires_exact_acknowledgements_and_retains_evidence(tmp_path, mo
         finally:
             host.file_changes.close()
             host.readers.shutdown()
+            host.keyed_readers.shutdown()
             written(host.store.db.close)
             host.writer.shutdown()
             host.lock.close()

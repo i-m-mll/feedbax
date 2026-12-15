@@ -17,6 +17,8 @@ import math
 import re
 from typing import Any, Literal, TypeAlias, cast
 
+from pydantic_core import SchemaValidator, core_schema
+
 from feedbax._frozen_json import FrozenArray, FrozenObject
 
 
@@ -363,9 +365,34 @@ def refuse_unspellable_text(value: object, *, path: str = "") -> None:
             refuse_unspellable_text(item, path=f"{path}/{index}")
 
 
-def refuse_non_string_keys(value: object, *, path: str = "") -> None:
+def _string_keyed() -> SchemaValidator:
+    item = core_schema.union_schema(
+        [
+            core_schema.is_instance_schema((str, int, float, type(None))),
+            *map(core_schema.definition_reference_schema, ("object", "array", "tuple")),
+        ],
+        mode="left_to_right",
+    )
+    return SchemaValidator(core_schema.definitions_schema(item, [
+        core_schema.dict_schema(core_schema.str_schema(strict=True), item, strict=True, ref="object"),
+        core_schema.list_schema(item, strict=True, ref="array"),
+        core_schema.tuple_variable_schema(item, strict=True, ref="tuple"),
+    ]))
+
+
+_STRING_KEYED = _string_keyed()
+"""Accepts JSON whose every key is a string, without a Python step per node. It also rejects some values that have no
+non-string key, such as one nested deeper than it follows."""
+
+
+def refuse_non_string_keys(value: object) -> None:
     """Raise canonical JSON's error at the first non-string key in ``value``, which its spelling would merge with a
     string key (the key ``1`` and ``"1"``); text is not inspected."""
+    if not _STRING_KEYED.isinstance_python(value):
+        _find_non_string_key(value, path="")
+
+
+def _find_non_string_key(value: object, *, path: str) -> None:
     if isinstance(value, dict):
         for key, item in value.items():
             if type(key) is not str:
@@ -373,12 +400,10 @@ def refuse_non_string_keys(value: object, *, path: str = "") -> None:
                     CanonicalJsonErrorCode.NON_STRING_KEY, path=path, detail="object keys must be strings",
                     value_type=type(key).__name__,
                 )
-            if isinstance(item, (dict, list, tuple)):
-                refuse_non_string_keys(item, path=f"{path}/{_json_pointer_token(key)}")
+            _find_non_string_key(item, path=f"{path}/{_json_pointer_token(key)}")
     elif isinstance(value, (list, tuple)):
         for index, item in enumerate(value):
-            if isinstance(item, (dict, list, tuple)):
-                refuse_non_string_keys(item, path=f"{path}/{index}")
+            _find_non_string_key(item, path=f"{path}/{index}")
 
 
 def _json_pointer_token(value: str) -> str:

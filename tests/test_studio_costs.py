@@ -31,6 +31,7 @@ from feedbax.compiler.model_document import COMPLETED
 from feedbax.compiler.model_signals import model_wire_paths
 from feedbax.contracts._request_codec import encode
 from feedbax.contracts.request_specs import TrialDocuments
+from feedbax.contracts.model_address import _address_text
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.expression_check import CHECKED
 from feedbax.contracts.expression_text import _parsed_stored_text, parse_stored_expression
@@ -38,10 +39,12 @@ from feedbax.contracts.project import Project
 from feedbax.contracts.studio_project import StudioProjectFilePatch, StudioProjectPatchBatch
 from feedbax.contracts.train_guard import Guard
 from feedbax.contracts.project_resolution import StepTemplate, compose_step
+from feedbax.contracts.task_document import ValidationTrial, Variable
 from feedbax.contracts.request_identity import decode_request, encode_request, restore_encoded_spec
-from feedbax.execution.trial_resolution import PAIRS
+from feedbax.execution.trial_resolution import PAIRED_TASKS, PAIRS
 from feedbax.expression_compile import COMPILED
 from feedbax.home import WEB_DATA_VARIABLE
+from feedbax.host.client import HostClient
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.compile_counts import UNDIGESTED, Derivation, Target, counting, distinct_arguments
@@ -372,6 +375,67 @@ def test_listed_model_documents_are_lowered_once_each_whatever_the_runs_that_rea
     assert one == four, (one, four)
 
 
+_INTERFACE_WORK = (
+    "feedbax.compiler.model_document:_resolved_interface",
+    "feedbax.compiler.model_signals:resolve_model_signals",
+    "feedbax.tasks.document:compile_task",
+    "feedbax.compiler.graph_schema:validate_graph_connection_schema",
+    "feedbax.planner.project_plan:_evaluation_field_port",
+)
+"""What reads a Model's interface, and never the rest of it."""
+_PLACEMENT = "feedbax.compiler.set_fields:lower_trial_sets"
+"""Reads the wires a Set's entries change and the components they name."""
+
+
+def _swept_models(masses: int, *, widths: tuple[int, ...] = (2,), steps: int = 1) -> Project:
+    """`many_models` over ``masses``, its Model given a component `spare` whose number of inputs is ``widths``."""
+    from tests.support.compile_projects import many_models
+
+    raw = many_models(steps, 1, 1, masses).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    interior = raw["documents"]["point-mass"]["payload"]["interior"]
+    interior["components"]["spare"] = {
+        "kind": "leaf", "label": "Spare", "type": "feedbax.Concatenate", "fields": {"n_inputs": 2},
+    }
+    for port in ("in_0", "in_1"):
+        interior["wires"][f"spare-{port}"] = {
+            "source": {"owner": "component", "component": "cell", "port": "output"},
+            "target": {"owner": "component", "component": "spare", "port": port},
+        }
+    raw["steps"]["evaluate-0"]["sweep"]["axes"]["width"] = {
+        "path": "{component.spare.fields.n_inputs}", "values": list(widths),
+    }
+    return Project.model_validate(raw)
+
+
+def test_a_model_number_repeats_no_work_on_the_interface_and_a_port_count_repeats_it_once(first_compile):
+    """Caught: what reads a Model's interface, or places a Set in its trials, is keyed on the whole Model, so each
+    number in it repeats the work; or a value that changes the ports is taken for one that does not.
+
+    Varies the values asked for, the project's other Evaluates and the revisions compiled before.
+    """
+    def work(project: Project, *earlier: Project) -> dict[str, int]:
+        first_compile()
+        for revision in earlier:
+            compile_project(revision, application_registries())
+        with counting(*_INTERFACE_WORK, _PLACEMENT) as counts:
+            plan = compile_project(project, application_registries())
+        assert not plan.diagnostics, plan.diagnostics
+        return {name.rsplit(".", 1)[-1]: count.calls for name, count in counts.derivations.items()}
+
+    one = work(_swept_models(1))
+    assert all(one.values()), one
+    assert work(_swept_models(4)) == one
+    assert work(_swept_models(4, steps=3)) == one
+    # Every compile checks its graphs and states its steps' fields again, once; the rest is kept from an earlier one.
+    again = work(_swept_models(2), _swept_models(1))
+    assert again == {name: int(name in ("validate_graph_connection_schema", "_evaluation_field_port")) for name in one}
+    assert work(_swept_models(4), _swept_models(1), _swept_models(2), _swept_models(3)) == again
+    # `spare` is no component an entry names, so the placement does not read its ports.
+    wider = {name: calls + (name != "lower_trial_sets") for name, calls in one.items()}
+    assert work(_swept_models(1, widths=(2, 3))) == wider
+    assert work(_swept_models(4, widths=(2, 3))) == wider
+
+
 _EXPRESSION_WORK = (
     "feedbax.contracts.expression_text:_parsed_stored_text",
     "feedbax.contracts.expression_check:check",
@@ -389,6 +453,7 @@ def test_a_compile_parses_checks_and_compiles_each_expression_once_whatever_its_
         CHECKED.clear()
         COMPILED.clear()
         PAIRS.clear()
+        PAIRED_TASKS.clear()
         with counting(*_EXPRESSION_WORK) as counts:
             compile_project(shared_rows(rows), application_registries())
         work[rows] = {name: count.calls for name, count in counts.derivations.items()}
@@ -736,6 +801,53 @@ def test_one_session_compiles_a_project_and_its_states_alive_stay_within_the_mem
     (session,) = folders._sessions._open
     alive = [item for item in gc.get_objects() if isinstance(item, CompileState) and item._session is session]
     assert len(alive) <= _SAVED_PLAN_CACHE_SIZE
+
+
+def test_a_first_compile_collects_only_new_objects_and_a_compile_of_an_edit_collects_older_ones(tmp_path, monkeypatch):
+    """Caught: a project's first compile walks again what it has kept, at a cost that grows with the square of the
+    project; or the compiles of saved edits never free the results they replace, so a backend's memory grows."""
+    from feedbax.planner import collection
+    from feedbax.planner.project_plan import _Compiler
+    from tests.support.compile_projects import branching
+
+    wait_until(lambda: not collection._from_nothing)
+    stepping = threading.local()
+    collected: list[int] = []
+
+    def seen(phase: str, info: dict[str, int]) -> None:
+        if phase == "start" and getattr(stepping, "now", False):
+            collected.append(info["generation"])
+
+    compile_step = _Compiler.compile_step
+
+    def watched(*arguments):
+        outer, stepping.now = getattr(stepping, "now", False), True
+        try:
+            return compile_step(*arguments)
+        finally:
+            stepping.now = outer
+
+    monkeypatch.setattr(_Compiler, "compile_step", watched)
+    monkeypatch.setattr(collection, "_YOUNG_THRESHOLD", 100)
+    usual = gc.get_threshold()
+    gc.set_threshold(100, 10, 10)
+    gc.callbacks.append(seen)
+    try:
+        folders, project = _branching_folder(tmp_path)
+        folders.read_plan(project, revision=folders.read(project).revision)
+        first = Counter(collected)
+        wait_until(lambda: not collection._from_nothing)
+        collected.clear()
+        edited = branching()
+        edited.steps["train"].base.inline["seed"] = 5
+        save_project(tmp_path / project, edited)
+        folders.read_plan(project, revision=folders.read(project).revision)
+        wait_until(lambda: not collection._from_nothing)
+    finally:
+        gc.callbacks.remove(seen)
+        gc.set_threshold(*usual)
+    assert first[0] > 11 and first.keys() == {0}
+    assert Counter(collected).keys() > {0}
 
 
 def test_the_identity_table_follows_the_models_alive_however_many_revisions_are_saved(tmp_path):
@@ -1207,6 +1319,61 @@ def test_a_swept_evaluate_and_its_analysis_derive_each_distinct_input_once_whate
     assert sizes[2, 4, 2]["restore_encoded_spec"][0] == 2 * sizes[2, 2, 2]["restore_encoded_spec"][0] - 1, sizes
 
 
+_LOWERED_MEMBERS = ("lower_model_component", "lower_model_wire")
+
+
+def test_models_that_differ_in_one_member_share_their_other_members_their_task_and_its_addresses(first_compile):
+    """Caught: each Model an Evaluate derives lowers every component and wire of its source again, or reads and walks for
+    its key its own copy of the one Task they all run, or an address is spelled again for each row or Model."""
+    from tests.support.compile_projects import swept_evaluate
+
+    def work(entries: int, seeds: int, masses: int) -> dict[str, int]:
+        _address_text.cache_clear()
+        counts = _compile_cold(
+            swept_evaluate(entries, seeds, masses), first_compile,
+            "feedbax.contracts.stored_members:project_member", _address_text,
+            *(f"feedbax.contracts.stored_model:{name}" for name in _LOWERED_MEMBERS),
+            Derivation("feedbax.contracts.identity:_intern", key=lambda arguments: arguments["content"][0]),
+        )
+        walks = counts["_intern"].inputs
+        return {name: count.calls for name, count in counts.derivations.items() if name != "_intern"} | {
+            f"walks of {kind.__name__}": walks[kind] for kind in (Variable, ValidationTrial)
+        }
+
+    # Builds the application's registries, which a compile does not repeat.
+    compile_project(swept_evaluate(1, 1, 1), application_registries())
+    small = work(2, 2, 2)
+    assert all(small.values()), small
+    assert work(2, 4, 2) == small
+    assert work(2, 2, 4) == small
+    more_entries = work(4, 2, 2)
+    # An entry changes one wire of the Model, and nothing else of it.
+    assert more_entries["lower_model_wire"] == small["lower_model_wire"] + 2, (small, more_entries)
+    del small["lower_model_wire"], more_entries["lower_model_wire"], small["project_member"], more_entries["project_member"]
+    assert more_entries == small
+
+
+def test_a_compile_walks_no_node_of_a_payload_that_passes_its_checks(first_compile):
+    """Caught: reading a payload steps through its nodes in Python to check its keys and text, so each seed, Model value
+    or entry adds a walk of all the settings and Models its rows read; or other steps or an earlier compile do."""
+    from tests.support.compile_projects import many_models
+
+    walkers = tuple(
+        f"feedbax.contracts.canonical_json:{name}" for name in ("_find_non_string_key", "refuse_unspellable_text")
+    )
+    small = many_models(1, 1, 1, 1)
+    sizes = {
+        "small": small, "seeds": many_models(1, 1, 2, 1), "Model values": many_models(1, 1, 1, 2),
+        "entries": many_models(1, 2, 1, 1), "rest": many_models(2, 1, 1, 1),
+    }
+    walked = {
+        name: sum(count.calls for count in _compile_cold(project, first_compile, *walkers).derivations.values())
+        for name, project in sizes.items()
+    }
+    walked["history"] = sum(count.calls for count in _compile_cold(small, lambda: None, *walkers).derivations.values())
+    assert not any(walked.values()), walked
+
+
 def test_a_compile_deep_copies_nothing(first_compile):
     """Caught: a compile protecting a shared value by copying it, rather than never changing it."""
     # Builds the application's registries, which a compile does not repeat.
@@ -1229,6 +1396,64 @@ def test_analyze_rows_of_one_producer_decode_its_request_and_offer_its_model_cho
     )
     assert once["restore_encoded_spec"] == 1 and all(once.values()), once
     assert many == once
+
+
+_ANALYZE_ROW_WORK = (
+    "feedbax.contracts.identity:read_payload",
+    "feedbax.contracts.request_identity:_shared_item",
+    "feedbax.contracts.rollout:RolloutParameters.condition_id",
+    "feedbax.contracts.figure_document:StoredFigureDocument.lower",
+    "feedbax.planner.project_analyze:_operation_spec",
+)
+"""What an Analyze row reads of its producer's decoded request and of its own document."""
+
+
+def test_an_analyze_row_reads_nothing_again_that_its_producers_seed_does_not_change(first_compile):
+    """Caught: an Analyze row reading its document, or its producer's edits, again because the producer's seed differs.
+
+    Varies the rows asked, by their seeds; the rest of the project, by steps not asked; and history, by an earlier
+    compile in the process."""
+    from tests.support.compile_projects import many_models
+
+    def compile_step(project: Project, step: str) -> Counter[str]:
+        with counting(*_ANALYZE_ROW_WORK) as counts:
+            assert not compile_project(project, application_registries(), steps=[("default", step)]).diagnostics
+        return Counter({name: count.calls for name, count in counts.derivations.items()})
+
+    def work(seeds: int, steps: int = 1, earlier: int = 0) -> dict[str, int]:
+        project = many_models(steps, 1, seeds, 2)
+        calls = []
+        for step in ("velocity-0", "evaluate-0"):
+            first_compile()
+            for masses in range(3, 3 + earlier):
+                compile_project(many_models(1, 1, 1, masses), application_registries())
+            calls.append(compile_step(project, step))
+        analyzed, evaluated = calls
+        return {name: analyzed[name] - evaluated[name] for name in analyzed}
+
+    # Builds the application's registries, which a compile does not repeat.
+    compile_project(many_models(1, 1, 1, 1), application_registries())
+    small = work(1)
+    assert all(small.values()), small
+    assert work(4) == small
+    assert work(1, steps=3) == small
+    later = work(1, earlier=1)
+    assert all(later[name] <= small[name] for name in small), (small, later)
+
+
+def test_producers_decode_to_one_value_for_each_edit_they_share(first_compile):
+    """Caught: each decoded Evaluate request holding its own copy of the Task and Set edits its siblings also make."""
+    from tests.support.compile_projects import many_models
+
+    plan = compile_project(many_models(1, 1, 2, 2), application_registries())
+    first_compile()
+    specs = [decode_request(data, plan.documents.__getitem__).spec for request, data in plan.requests.items()
+             if request.startswith("evaluate:")]
+    variations = [spec.params["variation"] for spec in specs]
+    assert len(specs) == 4
+    assert len({id(variation) for variation in variations}) == 2
+    tasks = [edit for variation in variations for edit in variation if edit["path"] == "task"]
+    assert len(tasks) == 4 and len({id(edit) for edit in tasks}) == 1
 
 
 def test_train_rows_that_share_their_trial_documents_encode_them_once(first_compile):
@@ -1357,6 +1582,63 @@ def test_a_plan_read_of_results_not_kept_calls_the_host_and_opens_objects_as_one
     assert costs[True] == costs[False] and costs[True][0] == {"jobs_snapshot": 1}, costs
 
 
+def test_a_plan_read_states_where_each_attempt_runs_and_what_it_allows_with_no_read_more(tmp_path, inline_host, monkeypatch):
+    """Caught: what a run's commands read of its attempt, on this Mac or held from a machine, asking the Host or the
+    home backend for more than the read's own evidence."""
+    from dataclasses import replace
+    from uuid import uuid4
+
+    from tests.support.failed_openings import CountedOwner, FailedOpenings
+    from tests.support.held import interrupted
+    from tests.support.host import admit, held_until_released, inline_job, token
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    controller = FailedOpenings(tmp_path / "controller")
+    owner = CountedOwner((controller.driver.root,))
+    with studio(tmp_path / "projects", LARGE, owner) as (client, store, revision):
+        project = client.get(URL).json()["project_id"]
+        settled = client.app.state.project_folders.read_plan(project, revision=revision)
+        requests = {run.key.step: run.request_id for run in settled.plan.runs}
+
+        def read() -> tuple[dict, Counter[str], int]:
+            calls: Counter[str] = Counter()
+            call, asked = HostClient._call, owner.asked
+
+            def counted(self, op, **request):
+                calls[op] += 1
+                return call(self, op, **request)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(HostClient, "_call", counted)
+                forget_read_objects(patch)
+                runs = whole_train_runs(client, project, revision)
+            return {row["key"]["step"]: row["attempts"] for row in runs["rows"]}, calls, owner.asked - asked
+
+        read()  # The first read opens the project's evidence.
+        release = tmp_path / "release"
+        job = replace(
+            inline_job("live", held_until_released(release), project=project, request=requests["train-0"]),
+            data={"manifest_root": str(store), "label": "Train"},
+        )
+        admit(inline_host, token("live"), job)
+        try:
+            wait_until(lambda: job_row(inline_host, job.id, "running"))
+            session = uuid4()
+            held = interrupted("held") | {"project": project, "request": requests["train-1"]}
+            held["data"]["target"] = {
+                "kind": "session", "profile": "cpu", "driver": "local", "session_id": str(session),
+            }
+            controller.history.record_custody(session, held, store=store, sha256="0" * 64)
+            rows, host, machines = read()
+        finally:
+            release.touch()
+    (live,), (lost,) = rows["train-0"], rows["train-1"]
+    assert "target" not in live and live["allowed_actions"] == ["checkpoint", "force"]
+    assert lost["job_id"] == "held" and "allowed_actions" not in lost and lost["target"]["kind"] == "session", lost
+    # What any read asks after a job has moved: which requests did, and the jobs of those it reads.
+    assert host == {"touched_requests": 1, "jobs_snapshot": 1} and machines == 0, (host, machines)
+
+
 @pytest.mark.parametrize("kept", [True, False])
 @pytest.mark.parametrize(("twin", "steps"), [
     (False, ("baseline", "analyze")),
@@ -1397,8 +1679,8 @@ def test_a_light_submission_calls_the_host_as_often_as_before_outputs_could_be_n
             counts.append(dict(calls))
             session.settle(response.json())
     assert counts == [
-        {"touched_requests": 2, "submissions": 1, "jobs_snapshot": 1, "admit": 1, "warm": 1},
-        {"jobs_snapshot": 2, "touched_requests": 1, "submissions": 1, "admit": 1, "warm": 1},
+        {"touched_requests": 2, "submissions": 1, "held_totals": 1, "admit": 1, "warm": 1},
+        {"jobs_snapshot": 1, "touched_requests": 1, "submissions": 1, "held_totals": 1, "admit": 1, "warm": 1},
     ], counts
 
 

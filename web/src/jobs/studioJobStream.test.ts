@@ -158,6 +158,20 @@ it('reopens at a later window\'s read when it is before where the stream is, so 
   expect(open()).toEqual([reopened]);
 });
 
+// Catches: a stream that each read reopens, and which makes the window read again when it opens.
+it('stays open at reads made where the stream is', async () => {
+  const window = (await windowOf()).attach({ type: 'subscribe', projectId: 'training' });
+  window.send({ type: 'read', cursor: at(6) });
+  await settle();
+  const opened = streams.length;
+  open()[0].onopen!();
+  for (let read = 0; read < 5; read += 1) {
+    window.send({ type: 'read', cursor: at(6) });
+    await settle();
+  }
+  expect(streams).toHaveLength(opened);
+});
+
 it('opens one stream for every window and hands it to another when its holder goes', async () => {
   const first = await windowOf();
   const training = first.attach({ type: 'subscribe', projectId: 'training' });

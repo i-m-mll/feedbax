@@ -64,7 +64,7 @@ from feedbax.host.light_jobs import (
 )
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.evidence import stage_outputs
-from feedbax.persistence.dataset import dataset_member, encode_dataset, hold_dataset, open_stored_dataset, publish_dataset, publish_encoded
+from feedbax.persistence.dataset import dataset_member, encode_dataset, hold_dataset, open_stored_dataset, publish_encoded
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.outputs import ItemState, read_result
@@ -354,8 +354,9 @@ def _compute(
                 ])
             if output is not None:
                 return _publish_not_kept(store, output, dataset, attempt, role)
+            encoded = encode_dataset(dataset)
             with store._exclusive_lock():
-                ref = publish_dataset(store, dataset)
+                ref = publish_encoded(store, encoded)
                 content = ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE})
                 stage_outputs(store, attempt, ref.object_ref)
         return Product(

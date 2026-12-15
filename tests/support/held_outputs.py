@@ -1,9 +1,10 @@
 """Builders shared by the tests of held outputs."""
 
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
@@ -249,7 +250,11 @@ class Session:
         return request in self._held_requests()
 
     def _held_requests(self) -> dict[str, dict[str, int]]:
-        return self.host.jobs_snapshot(job_ids=["none"], held_store=self.store.store_id)["held"]["requests"]
+        with closing(sqlite3.connect(f"file:{self.host.root / 'host.sqlite'}?mode=ro", uri=True)) as db:
+            requests = [request for (request,) in db.execute(
+                "SELECT DISTINCT request FROM held_outputs WHERE store_id=?", (self.store.store_id,),
+            )]
+        return self.host.jobs_snapshot(requests=requests, held_store=self.store.store_id)["held"]
 
     def in_store(self, product: NotKeptProduct) -> bool:
         return self.store.object_path(ContentObjectRef((product.recorded.sha256, product.recorded.size))).exists()

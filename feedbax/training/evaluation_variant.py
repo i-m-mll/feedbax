@@ -12,12 +12,12 @@ from feedbax._frozen_json import FrozenObject
 from feedbax._recent import Recent
 from feedbax.compiler.evaluated_model import EvaluatedGraph, read_ports
 from feedbax.contracts.base import validation_failures
-from feedbax.contracts.identity import content_key
+from feedbax.contracts.identity import content_key, shared_by_content
 from feedbax.contracts.expression_values import Problem
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
+from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.task_document import TaskSource, TaskDocument
 from feedbax.contracts.model_attachment import is_trial_binding
-from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.model_document import ModelPorts
 from feedbax.contracts.matrix_core import apply_override_patch_in_place
 from feedbax.contracts.project_sources import pointer
@@ -33,6 +33,9 @@ if TYPE_CHECKING:
 
 
 _MANAGED_TASK = TypeAdapter(TaskSource)
+_REPLACEMENTS: Recent[tuple, TaskSource] = Recent(256)
+"""The Tasks that edits put in place of a subject's, by the edit's content, so that the rows and Models one edit reaches
+share its Task."""
 
 
 @dataclass(frozen=True)
@@ -168,9 +171,14 @@ def _holds_learned_values(name: str, node: ComponentSpec, components: ComponentR
     return may_hold_learned_values(node, components) and bool(learned_shapes(name, node, components))
 
 
+@shared_by_content(_REPLACEMENTS)
+def _task_of(patch: OverridePatch) -> TaskSource:
+    return _MANAGED_TASK.validate_python(patch.value)
+
+
 def _replacement_task(patch, path):
     try:
-        return _MANAGED_TASK.validate_python(patch.value)
+        return _task_of(patch)
     except ValidationError as error:
         raise CannotRun(path, validation_failures(error)[0].message) from error
 

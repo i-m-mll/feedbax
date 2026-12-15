@@ -10,7 +10,8 @@ from typing import Annotated, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, model_validator
 from pydantic_core import to_jsonable_python
 
-from feedbax.contracts.identity import derived_once
+from feedbax._recent import Recent
+from feedbax.contracts.identity import derived_once, shared_by_content
 from feedbax.contracts.acausal import AcausalPhysicalDomain
 from feedbax.contracts.base import SharedModel
 from feedbax.contracts.expression_storage import StoredExpression, StoredTime, store_expression
@@ -40,6 +41,9 @@ class ModelParameterModels(Protocol):
 
 
 STORED_MODEL_DOCUMENT_SCHEMA_ID = "feedbax.spec.model.v2"
+_MEMBERS: Recent[tuple, SharedModel] = Recent(8192)
+"""Components and wires projected between the authored and runtime forms, by content, so that Models which differ in one
+member share the others."""
 _STORED_EXPRESSION = TypeAdapter(StoredExpression)
 _RUNTIME_EXPRESSION = TypeAdapter(Expression)
 _STORED_TIME = TypeAdapter(StoredTime)
@@ -509,6 +513,7 @@ def _store_port_attachments(ports: ModelPortAttachments) -> StoredModelPortAttac
     )
 
 
+@shared_by_content(_MEMBERS)
 def lower_model_component(
     component: StoredModelComponent, components: ModelParameterModels | None = None,
 ) -> ModelComponent:
@@ -524,6 +529,7 @@ def lower_model_component(
     )
 
 
+@shared_by_content(_MEMBERS)
 def stored_model_component(
     component: ModelComponent, components: ModelParameterModels | None = None,
 ) -> StoredModelComponent:
@@ -539,6 +545,7 @@ def stored_model_component(
     )
 
 
+@shared_by_content(_MEMBERS)
 def lower_model_wire(wire: StoredModelWire) -> ModelWire:
     return project_member(
         wire, ModelWire,
@@ -558,6 +565,13 @@ def _lower_interior(
     )
 
 
+@shared_by_content(_MEMBERS)
+def _store_wire(wire: ModelWire) -> StoredModelWire:
+    return project_member(wire, StoredModelWire, attachments=keyed_members(
+        (item.id, stored_model_attachment(item)) for item in wire.attachments
+    ))
+
+
 def _store_interior(
     interior: GraphInterior | PhysicalInterior, components: ModelParameterModels | None,
 ) -> StoredGraphInterior | StoredPhysicalInterior:
@@ -565,12 +579,7 @@ def _store_interior(
     return project_member(
         interior, target,
         components={key: stored_model_component(component, components) for key, component in interior.components.items()},
-        wires={
-            key: project_member(wire, StoredModelWire, attachments=keyed_members(
-                (item.id, stored_model_attachment(item)) for item in wire.attachments
-            ))
-            for key, wire in interior.wires.items()
-        },
+        wires={key: _store_wire(wire) for key, wire in interior.wires.items()},
         attachments=_store_port_attachments(interior.attachments),
     )
 

@@ -117,7 +117,8 @@ class _SavedReports:
         receipt = JobReceipt(manifest_id=result.receipt.attempt, manifest_sha256=result.ref.sha256)
         return {
             "id": result.receipt.attempt, "request": result.receipt.request.id, "state": "succeeded",
-            "project": "reports", "continues": None, "unpublished": False, "edges": [], "progress": None, "phase": None,
+            "project": "reports", "continues": None, "continued": False, "unpublished": False,
+            "edges": [], "progress": None, "phase": None,
             "data": {"manifest_root": str(self.store.root)},
             "outcome": {
                 "receipt": receipt.model_dump(mode="json"), "store_success": result.ref.model_dump(mode="json"),
@@ -256,7 +257,7 @@ def _activity(reports: _SavedReports, job: dict):
         jobs_snapshot=lambda **_: JobsSnapshot(cursor={"instance": "one", "position": 1}, jobs=[row]),
         record_get_many=lambda keys: {}, address_requests=lambda keys: {},
     )
-    (activity,) = JobService(host, new_application_registry_bundle()).activity_snapshot(project="reports").rows
+    (activity,) = JobService(host, new_application_registry_bundle()).activity_snapshot().rows
     return activity
 
 

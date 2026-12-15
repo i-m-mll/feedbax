@@ -68,12 +68,18 @@ test('File Rename marks invalid names and refuses a stale dialog', { tag: '@slow
 
   await page.addInitScript(() => {
     type Host = NonNullable<Window['__FEEDBAX_STUDIO_MENU__']>;
-    const probe = window as Window & { studioMenuSnapshot?: Parameters<Host['publish']>[0] };
-    const bridge: Host = { publish: async (snapshot) => { probe.studioMenuSnapshot = snapshot; } };
+    const probe = window as Window & { studioMenuSnapshot?: Parameters<Host['publish']>[0]; documentMoves?: number };
+    probe.documentMoves = 0;
+    const bridge: Host = {
+      publish: async (snapshot) => { probe.studioMenuSnapshot = snapshot; },
+      windowAction: async ({ kind }) => { if (kind === 'representedDocument') probe.documentMoves! += 1; },
+    };
     Object.defineProperty(window, '__FEEDBAX_STUDIO_MENU__', { value: bridge });
   });
   await page.goto(`/?project=${projectId}`);
   const requests = recordProjectRequests(page);
+  /** How often the page has told the native host that its declaration moved. */
+  const moves = () => page.evaluate(() => (window as Window & { documentMoves?: number }).documentMoves!);
 
   async function chooseRename() {
     await page.waitForFunction(() => {
@@ -104,8 +110,11 @@ test('File Rename marks invalid names and refuses a stale dialog', { tag: '@slow
   await name.fill('stale-draft');
   await expect(name).not.toHaveAttribute('aria-invalid', 'true');
   const outside = join(root, 'outside.feedbax');
+  const loaded = await moves();
+  expect(loaded).toBeGreaterThan(0);
   await rename(declaration, outside);
   await expect(submit).toBeDisabled();
+  expect(await moves()).toBe(loaded + 1);
   await expect(dialog.getByRole('alert')).toContainText('Project changed during this edit');
   await expect(name).toHaveValue('stale-draft');
   await page.keyboard.press('Escape');
@@ -120,6 +129,7 @@ test('File Rename marks invalid names and refuses a stale dialog', { tag: '@slow
   // A Rename is answered with the members it changed and the new name, which the window takes: it reads no project.
   await page.waitForTimeout(500);
   expect(requests.readsAfter('POST', '/rename')).toEqual([]);
+  expect(await moves()).toBe(loaded + 2);
   await expect(readFile(outside)).rejects.toMatchObject({ code: 'ENOENT' });
   await page.reload();
   await chooseRename();

@@ -242,7 +242,7 @@ def lower_evaluate_attachments(
     labels: TaskFieldLabels | None = None,
 ) -> LoweredEvaluateAttachments:
     """Derive the scoped wire/port variation that turns ``trained`` into ``evaluated`` with ``differences``."""
-    from feedbax.compiler.set_fields import lower_trial_interventions, lower_trial_sets
+    from feedbax.compiler.set_fields import place_in_trials
 
     resolved = resolve_effective_model(evaluated, components, differences, functions=functions)
     trained_names = {port.id: port.name for port in trained.ports.inputs}
@@ -254,17 +254,13 @@ def lower_evaluate_attachments(
     resolved = resolved.model_copy(update={"ports": resolved.ports.model_copy(update={"inputs": inputs})})
     ports = tuple(port_edits(trained, resolved))
     if trained_task is not None:
-        trained, _ = lower_trial_interventions(trained, trained_task, components)
+        trained, _, _ = place_in_trials(trained, trained_task, components)
+    assert sets is None or evaluated_task is not None
     set_origins: SetOrigins = {}
-    if sets is not None:
-        fields, read_document = sets
-        assert evaluated_task is not None and functions is not None
-        resolved, evaluated_task, set_origins = lower_trial_sets(
-            resolved, evaluated_task, fields, read_document, components, functions=functions,
-            pair_listed_trials=True, labels=labels,
+    if evaluated_task is not None:
+        resolved, evaluated_task, set_origins = place_in_trials(
+            resolved, evaluated_task, components, functions=functions, sets=sets, pair_listed_trials=True, labels=labels,
         )
-    elif evaluated_task is not None:
-        resolved, evaluated_task = lower_trial_interventions(resolved, evaluated_task, components, labels=labels)
     # Placement edits apply before Evaluate pairs the defaulted relays with its own Task.
     supplied = frozenset(
         name for name in source_graph.input_bindings if not is_trial_binding(name)

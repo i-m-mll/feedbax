@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
+from functools import partial
 
 import jax
 import numpy as np
@@ -194,7 +195,7 @@ def pair_trial_source(
     input_driver: InputDriver | None = None,
     task_labels: TaskFieldLabels | None = None,
     input_labels: Mapping[str, str] | None = None,
-    constants: dict[tuple, np.ndarray | None] | None = None,
+    compile_paired: CompilePaired | None = None,
 ) -> TrialPair | tuple[Problem, ...]:
     """The Model and Task paired for execution, or the Problems that refuse them. ``task_sites`` receives the Task's
     field sites, and ``reset_fields`` the Model fields a trial starts from, once the Model resolves."""
@@ -216,14 +217,14 @@ def pair_trial_source(
         signal_types = template.signals
     else:
         template = None
-        from feedbax.compiler.set_fields import lower_trial_interventions
+        from feedbax.compiler.set_fields import place_in_trials
 
         # A request that changes the Model states a Task with its interventions' signals. Where the Task has none of
         # them, the evaluated Model's interventions are the subject's.
         stated = {signal.id for signal in task.signals if is_trial_binding(signal.id)}
         if graph_override is None or generated and not stated:
             try:
-                model, task = lower_trial_interventions(model, task, components, labels=task_labels)
+                model, task, _ = place_in_trials(model, task, components, labels=task_labels)
             except ModelCompilationProblem as error:
                 return model_compilation_problems(error)
             except ValueError as error:
@@ -286,10 +287,9 @@ def pair_trial_source(
     if isinstance(task, TaskDocument):
         scope = model_measure_scope(model, interface.signals)
         outputs = tuple(name for name in scope.names if _task_model_output(scope.leaves[name.id]))
-        compiled = compile_task(
-            task, functions, model=replace(interface, inputs=(), outputs=outputs), sites=task_sites, link_problems=links,
-            nominal=nominal, constants=constants,
-        )
+        compile_paired = compile_paired or partial(_compile_paired_task, sites=task_sites)
+        compiled, link_problems = compile_paired(task, functions, interface, outputs, nominal)
+        links.extend(link_problems)
     else:
         assert template is not None
         compiled = template.prepare(interface, functions)
@@ -313,6 +313,30 @@ def pair_trial_source(
     return TrialPair(document, interface, compiled, lowered, prototypes, bindings, (*links, *problems, *graph_problems, *limits), task, driven_defaults)
 
 
+type PairedTask = tuple[TrialSource | tuple[Problem, ...], tuple[Problem, ...]]
+"""A compiled Task, or the Problems that refuse it, and the Problems of its links to Model fields."""
+type CompilePaired = Callable[
+    [TaskDocument, FunctionRegistry, ResolvedModelInterface, tuple[ScopedValue, ...], bool], PairedTask,
+]
+
+
+def _compile_paired_task(
+    task: TaskDocument, functions: FunctionRegistry, model: ResolvedModelInterface, outputs: tuple[ScopedValue, ...],
+    nominal: bool, *, sites: dict[tuple[str | int, ...], Site] | None = None,
+    constants: dict[tuple, np.ndarray | None] | None = None,
+) -> PairedTask:
+    """``task`` compiled for a Model of the interface ``model``, whose root ``outputs`` it can read."""
+    links: list[Problem] = []
+    compiled = compile_task(
+        task, functions, model=replace(model, inputs=(), outputs=outputs), sites=sites, link_problems=links,
+        nominal=nominal, constants=constants,
+    )
+    return compiled, tuple(links)
+
+
+PAIRED_TASKS: Recent[tuple, tuple[ResolvedModelInterface, PairedTask]] = Recent(64)
+"""Compiled Tasks by the Task and the Model interface each was compiled for, with that interface, whose identity names
+it."""
 PAIRS: Recent[tuple, TrialPair | tuple[Problem, ...]] = Recent(64)
 """The Models and Tasks paired in this process, so a replan or a later compile pays only for the pairs it changes."""
 
@@ -320,11 +344,22 @@ PAIRS: Recent[tuple, TrialPair | tuple[Problem, ...]] = Recent(64)
 class TrialPairs:
     """One compile's pairing of Models and Tasks. A pair is shared by every caller and never changed.
 
-    A pair is kept in `PAIRS` for every compile; the constants a compile evaluates are kept for that compile.
+    A pair is kept in `PAIRS` for every compile, and the Task of one in `PAIRED_TASKS` for every Model with the same
+    interface; the constants a compile evaluates are kept for that compile.
     """
 
     def __init__(self) -> None:
         self._constants: dict[tuple, np.ndarray | None] = {}
+
+    def _compile_paired(
+        self, task: TaskDocument, functions: FunctionRegistry, model: ResolvedModelInterface,
+        outputs: tuple[ScopedValue, ...], nominal: bool,
+    ) -> PairedTask:
+        key = (id(model), content_key(outputs), functions, content_key(task), nominal, jax.config.jax_enable_x64)
+        if (kept := PAIRED_TASKS.get(key)) is None:
+            kept = model, _compile_paired_task(task, functions, model, outputs, nominal, constants=self._constants)
+            PAIRED_TASKS.put(key, kept)
+        return kept[1]
 
     def pair(
         self,
@@ -349,7 +384,7 @@ class TrialPairs:
                 model, task, components, functions, python_tasks=python_tasks, input_bindings=input_bindings,
                 graph_override=graph_override, nominal=nominal, keyed_root_ports=keyed_root_ports,
                 input_driver=input_driver, task_labels=task_labels, input_labels=input_labels,
-                constants=self._constants,
+                compile_paired=self._compile_paired,
             )
 
         if isinstance(task, PythonTaskSelection):

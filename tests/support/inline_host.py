@@ -151,11 +151,15 @@ def _start_worker(profile: dict, control: socket.socket, site: _Site, managed: b
     """Start as a new worker process would, then serve as `serve` does with the JAX precision the worker's
     environment sets, which is local to this thread.
 
-    The worker takes the process's recorder and composes its registries while no delivery runs.
+    The worker reads the installed plugins, takes the process's recorder and composes its registries while no delivery
+    runs.
     """
     import jax
 
+    from feedbax.validity.source import plugin_packages
+
     with _deliveries:
+        plugin_packages.cache_clear()
         site.recording = _shared_recording() if managed else None
     with site.exclusive():
         _compose_registries()

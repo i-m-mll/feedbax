@@ -7,7 +7,7 @@ import { figureButton } from './fixtures/members';
 import { chooseStepKind } from './fixtures/studioKeyboard';
 import { payloadOf, storedStep, trainPlan } from './fixtures/stored';
 import { studioName } from '../../src/components/activity/studioVocabulary';
-import { editsSaved, tab } from './fixtures/page';
+import { editsSaved, readSaved, tab } from './fixtures/page';
 
 test('authors an ordered shared Report from a planned Analyze figure', { tag: '@slow' }, async ({ page, request, studio }, info) => {
   const home = studio.home;
@@ -42,7 +42,7 @@ test('authors an ordered shared Report from a planned Analyze figure', { tag: '@
     const response = await patched;
     expect(response.ok(), await response.text()).toBe(true);
     await editsSaved(page);
-    return await response.json() as StudioProjectSnapshot;
+    return snapshot();
   }
   async function palette(name: string) {
     await page.keyboard.press('Meta+K');
@@ -176,7 +176,7 @@ test('draws a Report block once per run of its source, by its Runs field', { tag
     const response = await patched;
     expect(response.ok(), await response.text()).toBe(true);
     await editsSaved(page);
-    return await response.json() as StudioProjectSnapshot;
+    return readSaved(request, path);
   }
 
   await page.goto('/?project=' + encodeURIComponent(project));

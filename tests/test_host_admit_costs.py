@@ -49,8 +49,9 @@ def _publish(blobs: ImmutableArtifactBlobProvider, index: int, attempt: str) -> 
 
 class _Saved:
     """A Host and a Store holding `size` current Analyze results, each run by an attempt of its own, and `others`
-    results and Host jobs of other requests. Each selected request has `history` earlier attempts on the Host, and
-    the selection was admitted `history` times before."""
+    results and Host jobs of other requests. The selection was admitted once, so that the Host holds the current request
+    of each of its addresses, and `history` times more; each selected request has `history` earlier attempts on the
+    Host."""
 
     def __init__(self, root, size: int, *, others: int = 0, history: int = 0) -> None:
         root.mkdir(parents=True, exist_ok=True)
@@ -71,7 +72,7 @@ class _Saved:
                 self.queue(f"earlier-{index}-{earlier}", request)
                 with self.host.db:
                     self.host.finished(self.host.get(f"earlier-{index}-{earlier}"), {"outcome": "failed"})
-        for _ in range(history):
+        for _ in range(1 + history):
             self.admit(self.cursor())
 
     def queue(self, job_id: str, request: str) -> None:

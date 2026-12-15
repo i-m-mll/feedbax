@@ -388,14 +388,14 @@ def test_a_defect_observing_one_job_ends_that_job_and_the_host_goes_on(local_hos
     from feedbax.host.daemon import Host
 
     broken, other = run_job("broken", "pass"), run_job("other", "pass")
-    deliver_stop = Host._deliver_stop
+    observe = Host._observe
 
-    def failing(self, row, paths):
+    def failing(self, row, paths, *, recovering):
         if row["id"] == broken.id:
             raise RuntimeError("observing failed")
-        deliver_stop(self, row, paths)
+        observe(self, row, paths, recovering=recovering)
 
-    monkeypatch.setattr(Host, "_deliver_stop", failing)
+    monkeypatch.setattr(Host, "_observe", failing)
     admit(local_host, "defect", broken, other)
     failed = ended(local_host, broken.id)
     assert failed["state"] == "failed" and failed["outcome"]["error"]["code"] == "host_defect", failed
@@ -835,6 +835,43 @@ def test_a_slow_store_read_delays_no_other_request(tmp_path, monkeypatch):
         return answered, waiting, (await slow)["jobs"]
 
     assert _run_host(tmp_path, probe) == ((os.getpid(), [], {"value": 1}, []), True, [])
+
+
+def test_a_read_by_id_waits_behind_no_read_of_a_whole_project(tmp_path, monkeypatch):
+    """Caught: a read of three jobs by id waited 105 s for a thread behind four slow reads, and `feedbax status` with
+    it."""
+    from feedbax.host.daemon import READERS
+    from feedbax.host.store import Store
+
+    _, release = _held(monkeypatch, "jobs_snapshot", lambda **filters: filters.get("project") == "slow")
+    reading, snapshot = [], Store.jobs_snapshot
+
+    def counted(self, **filters):
+        if filters.get("project") == "slow":
+            reading.append(None)
+        return snapshot(self, **filters)
+
+    monkeypatch.setattr(Store, "jobs_snapshot", counted)
+
+    async def probe(host, task):
+        client = HostClient(host.root, interpreter=None)
+        client.prohibit_start()
+        cursor = await asyncio.to_thread(stream_start, client)
+        slow = [asyncio.create_task(asyncio.to_thread(client.jobs_snapshot, project="slow")) for _ in range(READERS + 1)]
+        try:
+            await wait_until_async(lambda: len(reading) == READERS)
+            answered = await asyncio.to_thread(lambda: (
+                client.jobs(job_id="absent"), client.jobs_snapshot(job_ids=["absent"])["jobs"],
+                client.touched_requests(project="other", after=cursor)["requests"],
+                client.events(cursor, wait=0)["events"], client.record_get("absent"),
+            ))
+            waiting = not any(read.done() for read in slow)
+        finally:
+            release.set()
+        await asyncio.gather(*slow)
+        return answered, waiting
+
+    assert _run_host(tmp_path, probe) == (([], [], [], [], None), True)
 
 
 def test_an_idle_host_closes_its_address_then_answers_the_requests_it_accepted(tmp_path, monkeypatch):

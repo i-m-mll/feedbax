@@ -12,8 +12,8 @@ from importlib.resources import files
 from hashlib import sha256
 from typing import Any, cast
 
-from pydantic import BaseModel, TypeAdapter
-from pydantic_core import to_json
+from pydantic import BaseModel, JsonValue, TypeAdapter
+from pydantic_core import from_json, to_json
 
 from feedbax._recent import Recent
 from feedbax.contracts._request_codec import (
@@ -449,7 +449,7 @@ def restore_request(request_id: RequestId, data: bytes, read_document: Callable[
 
     Stored bytes need `decode_request`.
     """
-    kind, spec, inputs = _restore_request(strict_json_loads(data), read_document)
+    kind, spec, inputs = _restore_request(from_json(data), read_document)
     return DecodedRequest(kind=kind, spec=spec, inputs=inputs, id=request_id)
 
 
@@ -458,9 +458,9 @@ def restore_encoded_spec(data: bytes, read_document: Callable[[str], bytes]) -> 
 
     It differs from the spec that was encoded, for example in a Model's names. Stored bytes need `decode_request`, which
     also checks that they encode the spec they give. Specs decoded with equal `trial_documents` share them, and equal
-    documents within them are one object.
+    documents within them are one object; so are equal members of `params`, and equal items of those.
     """
-    return _restore_request(strict_json_loads(data), read_document)[1]
+    return _restore_request(from_json(data), read_document)[1]
 
 
 def _restore_request(
@@ -502,6 +502,15 @@ def _restore_request(
         if sha256_bytes(document) != digest:
             raise ValueError(f"Invalid request document bytes for {name}")
         spec_payload[name] = _read_object(document)
+    if descriptor.spec_type in (EvaluationRequestSpec, AnalysisRequestSpec):
+        params = spec_payload.get("params", {})
+        if not isinstance(params, dict):
+            raise ValueError("Invalid stored request params")
+        restored = decode(spec_payload | {"params": {}}, descriptor.spec_type, fields)
+        spec = descriptor.spec_type.model_validate_json(json.dumps(restored))
+        return kind, spec.model_copy(update={"params": {
+            name: _shared_parameter(value) for name, value in params.items()
+        }}), inputs
     if descriptor.spec_type not in (DocumentTrainingRequestSpec, SynthesisRequestSpec):
         restored = decode(spec_payload, descriptor.spec_type, fields)
         return kind, descriptor.spec_type.model_validate_json(json.dumps(restored)), inputs
@@ -523,6 +532,35 @@ def _restore_request(
     trial = _RestoredTrial(projection, _shared_trial_documents(spec.trial_documents, projection))
     _RESTORED_TRIALS.put(trial_key, trial)
     return kind, spec.model_copy(update={"trial_documents": trial.documents}), inputs
+
+
+_PARAMETERS: Recent[bytes, list | dict] = Recent(4096)
+"""Lists and mappings in the `params` of decoded Evaluate and Analyze requests, by the digest of their JSON."""
+
+
+def _shared_parameter(value: JsonValue) -> JsonValue:
+    """``value``, a member of a stored request's `params`, or an equal one decoded before; its items are shared too.
+
+    Stored `params` are plain JSON: they hold no pinned model to fill, so their stored form is the decoded one.
+    """
+    if not isinstance(value, (list, dict)):
+        return value
+    digest = sha256(to_json(value)).digest()
+    if (found := _PARAMETERS.get(digest)) is None:
+        found = list(map(_shared_item, value)) if isinstance(value, list) else {
+            name: _shared_item(item) for name, item in value.items()
+        }
+        _PARAMETERS.put(digest, found)
+    return found
+
+
+def _shared_item(item: JsonValue) -> JsonValue:
+    if not isinstance(item, (list, dict)):
+        return item
+    digest = sha256(to_json(item)).digest()
+    if (found := _PARAMETERS.get(digest)) is None:
+        _PARAMETERS.put(digest, found := item)
+    return found
 
 
 @dataclass(frozen=True)

@@ -300,6 +300,9 @@ def test_evaluate_reads_each_placing_train_sweep_models_mass(monkeypatch):
 
 
 def test_plan_places_a_checkpoint_projection_refusal_on_the_set_fields(monkeypatch):
+    """Caught: placing a Set changes a component of the published Model that no entry names, and the change is dropped
+    instead of refused."""
+    from feedbax._recent import Recent
     from feedbax.compiler import set_fields
 
     documents, steps = _campaign_with_listed_bank()
@@ -314,6 +317,7 @@ def test_plan_places_a_checkpoint_projection_refusal_on_the_set_fields(monkeypat
         return model.model_copy(update={"interior": interior}), task, origins
 
     monkeypatch.setattr(set_fields, "lower_trial_sets", change_common_owner)
+    monkeypatch.setattr(set_fields, "PLACED", Recent(8))  # Neither an earlier placement nor the planted one is shared.
     plan = _compile_campaign(documents, steps)
     (train,) = (row for row in plan.rows if row.key.step == "train")
     (problem,) = train.problems

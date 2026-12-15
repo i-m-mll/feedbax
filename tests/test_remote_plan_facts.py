@@ -139,6 +139,46 @@ def test_a_plan_check_with_no_live_session_reads_only_the_records_in_proportion_
     assert steps["asked"] > steps["small"], steps
 
 
+def test_an_observe_reads_the_openings_in_proportion_to_those_shown(tmp_path, monkeypatch):
+    """Caught: the home backend's observe read every approved opening the controller ever recorded, so its cost grew
+    with openings that had ended, dismissed or approved again, of this project or of others. Varies what is shown
+    (this project's failed openings), the rest (other projects' ended openings) and the history (this project's)."""
+    from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
+    from tests.support.session_venue import ENVIRONMENT
+
+    def observed(root: Path, *, shown: int, others_ended: int, ended: int) -> int:
+        store = root / "store"
+        controller = FailedOpenings(root)
+        for project, rows, keep in ((PROJECT, ended, 0), ("other", others_ended, 0), (PROJECT, shown, shown)):
+            for index in range(rows):
+                controller.failed(project, store, f"{project}-{index}-{keep}")
+                if not keep:
+                    controller.openings.dismiss(project, store, RunKey("main", "train", f"{project}-{index}-{keep}"))
+        venue = StudioVenue(
+            controller.driver, ENVIRONMENT, lambda *_: pytest.fail("no Host is reached"), 90,
+            lambda request: StudioVenueQuote(controller.provider.hourly_microusd(request)),
+        )
+        remote = StudioRemoteRuns((controller.profile,), (venue,), attest=lambda *_: pytest.fail("nothing is approved"))
+        with _steps(monkeypatch) as counted:
+            remote.observe(None)
+        monkeypatch.undo()
+        document = remote.state()
+        assert document is not None and len(document.openings) == shown
+        return counted[0]
+
+    steps = {
+        name: observed(tmp_path / name, **size) for name, size in {
+            "small": dict(shown=2, others_ended=2, ended=2),
+            "shown": dict(shown=40, others_ended=2, ended=2),
+            "rest": dict(shown=2, others_ended=300, ended=2),
+            "history": dict(shown=2, others_ended=2, ended=300),
+        }.items()
+    }
+    assert steps["rest"] <= steps["small"] * 1.1 + 50, ("the read grew with other projects' ended openings", steps)
+    assert steps["history"] <= steps["small"] * 1.1 + 50, ("the read grew with ended openings", steps)
+    assert steps["shown"] > steps["small"], steps
+
+
 def test_a_plan_check_reads_the_records_through_their_indexes_by_project(tmp_path, monkeypatch):
     """Caught: a plan check scanned a table of the controller's records whole, so its cost grew with every project's
     sessions however few its own were."""
