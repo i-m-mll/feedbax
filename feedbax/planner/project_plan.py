@@ -2057,6 +2057,11 @@ def _written_model_address(path: str, document: str | None) -> ModelAddress | No
     return ModelAddress.at_stored_path(path[len(prefix):].split(".")) if path.startswith(prefix) else None
 
 
+def _written_model_addresses(row: ExpandedRow, document: str | None) -> tuple[ModelAddress, ...]:
+    """The members of the Model ``document`` the row's sweep or Set writes."""
+    return tuple(filter(None, (_written_model_address(path, document) for path in row.patch_origins)))
+
+
 def _raw_graph_target(value: object) -> bool:
     return isinstance(value, str) and (value == "graph" or value.startswith("graph."))
 
@@ -2180,13 +2185,13 @@ def _naming_component(
     return detail if not label or label in detail else f"{label}: {detail}"
 
 
-def _evaluated_place(path: str, problem: Problem, *, named: bool) -> str:
+def _evaluated_place(path: str, problem: Problem, *, named: bool, task: str = "/trial_documents/task") -> str:
     """Where an Evaluate's pairing Problem is fixed: an input nothing supplies in its Task, and what else does not fit
     in the Model it names."""
     if not path.startswith("/inputs/subject/model"):
         return path
     if problem.path[:2] == ("model", "inputs"):
-        return "/trial_documents/task"
+        return task
     return "/trial_documents/model" if named else path
 
 
@@ -5403,9 +5408,7 @@ class _Compiler:
             except ValueError as error:
                 return problem(EVALUATION_MODEL, diagnostic_detail(error))
             if named != model_source.model:
-                model = _EvaluationModel(name, named, tuple(filter(None, (
-                    _written_model_address(path, name) for path in row.patch_origins
-                ))))
+                model = _EvaluationModel(name, named, _written_model_addresses(row, name))
         params = payload.get("params")
         has_task_slot = "task" in slots or bool(row.task_additions)
         if payload.get("evaluation_type") != ROLLOUT_TYPE or not isinstance(params, dict):
@@ -5628,6 +5631,7 @@ class _Compiler:
                 if payload.get("trial_documents") == {"model": subject_document.payload}:
                     payload = {name: value for name, value in payload.items() if name != "trial_documents"}
             effective_model = model
+            written = ()
             if isinstance(subject_ref, LoadedModelReference) and "trial_documents" in payload:
                 path = EVALUATION_MODEL
                 slots = payload["trial_documents"]
@@ -5635,6 +5639,8 @@ class _Compiler:
                 if not isinstance(slots, dict) or slots.keys() != {"model"}:
                     raise ValueError("A Loaded Model rollout takes its Task from its Task input.")
                 effective_model = read_payload(StoredModelDocument, slots["model"]).lower(components)
+                if effective_model != model:
+                    written = _written_model_addresses(row, document_ids.get(EVALUATION_MODEL))
             step_seconds = self.evaluated_step_seconds(effective_model, differences)
             functions = self.registries.expression_functions
             tasks = self.registries.python_tasks
@@ -5684,6 +5690,13 @@ class _Compiler:
             )
             source_graph = None if isinstance(paired, tuple) else paired.lowered.graph
             shaping = tuple(item for item in differences if not isinstance(item, AttachmentDifference))
+            if source_graph is not None and (learned := self.learned_difference(source_graph, effective_model, (
+                *(item.address for item in shaping if isinstance(item, SetField)), *written,
+            ))) is not None:
+                changed, detail = learned
+                return _LoweredRow(None, (self.locate_sweep_problem(_model_difference_problem(
+                    key, document_ids.get(EVALUATION_MODEL), changed, detail,
+                ), template, key, row),), document_ids=document_ids, document_uses=document_uses, pinned_model=pinned), {}
             if (effective_model != model or shaping) and not isinstance(paired, tuple):
                 if detail := self.values_without_place(
                     source_graph, model, effective_model, task, settings.input_bindings, documents.get,
@@ -5703,8 +5716,8 @@ class _Compiler:
             refusals = _trial_problems(_authored_family_problems(unpaired, task=stored_task), model, initial=True)
             effective_task = task
             conditions = evaluation_conditions(task, tasks) if isinstance(task, PythonTaskSelection) else ()
-            if not unpaired:
-                assert source_graph is not None
+            # What the subject's own Model lacks is nothing to an Evaluate of another.
+            if source_graph is not None and (not unpaired or effective_model != model):
                 variant = resolve_evaluation_variant(
                     source_graph, task, settings.variation, components=components,
                 )
@@ -5715,7 +5728,9 @@ class _Compiler:
                         runtime_model, variant.task, components, functions,
                         python_tasks=tasks, input_bindings=settings.input_bindings, graph_override=variant.evaluated,
                         keyed_root_ports=True, task_labels=task_labels,
+                        input_labels={port.id: port.name for port in effective_model.ports.inputs},
                     )
+                    refusals = ()
                     effective_task = variant.task
                     conditions = evaluation_conditions(effective_task, tasks) if isinstance(effective_task, PythonTaskSelection) else ()
                     if isinstance(paired, tuple) or paired.problems:
@@ -5728,7 +5743,10 @@ class _Compiler:
                                 _expression_refusal(
                                     authored, _set_placement(problem, set_origins)
                                     or (pointer(("inputs", *authored.path)) if authored is not problem
-                                        else variant.task_refusal(problem).path),
+                                        else _evaluated_place(
+                                            variant.task_refusal(problem).path, problem,
+                                            named=effective_model != model, task="/inputs/task",
+                                        )),
                                 ),
                                 problem.model_address,
                             )
