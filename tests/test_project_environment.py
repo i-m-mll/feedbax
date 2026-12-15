@@ -5,9 +5,11 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from threading import Event
 
 from fastapi.testclient import TestClient
 
+from feedbax.contracts.jobs import StudioPlanStepChecked
 from feedbax.host.source import host_source
 from feedbax.project_environment import EnvironmentFailure, StudioFeedbax, project_environment
 from feedbax.project_location import ProjectFolderLocation
@@ -17,6 +19,7 @@ from tests.support.environment_project import (
     OPERATION, PACKAGE_SOURCE, authored_model_project, environment_project, rollout_project, trained_project,
 )
 from tests.support.hang import HANG_SECONDS
+from tests.support.plan_steps import subscribed_steps
 from tests.support.saved_project import save_project
 from tests.support.refusals import placed
 
@@ -48,6 +51,28 @@ def test_a_package_the_project_cannot_load_is_one_problem_and_its_runs_cannot_ru
     )
     status = {row["key"]["step"]: row["status"] for row in plan["window_map"]["rows"]}
     assert status["analysis-0"] == status["analysis-1"] == "cannot_run"
+
+
+def test_a_steps_events_carry_the_problem_of_the_package_it_cannot_load(local_host, tmp_path, monkeypatch):
+    """Caught: a window that read the plan before the step compiled drawing a missing package that nothing states."""
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
+    projects = tmp_path / "projects"
+    save_project(projects / "absent", rollout_project(OPERATION))
+    with TestClient(create_app(projects_dir=projects, automatic_run="off")) as client:
+        snapshot = client.get("/api/projects/absent").json()
+        arrived = Event()
+        with subscribed_steps(client.app.state.project_folders.step_events, [snapshot["project_id"]], arrived.set) as events:
+            client.get("/api/projects/absent/train-runs", params={"revision": snapshot["revision"]}).raise_for_status()
+            shares = {}
+            while len(shares) < 2:
+                assert arrived.wait(HANG_SECONDS)
+                arrived.clear()
+                for event in events():
+                    if event.step.step_id == "analysis-0":
+                        share = event.runs if isinstance(event, StudioPlanStepChecked) else event.structure
+                        shares[type(event)] = [(problem.code, problem.package) for problem in share.window_map.problems]
+    stated = {("package_unavailable", "environment_fixture"), ("missing_package", "environment_fixture")}
+    assert [set(problems) for problems in shares.values()] == [stated, stated]
 
 
 def test_a_model_component_from_a_package_it_cannot_load_is_the_same_one_problem(local_host, tmp_path, monkeypatch):

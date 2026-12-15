@@ -1073,6 +1073,14 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         code, out, _ = command(client.app.state, "status", folder)
         assert code == 0 and "bounds_scale" in out
 
+        params = analysis["operations"]["summarize"]["params"]
+        del params["bounds_scale"]
+        save_project(folders.root / project, Project.model_validate(definition))
+        assert projection(revision()) == (elements, report), "an undone edit leaves a result named as its own previous one"
+        params["bounds_scale"] = 2.0
+        save_project(folders.root / project, Project.model_validate(definition))
+        assert revision() == edited
+
         rerun = expect(client.post(runs, json={**body, "revision": edited, "token": token("report-edited")}), 202)
         rerun = rerun.json()["items"]
         assert [item["disposition"] for item in rerun] == ["reused"] * 3 + ["admitted"] * 3, rerun
