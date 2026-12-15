@@ -1,4 +1,4 @@
-from feedbax.contracts.result_address import AddressProblem, ElementHolders, ResultAddress, ResultTarget
+from feedbax.contracts.result_address import ElementHolders, ResultAddress, ResultTarget
 
 
 def _holders(**held: set[str]) -> ElementHolders:
@@ -16,8 +16,8 @@ def test_a_step_named_like_its_own_element_is_selected_by_the_bare_name_and_the_
     assert _resolve(holders, "velocity/velocity", ("velocity",)) == ResultTarget("velocity", "velocity")
 
 
-def test_a_bare_name_is_refused_while_another_card_holds_an_element_of_that_name():
-    """Caught: a bare name chosen as the step when another card's element also has that name."""
+def test_a_bare_name_is_the_step_while_another_card_holds_an_element_of_that_name():
+    """Caught: a step refused, or the other card's element chosen, when the bare name is given."""
     holders = _holders(velocity={"peak"}, other={"velocity"})
-    assert isinstance(_resolve(holders, "velocity", ("velocity", "other")), AddressProblem)
+    assert _resolve(holders, "velocity", ("velocity", "other")) == ResultTarget("velocity")
     assert _resolve(holders, "other/velocity", ("velocity", "other")) == ResultTarget("other", "velocity")
