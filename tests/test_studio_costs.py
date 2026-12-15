@@ -1397,8 +1397,8 @@ def test_a_light_submission_calls_the_host_as_often_as_before_outputs_could_be_n
             counts.append(dict(calls))
             session.settle(response.json())
     assert counts == [
-        {"touched_requests": 2, "submissions": 1, "jobs_snapshot": 1, "admit": 1, "warm": 1},
-        {"jobs_snapshot": 2, "touched_requests": 1, "submissions": 1, "admit": 1, "warm": 1},
+        {"touched_requests": 2, "submissions": 1, "held_totals": 1, "admit": 1, "warm": 1},
+        {"jobs_snapshot": 1, "touched_requests": 1, "submissions": 1, "held_totals": 1, "admit": 1, "warm": 1},
     ], counts
 
 
