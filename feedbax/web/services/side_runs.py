@@ -26,7 +26,8 @@ from feedbax.contracts.step_kinds import STEP_KINDS
 from feedbax.contracts.store_closure import StoreClosureRef, read_store_closure_ref
 from feedbax.contracts.studio_project import StudioProjectPatchBatch
 from feedbax.host.plan_history import plan_run_key
-from feedbax.jobs import JobConflict, JobService, ResumedRun, SideRunAdmission, resumed_run
+from feedbax.job_requests import JobConflict, ResumedRun
+from feedbax.jobs import JobService, SideRunAdmission, resumed_run
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.project_plan import PlannedRun, ProjectPlan
 from feedbax.project_folder import PlanEdit, SettledProjectPlan

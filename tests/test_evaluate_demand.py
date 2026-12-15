@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 from feedbax.contracts.effective_success import NotKeptProduct
 from feedbax.contracts.rollout_dataset import EPOCH_FIELDS
-from feedbax.persistence.collection import apply_collection
+from feedbax.persistence.collection import apply_collection, keep_plan
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.liveness import Days, plan_collection
 from feedbax.persistence.outputs import Bound, InStore, Names, Read, read_result, resolve
@@ -111,7 +111,7 @@ def test_a_results_kept_outputs_stay_held_when_the_readers_that_caused_a_later_a
         due = {item.attempt for item in plan.due}
         assert reader_attempts | {evaluate["id"]} <= due and later["id"] not in due, plan.due
         apply_collection(
-            store, plan.listed, source="test", stated={request}, keep=Days(0), keep_removed=Days(14), now=later_on,
+            store, keep_plan(store, plan), source="test", stated={request}, keep=Days(0), keep_removed=Days(14), now=later_on,
             summaries=summaries,
         )
 

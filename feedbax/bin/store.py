@@ -289,15 +289,16 @@ def _collect(text: TextProject, args: argparse.Namespace, output: CommandOutput,
         try:
             applied = collection.apply(text, args.apply, keep)
         except RetirementRefused as refused:
-            raise ValueError(f"Nothing was removed: {refused}") from None
-        _show_applied(ImmutableArtifactBlobProvider(text.store_path), applied, output)
+            raise ValueError(f"Nothing was removed, and plan {args.apply} can still be applied: {refused}") from None
+        _show_applied(ImmutableArtifactBlobProvider(text.store_path), args.apply, applied, output)
         return 0
     _show_collection(collection.plan(text, keep), output)
     return 0
 
 
-def _show_applied(store: ImmutableArtifactBlobProvider, applied: Applied, output: CommandOutput) -> None:
-    """What an apply removed, each thing on the plan's list it left and why, and what the list did not name."""
+def _show_applied(store: ImmutableArtifactBlobProvider, plan: str, applied: Applied, output: CommandOutput) -> None:
+    """What the apply of ``plan`` removed, each thing on its list it left and why, what the list did not name, and
+    whether the plan can still be applied."""
     unlisted = applied.unlisted
     if output.json:
         print(json.dumps({
@@ -308,6 +309,7 @@ def _show_applied(store: ImmutableArtifactBlobProvider, applied: Applied, output
                 for item in applied.left
             ],
             "unlisted": asdict(unlisted),
+            "usable_until": None if applied.usable_until is None else applied.usable_until.isoformat(),
         }, indent=2), file=output.stdout)
         return
     if applied.record is not None:
@@ -327,6 +329,10 @@ def _show_applied(store: ImmutableArtifactBlobProvider, applied: Applied, output
     ) if count)
     if newer:
         output.write(f"Leaves {newer} that became removable after the plan was made; a new plan lists them")
+    output.write(
+        f"Plan {plan} is used up" if applied.usable_until is None
+        else f"Plan {plan} can still be applied until {applied.usable_until.isoformat(timespec='minutes')}"
+    )
 
 
 def _show_collection(plan, output: CommandOutput) -> None:

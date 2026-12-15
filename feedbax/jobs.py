@@ -17,13 +17,11 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, assert_never, cast
 from uuid import uuid4
 
-from pydantic import JsonValue
-
 from feedbax import phases
 from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
 from feedbax.contracts import outputs
-from feedbax.contracts.base import StrictModel, diagnostic_detail
+from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.worker_environment import FORWARDED_KEYS
 from feedbax.contracts.code_validity import AttemptProvenance
@@ -100,6 +98,7 @@ from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.validity.admission import QUICK_RECEIPT_DURATION, validity_reason
 from feedbax.validity.kept import KeptValidity
 from feedbax.host_evidence import KeptHostEvidence
+from feedbax.job_requests import JobConflict, ResumedRun
 from feedbax.job_status import (
     host_absent, host_cursor, is_light_request, is_studio_job, job_phase, job_status, recorded_result, recorded_view,
     result_intact, unread_status, verified_training_receipt, wire_cursor,
@@ -223,10 +222,6 @@ def stream_events(
 def job_missing(job: str) -> Refused:
     """The refusal of a job, attempt or machine that is not there."""
     return Refused(JobMissing(job=job))
-
-
-class JobConflict(ValueError):
-    pass
 
 
 def runs_unconfirmed(reasons: Mapping[RunKey, LongReason]) -> Refused:
@@ -2557,17 +2552,6 @@ class ContinuableAttempt(NamedTuple):
     checkpoint: dict[str, Any] | None
     start: int
     over: ContentObjectRef | None
-
-
-class ResumedRun(StrictModel):
-    """The saved row a Resume continues an attempt as: its project and Store, and what its job records of the row."""
-
-    project: str
-    key: ModelProductKey
-    request: RequestId
-    store: Path
-    project_root: Path
-    data: dict[str, JsonValue]
 
 
 def attempt_to_resume(attempts: Sequence[PlanJobAttempt]) -> PlanJobAttempt:

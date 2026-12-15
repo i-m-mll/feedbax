@@ -77,7 +77,7 @@ LAYERS: tuple[tuple[str, ...], ...] = (
         "feedbax.project_environment", "feedbax.project_files", "feedbax.project_folder", "feedbax.project_location", "feedbax.project_members",
         "feedbax.project_model_assets", "feedbax.project_model_selection",
     ),
-    ("feedbax.jobs", "feedbax.host_evidence", "feedbax.job_status"),
+    ("feedbax.jobs", "feedbax.host_evidence", "feedbax.job_requests", "feedbax.job_status"),
     ("feedbax.orchestration",),
     ("feedbax.web",),
     ("feedbax.bin", "feedbax.desktop"),
@@ -127,12 +127,6 @@ BACKEND_DEFINITIONS: dict[str, frozenset[str]] = {
 }
 """What a module on a client's path defines for the backend alone, which the command route calls; a client imports
 the module and never runs these."""
-
-CLIENT_EXCEPTIONS: dict[str, str] = {
-    "runpod": "its client of the remote-runs owner is in `desktop/remote_control.py` with the owner's routes, which import the planner",
-}
-"""The commands whose client still loads what it should not, with the reason. It may only shrink."""
-
 
 def _module(path: Path) -> str:
     parts = path.relative_to(ROOT).with_suffix("").parts
@@ -258,11 +252,7 @@ def test_a_command_loads_no_project_package_registry_or_planner(command: str) ->
 
     Every command of ``PROJECT_COMMANDS`` is the one client, reached from the console's entry."""
     roots = [_STANDALONE_COMMANDS[command][0]] if command in _STANDALONE_COMMANDS else ["feedbax.cli", "feedbax.__main__"]
-    loading = _loading(roots, NOT_IN_CLIENT)
-    if command in CLIENT_EXCEPTIONS:
-        assert loading, "this command now loads none; remove it from CLIENT_EXCEPTIONS"
-    else:
-        assert loading == []
+    assert _loading(roots, NOT_IN_CLIENT) == []
 
 
 def test_only_the_service_prepares_an_environment() -> None:

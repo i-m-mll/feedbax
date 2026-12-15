@@ -1179,11 +1179,11 @@ def forget_removed(
 def commit(
     store: ImmutableArtifactBlobProvider, plan: RetirementPlan, *, source: str, reason: str | None,
     command: RetirementCommand | None, act: Literal["retirement", "release", "collection"],
-    selectors: tuple[str, ...], keep_removed: Days,
+    selectors: tuple[str, ...], keep_removed: Days, recorded: Callable[[], None] = lambda: None,
 ) -> RetirementRecord:
     """Write the record of ``plan`` and remove what it lists, through the trash; the caller holds the Store lock and
-    computed ``plan`` under it, and calls `forget_removed` once it is released. The one place Store bytes are
-    removed."""
+    computed ``plan`` under it, and calls `forget_removed` once it is released. ``recorded`` is
+    called once the removal is recorded, before any file is removed. The one place Store bytes are removed."""
     closures = ReceiptClosure(store).committed(CommittedResults(store))
     for release in plan.releases:
         _write_release(store, closures, release)
@@ -1198,6 +1198,7 @@ def commit(
     for name in (f"{RETIRED_REFS}/{ref.sha256}", RETIRING_REF):
         if not store.compare_and_swap_ref(name, expected=None, replacement=value):
             raise RetirementRefused((Refusal(f"refs/{name}", "is already set"),))
+    recorded()
     phases.mark("apply write", releases=len(plan.releases))
     _remove_roots(store, record)
     _remove_files(store, record, remover, (*record.plan.objects, *record.plan.unreferenced))

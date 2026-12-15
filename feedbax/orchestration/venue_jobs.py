@@ -41,7 +41,8 @@ from feedbax.jobs import JobService
 from feedbax.planner.compile_session import StepAt
 from feedbax.project_environment import WorkerRuntime
 from feedbax.orchestration.session import Nonempty, SessionError, SessionModel
-from feedbax.orchestration.session_jobs import Delegation, admit_saved_delegation
+from feedbax.orchestration.delegation import Delegation
+from feedbax.orchestration.session_jobs import admit_saved_delegation
 from feedbax.orchestration.venue_admissions import Unanswered, admissions, answer, call_path
 from feedbax.persistence.ssh_store import RemoteStore, SSHStoreConnection
 from feedbax.application.bundle import ApplicationRegistryBundle

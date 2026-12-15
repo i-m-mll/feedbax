@@ -576,7 +576,8 @@ def test_a_resume_compiles_its_runs_step_and_the_steps_it_reads_whatever_the_res
     by then is all a Resume compiles, since `JobService.resume` is given the run and reads no plan.
     """
     from feedbax.host.client import HostClient
-    from feedbax.jobs import JobConflict, JobService
+    from feedbax.job_requests import JobConflict
+    from feedbax.jobs import JobService
     from feedbax.planner.compile_session import CompileSession
     from tests.support.compile_projects import BRANCHES, branching
 
