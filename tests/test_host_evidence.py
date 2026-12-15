@@ -1,7 +1,23 @@
+from collections.abc import Callable
+from contextlib import closing
+import json
+import sqlite3
+
+from feedbax.contracts.project import Project
+from feedbax.host import memory
+from feedbax.host.client import HostClient
+from feedbax.host.held_outputs import HeldOutputs
+from feedbax.jobs import JobService
 from feedbax.host.store import Store
 from feedbax.host_evidence import KeptHostEvidence
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.store_damage import clear_damage, record_damage
+from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.application_registry import application_registries, new_application_registry_bundle
+from tests.support.host import admit, held_until_released, inline_job, job_row, token, wait_until
+from tests.support.open_requests import PRODUCER, PROJECT, CountedHost, launch, open_requests
+from tests.support.saved_project import save_project
+from tests.support.saved_update_series import definition
 
 TRAIN = "train:on-a-machine"
 
@@ -27,7 +43,6 @@ def test_kept_evidence_gives_the_checkpoints_of_an_asked_train_with_no_job_here(
         snapshot = kept.read(_Host(), project="p", root=str(tmp_path), store_id=None, requests=[TRAIN])
         assert snapshot["checkpoint_catalogs"] == {TRAIN: [2, 4]}
         assert snapshot["retained_checkpoints"] == {TRAIN: [0, 2]}
-
 
 
 EVALUATE = "evaluate:of-a-checkpoint"
@@ -129,3 +144,152 @@ def test_kept_evidence_reads_again_when_the_host_database_is_replaced(tmp_path):
     host.store.db.close()
     host.store = _database(path, "b")
     assert read() == ["b"]
+
+
+def _evidence(snapshot) -> dict:
+    """A snapshot's evidence, whatever the order of its jobs."""
+    return {**snapshot, "jobs": sorted(snapshot["jobs"], key=lambda job: job["id"])}
+
+
+type Write = Callable[[Store], object]
+
+
+def _check_each_write(database, *, project: str, root: str, store_id: str, asked: dict[str, list[str]], script: dict[str, Write]) -> None:
+    """Make each write of ``script``, and after it compare the evidence kept since before the first with evidence read
+    from nothing, for each of the ``asked`` lists of requests, each of which a backend of its own keeps."""
+    host = CountedHost(database)
+
+    def read(kept: KeptHostEvidence, requests: list[str]) -> dict:
+        return _evidence(kept.read(host, project=project, root=root, store_id=store_id, requests=requests))
+
+    kept = {name: KeptHostEvidence() for name in asked}
+    before = {name: read(kept[name], requests) for name, requests in asked.items()}
+    for written, write in script.items():
+        store = Store(database)
+        with closing(store.db):
+            write(store)
+            store.db.commit()
+        for name, requests in asked.items():
+            assert read(kept[name], requests) == read(KeptHostEvidence(), requests), (name, written)
+    assert all(read(kept[name], requests) != before[name] for name, requests in asked.items())
+
+
+def _ingest(job: str, kind: str, **data) -> Write:
+    return lambda store: store.ingest(store.get(job), kind, data)
+
+
+_OWN = {
+    "progress": {"fraction": 0.75, "completed": 3, "total": 4}, "phase": {"phase": "running", "elapsed_seconds": 1.0},
+    "frame": {"completed_updates": 3}, "memory_use": {"predicted": 1, "measured": 1},
+    memory.CLAIM_EVENT: {"claim": 1, "need": 1, "least": 1},
+}
+"""Each kind a worker reports that changes only its own job's row, with data of its form."""
+
+
+def test_kept_evidence_equals_evidence_read_from_nothing_after_every_kind_of_write(tmp_path):
+    """Caught: a kind of event listed as changing only its own job's row changes what a request that reads the job
+    shows, such as its edge, its producer's row or a held output, and a window shows the old one for good."""
+    opened = open_requests(tmp_path / "host", readers=4, ended=1, held=2)
+
+    def job(store: Store, name: str, request: str, parent: str) -> None:
+        store.insert_queued({
+            "id": name, "project": PROJECT, "store_id": opened.store_id, "request": request, "slot": "compute",
+            "launch": json.loads(launch(opened.store, 10)), "data": {"manifest_root": opened.store},
+        })
+        store.db.execute("INSERT INTO edges(job, parent, publication) VALUES (?, ?, 'key')", (name, parent))
+
+    def bind(store: Store) -> None:
+        store.db.execute(
+            "UPDATE edges SET satisfied=1, authenticated_completion=1, binding='{\"bound\": 1}' WHERE job='reader-1'",
+        )
+        store.append(store.get("reader-1"), "dependency_bound", {"bound": 1})
+
+    def release(store: Store) -> None:
+        held = HeldOutputs(store.db, tmp_path / "held")
+        store.db.execute("DELETE FROM job_reads WHERE request='evaluate:held-0'")
+        assert [released[1] for released in held.release()] == ["evaluate:held-0"]
+
+    def hold(store: Store) -> None:
+        source = tmp_path / "output"
+        source.write_bytes(b"output")
+        store.held.install(opened.store_id, PRODUCER, "out", "out", "producer", source, "ab" * 32, 6)
+        store.finished(store.get("producer"), {"outcome": "succeeded"})
+
+    script: dict[str, Write] = {
+        "admit": lambda store: job(store, "late", "evaluate:late", "producer"),
+        "start": lambda store: (
+            store.db.execute("UPDATE jobs SET state='assigned' WHERE id='late'"), store.ingest(store.get("late"), "accepted", {}),
+        ),
+        **{kind: _ingest("producer", kind, **data) for kind, data in _OWN.items()},
+        "host_resumed": lambda store: store.append(store.get("producer"), "host_resumed", {"seconds": 3}),
+        "publication": _ingest("producer", "publication", key="key", checkpoint={"completed_updates": 2}),
+        "bind": bind,
+        "stop running": lambda store: store.stop(["late"], "checkpoint"),
+        "stop queued": lambda store: store.stop(["reader-2"], "force"),
+        "succeed with a held output": hold,
+        "reuse": lambda store: store.finished(store.get("reader-0"), {"outcome": "reused", "retained_attempt": "ended-0"}),
+        "fail": lambda store: store.finished(store.get("reader-3"), {"outcome": "failed"}),
+        "dismiss": lambda store: store.record_put("activity/seen/reader-3", {"seen": True}),
+        "release": release,
+        "admit again": lambda store: job(store, "again", "evaluate:reader-3", "producer"),
+    }
+    readers = [f"evaluate:reader-{n}" for n in range(4)]
+    _check_each_write(
+        opened.database, project=PROJECT, root=opened.store, store_id=opened.store_id, script=script, asked={
+            "readers": [*readers, "evaluate:late"], "summaries": [f"analyze:summary-{n}" for n in range(4)],
+            "every request": [PRODUCER, *readers, "evaluate:late", "evaluate:held-0", "evaluate:held-1"],
+        },
+    )
+
+
+def test_a_progress_event_of_a_train_changes_nothing_an_evaluate_waiting_on_its_checkpoints_shows(
+    inline_host: HostClient, tmp_path,
+):
+    """Caught: what a waiting Evaluate shows of the update it waits for is derived from its Train's progress, whose
+    events do not make a backend read the Evaluate again, so the window shows an old one."""
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    save_project(folders.root / "series", Project.model_validate(definition([{"at": 1}, {"at": 2}, {"at": 4}])))
+    plan = folders.read_plan("series", revision=None)
+    inline_host.policy(compute=1)
+    release = tmp_path / "release"
+    blocker = inline_job("occupy", held_until_released(release))
+    admit(inline_host, blocker.id, blocker)
+    wait_until(lambda: job_row(inline_host, blocker.id, "running"))
+    database = tmp_path / "host.sqlite"
+    try:
+        items = JobService(inline_host, new_application_registry_bundle()).admit_plan(
+            folders, plan, run_keys=tuple(run.key for run in plan.plan.runs), token=token("series"),
+        ).items
+        assert {item.disposition for item in items} == {"admitted"}
+        with closing(sqlite3.connect(inline_host.root / "host.sqlite")) as live, closing(sqlite3.connect(database)) as copy:
+            live.backup(copy)
+        inline_host.stop([item.job_id for item in items], "force")
+    finally:
+        release.touch()
+    requests = {run.kind: run.request_id for run in plan.plan.runs}
+    with closing(sqlite3.connect(database)) as db:
+        (train,) = db.execute("SELECT id FROM jobs WHERE request=?", (requests["train"],)).fetchone()
+    root = str(plan.store_path)
+
+    def start(store: Store) -> None:
+        store.db.execute("UPDATE jobs SET state='assigned' WHERE id=?", (train,))
+        store.ingest(store.get(train), "accepted", {})
+
+    def waits(update: int) -> Write:
+        def check(store: Store) -> None:
+            snapshot = CountedHost(database).jobs_snapshot(
+                project=plan.project_id, requests=[requests["evaluate"]], include_launch=True, checkpoint_progress_root=root,
+            )
+            (evaluate,) = [job for job in snapshot["jobs"] if job["request"] == requests["evaluate"]]
+            assert evaluate["checkpoint_progress"]["pending"]["next_update"] == update
+        return check
+
+    _check_each_write(
+        database, project=plan.project_id, root=root, store_id=ImmutableArtifactBlobProvider(root).read_store_id(),
+        asked={"evaluate": [requests["evaluate"]], "both": sorted(requests.values())}, script={
+            "start": start, "waits for the first": waits(2),
+            **{kind: _ingest(train, kind, **data) for kind, data in _OWN.items()},
+            "a saved update": _ingest(train, "publication", key="checkpoint:2", checkpoint={"completed_updates": 2}),
+            "waits for the next": waits(4),
+        },
+    )

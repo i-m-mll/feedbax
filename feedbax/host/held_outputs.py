@@ -14,6 +14,7 @@ from its last renewal, and does not expire while a job of its request is live.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -21,6 +22,7 @@ import time
 
 from feedbax._atomic import sync_directory
 from feedbax.host.bindings import LIVE, readers
+from feedbax.host.records import HeldRequests, HeldTotals
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
 
 HELD_DIRECTORY = "held"
@@ -46,26 +48,29 @@ _VIEWED = "EXISTS (SELECT 1 FROM viewer_holds hold WHERE hold.store_id = held.st
 _NEEDED = f"({_READ} OR {_VIEWED})"
 
 
-def held_state(db: sqlite3.Connection, store_id: str) -> dict:
-    """What the Host holds, as a plan read and an admission see it: the outputs it holds for the Store `store_id`, by
-    producer request, each one's size by its digest; the bytes of every held object; and of those, the bytes of the objects a run that
-    ended without success needs, which Dismiss would free. Bytes a viewer holds count only among the held."""
-    requests: dict[str, dict[str, int]] = {}
-    sizes: dict[str, int] = {}
-    failed: set[str] = set()
-    for held_store, request, digest, size, read_failed in db.execute(
-        f"SELECT store_id, request, sha256, size, {_READ_FAILED} FROM held_outputs held"
+def held_requests(db: sqlite3.Connection, store_id: str, requests: Iterable[str]) -> HeldRequests:
+    """The outputs the Host holds for the Store `store_id` of each of `requests` that has one, each one's size by its
+    digest. A request's entry changes only with an event of that request: the terminal event of the job that installs
+    its output, and the `RELEASED` event of the release that deletes it."""
+    held: HeldRequests = {}
+    for request, digest, size in db.execute(
+        """SELECT held.request, held.sha256, held.size FROM json_each(?) asked
+           CROSS JOIN held_outputs held ON held.store_id=? AND held.request=asked.value""",
+        (json.dumps(sorted(requests)), store_id),
     ):
-        if held_store == store_id:
-            requests.setdefault(request, {})[digest] = size
-        sizes[digest] = size
-        if read_failed:
-            failed.add(digest)
-    return {
-        "requests": requests, "bytes": sum(sizes.values()),
-        "failed_bytes": sum(size for digest, size in sizes.items() if digest in failed),
-    }
+        held.setdefault(request, {})[digest] = size
+    return held
 
+
+def held_totals(db: sqlite3.Connection) -> HeldTotals:
+    """The bytes of every object the Host holds, and of those, the bytes of the objects a run that ended without
+    success needs, which Dismiss would free. Bytes a viewer holds count only among the held."""
+    total, failed = db.execute(
+        f"""SELECT coalesce(sum(size), 0), coalesce(sum(size) FILTER (WHERE read_failed), 0) FROM (
+                SELECT max(size) AS size, max({_READ_FAILED}) AS read_failed FROM held_outputs held GROUP BY sha256
+            )"""
+    ).fetchone()
+    return {"bytes": total, "failed_bytes": failed}
 
 
 class HeldOutputs:
