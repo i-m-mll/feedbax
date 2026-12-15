@@ -13,7 +13,7 @@ from pydantic_core import to_json
 from feedbax._recent import Recent
 from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.model_attachment import resolve_effective_model
-from feedbax.contracts.identity import content_key, read_payload
+from feedbax.contracts.identity import content_key, read_payload, shared_by_content
 from feedbax.contracts.stored_members import scoped_set_member_id
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.contracts.expression_storage import lower_expression, rename_expression_references
@@ -970,7 +970,7 @@ def place_in_trials(
     """`lower_trial_sets`, or `lower_trial_interventions` without ``sets``, once for the Models that differ only in the
     fields of components that no entry of the Sets names."""
     fields, read = sets if sets is not None else ({}, None)
-    named: set[tuple[str, ...]] = set()
+    named: frozenset[tuple[str, ...]] = frozenset()
     documents = []
     for axis, placement in sorted(fields.items()):
         assert read is not None
@@ -980,7 +980,7 @@ def place_in_trials(
             break  # The lowering states why the Set cannot be read.
         labelled = read(placement.axis.set) if labels is not None and placement.axis.label is None else None
         documents.append((set_key, labelled.label if labelled is not None else None))
-        named.update(json_pointer_parts(path) for entry in document.entries.values() for path in entry.differences)
+        named |= frozenset(json_pointer_parts(path) for entry in document.entries.values() for path in entry.differences)
     part = _placed_part(model, named)
     key = (
         components, functions, content_key(part), content_key(task), content_key(fields), tuple(documents),
@@ -1007,7 +1007,11 @@ def place_in_trials(
     return _with_fields(placed_model, part, model), placed_task, dict(origins)
 
 
-def _placed_part(model: ModelDocument, named: set[tuple[str, ...]]) -> ModelDocument:
+_PARTS: Recent[tuple, ModelDocument] = Recent(512)
+
+
+@shared_by_content(_PARTS)
+def _placed_part(model: ModelDocument, named: frozenset[tuple[str, ...]]) -> ModelDocument:
     """``model`` with no fields in each causal component that no path of ``named`` reaches. A curl field keeps its own,
     whose activation an entry's links can switch."""
     def part(interior: GraphInterior, scope: tuple[str, ...]) -> GraphInterior:

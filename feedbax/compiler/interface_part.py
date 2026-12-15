@@ -76,7 +76,11 @@ def interface_model(model: ModelDocument, graph: GraphSpec | None = None) -> Int
     With the ``graph`` it was lowered to, a component the graph leaves out keeps its fields: its signals are resolved
     from them.
     """
-    return InterfaceModel(model.model_copy(update={"interior": _interior_part(model.interior, graph)}))
+    key = (interface_model, content_key(model), content_key(graph))
+    if (part := _PARTS.get(key)) is None:
+        part = InterfaceModel(model.model_copy(update={"interior": _interior_part(model.interior, graph)}))
+        _PARTS.put(key, part)
+    return part
 
 
 @shared_by_content(_PARTS)
