@@ -89,3 +89,29 @@ def test_an_evaluate_in_an_unmasked_model_feels_the_push_its_controllers_produce
         with jobs.read_evaluation_result(store=plan.store_path, job_id=admitted.job_id).open() as dataset:
             speeds[name] = float(np.sqrt(dataset.data("objective/terms/terminal_velocity").item()))
     assert speeds == pytest.approx({"open": 0.59, "masked": 0.59}, rel=1e-3)
+
+
+def test_an_evaluate_rolls_out_the_plant_of_the_model_it_names(inline_host, tmp_path):
+    """Caught: a component that holds no learned value restored with its producer's configuration.
+    The producer's plant is twice as heavy as the named Model's, which is the 0.59 m/s case above."""
+    registry = application_registries()
+    folders = ProjectFolderService(tmp_path / "projects", registry)
+    raw = _project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["documents"]["masked"]["differences"] = {
+        "/interior/components/plant/fields": {"value": {"B": [[0.0, 0.0], [0.0, 0.0], [0.5, 0.0], [0.0, 0.5]]}},
+    }
+    raw["steps"] = {name: raw["steps"][name] for name in ("synthesize-masked", "evaluate-masked")}
+    save_project(folders.root / "heavy-producer", Project.model_validate(raw))
+    plan = folders.read_plan("heavy-producer", revision=None)
+    assert not plan.plan.diagnostics, plan.plan.diagnostics
+    jobs = JobService(inline_host, registry)
+    for step in raw["steps"]:
+        (admitted,) = jobs.admit_plan(
+            folders, plan, run_keys=(RunKey("default", step, "default"),), token=token(step),
+        ).items
+        assert admitted.disposition == "admitted", admitted
+        job = ended(inline_host, admitted.job_id)
+        assert job["state"] == "succeeded", job["outcome"]
+    with jobs.read_evaluation_result(store=plan.store_path, job_id=admitted.job_id).open() as dataset:
+        speed = float(np.sqrt(dataset.data("objective/terms/terminal_velocity").item()))
+    assert speed == pytest.approx(0.59, rel=1e-3)

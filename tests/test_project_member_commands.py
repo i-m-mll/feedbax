@@ -14,7 +14,6 @@ from tests.support.saved_project import save_project
 from tests.support.managed_train_fixture import managed_evaluation_step
 from tests.support.document_train_pair import authored_documents, document_project
 from tests.support.project_history_replay import DECLARATION, replay_body
-from tests.support.refusals import placed
 
 PROJECT = "documents"
 URL = f"/api/projects/{PROJECT}"
@@ -379,31 +378,31 @@ def test_a_document_label_changes_no_key_reference_or_request(based):
     assert _requests(folders, detached["revision"]) == requests
 
 
-def test_detach_stores_a_problem_for_the_evaluation_that_loses_its_model_base(based):
+def test_detach_leaves_the_evaluation_that_reads_the_model_running(based):
     client, folders = based
     raw = _snapshot(client)["project"]
     raw["steps"]["baseline"] = managed_evaluation_step("train")
     raw["steps"]["baseline"]["base"]["inline"]["trial_documents"] = {"model": {"document": "model-2"}}
-    # A based document no evaluation's relation passes through may be detached.
-    raw["documents"]["model-4"] = deepcopy(raw["documents"]["model-2"])
     save_project(folders.root / PROJECT, Project.model_validate(raw))
     snapshot = _snapshot(client)
-    assert not folders.read_plan(PROJECT, revision=snapshot["revision"]).plan.diagnostics
+
+    def requests(revision):
+        plan = folders.read_plan(PROJECT, revision=revision).plan
+        assert not plan.diagnostics
+        return {run.key: run.request_id for run in plan.runs}
+
+    before = requests(snapshot["revision"])
     detached = _command(client, snapshot, {"kind": "detach", "member": "model-2"})
     saved = _snapshot(client)
     assert "base" not in saved["project"]["documents"]["model-2"]
-    assert any(
-        placed(item, "step") == "baseline" and placed(item, "path") == "payload.trial_documents.model"
-        for item in detached["problems"]
-    )
+    assert not detached["problems"]
+    assert requests(saved["revision"]) == before
     state = client.post(f"{URL}/model/evaluate-model", json={
         "revision": saved["revision"], "scope": {"kind": "step"},
         "run": {"variant": "default", "step": "baseline", "row": "default"},
     })
     assert state.status_code == 200, state.text
-    assert state.json().get("resolved_model") is None
-    assert any(placed(item, "path") == "payload.trial_documents.model" for item in state.json()["problems"])
-    assert any(run.key.step == "train" for run in folders.read_plan(PROJECT, revision=saved["revision"]).plan.runs)
+    assert state.json()["resolved_model"] is not None and not state.json()["problems"]
 
 
 def _train_reads(client, snapshot, trial_documents):

@@ -10,7 +10,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from operator import attrgetter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from feedbax.contracts.canonical_json import canonical_json_v1_bytes
 from feedbax.contracts.model_attachment import is_generated_attachment_node
@@ -190,6 +190,55 @@ def checkpoint_transfer(
             for symbol in after.keys() - before.keys()
         )
     return CheckpointTransfer(frozenset(fresh), frozenset(leaves.keys() - sources))
+
+
+@dataclass(frozen=True)
+class NoPlace:
+    """A component one of two graphs holds learned values for and the other cannot take or give them at.
+
+    ``held`` says whether the values' own graph has it; otherwise the destination asks for values no source has."""
+
+    path: tuple[str, ...]
+    held: bool
+    reason: Literal["absent", "type", "values"]
+
+
+def learned_values_place(source: GraphSpec, destination: GraphSpec, components: ComponentRegistry) -> NoPlace | None:
+    """The first component whose learned values do not go from ``source`` to the same key of ``destination``: it needs
+    the same type there, and values of the same names and shapes. Nothing is matched by type, structure or label."""
+    held, places = _learned(source, components), _learned(destination, components)
+    leaves = dict(graph_leaf_specs(destination))
+    for path, (node, values) in sorted(held.items()):
+        if (target := leaves.get(path)) is None:
+            return NoPlace(path, True, "absent")
+        if target.type != node.type:
+            return NoPlace(path, True, "type")
+        if _shapes(places.get(path, (target, {}))[1]) != _shapes(values):
+            return NoPlace(path, True, "values")
+    if unheld := places.keys() - held.keys():
+        return NoPlace(min(unheld), False, "absent")
+    return None
+
+
+def _shapes(values: LearnedShapes | BuildRefusal) -> object:
+    return values if isinstance(values, BuildRefusal) else {name: value.shape for name, value in values.items()}
+
+
+def _learned(
+    graph: GraphSpec, components: ComponentRegistry,
+) -> dict[tuple[str, ...], tuple[ComponentSpec, LearnedShapes | BuildRefusal]]:
+    found = {}
+    for path, node in graph_leaf_specs(graph):
+        if may_hold_learned_values(node, components) and (values := learned_shapes(path[-1], node, components)):
+            found[path] = node, values
+    return found
+
+
+def may_hold_learned_values(node: ComponentSpec, components: ComponentRegistry) -> bool:
+    facts = component_model_facts(node, components)
+    return facts is not None and not facts.is_fixed_configuration(node) and any(
+        value.kind == "parameter" for value in facts.values
+    )
 
 
 def _values(name: str, node: ComponentSpec, components: ComponentRegistry) -> dict[str, _Value] | BuildRefusal:

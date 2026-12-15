@@ -1034,7 +1034,6 @@ export type EvaluateModelState = {
   "resolved_model"?: StoredModelDocument | null;
   "source"?: StudioEvaluateValueSource | null;
   "field_sources"?: Record<string, StudioEvaluateValueSource>;
-  "changed_from"?: string | null;
   "problems"?: Array<Refusal>;
   "ungroup"?: Array<ModelUngroupEligibility>;
 };
@@ -11759,7 +11758,6 @@ export const EvaluateModelStateSchema: z.ZodType<EvaluateModelState> = z.lazy(()
     "resolved_model": z.union([StoredModelDocumentSchema, z.null()]).optional(),
     "source": z.union([StudioEvaluateValueSourceSchema, z.null()]).optional(),
     "field_sources": z.record(z.string(), StudioEvaluateValueSourceSchema).optional(),
-    "changed_from": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
     "problems": z.array(RefusalSchema).optional(),
     "ungroup": z.array(ModelUngroupEligibilitySchema).optional(),
   }).strict()

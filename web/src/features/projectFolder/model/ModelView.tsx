@@ -1192,12 +1192,8 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   }
   const effectiveInterior = effectiveModel ? modelPath(effectiveModel, currentPath).owner.interior : interior;
   const effective = chains(effectiveInterior);
-  /**
-   * The document the shown one's differences are from: its base, or in an evaluation the nearest document the read one
-   * shares with the subject's.
-   */
-  const comparedName = evaluate ? attachments.data?.changed_from ?? undefined
-    : baseOf(saved.project.documents, model?.id);
+  /** The document the shown one's differences are from. */
+  const comparedName = baseOf(saved.project.documents, model?.id);
   const compared = (() => {
     const parsed = comparedName && StoredModelDocumentSchema.safeParse(documentPayload(saved.project.documents, saved.composed, comparedName));
     if (!parsed || !parsed.success) return undefined;
