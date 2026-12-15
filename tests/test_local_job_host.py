@@ -11,12 +11,14 @@ import json
 import os
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import psutil
 import pytest
@@ -36,6 +38,12 @@ from tests.support.inline_host import inline_host_at, serving_at
 
 def _exited(client: HostClient) -> bool:
     return not serving_at(client.root).running()
+
+
+def _wait_until_ended(client: HostClient, workers: list[int]) -> None:
+    """Wait for the Host to exit and for `workers` to end. A Host whose files are being removed answers no reads, so its
+    events are not followed meanwhile, as `wait_until` would."""
+    asyncio.run(wait_until_async(lambda: _exited(client) and all(_ended(pid) for pid in workers)))
 
 
 def _ended(pid: int) -> bool:
@@ -791,8 +799,27 @@ def test_a_host_whose_root_is_removed_exits_with_its_workers(local_host, tmp_pat
         local_host.root.rename(tmp_path / "garbage")
     else:
         shutil.rmtree(local_host.root, ignore_errors=True)
-    assert wait_until(lambda: _exited(local_host) and all(_ended(pid) for pid in workers))
+    _wait_until_ended(local_host, workers)
     shutil.rmtree(tmp_path / "garbage", ignore_errors=True)
+
+
+@pytest.mark.parametrize("database", ["gone", "replaced"])
+def test_a_host_whose_database_is_removed_exits_with_its_workers(local_host, tmp_path, database):
+    """The Host makes a running job's missing delivery folder again, so a deletion of the root can find a folder it had
+    emptied filled, and leave the root without its database. Caught: the Host and its workers ran on there
+    ([issue:19c7ae7])."""
+    job, workers = _started_with_a_live_job(local_host, tmp_path)
+    root = local_host.root
+    if database == "gone":
+        delivery = root / "deliveries" / job.id
+        delivery.rename(tmp_path / "delivery")
+        assert wait_until(delivery.exists)
+        (root / "host.sqlite").unlink()
+    else:
+        shutil.copyfile(root / "host.sqlite", root / "copy")
+        (root / "copy").rename(root / "host.sqlite")
+    _wait_until_ended(local_host, workers)
+    assert root.exists()
 
 
 def test_a_host_whose_worker_folders_go_before_its_root_lasts_until_the_root_does(local_host, tmp_path):
@@ -812,7 +839,7 @@ def test_a_host_whose_worker_folders_go_before_its_root_lasts_until_the_root_doe
         assert wait_until(lambda: job_row(local_host, later.id, "succeeded"))
         assert job_row(local_host, job.id, "running")
         local_host.root.rename(tmp_path / "garbage")
-        assert wait_until(lambda: _exited(local_host) and _ended(busy))
+        _wait_until_ended(local_host, [busy])
     finally:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(busy, signal.SIGKILL)
@@ -837,6 +864,22 @@ def _run_host(tmp_path, probe, *, accepted=None):
             await asyncio.gather(task, return_exceptions=True)
 
     return asyncio.run(main())
+
+
+@pytest.mark.parametrize("keyed", [False, True])
+def test_a_read_that_cannot_open_the_database_fails_alone(tmp_path, monkeypatch, keyed):
+    """Caught: one failed open, as when files run out for a moment, broke every later read of the Host
+    ([issue:19c7ae7])."""
+    from feedbax.host.store import Store
+
+    async def probe(host, _task):
+        with monkeypatch.context() as patched:
+            patched.setattr(Store, "reader", Mock(side_effect=sqlite3.OperationalError("unable to open database file")))
+            with pytest.raises(sqlite3.OperationalError):
+                await host._read(Store.stream_id, keyed=keyed)
+        assert await host._read(Store.stream_id, keyed=keyed) == host.store.instance
+
+    _run_host(tmp_path, probe)
 
 
 def _held(monkeypatch, operation: str, holds) -> tuple["threading.Event", "threading.Event"]:
