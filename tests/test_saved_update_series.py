@@ -18,6 +18,8 @@ from feedbax.contracts.jobs import StudioSavedEvaluationRead
 from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_refs import UpdateSeriesMember
 from feedbax.contracts.refusal import JobMissing, Refused
+from feedbax.host import progress
+from feedbax.host.store import Store
 from feedbax.jobs import JobService
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
@@ -284,6 +286,50 @@ def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trai
         assert corrupt.disposition == "rejected" and "receipt cannot be read" in corrupt.reason
     finally:
         closure_manifest.write_bytes(original)
+
+
+def test_a_train_publishes_each_saved_update_before_it_reports_passing_it(inline_host, tmp_path, monkeypatch):
+    """Caught: a Train, or its Resume, reports progress past an update it saves before it publishes that update, so a
+    waiting Evaluate shows it waits for an update the Train has passed (`feedbax.host.store._pending_checkpoint`
+    reads the publications alone)."""
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setattr(progress, "INTERVAL", 0.0)
+    reported: list[tuple[str, int]] = []
+    ingest = Store.ingest
+
+    def read(store, row, kind, data):
+        """Record what the Host reads of the worker's event log, in the order the worker wrote it."""
+        if row["request"].startswith("train:"):
+            if kind == "progress":
+                reported.append((kind, data["completed"]))
+            elif kind == "publication":
+                reported.append((kind, data["checkpoint_product"]["checkpoint"]["completed_updates"]))
+        return ingest(store, row, kind, data)
+
+    monkeypatch.setattr(Store, "ingest", read)
+    jobs = JobService(inline_host, new_application_registry_bundle())
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    raw = definition([{"every": 2}])
+    raw["steps"]["train"]["base"]["inline"]["training_config"]["n_batches"] = 6
+    save_project(folders.root / "ordered", Project.model_validate(raw))
+    plan = folders.read_plan("ordered", revision=None)
+    (train,) = [run.key for run in plan.plan.runs if run.kind == "train"]
+
+    def check(job: str, state: str, *, passing: int) -> None:
+        row = ended(inline_host, job)
+        assert ("progress", passing) in reported, reported
+        published = set()
+        for kind, update in reported:
+            if kind == "publication":
+                published.add(update)
+            else:
+                assert {saved for saved in (0, 2, 4, 6) if saved < update} <= published, reported
+        assert row["state"] == state, row["outcome"]
+
+    (first,) = jobs.admit_plan(folders, plan, run_keys=(train,), token=token("until"), until=3).items
+    check(first.job_id, "stopped", passing=3)
+    resumed = resume(jobs, plan, first.job_id, token("resume"), guards=no_guards)
+    check(resumed.job_id, "succeeded", passing=6)
 
 
 def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(inline_host, tmp_path, monkeypatch):
