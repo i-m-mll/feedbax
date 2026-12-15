@@ -19,7 +19,7 @@ from feedbax.contracts.jobs import (
 )
 
 if TYPE_CHECKING:
-    from feedbax.desktop.remote_control import RemoteRunsClient
+    from feedbax.desktop.remote_client import RemoteRunsClient
 
 _COMPUTE_SLOTS = TypeAdapter(ComputeSlots)
 
@@ -146,7 +146,7 @@ def _offer_lines(offers: Sequence[RunPodMachineOffer]) -> list[str]:
 
 def _machines(client: RemoteRunsClient, args: argparse.Namespace) -> int:
     from feedbax.contracts.refusal import ProviderNotAnswering, Refused
-    from feedbax.jobs import JobConflict
+    from feedbax.job_requests import JobConflict
 
     try:
         read = client.runpod_machine_offers()
@@ -215,9 +215,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     from feedbax.desktop.release import addressed_home
-    from feedbax.desktop.remote_control import RemoteRunsClient
+    from feedbax.desktop.remote_client import RemoteRunsClient
     from feedbax.contracts.refusal import Refused
-    from feedbax.jobs import JobConflict
+    from feedbax.job_requests import JobConflict
     from feedbax.orchestration.session import SessionError
 
     paths = addressed_home(args.home).paths

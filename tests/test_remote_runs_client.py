@@ -9,9 +9,11 @@ from fastapi import FastAPI
 
 from feedbax.contracts.refusal import Refused
 from feedbax.contracts.jobs import RemoteQuoteRequest, StudioMachineQuoteRow, StudioSavedTrainKey
-from feedbax.desktop.remote_control import RemoteRunsClient, register_remote_runs_control
+from feedbax.desktop.remote_client import RemoteRunsClient
+from feedbax.desktop.remote_control import register_remote_runs_control
 from feedbax.host import HostClient
-from feedbax.jobs import JobConflict, JobService
+from feedbax.job_requests import JobConflict
+from feedbax.jobs import JobService
 from feedbax.orchestration.session import SessionError
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
