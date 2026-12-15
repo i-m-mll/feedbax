@@ -15,11 +15,9 @@ from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_t
 from feedbax.compiler.model_document import (
     ModelCompilationProblem, complete_model_fields, lower_model_document, model_input_prototypes,
 )
-from feedbax.compiler.model_attachment import resolve_effective_model
 from feedbax.contracts import request_identity
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.studio_place import StudioModelPlace
-from feedbax.contracts.model_attachment import MODEL_ATTACHMENT_BATCHES
 from feedbax.contracts.expression_values import LENGTH, TIME, ValueBase, ValueType
 from feedbax.contracts.graph import GraphSpec, StudioTaskBindingSpec
 from feedbax.examples import load_shipped_projects
@@ -1663,22 +1661,6 @@ def _swept_attachments(raw, step, wire, attachments):
             "value": {**attachments, **authored.get("attachments", {})},
         },
     }}}}}}
-
-
-def test_evaluate_attachment_order_follows_effective_graph():
-    raw = model_project()
-    owner = attachment_owner("carry")
-    records = [
-        add_attachment(owner, "first", None),
-        add_attachment(owner, "second", None, 0.25),
-        add_attachment(owner, "following", "carry"),
-    ]
-    source = StoredModelDocument.model_validate(raw["documents"]["reach-model"]["payload"]).lower()
-    resolved = resolve_effective_model(
-        source, installed_component_registry(), tuple(MODEL_ATTACHMENT_BATCHES.validate_python({"step": records})["step"]),
-    )
-    controller = resolved.interior.components["wrapper"].interior.components["controller"]
-    assert [item.id for item in controller.interior.wires["carry"].attachments] == ["first", "second", "carry", "following"]
 
 
 @pytest.mark.parametrize("path", ["model_attachments.step", "model_attachments"])

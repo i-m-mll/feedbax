@@ -251,3 +251,26 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(inline_ho
             "revision": revision, "job_id": baseline_job["id"], "key": key("baseline"), "show": {"kind": "trial", "id": "0"},
         }))
         np.testing.assert_array_equal(replay["state_time"], actual["state_time"])
+
+    # An Evaluate of another Model reads that Model's inputs, whatever the loaded one needs.
+    others = folders.read("receiver").project.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    push = {"label": "Push", "type": {"shape": [2]}}
+    noise = port("motor-noise", "output")
+    for name, differences in (
+        ("pushed", {"/ports/inputs/push": {"value": push},
+                    "/interior/wires/noise-wire/source": {"value": {"owner": "inputs", "port": "push"}}}),
+        ("aimless", {"/ports/inputs/task-input": {"op": "remove"}, "/interior/wires/task-wire/source": {"value": noise}}),
+    ):
+        others["documents"][name] = {
+            "label": name.title(), "schema": model["schema"], "base": {"document": model_name}, "differences": differences,
+        }
+        others["steps"][name] = deepcopy(loaded_baseline)
+        others["steps"][name]["base"]["inline"]["trial_documents"] = {"model": {"document": name}}
+    others["steps"]["aimless"]["base"]["inline"]["params"].pop("input_bindings")
+    save_project(folders.root / "receiver", Project.model_validate(others))
+    plan = folders.read_plan("receiver", revision=None).plan
+    assert [problem for problem in plan.diagnostics if problem.step in {"pushed", "aimless"}] == []
+    assert {run.key.step: [(problem.path, problem.refusal.text()) for problem in run.problems]
+            for run in plan.runs if run.key.step in {"pushed", "aimless"}} == {
+        "pushed": [("/inputs/task", "Model input 'Push' needs a Task signal.")], "aimless": [],
+    }

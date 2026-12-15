@@ -46,24 +46,19 @@ def test_external_owner_trains_checkpoints_and_records_an_evaluate_difference(ho
     component.update(type=owner_type, revision=1)
     # The registered readout declares its input width. The replaced builtin derives it from the wire.
     component["fields"]["input_size"] = components["cell"]["fields"]["hidden_size"]
-    address = {"composites": []}
     raw["steps"]["evaluate"] = managed_evaluation_step("train")
-    read_changed_model(raw, "evaluate", [
-        {
-            "op": "add_component",
-            "address": address | {"element": {"kind": "component", "id": "probe"}},
-            "component": {
-                "kind": "leaf", "label": "Probe", "type": "entry_point_provider.ScaledRecord", "revision": 1,
-                "fields": {"gain": 0.5},
-            },
-        },
-        {
-            "op": "add_wire",
-            "address": address | {"element": {"kind": "wire", "id": "measure"}},
+
+    def add_probe(payload):
+        payload["interior"]["components"]["probe"] = {
+            "kind": "leaf", "label": "Probe", "type": "entry_point_provider.ScaledRecord", "revision": 1,
+            "fields": {"gain": 0.5},
+        }
+        payload["interior"]["wires"]["measure"] = {
             "source": {"owner": "component", "component": "readout", "port": "output"},
             "target": {"owner": "component", "component": "probe", "port": "input"},
-        },
-    ], base=model_name, components=registry.components)
+        }
+
+    read_changed_model(raw, "evaluate", add_probe, base=model_name, components=registry.components)
     folders = ProjectFolderService(tmp_path / "projects", registry)
     project = "installed-owner"
     save_project(folders.root / project, Project.model_validate(raw))

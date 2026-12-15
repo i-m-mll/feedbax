@@ -15,7 +15,9 @@ from typing import TYPE_CHECKING, Literal
 from feedbax.contracts.canonical_json import canonical_json_v1_bytes
 from feedbax.contracts.model_attachment import is_generated_attachment_node
 from feedbax.contracts.model_occurrence import graph_leaf_specs
-from feedbax.contracts.model_values import component_model_facts, model_owner_class, model_value_schema
+from feedbax.contracts.model_values import (
+    component_model_facts, model_array_dtype_fits, model_owner_class, model_value_schema,
+)
 from feedbax.contracts.semantic_values import semantic_key
 
 if TYPE_CHECKING:
@@ -138,8 +140,29 @@ class CheckpointTransfer:
 @dataclass(frozen=True)
 class _Value:
     schema: str
+    """The value's schema, which with its kind also settles how it is stored."""
     shape: ValueShape | None
     """None for a scalar source value."""
+
+
+def _values_misfit(
+    source: ComponentSpec, held: Mapping[str, _Value], destination: ComponentSpec, places: Mapping[str, _Value],
+) -> tuple[Literal["revision", "schema", "shape", "dtype"], str] | None:
+    """Why the values ``source`` holds do not go to ``destination``, and the first that does not: what a restore
+    verifies, read before one. ``places`` may hold more."""
+    stated = {node.revision for node in (source, destination)} - {None}
+    if destination.type == source.type and len(stated) > 1:
+        return "revision", ""
+    for symbol, value in held.items():
+        if (place := places.get(symbol)) is None or place.schema != value.schema:
+            return "schema", symbol
+        if place.shape == value.shape:
+            continue
+        if place.shape is None or value.shape is None or place.shape.shape != value.shape.shape:
+            return "shape", symbol
+        if not model_array_dtype_fits(value.shape.dtype, place.shape.dtype):
+            return "dtype", symbol
+    return None
 
 
 def checkpoint_transfer(
@@ -158,33 +181,36 @@ def checkpoint_transfer(
             if is_generated_attachment_node(path[-1], node.type) and not learned:
                 continue
             return Misfit((), f"{'.'.join(path)} is in the checkpoint and not in this Model.")
-        if target.type == node.type:
-            if target.revision != node.revision:
-                return Misfit(path, f"{node.type} in the checkpoint, {target.type} here.")
-            if not learned or target.params == node.params or facts.is_fixed_configuration(target):
-                continue
+        if target.type == node.type and (
+            target.revision == node.revision or None in (target.revision, node.revision)
+        ) and (
+            not learned or target.params == node.params or facts.is_fixed_configuration(target)
+        ):
+            continue
         before = _values(path[-1], node, components)
         if isinstance(before, BuildRefusal):
             return Misfit(path, before.reason)
         after = _values(path[-1], target, components)
         if isinstance(after, BuildRefusal):
             return Misfit(path, after.reason)
-        for symbol, value in before.items():
-            if (match := after.get(symbol)) is None or match.schema != value.schema:
+        if (misfit := _values_misfit(node, before, target, after)) is not None:
+            kind, symbol = misfit
+            if kind == "revision":
+                return Misfit(path, f"{node.type} in the checkpoint, {target.type} here.")
+            if kind == "schema":
                 return Misfit(path, f"{symbol} is in the checkpoint and not in this component.")
-            if match.shape != value.shape:
-                changed = sorted(
-                    field for field in node.params.keys() | target.params.keys()
-                    if node.params.get(field) != target.params.get(field)
-                ) if target.type == node.type else ()
-                return Misfit(path, "; ".join((
-                    f"{symbol} is {_shown(value.shape)} in the checkpoint and {_shown(match.shape)} here",
-                    *(
-                        f"{field} is {json.dumps(node.params.get(field))} in the checkpoint and "
-                        f"{json.dumps(target.params.get(field))} here"
-                        for field in changed
-                    ),
-                )) + ".")
+            changed = sorted(
+                field for field in node.params.keys() | target.params.keys()
+                if node.params.get(field) != target.params.get(field)
+            ) if target.type == node.type else ()
+            return Misfit(path, "; ".join((
+                f"{symbol} is {_shown(before[symbol].shape)} in the checkpoint and {_shown(after[symbol].shape)} here",
+                *(
+                    f"{field} is {json.dumps(node.params.get(field))} in the checkpoint and "
+                    f"{json.dumps(target.params.get(field))} here"
+                    for field in changed
+                ),
+            )) + ".")
         fresh.update(
             semantic_key("model", "value", path, symbol)
             for symbol in after.keys() - before.keys()
@@ -200,38 +226,50 @@ class NoPlace:
 
     path: tuple[str, ...]
     held: bool
-    reason: Literal["absent", "type", "values"]
+    reason: Literal["absent", "type", "revision", "shape", "dtype"]
+
+
+def is_learned_value(graph: GraphSpec, path: tuple[str, ...], field: str, components: ComponentRegistry) -> bool:
+    """Whether ``field`` of the component at ``path`` states where a learned value of ``graph`` starts."""
+    node = dict(graph_leaf_specs(graph)).get(path)
+    if node is None or not may_hold_learned_values(node, components):
+        return False
+    shapes = learned_shapes(path[-1], node, components)
+    return not isinstance(shapes, BuildRefusal) and field in shapes
 
 
 def learned_values_place(source: GraphSpec, destination: GraphSpec, components: ComponentRegistry) -> NoPlace | None:
     """The first component whose learned values do not go from ``source`` to the same key of ``destination``: it needs
-    the same type there, and values of the same names and shapes. Nothing is matched by type, structure or label."""
+    the same type there, and to take every value as a restore verifies it. Nothing is matched by type, structure or
+    label."""
     held, places = _learned(source, components), _learned(destination, components)
     leaves = dict(graph_leaf_specs(destination))
-    for path, (node, values) in sorted(held.items()):
+    for path, node in sorted(held.items()):
         if (target := leaves.get(path)) is None:
             return NoPlace(path, True, "absent")
         if target.type != node.type:
             return NoPlace(path, True, "type")
-        if _shapes(places.get(path, (target, {}))[1]) != _shapes(values):
-            return NoPlace(path, True, "values")
+        before, after = (_values(path[-1], item, components) for item in (node, target))
+        if isinstance(before, BuildRefusal) or isinstance(after, BuildRefusal):
+            if before == after:
+                continue
+            return NoPlace(path, True, "shape")
+        if misfit := _values_misfit(node, before, target, after):
+            kind, _ = misfit
+            return NoPlace(path, True, "shape" if kind == "schema" else kind)
+        if after.keys() - before.keys():
+            return NoPlace(path, True, "shape")
     if unheld := places.keys() - held.keys():
         return NoPlace(min(unheld), False, "absent")
     return None
 
 
-def _shapes(values: LearnedShapes | BuildRefusal) -> object:
-    return values if isinstance(values, BuildRefusal) else {name: value.shape for name, value in values.items()}
-
-
-def _learned(
-    graph: GraphSpec, components: ComponentRegistry,
-) -> dict[tuple[str, ...], tuple[ComponentSpec, LearnedShapes | BuildRefusal]]:
-    found = {}
-    for path, node in graph_leaf_specs(graph):
-        if may_hold_learned_values(node, components) and (values := learned_shapes(path[-1], node, components)):
-            found[path] = node, values
-    return found
+def _learned(graph: GraphSpec, components: ComponentRegistry) -> dict[tuple[str, ...], ComponentSpec]:
+    """The components of ``graph`` that hold learned values."""
+    return {
+        path: node for path, node in graph_leaf_specs(graph)
+        if may_hold_learned_values(node, components) and learned_shapes(path[-1], node, components)
+    }
 
 
 def may_hold_learned_values(node: ComponentSpec, components: ComponentRegistry) -> bool:

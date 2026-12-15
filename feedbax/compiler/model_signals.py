@@ -521,6 +521,23 @@ def wire_label(
     return f"{_wire_end_label(owner, wire.source, source)} → {_wire_end_label(owner, wire.target, target)}"
 
 
+def authored_wire_label(
+    model: ModelDocument, scope: tuple[str, ...], wire_id: str, authority: ModelRegistryPorts,
+) -> str | None:
+    """The label of a wire of ``model``, or None where it has no such wire."""
+    owner: ModelDocument | CompositeComponent = model
+    for name in scope:
+        if not isinstance(child := owner.interior.components.get(name), CompositeComponent):
+            return None
+        owner = child
+    if (wire := owner.interior.wires.get(wire_id)) is None:
+        return None
+    return wire_label(owner, wire_id, (
+        _display_port_label(owner, wire.source, "output", authority),
+        _display_port_label(owner, wire.target, "input", authority),
+    ))
+
+
 def delay_carry_label(
     owner: ModelDocument | CompositeComponent, wire_id: str, delay_id: str, authority: ModelRegistryPorts,
 ) -> str | None:

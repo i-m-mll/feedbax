@@ -10,7 +10,7 @@ from feedbax.compiler.model_attachment import lower_model_difference_values, res
 from feedbax.compiler.model_document import ModelCompilationProblem
 from feedbax.compiler.model_edit import model_ungroup_eligibility
 from feedbax.contracts.project_resolution import diagnostic_refusal
-from feedbax.contracts.model_attachment import MODEL_ATTACHMENTS, MODEL_DIFFERENCE_BATCHES, AttachmentDifference
+from feedbax.contracts.model_attachment import MODEL_ATTACHMENTS, MODEL_DIFFERENCE_BATCHES
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import (
     STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument, authored_model_payload, model_keyed_collection,
@@ -155,9 +155,7 @@ def read_evaluate_model(
         for batch, records in effective.items():
             for index, record in enumerate(records):
                 site = ("payload", MODEL_ATTACHMENTS, batch, str(index))
-                origin = definition.sources.get(pointer((*site, "value"))) or definition.sources.get(
-                    pointer((*site, "op")),
-                )
+                origin = definition.sources.get(pointer((*site, "value")))
                 if origin is not None:
                     field_sources[record.address.to_text()] = evaluate_value_source(
                         selected, origin, variant=key.variant, evaluate_step=key.step,
@@ -165,7 +163,6 @@ def read_evaluate_model(
     return EvaluateReading(EvaluateModelState(
         revision=body.revision,
         editable=editable,
-        effective=tuple(record for record in differences if isinstance(record, AttachmentDifference)),
         resolved_model=StoredModelDocument.from_lowered(resolved, components) if resolved is not None else None,
         ungroup=model_ungroup_eligibility(resolved) if resolved is not None else (),
         source=source,

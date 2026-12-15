@@ -1030,7 +1030,6 @@ export type EvaluateModelRequest = {
 export type EvaluateModelState = {
   "revision": Sha256;
   "editable": boolean;
-  "effective": Array<AddModelAttachment | ChangeModelAttachment | RemoveModelAttachment>;
   "resolved_model"?: StoredModelDocument | null;
   "source"?: StudioEvaluateValueSource | null;
   "field_sources"?: Record<string, StudioEvaluateValueSource>;
@@ -11757,7 +11756,6 @@ export const EvaluateModelStateSchema: z.ZodType<EvaluateModelState> = z.lazy(()
   z.object({
     "revision": Sha256Schema,
     "editable": z.boolean(),
-    "effective": z.array(z.union([AddModelAttachmentSchema, ChangeModelAttachmentSchema, RemoveModelAttachmentSchema])),
     "resolved_model": z.union([StoredModelDocumentSchema, z.null()]).optional(),
     "source": z.union([StudioEvaluateValueSourceSchema, z.null()]).optional(),
     "field_sources": z.record(z.string(), StudioEvaluateValueSourceSchema).optional(),
