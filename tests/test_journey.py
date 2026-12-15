@@ -213,7 +213,7 @@ def _activity(journey: Journey) -> tuple[set[tuple[str, str]], dict, set[str]]:
     plan = journey.succeeds("store", "gc", ".", "--keep", "none")
     return (
         {(str(job["id"]), str(job["state"])) for job in cast(list[dict[str, Any]], snapshot["jobs"])},
-        {name: plan[name] for name in ("due", "waiting", "frees")},
+        {name: plan[name] for name in ("due", "waiting", "removes")},
         {binding.job for binding in journey.host.bindings(key, str(journey.store.root))},
     )
 

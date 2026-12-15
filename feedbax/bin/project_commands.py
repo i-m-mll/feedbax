@@ -454,15 +454,25 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
         "gc",
         help=(
             "Show the collection plan: past results due, those not yet due, unreferenced objects, crash leftovers and "
-            "the removals the trash has held for its period. What it removes goes to the trash; space is freed when "
-            "the trash is emptied."
+            "the removals the trash has held for its period. What a plan removes goes to the trash and frees nothing "
+            "until the trash is deleted: by --apply once the project's Keep Removed period has passed, or at once by "
+            "--empty."
         ),
     )
     gc.add_argument(
         "--keep", metavar="DAYS", help="Keep past results this many days (or none) instead of the project's setting.",
     )
-    gc.add_argument("--apply", metavar="PLAN_ID", help="Remove what the plan with this id lists, and empty its removals.")
-    gc.add_argument("--empty", action="store_true", help="Delete everything the trash holds now.")
+    gc.add_argument(
+        "--apply", metavar="PLAN_ID",
+        help=(
+            "Move what the plan with this id lists to the trash, which holds it for the project's Keep Removed "
+            "period (none deletes it at once), and delete the earlier removals whose period has passed. Only "
+            "deleting frees space."
+        ),
+    )
+    gc.add_argument(
+        "--empty", action="store_true", help="Delete everything the trash holds now, whatever its age, freeing its space.",
+    )
     json_argument(gc)
     project_argument(gc)
 
@@ -480,7 +490,8 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
         "retire",
         help=(
             "Remove chosen attempts and what only they reach from the Store, into the trash; without --apply, show "
-            "the plan. Space is freed when the trash is emptied."
+            "the plan. What it removes frees nothing until the trash is deleted: by gc --apply once the project's Keep "
+            "Removed period has passed, or at once by gc --empty."
         ),
     )
     retire.add_argument("--attempt", action="append", default=[], metavar="ID", help="Retire this attempt.")
