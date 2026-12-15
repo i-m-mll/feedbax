@@ -37,8 +37,10 @@ from feedbax.contracts.request_specs import TrialDocuments
 from feedbax.contracts.jobs import JobStatus
 from feedbax.contracts.model_address import _address_text
 from feedbax.contracts.model_document import ModelDocument
+from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.expression_check import CHECKED
 from feedbax.contracts.expression_text import _parsed_stored_text, parse_stored_expression
+from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.project import Project
 from feedbax.contracts.studio_project import StudioProjectFilePatch, StudioProjectPatchBatch
 from feedbax.contracts.train_guard import Guard
@@ -59,6 +61,7 @@ from feedbax.planner.trial_names import trial_labels
 from feedbax.project_folder import _SAVED_PLAN_CACHE_SIZE, ProjectFolder
 from feedbax.result_accounts import EvaluationDetail
 from feedbax.web.app import create_app
+from feedbax.web.services.figure_choices import figure_port
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import step_trials
 from tests.support.hang import HANG_SECONDS
@@ -4386,6 +4389,24 @@ def test_a_steps_trials_are_compared_and_named_once_whatever_the_runs_and_result
     small, more_runs, more_trials = read(50, 3), read(50, 6), read(100, 3)
     assert small == more_runs, (small, more_runs)
     assert 0 < more_trials[0] <= 2.1 * small[0] and more_trials[1] == small[1], (small, more_trials)
+
+
+def test_a_figures_listed_values_are_compared_once_whatever_their_number():
+    """Caught: a port's choices that search the values already listed for each value of a coordinate, as a trial's id."""
+    def compared(trials: int) -> int:
+        ids = tuple(_CountedId(f"trial-{number}") for number in range(trials))
+        field = FieldDescriptor(dtype="text", dims=("trial",), label="Trial").model_copy(update={"inline_values": ids * 2})
+        port = DatasetPort(
+            schema_ids=("feedbax.test",), coordinates={"trial": field}, value_labels={"trial": {str(id): str(id) for id in ids}},
+        )
+        _CountedId.compared = 0
+        (choice,) = figure_port(port).selection
+        found = _CountedId.compared
+        assert [each.value for each in choice.values.values] == list(ids)
+        return found
+
+    small, large = compared(50), compared(100)
+    assert large <= 2.1 * small + 10, (small, large)
 
 
 def test_a_window_reads_the_detail_of_the_evaluate_runs_it_shows_and_no_others(tmp_path, monkeypatch, inline_host):
