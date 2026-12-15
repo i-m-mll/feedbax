@@ -389,7 +389,7 @@ def _term_step(term, paths, fixed, measure_inputs, weight_inputs, weight_is_step
     """One step of a term's scan over a trial."""
     measure_state, weight_state = states
     sample, environment, mask, local, fraction = data
-    values = fixed | environment
+    values = fixed | environment | {"t": local}
     measure_step = measure_inputs._replace(values=values, step=sample, defined=mask)
     points = term.measure.observe_points(measure_step, measure_state, paths)
     measure, measure_state = term.measure.evaluate_step(measure_step, measure_state)
@@ -397,7 +397,7 @@ def _term_step(term, paths, fixed, measure_inputs, weight_inputs, weight_is_step
     if weight_is_step:
         weight, weight_state = term.weight.evaluate_step(
             weight_inputs._replace(
-                values=values | {"u": fraction, "t": local, "T": duration},
+                values=values | {"u": fraction, "T": duration},
                 step=sample,
                 defined=mask,
             ),
@@ -495,11 +495,12 @@ def _ordered_sum(values):
 
 _SCALAR = ValueType(base=ValueBase.REAL)
 _TIME = ValueType(base=ValueBase.REAL, dimensions=TIME)
+_LOCAL_TIME = ScopedValue(id="t", name="t", type=_TIME, level=Level.STEP)
+"""The time since a term's window started, or since the trial did where it has no window."""
 _WEIGHT_NAMES = tuple(
-    ScopedValue(id=name, name=name, type=kind, level=Level.STEP)
-    for name, kind in (("t", _TIME), ("T", _TIME), ("u", _SCALAR))
+    ScopedValue(id=name, name=name, type=kind, level=Level.STEP) for name, kind in (("T", _TIME), ("u", _SCALAR))
 )
-"""The time and progress a weight reads besides the measure's names: one value for every compile, so a Site's names
+"""The duration and progress a weight reads besides the measure's names: one value for every compile, so a Site's names
 are keyed by identity."""
 
 
@@ -522,8 +523,9 @@ def compile_objective(
     terms = []
     seen = set()
     scalar = _SCALAR
-    weight_names = (*names, *_WEIGHT_NAMES)
-    measure_ids = {name.id for name in names}
+    measure_names = (*names, _LOCAL_TIME)
+    weight_names = (*measure_names, *_WEIGHT_NAMES)
+    measure_ids = {name.id for name in measure_names}
     weight_ids = {name.id for name in weight_names}
     referenced = set()
     for term in document.terms:
@@ -538,7 +540,7 @@ def compile_objective(
             )
             continue
         seen.add(term.id)
-        measure_site = Site(expected=term.measure_type, names=names, finest=Level.STEP)
+        measure_site = Site(expected=term.measure_type, names=measure_names, finest=Level.STEP)
         if sites is not None:
             sites[(*path, "measure")] = measure_site
             sites[(*path, "weight")] = Site(expected=scalar, names=weight_names, finest=Level.STEP)
