@@ -20,7 +20,7 @@ from typing import Any, Concatenate, cast
 from weakref import finalize, ref
 
 from pydantic import BaseModel, JsonValue, TypeAdapter
-from pydantic_core import PydanticSerializationError, to_json, to_jsonable_python
+from pydantic_core import PydanticSerializationError, to_json
 
 from feedbax._frozen_json import FrozenArray, FrozenObject
 from feedbax._recent import Recent
@@ -352,7 +352,7 @@ def optional_digest(value: Identified | None) -> str | None:
     return None if value is None else content_digest(value)
 
 
-_READS: Recent[tuple[object, bytes], BaseModel] = Recent(2048)
+_READS: Recent[tuple[object, Hashable], BaseModel] = Recent(2048)
 
 
 def read_payload[ModelT: BaseModel](model: type[ModelT] | TypeAdapter[ModelT], payload: JsonValue) -> ModelT:
@@ -364,7 +364,7 @@ def read_payload[ModelT: BaseModel](model: type[ModelT] | TypeAdapter[ModelT], p
     """
     if not isinstance(model, TypeAdapter):
         _require_frozen(model)
-    digest = sha256(_payload_content(payload)).digest()
+    digest = _payload_content(payload)
     if (value := _READS.get((model, digest))) is None:
         _refuse_payload(payload)
         if isinstance(model, TypeAdapter):
@@ -383,12 +383,13 @@ _MARSHAL_VERSION = 2
 """The last whose bytes depend on content alone: from 3, they also tell which equal strings are one object."""
 
 
-def _payload_content(payload: JsonValue) -> bytes:
-    try:
-        return marshal.dumps(payload, _MARSHAL_VERSION)
-    except ValueError:  # It holds a read-only object or array, or another subclass, which `marshal` does not write.
-        _refuse_payload(payload)
-        return marshal.dumps(to_jsonable_python(payload), _MARSHAL_VERSION)
+def _payload_content(payload: JsonValue) -> Hashable:
+    if type(payload) is not FrozenObject:
+        try:
+            return sha256(marshal.dumps(payload, _MARSHAL_VERSION)).digest()
+        except ValueError:  # It holds a read-only object or array, or another subclass, which `marshal` does not write.
+            pass
+    return content_key(payload)
 
 
 def _refuse_payload(payload: JsonValue) -> None:

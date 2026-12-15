@@ -11,8 +11,9 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Optional, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from feedbax._frozen_json import FrozenObject
 from feedbax.contracts.canonical_json import canonical_json_v1_bytes
-from feedbax.contracts.identity import KEYED, shared_model
+from feedbax.contracts.identity import KEYED, derived_once, freeze_json, shared_model
 
 
 
@@ -78,6 +79,11 @@ class SharedModel(StrictModel, metaclass=_SharedModelType):
         if not update:
             return self
         return shared_model(type(self), {**self.__dict__, **update}, self.__pydantic_fields_set__ | update.keys())
+
+    @derived_once
+    def encoded(self, *, stated: bool = False) -> FrozenObject:
+        """The value's JSON, with only its ``stated`` fields or all of them: read-only, and kept as long as the value."""
+        return freeze_json(self.model_dump(mode="json", exclude_unset=stated))
 
 
 class ValidationFailure(NamedTuple):

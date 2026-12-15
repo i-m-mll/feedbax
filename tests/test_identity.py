@@ -29,12 +29,10 @@ def test_values_held_for_identity_lookup_overflowing_keep_every_content_its_key(
 
 
 def test_a_payload_read_again_is_not_checked_again():
-    """Caught: every read of an already read payload checks it again, or a read-only payload is not found by the
-    content of the plain one it equals."""
+    """Caught: every read of an already read payload checks it again, or a read-only payload and the plain one it
+    equals are read as two values."""
 
-    class _Read(BaseModel):
-        model_config = ConfigDict(frozen=True)
-
+    class _Read(SharedModel):
         names: dict[str, str]
 
     first = read_payload(_Read, {"names": {"a": "b"}})

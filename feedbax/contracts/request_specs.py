@@ -5,8 +5,12 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+from pydantic import (
+    AfterValidator, BaseModel, ConfigDict, Field, JsonValue, ValidatorFunctionWrapHandler, WrapValidator, field_validator,
+    model_validator,
+)
 
+from feedbax._frozen_json import FrozenArray, FrozenObject
 from feedbax.contracts.figure_document import FigureDocument
 from feedbax.contracts.identity import freeze_json
 from feedbax.contracts.model_address import ModelAddress
@@ -19,8 +23,13 @@ from feedbax.contracts.training import TrialDocuments as TrialDocuments
 from feedbax.plugins.declarations import validate_declaration_key
 
 
-SharedSettings = Annotated[dict[str, JsonValue], AfterValidator(freeze_json)]
-"""Method settings, read-only: a request spec is shared by every reader, and a change builds a new spec."""
+def _shared_json(value: object, validate: ValidatorFunctionWrapHandler) -> JsonValue:
+    # A read-only object or array was JSON when it was made, and cannot have changed.
+    return value if type(value) in (FrozenObject, FrozenArray) else freeze_json(validate(value))
+
+
+SharedSettings = Annotated[dict[str, Annotated[JsonValue, WrapValidator(_shared_json)]], AfterValidator(freeze_json)]
+"""A request's settings or parameters, read-only: a spec is shared by every reader, and a change builds a new spec."""
 
 
 class NumericalSettings(BaseModel):
@@ -139,12 +148,12 @@ class SynthesisRequestSpec(RequestSpec):
 
 class EvaluationRequestSpec(RequestSpec):
     evaluation_type: Name
-    params: dict[str, JsonValue] = Field(default_factory=dict)
+    params: SharedSettings = Field(default_factory=dict)
 
 
 class AnalysisRequestSpec(RequestSpec):
     analysis_type: Name
-    params: dict[str, JsonValue] = Field(default_factory=dict)
+    params: SharedSettings = Field(default_factory=dict)
 
 
 class RenderRequestSpec(RequestSpec):

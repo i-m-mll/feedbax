@@ -8,6 +8,7 @@ from typing import Any
 from pydantic import Field, ValidationError, model_validator
 
 from feedbax.contracts.base import StrictModel, ValidationFailure, validation_failures
+from feedbax.contracts.identity import read_payload
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.objective_document import ObjectiveDocument, StoredObjectiveDocument
 from feedbax.contracts.stored_model import ModelParameterModels, StoredModelDocument
@@ -131,7 +132,7 @@ def lower_stored_trial_documents(
         if value.get(role) is None:
             return None
         try:
-            return schema.model_validate(value[role])
+            return read_payload(schema, value[role])
         except ValidationError as error:
             failures.extend(validation_failures(error, role))
             return None

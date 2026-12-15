@@ -1514,6 +1514,30 @@ def test_an_analyze_row_reads_nothing_again_that_its_producers_seed_does_not_cha
     assert all(later[name] <= small[name] for name in small), (small, later)
 
 
+def test_rows_that_share_their_edits_encode_them_once_and_add_only_the_objects_that_name_the_seed(first_compile):
+    """Caught: each seed encoding its Task and Model edits again, or keeping its own JSON of them in its request."""
+    from tests.support.compile_projects import many_models
+
+    def names(arguments) -> tuple[str, ...] | None:
+        value = arguments["value"]
+        return tuple(value) if isinstance(value, dict) else None
+
+    def made(seeds: int) -> tuple[int, Counter[tuple[str, ...]]]:
+        counts = _compile_cold(
+            partial(many_models, 2, 2, seeds, 2), first_compile, "feedbax.contracts.base:SharedModel.encoded",
+            Derivation("feedbax.contracts.identity:_hold", key=names),
+        )
+        objects = Counter(counts["_hold"].inputs)
+        del objects[None]
+        return counts["SharedModel.encoded"].calls, objects
+
+    (small, few), (encoded, more), (_, most) = made(2), made(4), made(6)
+    assert small and encoded == small
+    added = more - few
+    assert most - more == added
+    assert all({"seed", "params"} & set(keys) for keys in added), added
+
+
 def test_producers_decode_to_one_value_for_each_edit_they_share(first_compile):
     """Caught: each decoded Evaluate request holding its own copy of the Task and Set edits its siblings also make."""
     from tests.support.compile_projects import many_models
