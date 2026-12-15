@@ -52,6 +52,7 @@ def test_background_app_owns_no_documents_and_keeps_the_registered_agent(desktop
     agent_plist = plistlib.loads((contents / agent).read_bytes())
     assert agent_plist["Label"] == f"{bundle}.background-activity"
     assert agent_plist["RunAtLoad"] and agent_plist["KeepAlive"] == {"SuccessfulExit": False}
+    assert agent_plist["ProcessType"] == "Interactive"
     assert (tmp_path / seal.APP_NAME / agent_plist["BundleProgram"]) == program
 
     info_path = helper / "Contents" / "Info.plist"

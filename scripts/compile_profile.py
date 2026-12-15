@@ -188,13 +188,9 @@ def _instructions() -> int | None:
     """The instructions this process has retired in all its threads, where the system tells it."""
     if sys.platform != "darwin":
         return None
-    import ctypes
+    from feedbax.process_usage import process_usage
 
-    # `rusage_info_v4` of <sys/resource.h>: a 16-byte id, then 64-bit counters, of which `ri_instructions` is the 30th.
-    usage = (ctypes.c_uint64 * 64)()
-    if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(os.getpid(), 4, ctypes.byref(usage)):
-        raise OSError("proc_pid_rusage failed")
-    return usage[2 + 29]
+    return process_usage().instructions
 
 
 @contextmanager

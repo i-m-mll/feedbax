@@ -18,6 +18,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import signal
 import subprocess
 import sys
@@ -232,6 +233,14 @@ def _start_idle_host(app: Path) -> int:
     hosts = install._bundle_hosts(app)
     assert len(hosts) == 1, hosts
     return next(iter(hosts))
+
+
+@pytest.mark.distribution("The launch agent of a built app asks launchd not to throttle the service and what it starts.")
+def test_the_built_app_runs_as_ordinary_processes(releases):
+    _, built = releases
+    contents = built.directory / seal.STAGED_BUNDLE / "Contents"
+    agent = json.loads((contents / seal.MANIFEST).read_bytes())["resources"]["launch_agent"]
+    assert plistlib.loads((contents / agent).read_bytes())["ProcessType"] == "Interactive"
 
 
 @pytest.mark.distribution(

@@ -740,6 +740,8 @@ def _write_background_activity(contents: Path, identifier: str, version: str, bu
         "RunAtLoad": True,
         "KeepAlive": {"SuccessfulExit": False},
         "ExitTimeOut": 45,
+        # Without it launchd throttles the job's processor and disk use, and every process it starts inherits that.
+        "ProcessType": "Interactive",
     }))
     return relative
 
