@@ -3,6 +3,7 @@
 from collections import Counter
 from hashlib import sha256
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,7 @@ from feedbax.host import light_worker
 from feedbax.host.bindings import forget_superseded
 from feedbax.host.held_outputs import HeldOutputs
 from feedbax.host.store import Store
-from feedbax.persistence import artifact_custody
+from feedbax.persistence import artifact_custody, dataset as dataset_module
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -304,6 +305,27 @@ def test_an_output_not_kept_is_hashed_only_as_often_as_writing_it(inline_host, t
 
     assert product.recorded.sha256 == kept.content.sha256
     assert hashed[product.recorded.sha256] == writing
+
+
+def test_a_kept_analyze_output_is_encoded_without_the_stores_lock(inline_host, tmp_path, monkeypatch):
+    """Caught: an Analyze run that encodes its dataset inside the Store's lock, so every other writer of the Store
+    waits for the encoding."""
+    encoded_while_locked = []
+    encode = dataset_module.encode_array_container
+
+    def observed(*args, **kwargs):
+        frame = sys._getframe(1)
+        while frame is not None and frame.f_code.co_filename != light_worker.__file__:
+            frame = frame.f_back
+        if frame is not None:
+            encoded_while_locked.append(bool(getattr(artifact_custody._store_lock_state, "held", {})))
+        return encode(*args, **kwargs)
+
+    monkeypatch.setattr(dataset_module, "encode_array_container", observed)
+    with _session(tmp_path, inline_host, monkeypatch, "kept", producer_kept=True) as session:
+        jobs = session.submit("kept")
+        assert {job["state"] for job in jobs.values()} == {"succeeded"}
+    assert encoded_while_locked and not any(encoded_while_locked)
 
 
 def _reads(reader: dict, producer: dict) -> bool:
