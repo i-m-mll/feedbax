@@ -6,7 +6,6 @@ from contextlib import ExitStack
 from fastapi.testclient import TestClient
 
 from feedbax import result_accounts
-from feedbax.cli import main
 from feedbax.contracts.jobs import JobStatus, StudioJobSubmission
 from feedbax.contracts.project_io import dump_text_project
 from feedbax.application.stored_regions import StoredRegionRegistries
@@ -38,7 +37,9 @@ pytest_plugins = ["tests.support.model_archive"]
 
 def _problems(err: str) -> list[str]:
     """What a command said on standard error besides what it waits for."""
-    return [line for line in err.splitlines() if not line.startswith(("feedbax status: Compiling", "feedbax status: Checking"))]
+    return [line for line in err.splitlines() if not line.startswith(
+        ("feedbax status: Compiling", "feedbax status: Checking", "feedbax plan: Compiling"),
+    )]
 
 
 def _files(root):
@@ -64,7 +65,7 @@ def _retain_train(inline_host, folders, reviewed, registries, key):
     return snapshot
 
 
-def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, capsys, native_archive):
+def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, native_archive):
     _, _, _, _, archive, _ = native_archive
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
@@ -82,19 +83,19 @@ def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, caps
     monkeypatch.setattr(HostClient, "jobs_snapshot", jobs_snapshot)
     with backend(tmp_path) as state:
         code, out, err = command(state, "status", root / "steps")
+        review = tmp_path / "review.json"
+        planned, _, plan_err = command(state, "plan", root, "--out", review)
+        assert planned == 0 and not _problems(plan_err)
+        asset = root / loaded.archive_path("portable")
+        refused, _, refusal = command(state, "plan", root, "--out", asset)
+        assert refused == 2 and "overlaps an authored project file" in refusal
     assert code == 0 and not _problems(err)
     assert {name: state for name, (_, state, _) in _status_table(out).items()} == {
         "evaluate": "not_run", "train": "not_run",
     }
 
-    review = tmp_path / "review.json"
-    assert main(["plan", str(root), "--out", str(review)]) == 0
-    assert not capsys.readouterr().err
     exported, _ = load_plan_requests(review.read_bytes(), application_registries())
     assert exported.requests == expected.plan.requests
-    asset = root / loaded.archive_path("portable")
-    assert main(["plan", str(root), "--out", str(asset)]) == 2
-    assert "overlaps an authored project file" in capsys.readouterr().err
 
     evaluate = next(run.request_id for run in expected.plan.runs if run.key == RunKey("default", "evaluate", "default"))
 

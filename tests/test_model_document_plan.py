@@ -10,7 +10,6 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import TypeAdapter
 
-from feedbax.cli import main
 from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.compiler.model_document import (
@@ -27,6 +26,7 @@ from feedbax.examples import load_shipped_projects
 from feedbax.contracts.jobs import JobStatus
 from tests.support.application_registry import application_registries, installed_component_registry, new_application_registry_bundle
 from tests.support.checked_runs import whole_train_runs
+from tests.support.commands import command as run_command
 from tests.support.trial_replay import trial_rows
 from tests.support.component_owners import register_owners
 from feedbax.contracts.model_document import ModelComponent, ModelDocument
@@ -2133,7 +2133,7 @@ def test_serial_mechanics_hold_samples_this_step_and_delay_adds_five_steps():
 
 
 @pytest.mark.parametrize("grouped", [False, True])
-def test_three_level_model_train_evaluate_and_rename_current(inline_host, tmp_path, capsys, grouped):
+def test_three_level_model_train_evaluate_and_rename_current(inline_host, tmp_path, grouped, backend_at):
     from tests.support.document_train_pair import authored_documents, document_project
 
     registry = new_application_registry_bundle()
@@ -2179,9 +2179,10 @@ def test_three_level_model_train_evaluate_and_rename_current(inline_host, tmp_pa
         raw = folders.read(project).project.model_dump(mode="json", by_alias=True, exclude_unset=True)
         plan = folders.read_plan(project, revision=None)
         assert next(run.request_id for run in plan.plan.runs if run.kind == "train") == train_before
-    assert main(["plan", str(folders.root / project)]) == 0
+    code, out, err = run_command(backend_at(folders.root), "plan", folders.root / project)
+    assert code == 0, err
     assert not plan.plan.diagnostics
-    assert set(line.split()[1] for line in capsys.readouterr().out.splitlines()) == {
+    assert set(line.split()[1] for line in out.splitlines()) == {
         run.request_id for run in plan.plan.runs
     }
     train = RunKey("default", "train", "default")

@@ -153,6 +153,7 @@ class Studio:
     def open(self, folder: Path) -> str:
         """Open ``folder`` in Studio; its project id."""
         window = self.open_window(folder)
+        assert window.project is not None
         if (previous := self.windows.get(window.project)) is not None:
             previous.close()
         self.windows[window.project] = window

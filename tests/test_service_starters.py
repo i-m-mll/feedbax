@@ -3,6 +3,8 @@ for the one that starts, and the Service ends once nothing uses it or once the F
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -15,6 +17,7 @@ import pytest
 from feedbax.desktop.backends import BackendRecord
 from feedbax.desktop.control import call, call_ticket
 from feedbax.desktop.release import AppPaths, addressed_home
+from feedbax.help import PENDING_FILE, PENDING_VARIABLE, save_pending_help
 from feedbax.host import HostClient, require_matching_host
 from feedbax.host.python import same_python_argv
 from feedbax.host.source import host_source
@@ -213,3 +216,38 @@ def test_the_service_starts_only_the_backend_a_project_needs_and_the_home_backen
         assert [folder.path for folder in home.folders] == [declaration.parent]
         start = call_ticket(paths.service_socket, {}, timeout=HANG_SECONDS)
         assert start["origin"] == f"http://127.0.0.1:{home.port}"
+
+
+@pytest.mark.real_process(
+    "A real Service must route a command that names no project to its home backend, and one that needs a project must "
+    "be refused before any backend starts."
+)
+def test_help_apply_runs_in_the_home_backend_with_no_project_open(tmp_path):
+    """Caught: `help apply` that needs a project, opens one or prepares an environment to write its checkouts; or `help
+    missing` that answers for the home's packages outside a project."""
+    package = tmp_path / "checkout" / "pkg"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    with _home() as paths:
+        pending = paths.state / PENDING_FILE
+        pending.parent.mkdir(parents=True, exist_ok=True)
+        save_pending_help(pending, "pkg.Gain", "Scales its input.")
+
+        def run(*argv: str) -> subprocess.CompletedProcess:
+            return subprocess.run(
+                [sys.executable, "-m", "feedbax.cli", "help", *argv, "--home", str(paths.instance_root)],
+                cwd=tmp_path, env=os.environ | {PENDING_VARIABLE: str(pending)}, capture_output=True, text=True,
+                timeout=HANG_SECONDS,
+            )
+
+        missing = run("missing")
+        assert missing.returncode == 2 and missing.stdout == "", missing.stderr
+        assert not list(paths.control.glob("b*.json"))
+
+        applied = run("apply", "checkout")
+        assert (applied.returncode, applied.stdout) == (0, f"{package / 'help.json'}\n"), applied.stderr
+        assert json.loads((package / "help.json").read_text()) == {"pkg.Gain": {"help": "Scales its input."}}
+        assert not pending.exists()
+        assert "preparing" not in applied.stderr
+        (backend,) = paths.control.glob("b*.json")
+        assert BackendRecord.read(backend).folders == ()

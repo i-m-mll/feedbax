@@ -6,7 +6,6 @@ import json
 
 import pytest
 
-from feedbax.cli import main
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import ElementChange, PlanRequests, RunKey, compile_project, diff_plan_requests
 from feedbax.planner.plan_requests import dump_plan_requests, load_plan_requests
@@ -26,6 +25,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.project_location import ProjectFolderInvalid
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.saved_project import save_project
+from tests.support.commands import command
 from tests.support.host import ended, admit, held_until_released, job_row, restart, inline_job, token, wait_until
 from tests.support.saved_best_evaluate import authored_best
 from tests.support.application_registry import application_registries, new_application_registry_bundle
@@ -51,9 +51,9 @@ def evaluation_ranks(plan):
     }
 
 
-def _rank_review(root, target, plan, capsys):
-    assert main(["plan", str(root), "--out", str(target)]) == 0
-    capsys.readouterr()
+def _rank_review(state, root, target, plan):
+    code, _, err = command(state, "plan", root, "--out", target)
+    assert code == 0, err
     data = target.read_bytes()
     review, variants = load_plan_requests(data, application_registries())
     expected = PlanRequests.from_plan(plan)
@@ -162,11 +162,12 @@ def test_grouped_rank_plan_preserves_group_keys_and_diagnoses_invalid_groups():
     assert diagnostic.path == "inputs.subject.where.rule"
 
 
-def test_saved_grouped_best_binds_and_freezes_each_group(inline_host, tmp_path, monkeypatch, capsys):
+def test_saved_grouped_best_binds_and_freezes_each_group(inline_host, tmp_path, monkeypatch, backend_at):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     inline_host.policy(compute=1)
     folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    state = backend_at(folders.root)
     jobs = JobService(inline_host, new_application_registry_bundle())
     service = ProjectPlanService(folders, jobs)
     project = "grouped-best"
@@ -184,7 +185,7 @@ def test_saved_grouped_best_binds_and_freezes_each_group(inline_host, tmp_path, 
     after_origin = ValueSource("step", "baseline", "/inputs/subject/where/bound_ranks", step="baseline")
     root = folders.root / project
     baseline = tmp_path / "best.json"
-    before_review = _rank_review(root, baseline, saved.plan, capsys)
+    before_review = _rank_review(state, root, baseline, saved.plan)
     assert before_review.subset_sources[source_key].origin == before_origin
     assert before_review.subset_sources[source_key].producer_step == "train"
     assert not before_review.subset_sources[source_key].rows
@@ -300,7 +301,7 @@ def test_saved_grouped_best_binds_and_freezes_each_group(inline_host, tmp_path, 
     frozen = folders.read_plan(project, revision=snapshot.revision)
     fixed = evaluation_ranks(frozen.plan)
     assert tuple(fixed) == tuple(ranks)
-    after_review = _rank_review(root, tmp_path / "rows.json", frozen.plan, capsys)
+    after_review = _rank_review(state, root, tmp_path / "rows.json", frozen.plan)
     frozen_source = after_review.subset_sources[source_key]
     assert (frozen_source.origin, frozen_source.rows) == (after_origin, tuple(rows))
     tampered = json.loads((tmp_path / "rows.json").read_bytes())
@@ -313,8 +314,9 @@ def test_saved_grouped_best_binds_and_freezes_each_group(inline_host, tmp_path, 
     assert changes == diff_plan_requests(saved.plan, frozen.plan)
     named_plan = service.read(project, revision=snapshot.revision, source_runs=named_keys).settled.plan
     assert set(named_plan.sources) == set(named_keys)
-    assert main(["plan", str(root), "--check", str(baseline), "--json"]) == 1
-    reviewed = json.loads(capsys.readouterr().out)["review"]
+    code, out, err = command(state, "plan", root, "--check", baseline, "--json")
+    assert code == 1, err
+    reviewed = json.loads(out)["review"]
     assert len([item for item in reviewed if item["state"] == "changed"]) == len(fixed)
     for key, run in fixed.items():
         assert run.key == ranks[key].key and run.request_id != ranks[key].request_id

@@ -41,7 +41,7 @@ def test_the_route_runs_argv_from_the_clients_directory_and_streams_its_lines_an
     assert stdout.splitlines()[0].split("\t") == ["ADDRESS", "ROW", "STATE", "REASON"]
     assert "Only results in the Store are shown" in stderr
 
-    _, stderr, end = route("plan", ".", "--json", cwd=root)
+    _, stderr, end = route("nothing", ".", "--json", cwd=root)
     assert end == {"exit_code": 2} and [refusal.code for refusal in written_refusals(stderr)] == ["unknown_command"]
 
 

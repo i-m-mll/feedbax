@@ -17,35 +17,11 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.application_registry import application_registries
 from tests.support.commands import command_on
 from tests.support.host import wait_until
-from tests.support.list_inputs import two_model_definition
-from tests.support.map_dims import MASSES, _compile, _plan
+from tests.support.map_dims import _compile, _plan
 from tests.support.saved_project import save_project
+from tests.support.swept_analyze_readers import _definition
 
 READERS = ("single", "list", "axis")
-
-
-def _definition(*, sweep: bool, reader: str = "single"):
-    """An Analyze ``resp`` aligning each Evaluate run of ``conditions``, read whole by the ``analyze`` card."""
-    definition = two_model_definition(MASSES)
-    documents, steps = definition["documents"], definition["steps"]
-    del steps["conditions_b"], steps["report"]
-    analysis = documents["velocity-analysis"]["payload"]
-    align = analysis["operations"].pop("align")
-    del analysis["views"]
-    documents["resp-analysis"] = {"label": "Resp", "schema": documents["velocity-analysis"]["schema"], "payload": {
-        "inputs": {"states": {"kind": "dataset"}},
-        "operations": {"align": deepcopy(align) | {"inputs": {"states": {"input": "states"}}}},
-    }}
-    steps["resp"] = {"label": "Resp", "kind": "analyze", "base": {"document": "resp-analysis"},
-                     "inputs": {"states": {"step": "conditions"}}}
-    if sweep:
-        steps["resp"]["sweep"] = {"axes": {"network": {"label": "Network", "input": "states"}}}
-    analysis["operations"]["summarize"]["inputs"]["dataset"] = {"input": "states"}
-    binding = {"step": "resp", "element": "align", "product": "velocity"}
-    steps["analyze"]["inputs"]["states"] = binding if reader == "single" else [binding]
-    if reader == "axis":
-        steps["analyze"]["sweep"] = {"axes": {"each": {"input": "states"}}}
-    return definition
 
 
 def _deep(definition):

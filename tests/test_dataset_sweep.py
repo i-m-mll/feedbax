@@ -1,17 +1,23 @@
 """Verify dataset naming and laziness on authored sweep members."""
 
+from copy import deepcopy
 from hashlib import sha256
 import json
 
 import numpy as np
 import pytest
 
+from feedbax.builtins.operations import aligned_velocity
+from feedbax.builtins.summary_operations import SummaryParameters, summarize
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, FieldDescriptor
 from feedbax.contracts.dataset_readers import DatasetInputNames, omitted_field_errors
 from feedbax.contracts.effective_success import Product
-from feedbax.contracts.member_stack import COMPARED_MEMBERS, PRESENTATION_MEMBERS, MemberFields, shared_member_fields
+from feedbax.contracts.member_stack import (
+    COMPARED_MEMBERS, PRESENTATION_MEMBERS, MemberFields, labelled_members, shared_member_fields,
+    stack_layout,
+)
 from feedbax.contracts.project_sweep import Sweep, SweepCoordinate, SweepInputMember, expand_sweep
-from feedbax.contracts.request_identity import encode_request
+from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_refs import InputMember, ProductRef
 from feedbax.contracts.request_specs import AnalysisRequestSpec, RenderRequestSpec
 from feedbax.contracts.table_document import TableDocument
@@ -23,6 +29,9 @@ from feedbax.host.light_worker import main
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import publish_dataset
 from feedbax.persistence.effective_success import SuccessView, store_request
+from tests.support.builtin_operations import PARAMETERS, _states
+from tests.support.map_dims import _card, _plan
+from tests.support.swept_analyze_readers import _definition
 
 
 def _bound_members():
@@ -332,3 +341,102 @@ def test_each_entry_of_a_stack_reads_its_own_members_arrays():
     entries = dataset_entries(SweepInputMember("outer", {}), stack_dataset_members(members))
     for (_, entry), (_, source) in zip(entries, members, strict=True):
         np.testing.assert_array_equal(entry.data("v"), source.data("v"))
+
+
+def _cells(scalars=None, dims=("trial",)):
+    return Dataset.from_arrays(
+        {"v": Variable(np.arange(2.0), dims)},
+        coords={name: Variable(np.array(value), ()) for name, value in (scalars or {}).items()},
+    )
+
+
+def _arm(key, level, kind="low"):
+    return SweepInputMember(key, {
+        "arm": SweepCoordinate(key, key.upper()), "level": SweepCoordinate(f"level-{level}", value=level),
+        "class": SweepCoordinate(kind, "Low"),
+    })
+
+
+@pytest.mark.parametrize("members", [
+    [_arm("a", 0), _arm("b", 0.5)], [_arm("a", 0.5), _arm("b", 0.5)], [_arm("a", 0.5)],
+], ids=["varying", "constant", "alone"])
+@pytest.mark.parametrize("stated", [
+    ("arm", "arm.label", "class", "class.label", "level", "level.value"), ("level.value",),
+], ids=["all", "value"])
+def test_a_scalar_coordinate_that_states_its_members_label_again_changes_nothing(members, stated):
+    def values(member):
+        at = member.coordinates
+        return {
+            "arm": at["arm"].value_id, "arm.label": at["arm"].label, "class": at["class"].value_id,
+            "class.label": at["class"].label, "level": at["level"].value_id, "level.value": at["level"].value,
+        }
+
+    plain = stack_dataset_members([(member, _cells()) for member in members])
+    carried = stack_dataset_members([
+        (member, _cells({name: value for name, value in values(member).items() if name in stated})) for member in members
+    ])
+    assert carried.descriptor.to_json() == plain.descriptor.to_json()
+    for name in ("v", *plain.descriptor.coords):
+        np.testing.assert_array_equal(carried.data(name), plain.data(name))
+
+
+def test_a_label_only_some_datasets_state_again_is_read_from_the_labels():
+    table = TableDocument(dataset="data", rows=["member"], columns=[{"value": "class"}])
+    stacked = stack_dataset_members(
+        [(_arm("a", 0), _cells({"class": "low"})), (_arm("b", 0), _cells())], read=(table, "data", DatasetInputNames()),
+    )
+    assert stacked.data("class").item() == "low"
+
+
+def test_a_scalar_coordinate_that_differs_from_its_members_label_is_refused():
+    with pytest.raises(ValueError, match="'b'.*'class'.*'low'.*'high'"):
+        stack_dataset_members([
+            (_arm("a", 0), _cells({"class": "low"})), (_arm("b", 0), _cells({"class": "high"})),
+        ])
+
+
+def test_a_label_named_as_a_dimension_is_refused_naming_what_the_datasets_hold():
+    with pytest.raises(ValueError, match="collide.*'level' is a dimension"):
+        stack_dataset_members([(_arm(key, 0), _cells(dims=("level",))) for key in ("a", "b")])
+
+
+def test_plan_and_worker_agree_on_rows_whose_outputs_keep_their_row_label():
+    """A row that pools its members over the dimension their keys lie on keeps the label they share as a scalar."""
+    definition = _definition(sweep=False)
+    documents, steps = definition["documents"], definition["steps"]
+    operations = documents["resp-analysis"]["payload"]["operations"]
+    reader = documents["velocity-analysis"]["payload"]["operations"]["summarize"]
+    operations["pool"] = deepcopy(reader) | {"inputs": {"dataset": {"element": "align", "product": "velocity"}}}
+    operations["pool"]["params"]["over"] = ["trial", "member"]
+    reader |= {"operation": "feedbax.select", "params": {"dimension": "condition", "selection": {"kind": "position"}}}
+    steps["resp"]["sweep"] = {"axes": {"mass": {"label": "Mass", "values": {
+        key: {"value": value, "patches": {"inputs.states": {"value": {"step": "conditions", "where": {"rule": f"mass={key}"}}}}}
+        for key, value in (("nominal", 1.0), ("heavy", 2.0))
+    }}}}
+    steps["analyze"]["inputs"]["states"] = {"step": "resp", "element": "pool", "product": "summary"}
+    plan = _plan(definition)
+
+    def inputs(element):
+        (members,) = decode_request(plan.requests[element.request_id], plan.documents.__getitem__).inputs.values()
+        return labelled_members(members)
+
+    pooled = {}
+    for row in (row for row in plan.rows if row.key.step == "resp"):
+        (align,), (pool,) = row.requests("align"), row.requests("pool")
+        velocity = aligned_velocity(stack_dataset_members([(member, _states()[0]) for member in inputs(align)]), PARAMETERS)
+        assert velocity.descriptor.coords["mass"].dims == ()
+        pooled[row.key.row] = summarize(velocity, SummaryParameters.model_validate(operations["pool"]["params"]))
+        assert "member" not in pooled[row.key.row].descriptor.coords and pool.datasets["summary"].coordinates["mass"].dims == ()
+
+    (read,) = _card(plan).requests("summarize")
+    (port,) = read.datasets.values()
+    entries = [entry for member in inputs(read) for entry in dataset_entries(member, pooled[member.key])]
+    stacked = stack_dataset_members(entries)
+    assert stacked.descriptor.coords.keys() == port.coordinates.keys()
+    assert stacked.descriptor.variables.keys() == port.variables.keys()
+    for name, label in stack_layout(inputs(read)).fields().items():
+        field = port.coordinates[name]
+        assert stacked.descriptor.coords[name].dims == field.dims == label.dims, name
+        if field.inline_values is not None:
+            assert np.asarray(stacked.data(name)).ravel().tolist() == list(field.inline_values), name
+    assert stacked.data("mass").tolist() == ["nominal", "heavy"]

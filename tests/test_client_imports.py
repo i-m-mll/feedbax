@@ -24,12 +24,12 @@ print(json.dumps({"code": code, "modules": sorted(sys.modules)}))
 
 
 @pytest.mark.real_process("The client's imports are measured in a fresh interpreter, which pytest's own has not loaded.")
-@pytest.mark.parametrize("command", ["run", "status"])
+@pytest.mark.parametrize("command", ["run", "status", "help apply"])
 def test_a_client_command_loads_no_project_code(command, tmp_path):
     """Caught: a client that plans, loads registries or prepares an environment in its own process."""
     env = {name: value for name, value in os.environ.items() if name != "FEEDBAX_HOME"} | {"HOME": str(tmp_path)}
     result = subprocess.run(
-        [sys.executable, "-c", _CLIENT, command, str(tmp_path), "--json"],
+        [sys.executable, "-c", _CLIENT, *command.split(), str(tmp_path), "--json"],
         env=env, cwd=tmp_path, capture_output=True, text=True, timeout=HANG_SECONDS,
     )
     reported = json.loads(result.stdout.splitlines()[-1])

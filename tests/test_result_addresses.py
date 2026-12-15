@@ -5,7 +5,6 @@ import json
 from fastapi.testclient import TestClient
 import pytest
 
-from feedbax.cli import main
 from feedbax.contracts.project import BasedDocument, RootDocument
 from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.contracts.project_resolution import ResolutionCode
@@ -106,7 +105,7 @@ def test_a_key_held_by_two_unrelated_documents_is_a_diagnostic(studio):
     _plan(folders)
 
 
-def test_status_by_card_element_and_by_element_agree(tmp_path, monkeypatch, capsys, backend_at):
+def test_status_by_card_element_and_by_element_agree(tmp_path, monkeypatch, backend_at):
     root = tmp_path / PROJECT
     project = report_project()
 
@@ -119,11 +118,8 @@ def test_status_by_card_element_and_by_element_agree(tmp_path, monkeypatch, caps
     state = backend_at(tmp_path)
 
     def run(name, *args):
-        if name == "status":
-            code, out, _ = command(state, name, root, *args)
-            return code, out
-        code = main([name, str(root), *args])
-        return code, capsys.readouterr().out
+        code, out, _ = command(state, name, root, *args)
+        return code, out
 
     outputs = {}
     for name in ("status", "plan"):
@@ -135,8 +131,7 @@ def test_status_by_card_element_and_by_element_agree(tmp_path, monkeypatch, caps
     assert line.startswith("summary/profile\t")
     (line,) = outputs["plan", "profile"].splitlines()
     assert line.startswith("summary/profile render:")
-    assert main(["plan", str(root), line.split()[0]]) == 0
-    assert capsys.readouterr().out == outputs["plan", "profile"]
+    assert run("plan", line.split()[0]) == (0, outputs["plan", "profile"])
     code, out = run("status", "summary")
     assert code == 0 and len(out.splitlines()) == 1 + 4
     assert run("status", "nothing")[0] == 2

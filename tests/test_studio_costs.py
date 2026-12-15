@@ -979,6 +979,40 @@ def test_a_collection_plan_on_a_warm_backend_compiles_no_step(analyzes, tmp_path
         assert counts["_Compiler.compile_step"].calls == 0
 
 
+@pytest.mark.parametrize(("asked", "closure"), [("alone", {"alone"}), ("evaluate-b", {"train-b", "evaluate-b"})])
+@pytest.mark.parametrize(("analyzes", "saved"), [(2, 1), (8, 1), (2, 4)])
+def test_a_command_naming_a_step_composes_only_the_steps_it_reads_whatever_the_rest_and_history(
+    asked, closure, analyzes, saved, tmp_path, monkeypatch,
+):
+    """Caught: resolving a step's name composes every Analyze card to see whether the name is also an element, so a
+    command's cost grows with the number of Analyze steps in the project.
+
+    Varies what is asked (a step that reads nothing, and one that reads one step; no step reads either), the rest of the project (Analyze
+    steps beyond the fixture's) and its history (revisions saved before the command)."""
+    from feedbax.planner.compile_session import CompileSession
+    from tests.support.commands import backend
+    from tests.support.compile_projects import branching
+
+    session = CompileSession.__init__
+    monkeypatch.setattr(
+        CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}),
+    )
+    grown = branching()
+    for number in range(analyzes - 2):
+        grown.steps[f"analysis-{number}"] = grown.steps["wide"].model_copy(update={"label": f"Analysis {number}"})
+    save_project(tmp_path / "branching", grown)
+    with backend(tmp_path) as state:
+        folders = state.project_folders
+        for number in range(saved):
+            grown.steps["train"].label = f"Train, saved {number}"
+            save_project(tmp_path / "branching", grown)
+            folders.read_plan("branching", revision=None, steps=())
+        with counting(Derivation(compose_step, key=lambda arguments: arguments["step"])) as counts:
+            code, _, err = command(state, "result", "outputs", asked, "--project-dir", "branching", cwd=tmp_path)
+        assert code == 0, err
+    assert set(counts["compose_step"].inputs) == closure
+
+
 def test_an_edit_that_changes_no_value_writes_nothing(tmp_path):
     """Caught: a save rewrites a file whose canonical bytes are already on disk, moving its revision and telling every
     window of a change."""

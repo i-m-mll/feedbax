@@ -112,7 +112,13 @@ def _size(count: int) -> str:
     return f"{count / 1e9:.2f} GB" if count >= 1e8 else f"{count / 1e6:.2f} MB" if count >= 1e5 else f"{count} bytes"
 
 
-def _show_plan(planned: Planned, output: CommandOutput) -> None:
+_TRASH = (
+    "A removal stays in the trash for the project's Keep Removed period; `feedbax store gc --apply` then deletes "
+    "it, and `feedbax store gc --empty` deletes everything the trash holds at once."
+)
+
+
+def _show_plan(planned: Planned, output: CommandOutput, keep_removed) -> None:
     from feedbax.contracts.refusal import Place, RetirementRefused
     from feedbax.persistence.retirement import plan_listing
 
@@ -125,6 +131,10 @@ def _show_plan(planned: Planned, output: CommandOutput) -> None:
         return
     items = plan.attempts
     output.write(f"Plan {plan.id}")
+    output.write(
+        f"Moves what it removes to the trash, which frees nothing yet. {_TRASH}" if keep_removed.days
+        else "Deletes what it removes now."
+    )
     if (aside := plan.set_aside) is not None:
         output.write(
             f"Removes the {len(aside.requests)} results the conversion set aside: {len(plan.objects)} objects "
@@ -300,14 +310,20 @@ def _show_collection(plan, output: CommandOutput) -> None:
         print(json.dumps(_plan_json(plan), indent=2), file=output.stdout)
         return
     output.write(f"Plan {plan.id}")
-    output.write(
-        f"Removes {_size(plan.frees)}: {len(plan.due)} past results, {len(plan.unreferenced)} unreferenced objects, "
-        f"{len(plan.leftovers)} leftovers. Keeps past results {plan.keep.days} days."
+    what = (
+        f"{len(plan.due)} past results, {len(plan.unreferenced)} unreferenced objects, {len(plan.leftovers)} leftovers"
     )
     if plan.keep_removed.days:
         output.write(
-            f"The trash holds what is removed {plan.keep_removed.days} days; space is freed when it is emptied."
+            f"Moves {_size(plan.removes)} to the trash, which frees nothing yet: {what}. "
+            f"Keeps past results {plan.keep.days} days."
         )
+        output.write(
+            f"Frees {_size(plan.freed)} now, by deleting the {len(plan.emptied)} earlier removals the trash has held "
+            f"{plan.keep_removed.days} days. {_TRASH}"
+        )
+    else:
+        output.write(f"Deletes {_size(plan.removes)} now: {what}. Keeps past results {plan.keep.days} days.")
     for item in plan.due:
         output.write(f"due\t{item.request or item.attempt}\t{item.why} since {item.since.date()}\t{_size(item.size)}")
     for item in plan.waiting:
@@ -353,7 +369,8 @@ def _plan_json(plan) -> dict:
         }
 
     return {
-        "plan": plan.id, "at": plan.at.isoformat(), "keep": plan.keep.json(), "frees": plan.frees,
+        "plan": plan.id, "at": plan.at.isoformat(), "keep": plan.keep.json(),
+        "removes": plan.removes, "freed": plan.freed,
         "due": [past(item) for item in plan.due], "waiting": [past(item) for item in plan.waiting],
         "trains": [past(item) for item in plan.trains],
         "train_attempts": [{"attempt": entry.attempt, "request": entry.request, "bytes": entry.size} for entry in plan.train_entries],
@@ -376,7 +393,7 @@ def _decide(planned: Planned, args: argparse.Namespace, output: CommandOutput, k
 
     store = planned.store
     if args.apply is None:
-        _show_plan(planned, output)
+        _show_plan(planned, output, keep_removed)
         return 2 if planned.refusals else 0
     from feedbax.project_environment import source_digest
     from feedbax.validity.source import source_catalog
@@ -387,10 +404,10 @@ def _decide(planned: Planned, args: argparse.Namespace, output: CommandOutput, k
             keep_removed=keep_removed,
         )
     except PlanChanged as changed:
-        _show_plan(changed.planned, output)
+        _show_plan(changed.planned, output, keep_removed)
         raise ValueError(f"The plan is now {changed.planned.plan.id}, not {args.apply}; nothing was removed") from None
     except RetirementRefused as refused:
-        _show_plan(replace(planned, refusals=refused.refusals), output)
+        _show_plan(replace(planned, refusals=refused.refusals), output, keep_removed)
         return 2
     _show_record(store, record, output)
     return 0

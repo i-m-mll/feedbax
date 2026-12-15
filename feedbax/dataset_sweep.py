@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import cast
 
 import numpy as np
@@ -12,7 +12,8 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DatasetDescriptor, FieldDescriptor
 from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, omitted_field_errors
 from feedbax.contracts.member_stack import (
-    MEMBER, MemberFields, OmittedField, StackLayout, shared_member_fields, stack_layout,
+    MEMBER, MemberFields, OmittedField, SharedFields, StackLayout, same_label_value, shared_member_fields, stack_layout,
+    stated_labels,
 )
 from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember, differing_labels, entry_coordinates
 from feedbax.contracts.rollout_dataset import UPDATE, UPDATE_COORDINATE
@@ -111,6 +112,55 @@ def _stacked(field: FieldDescriptor, members: Sequence[FieldDescriptor], axes: t
     })
 
 
+def _member_fields(descriptors: Sequence[DatasetDescriptor]) -> list[MemberFields]:
+    return [MemberFields(descriptor.variables, descriptor.coords, descriptor.dimensions) for descriptor in descriptors]
+
+
+def _without_stated_labels(
+    members: Sequence[SweepInputMember], datasets: Sequence[Dataset], labels: Mapping[str, Variable],
+) -> list[DatasetDescriptor]:
+    """The members' descriptors without the scalar coordinates that state their labels again. One the stack would
+    keep, because the members hold it alike, is refused where its value differs from the member's label."""
+    descriptors = [dataset.descriptor for dataset in datasets]
+    fields = _member_fields(descriptors)
+    dropped = set()
+    for name in sorted(stated_labels(labels.keys(), fields)):
+        held = [
+            (member, np.asarray(dataset.data(name)).tolist())
+            for member, dataset, descriptor in zip(members, datasets, descriptors, strict=True)
+            if name in descriptor.coords
+        ]
+        differing = next((
+            (member, value, label) for member, value in held
+            if not same_label_value(value, label := _label_values(member).get(name))
+        ), None)
+        if differing is None:
+            dropped.add(name)
+        elif name in shared_member_fields(fields).coordinates:
+            member, value, label = differing
+            raise ValueError(
+                f"Member {member.key!r} carries the label {name!r} with the value {label!r}, "
+                f"but its dataset holds {value!r} under that name"
+            )
+    if not dropped:
+        return descriptors
+    return [
+        descriptor.model_copy(update={
+            "coords": {name: field for name, field in descriptor.coords.items() if name not in dropped},
+        })
+        for descriptor in descriptors
+    ]
+
+
+def _label_values(member: SweepInputMember) -> dict[str, JsonValue]:
+    """A member's value of each coordinate a stack adds from its labels."""
+    return {
+        field: value for name, coordinate in member.coordinates.items() for field, value in (
+            (name, coordinate.value_id), (f"{name}.label", coordinate.label), (f"{name}.value", coordinate.value),
+        )
+    }
+
+
 def stack_dataset_members(
     inputs: Sequence[tuple[SweepInputMember, Dataset]],
     *, read: tuple[DatasetReader, str, DatasetInputNames] | None = None,
@@ -121,7 +171,9 @@ def stack_dataset_members(
     the members are their complete product in order, else one ``member`` dimension.
     Labels equal in every member are scalar coordinates. Dataset coordinates equal in
     every member are kept once; the others, and the attributes that differ, are stacked
-    on only the stacking dimensions along which they vary.
+    on only the stacking dimensions along which they vary. A scalar coordinate that states
+    a label again is taken from the labels; any other field or dimension the members share
+    under a label's name is refused.
     """
     if not inputs:
         raise ValueError("A dataset stack needs at least one member")
@@ -138,7 +190,8 @@ def stack_dataset_members(
             for error in omitted_field_errors(reader, role, kept, fields, keys, names):
                 raise error
 
-    return _stack(datasets, dict(layout.dimensions), _label_coords(layout), omitted)
+    labels = _label_coords(layout)
+    return _stack(datasets, _without_stated_labels(members, datasets, labels), dict(layout.dimensions), labels, omitted)
 
 
 def _keep_shared(_: set[str], __: Mapping[str, FieldDescriptor], ___: Mapping[str, OmittedField]) -> None:
@@ -152,26 +205,34 @@ def stack_updates(outputs: Sequence[tuple[int, Dataset]]) -> Dataset:
         raise ValueError("A dataset stack needs at least one member")
     updates, datasets = zip(*outputs, strict=True)
     coordinate = Variable.from_field(np.asarray(updates, dtype=np.int64), UPDATE_COORDINATE, (UPDATE,))
-    return _stack(datasets, {UPDATE: len(datasets)}, {UPDATE: coordinate}, _differing_fields)
+    descriptors = [dataset.descriptor for dataset in datasets]
+    return _stack(datasets, descriptors, {UPDATE: len(datasets)}, {UPDATE: coordinate}, _differing_fields)
 
 
 def _differing_fields(_: set[str], __: Mapping[str, FieldDescriptor], omitted: Mapping[str, OmittedField]) -> None:
     raise ValueError(f"The operation returned different fields for different updates: {sorted(omitted)}")
 
 
+def _held_as(name: str, common: SharedFields, dims: Collection[str]) -> str:
+    if name in dims:
+        return f"{name!r} is a dimension of the members' datasets"
+    if name in common.variables:
+        return f"{name!r} is a variable of the members' datasets"
+    along = " along " + ", ".join(map(repr, common.coordinates[name].dims)) if common.coordinates[name].dims else ""
+    return f"{name!r} is a coordinate{along} of the members' datasets"
+
+
 def _stack(
-    datasets: Sequence[Dataset], dimensions: dict[str, int], added: dict[str, Variable],
+    datasets: Sequence[Dataset], descriptors: Sequence[DatasetDescriptor], dimensions: dict[str, int],
+    added: dict[str, Variable],
     omitted: Callable[[set[str], Mapping[str, FieldDescriptor], Mapping[str, OmittedField]], None],
 ) -> Dataset:
     axes = tuple(dimensions)
     shape = tuple(dimensions.values())
-    descriptors = [dataset.descriptor for dataset in datasets]
     base = descriptors[0]
     if any(descriptor.schema_id != base.schema_id for descriptor in descriptors[1:]):
         raise ValueError("Dataset members must use the same dataset schema.")
-    common = shared_member_fields([
-        MemberFields(descriptor.variables, descriptor.coords, descriptor.dimensions) for descriptor in descriptors
-    ])
+    common = shared_member_fields(_member_fields(descriptors))
     kept_dims = {dim for field in (*common.variables.values(), *common.coordinates.values()) for dim in field.dims}
     dataset_dims = {name: size for name, size in base.dimensions.items() if name in kept_dims}
     if common.omitted:
@@ -188,7 +249,8 @@ def _stack(
         dataset_dims.keys() | common.variables.keys() | common.coordinates.keys()
     )
     if collisions:
-        raise ValueError(f"Member labels collide with dataset names: {sorted(collisions)}")
+        held = "; ".join(_held_as(name, common, dataset_dims) for name in sorted(collisions))
+        raise ValueError(f"Member labels collide with dataset names: {held}")
     for name, field in common.coordinates.items():
         if (stacked := _member_coordinate(name, field, datasets, shape, axes)) is not None:
             added[name] = stacked

@@ -445,7 +445,7 @@ def test_an_applied_collection_removes_what_it_planned_and_a_restore_puts_it_bac
     )
     assert applied.record is not None and applied.record.act == "collection"
     _, remaining = _snapshot(store)
-    assert _trashed(store, applied.record.id) == plan.frees
+    assert _trashed(store, applied.record.id) == plan.removes
     assert {request: CommittedResults(store).run(request) for request in stated} == stated
     assert check_store(store).findings == ()
     gone = CommittedResults(written.store).attempt_ref(written.attempts["first-evaluate"])
@@ -651,7 +651,7 @@ def test_a_plan_frees_what_its_apply_removes_of_a_result_whose_outputs_were_rele
     applied = apply_collection(
         store, plan.id, source="test", stated={kept}, keep=Days(0), keep_removed=Days(14), summaries=summaries,
     )
-    assert _trashed(store, applied.record.id) == plan.frees
+    assert _trashed(store, applied.record.id) == plan.removes
 
 
 def test_a_retirement_deletes_the_summaries_of_the_receipts_it_removed(tmp_path):
