@@ -9,6 +9,9 @@ its label values, by name, and a row by its coordinates (an axis's value id, its
 key). A pair matches when either holds it; the pairs written may be fewer than the request or row holds. A value runs
 from the first ``=`` to the next ``,``, so it may hold ``/``, ``=`` and ``--``. Without a selector an address names every
 request of the element. ``@row`` names a row by its exact id.
+
+An unqualified name that is a step names the step, and no card is composed to learn it; an element of that name is
+reached through its card, ``card/element``.
 """
 
 from __future__ import annotations
@@ -176,8 +179,6 @@ class ElementHolders:
 
     def resolve(self, address: ResultAddress, steps: Iterable[str]) -> ResultTarget | AddressProblem:
         if address.card is None and address.name in set(steps):
-            if self.holders(address.name):
-                return AddressProblem(f"{address.name!r} names a card and an element.")
             return ResultTarget(address.name, row=address.row, labels=address.labels)
         card = self.card_of(address.card, address.name)
         return card if isinstance(card, AddressProblem) else ResultTarget(card, address.name, address.row, address.labels)
