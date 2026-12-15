@@ -20,7 +20,8 @@ with none. A failing test that an open finding knows is not rerun. Each other on
 suite, at the head and back over first parents, as `attribute` says: a merge is blamed only for a test that failed
 on it three times of three and passed on its first parent three times of three, the last failures after the passes,
 and a mixed result on either side makes the test intermittent. A timed test is rerun only while the machine is quiet.
-A test that an open issue names in its title is commented on there, and nothing is filed for it. Issues carry the
+A failing test that an open issue names in its title is commented on there; only a blamed merge is still filed and
+its session told, since an intermittent test's issue must not hide a regression in it. Issues carry the
 load and the swap in use at the start and end of each run they rest on.
 
 A merge finding is sent to the session that answers for the merge's request. A session is started for a finding
@@ -817,8 +818,9 @@ def attribute(
         if tests := verdicts.blamed.get(commit.sha):
             record.blamed[commit.sha] = sorted(tests)
             said = f"failed {REPEATS} times of {REPEATS} on merge {commit.sha} and passed {REPEATS} of {REPEATS} on its first parent"
-            if unnamed := _unnamed(tests, said, head, findings, ledger, record):
-                _blame(commit, unnamed, head, findings, ledger, record)
+            for test in sorted(tests):
+                _comment_where_named(test, said, head, ledger, record)
+            _blame(commit, tests, head, findings, ledger, record)
     record.unattributed = sorted({*record.unattributed, *verdicts.unexplained, *sessions})
     oldest = history[-1].short
     unexplained = _unnamed(verdicts.unexplained, f"fails on every first-parent commit back to {oldest}", head, findings, ledger, record)
@@ -845,6 +847,15 @@ def attribute(
         findings.save()
 
 
+def _comment_where_named(test: Failure, said: str, head: Commit, ledger: Ledger, record: RunRecord) -> str | None:
+    """Comment what `said` says of `test` on the open issue whose title names it, and return that issue, if any."""
+    issue = ledger.naming(test.name)
+    if issue is not None:
+        ledger.comment(issue, f"The develop run on {head.sha}: `{test.nodeid}` {said}.\n\n{_evidence([test], record.runs)}")
+        record.commented.append(issue)
+    return issue
+
+
 def _unnamed(
     tests: set[Failure], said: str, head: Commit, findings: Findings, ledger: Ledger, record: RunRecord
 ) -> set[Failure]:
@@ -852,12 +863,10 @@ def _unnamed(
     later failures of it are too."""
     unnamed = set()
     for test in sorted(tests):
-        issue = ledger.naming(test.name)
+        issue = _comment_where_named(test, said, head, ledger, record)
         if issue is None:
             unnamed.add(test)
             continue
-        ledger.comment(issue, f"The develop run on {head.sha}: `{test.nodeid}` {said}.\n\n{_evidence([test], record.runs)}")
-        record.commented.append(issue)
         existing = next((finding for finding in findings.open if finding.issue == issue), None)
         if existing is None:
             findings.open.append(Finding(Flaky(), issue, [test]))

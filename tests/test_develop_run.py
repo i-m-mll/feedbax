@@ -387,16 +387,27 @@ def test_a_test_that_fails_to_the_end_of_the_walk_is_unexplained_unless_it_passe
     assert settle(HISTORY, 1, {TEST}, Script(head="F", parent="F")).intermittent == {TEST}
 
 
-@pytest.mark.parametrize("outcomes", [{"head": "P"}, {"head": "FFF", "parent": "PPP"}])
-def test_a_failure_an_open_issue_names_is_commented_there_and_files_nothing(tmp_path: Path, outcomes: dict[str, str]) -> None:
+def test_an_intermittent_failure_an_open_issue_names_is_commented_there_and_files_nothing(tmp_path: Path) -> None:
     ledger = FakeLedger()
     known = ledger.file_issue("`test_it` misses changes under load", "", "normal", ())
     findings = Findings(tmp_path / "findings.json", [])
-    attribute(RunRecord("head", "red", ""), HISTORY, None, {TEST}, Script(**outcomes), findings, ledger)
+    attribute(RunRecord("head", "red", ""), HISTORY, None, {TEST}, Script(head="P"), findings, ledger)
     assert list(ledger.issues) == [known] and len(ledger.issues[known].comments) == 1
     assert ledger.told == ledger.sessions == []
     [finding] = Findings.load(findings.path).open
     assert (finding.cause, finding.issue, finding.tests) == (Flaky(), known, [TEST])
+
+
+def test_a_blamed_merge_is_filed_and_its_session_told_although_an_open_issue_names_the_test(tmp_path: Path) -> None:
+    ledger = FakeLedger(origins={"head": Origin(("ia",), "ra")}, reaches={"ra": "delivered"})
+    known = ledger.file_issue("`test_it` misses changes under load", "", "normal", ())
+    findings = Findings(tmp_path / "findings.json", [])
+    attribute(RunRecord("head", "red", ""), HISTORY, None, {TEST}, Script(head="FFF", parent="PPP"), findings, ledger)
+    [filed] = set(ledger.issues) - {known}
+    assert ledger.issues[filed].priority == "urgent" and ledger.told == ["ra"]
+    assert len(ledger.issues[known].comments) == 1
+    [finding] = Findings.load(findings.path).open
+    assert (finding.issue, finding.tests) == (filed, [TEST])
 
 
 def test_a_timed_test_is_repeated_only_once_the_machine_is_quiet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
