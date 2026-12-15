@@ -388,14 +388,14 @@ def test_a_defect_observing_one_job_ends_that_job_and_the_host_goes_on(local_hos
     from feedbax.host.daemon import Host
 
     broken, other = run_job("broken", "pass"), run_job("other", "pass")
-    deliver_stop = Host._deliver_stop
+    observe = Host._observe
 
-    def failing(self, row, paths):
+    def failing(self, row, paths, *, recovering):
         if row["id"] == broken.id:
             raise RuntimeError("observing failed")
-        deliver_stop(self, row, paths)
+        observe(self, row, paths, recovering=recovering)
 
-    monkeypatch.setattr(Host, "_deliver_stop", failing)
+    monkeypatch.setattr(Host, "_observe", failing)
     admit(local_host, "defect", broken, other)
     failed = ended(local_host, broken.id)
     assert failed["state"] == "failed" and failed["outcome"]["error"]["code"] == "host_defect", failed
