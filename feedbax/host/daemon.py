@@ -1287,6 +1287,7 @@ class Host:
         op = message.pop("op")
         access = message.pop("session", None)
         fence = self.session
+        permit = None
         if fence is None:
             if access is not None or op in {
                 "session_epoch", "adopt_session", "session_status", "acknowledge_collection", "claim_session_close",
@@ -1296,18 +1297,22 @@ class Host:
         elif op == "ping" and access is None:
             return {"stopping": self.exiting}
         elif op not in _UNAUTHENTICATED:
-            fence.authenticate(access)
+            permit = partial(_permit, fence, access, op, message)
+            permit()
             if op == "session_status":
                 return await self._read(lambda store: self._session_status(store, fence))
-            policy_read = (op == "policy" and all(message.get(slot) is None for slot in ("compute", "light"))) or (
-                op == "memory" and message.get("limit") is None and not message.get("default")
-            )
-            if op not in _SESSION_READS and op != "claim_session_close" and not policy_read:
-                fence.require_open()
         for root in _named_roots(op, message):
             await self._settle_conversion(root)
         if op in WRITES:
-            return await self._write(op, _WRITERS[op](self, message, fence))
+            write = _WRITERS[op](self, message, fence)
+
+            def permitted():
+                # An adoption or a close can run between the request's arrival and its turn on the writer.
+                if permit is not None:
+                    permit()
+                return write()
+
+            return await self._write(op, permitted)
         if op == "job_frame":
             return await self._read(lambda store: frames.latest(store.db, self.frames, **message))
         if op == "job_log":
@@ -1535,6 +1540,17 @@ class Host:
             # Nothing will recover the jobs of an abandoned Host.
             self._end_all_workers()
         self.executor.hold_awake(False)
+
+
+def _permit(fence: SessionFence, access: object, op: str, message: dict) -> None:
+    """Refuse `op` unless `access` is the venue's current controller's and, for more than a read, the session is
+    open."""
+    fence.authenticate(access)
+    policy_read = (op == "policy" and all(message.get(slot) is None for slot in ("compute", "light"))) or (
+        op == "memory" and message.get("limit") is None and not message.get("default")
+    )
+    if op not in _SESSION_READS and op not in ("session_status", "claim_session_close") and not policy_read:
+        fence.require_open()
 
 
 def _fenced(fence: SessionFence | None) -> SessionFence:
