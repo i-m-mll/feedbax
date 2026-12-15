@@ -20,7 +20,9 @@ def _projects(home: str) -> Path:
 
 def _seeded(folder: Path) -> dict:
     folders = ProjectFolderService(folder.parent, application_registries())
-    return {"project": folders.project_id(folder.name), "folder": str(folder)}
+    project = folders.project_id(folder.name)
+    steps = folders.open(folder.name).snapshot.project.steps
+    return {"project": project, "folder": str(folder), "steps": {name: step.kind for name, step in steps.items()}}
 
 
 def seed(home: str, name: str, *size: str) -> dict:
