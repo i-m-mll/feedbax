@@ -22,6 +22,7 @@ from typing import Any, Iterator
 
 from pydantic import JsonValue
 
+from feedbax import phases
 from feedbax._secure_fs import (
     SecurePathRigor,
     canonicalize_trusted_system_aliases,
@@ -120,7 +121,8 @@ def _exclusive_store_lock(root: Path, *, create: bool = True) -> Iterator[None]:
         return
     descriptor = _open_store_lock(root, create=create)
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        with phases.waiting_for_store():
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
         held[lock_key] = 1
         _store_lock_state.held = held
         try:
@@ -145,7 +147,8 @@ def _shared_store_lock(root: Path) -> Iterator[None]:
         yield
         return
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_SH)
+        with phases.waiting_for_store():
+            fcntl.flock(descriptor, fcntl.LOCK_SH)
         yield
     finally:
         fcntl.flock(descriptor, fcntl.LOCK_UN)

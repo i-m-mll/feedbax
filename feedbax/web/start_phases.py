@@ -10,7 +10,7 @@ from feedbax.phases import Phases
 SPAWNED_VARIABLE = "FEEDBAX_STUDIO_SPAWNED"
 """The wall-clock time, in seconds since the epoch, when the worker's process was spawned."""
 
-_start = Phases(wall=time.time, cpus={"CPU": time.process_time})
+_start = Phases(wall=time.time, used=lambda: {"CPU {:.2f} s": time.process_time()})
 
 
 def spawned_environment() -> dict[str, str]:
@@ -25,4 +25,4 @@ def mark(part: str) -> None:
 
 def summary() -> str:
     """Each part's wall and CPU seconds, the first from the spawn, and the whole start's."""
-    return _start.summary("Started", started=(float(os.environ[SPAWNED_VARIABLE]), 0.0))
+    return _start.summary("Started", started=(float(os.environ[SPAWNED_VARIABLE]), {}))
