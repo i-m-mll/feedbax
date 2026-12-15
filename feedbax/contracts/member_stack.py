@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import product
 from math import prod
@@ -98,6 +98,18 @@ def shared_member_fields(members: Sequence[MemberFields]) -> SharedFields:
     return SharedFields(variables, coordinates, omitted)
 
 
+def stated_labels(labels: Collection[str], members: Sequence[MemberFields]) -> frozenset[str]:
+    """The coordinates a stack adds from its members' labels that the members' datasets state again: each is a scalar
+    coordinate of every dataset that holds its name. The stack takes it from the labels."""
+    def restated(name: str) -> bool:
+        held = [member for member in members if name in member.coordinates or name in member.variables]
+        return bool(held) and all(
+            name in member.coordinates and not member.coordinates[name].dims for member in held
+        )
+
+    return frozenset(name for name in labels if name != MEMBER and restated(name))
+
+
 def shared_dataset_port(ports: Sequence[DatasetPort]) -> tuple[DatasetPort, dict[str, OmittedField]]:
     """The published fields Plan knows across the selected ports, with the labels it shows for them."""
     if len(ports) == 1:
@@ -125,13 +137,15 @@ def shared_dataset_port(ports: Sequence[DatasetPort]) -> tuple[DatasetPort, dict
     return with_coordinate_value_labels(port, labels), omitted
 
 
-def _same(left: SweepCoordinate, right: SweepCoordinate) -> bool:
-    """Equal coordinates: equal content is the same value, and values that differ in content compare as the axis
-    identifies them."""
-    return left is right or left.value_id == right.value_id and (
-        content_key(left.value) == content_key(right.value)
-        or sweep_value_identity_bytes(left.value) == sweep_value_identity_bytes(right.value)
+def same_label_value(left: JsonValue, right: JsonValue) -> bool:
+    """Equal content is the same value, and values that differ in content compare as the axis identifies them."""
+    return content_key(left) == content_key(right) or (
+        sweep_value_identity_bytes(left) == sweep_value_identity_bytes(right)
     )
+
+
+def _same(left: SweepCoordinate, right: SweepCoordinate) -> bool:
+    return left is right or left.value_id == right.value_id and same_label_value(left.value, right.value)
 
 
 @dataclass(frozen=True)

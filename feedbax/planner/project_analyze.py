@@ -43,7 +43,9 @@ from feedbax.contracts.figure_document import (
     VariableBinding,
 )
 from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replica_coordinate
-from feedbax.contracts.member_stack import MEMBER, OmittedField, labelled_members, shared_dataset_port, stack_layout
+from feedbax.contracts.member_stack import (
+    MEMBER, MemberFields, OmittedField, labelled_members, shared_dataset_port, stack_layout, stated_labels,
+)
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.operation import (
     CoordinateValues, DatasetInputPort, DatasetOutputPort, DatasetPort, ModelPort, ModelSelector, WholeDimensions, carried_coordinates,
@@ -183,6 +185,28 @@ def _fields(entries: _Entries, path: str) -> dict[str, FieldDescriptor]:
         return stack_layout(entries).fields() if entries else {}
     except ValueError as error:
         raise _ElementIssue(path, diagnostic_detail(error)) from error
+
+
+def _alone(inputs: tuple[PlannedInput, ...]) -> bool:
+    """Whether the bindings are one unlabelled member, which its reader reads as it is."""
+    return len(inputs) == 1 and not inputs[0].member.labels
+
+
+def _without_stated_labels(
+    ports: Sequence[DatasetPort], fields: Mapping[str, FieldDescriptor],
+) -> Sequence[DatasetPort]:
+    """The ports without the coordinates a stack that adds ``fields`` takes from its labels."""
+    distinct = {id(port): port for port in ports}
+    stated = stated_labels(fields.keys(), [MemberFields(port.variables, port.coordinates) for port in distinct.values()])
+    if not stated:
+        return ports
+    without = {
+        key: with_coordinate_value_labels(port.model_copy(update={"coordinates": {
+            name: field for name, field in port.coordinates.items() if name not in stated
+        }}), {})
+        for key, port in distinct.items()
+    }
+    return [without[id(port)] for port in ports]
 
 
 def _with_stack(port: DatasetPort, fields: Mapping[str, FieldDescriptor]) -> DatasetPort:
@@ -502,11 +526,12 @@ class _Lowerer:
     def _stacked_input(
         self, inputs: tuple[PlannedInput, ...], ports: Sequence[DatasetPort], path: str,
     ) -> _DatasetInput:
-        port, omitted = shared_dataset_port(ports)
-        if len(port.schema_ids) != 1:
+        if len({schema for port in ports for schema in port.schema_ids}) != 1:
             raise _ElementIssue(path, "Selected datasets must use the same dataset schema.")
         entries = self._entries(inputs, path)
-        port = self._stack_port(port, inputs, entries, path)
+        fields = _fields(entries, path)
+        port, omitted = shared_dataset_port(ports if _alone(inputs) else _without_stated_labels(ports, fields))
+        port = self._stack_port(port, inputs, fields)
         labels = {
             name: field.label
             for name, field in (*omitted.items(), *port.variables.items(), *port.coordinates.items()) if field.label
@@ -514,9 +539,8 @@ class _Lowerer:
         return _DatasetInput(inputs, port, entries, omitted, labels)
 
     def _stack_port(
-        self, port: DatasetPort, inputs: tuple[PlannedInput, ...], entries: _Entries, path: str,
+        self, port: DatasetPort, inputs: tuple[PlannedInput, ...], fields: Mapping[str, FieldDescriptor],
     ) -> DatasetPort:
-        fields = _fields(entries, path)
         port = _with_stack(port, fields)
         names = self._names({"input": inputs})
         labels = {
@@ -532,7 +556,7 @@ class _Lowerer:
         its inner labels and its own, keyed by the inner key qualified by the binding's key. One output read alone
         with no labels is the dataset the operation made.
         """
-        if len(inputs) == 1 and not inputs[0].member.labels:
+        if _alone(inputs):
             producer = self._producer(inputs[0])
             return producer.entries if producer is not None else ()
         entries = []
@@ -575,7 +599,7 @@ class _Lowerer:
     ) -> _DatasetInput:
         """Operation outputs read by a wire or by a role, stacked flat by their labels."""
         ports = []
-        flatten = len(inputs) != 1 or bool(inputs[0].member.labels)
+        flatten = not _alone(inputs)
         for binding in inputs:
             producer = self._producer(binding)
             reference = binding.member.reference
