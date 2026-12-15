@@ -508,6 +508,47 @@ def test_shutdown_ends_the_host_with_its_live_jobs_and_workers(tmp_path):
         assert job_row(successor, job.id)["outcome"]["error"]["code"] == "service_stopped"
 
 
+@pytest.mark.parametrize("idle", [False, True], ids=["ended", "idle"])
+def test_a_host_leaves_no_connection_it_accepted_waiting_while_it_ends(idle, tmp_path, monkeypatch):
+    """A request that arrives as the Host ends is answered or closed before the Host ends its workers, whichever turn of
+    its loop it arrives in. Caught: one accepted in the last turn before the Host closed its address was neither, so a
+    client read a stopping Host as silent ([issue:ec46572])."""
+    import math
+    import socket
+    from feedbax.host.daemon import Host
+    from tests.support.inline_host import InlineExecutor
+
+    async def received(root: Path, turns: int) -> bytes:
+        """What a client that connects ``turns`` of the loop's turns before the Host ends has received when the Host,
+        its loop blocked, ends its workers."""
+        read = []
+
+        async def ends(host) -> bool:
+            client.connect(str(host.address))
+            client.sendall(b'{"version":2,"op":"ping"}\n')
+            for _ in range(turns):
+                await asyncio.sleep(0)
+            return idle
+
+        def ending(host, abandoned) -> None:
+            with contextlib.suppress(BlockingIOError):
+                read.append(client.recv(1 << 16, socket.MSG_DONTWAIT))
+
+        monkeypatch.setattr(Host, "_schedule", ends)
+        monkeypatch.setattr(Host, "_end_workers", ending)
+        with socket.socket(socket.AF_UNIX) as client:
+            await Host(root, idle_exit_seconds=math.inf, executor=InlineExecutor()).run()
+        assert read, f"a client that connected {turns} turns before the Host ended still waits"
+        return read[0]
+
+    answers = [asyncio.run(received(tmp_path / f"host-{turns}", turns)) for turns in range(6)]
+    if idle:
+        assert all(json.loads(answer)["value"]["pid"] == os.getpid() for answer in answers if answer)
+        assert answers[-1], "an idle Host answers what it accepted before it ended"
+    else:
+        assert not answers[0], "a connection not yet accepted is closed"
+
+
 def test_a_host_that_holds_its_root_before_binding_its_address_is_waited_for(tmp_path, monkeypatch):
     """A retirement asked of a Host that holds its root and has not bound its address waits for its answer."""
     import math
@@ -752,6 +793,29 @@ def test_a_host_whose_root_is_removed_exits_with_its_workers(local_host, tmp_pat
         shutil.rmtree(local_host.root, ignore_errors=True)
     assert wait_until(lambda: _exited(local_host) and all(_ended(pid) for pid in workers))
     shutil.rmtree(tmp_path / "garbage", ignore_errors=True)
+
+
+def test_a_host_whose_worker_folders_go_before_its_root_lasts_until_the_root_does(local_host, tmp_path):
+    """A deletion of the root reaches the folder of a worker that has exited before it reaches the root. Caught: the Host
+    ended on the missing folder while its root was still there, so it left the worker of its running job
+    ([issue:19c7ae7])."""
+    job, (busy, *idle) = _started_with_a_live_job(local_host, tmp_path)
+    shutil.rmtree(local_host.root / "workers")
+    for pid in idle:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
+    assert wait_until(lambda: all(_ended(pid) for pid in idle))
+    # A job admitted now starts in a later tick than the one that removes the exited workers' folders.
+    later = run_job("later", "")
+    admit(local_host, "later", later)
+    try:
+        assert wait_until(lambda: job_row(local_host, later.id, "succeeded"))
+        assert job_row(local_host, job.id, "running")
+        local_host.root.rename(tmp_path / "garbage")
+        assert wait_until(lambda: _exited(local_host) and _ended(busy))
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(busy, signal.SIGKILL)
 
 
 def _run_host(tmp_path, probe, *, accepted=None):
