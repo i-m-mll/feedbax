@@ -586,6 +586,10 @@ class HostClient:
         )
         return snapshot
 
+    def live_projects(self) -> list[str]:
+        """The projects with a job that may still run. Asking neither starts the Host nor counts as its use."""
+        return cast(list[str], self._call("live_projects", start_host=False, background=True))
+
     def touched_requests(
         self, *, project: str, after: HostCursor, live_store_id: str | None = None,
     ) -> TouchedRequests | ReadAgainPage:
