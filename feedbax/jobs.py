@@ -137,12 +137,13 @@ type StepGuards = Callable[[str, str], Sequence[Guard]]
 DEFAULT_AUTOMATIC_RUN: AutomaticRun = "no_train"
 
 _LIVE_STATES = frozenset(LIVE_STATES)
-_HOST_ONLY_EVENTS = frozenset({"dependency_bound", "continued", "kept"})
+_ROW_EVENTS = frozenset({"continued", "redefined"})
+"""The kinds that say only that another admission changed their job's Activity row, and that are none of its run's."""
+_HOST_ONLY_EVENTS = frozenset({"dependency_bound", "kept"}) | _ROW_EVENTS
 _CHECKPOINT_ACTIVITY_EVENTS = frozenset({LIVE_EVALUATE_POINT, DELEGATION_EVENT})
 _ACTIVITY_EVENTS = frozenset(
     {
         "queued",
-        "continued",
         "assigned",
         "accepted",
         "phase",
@@ -153,7 +154,7 @@ _ACTIVITY_EVENTS = frozenset(
         "terminal",
         "reused",
     }
-) | _CHECKPOINT_ACTIVITY_EVENTS
+) | _ROW_EVENTS | _CHECKPOINT_ACTIVITY_EVENTS
 _ACTIVE_PLAN_STATUSES = frozenset({
     JobStatus.QUEUED, JobStatus.AWAITING_AUTHORIZATION, JobStatus.STARTING,
     JobStatus.RUNNING, JobStatus.STOPPING, JobStatus.COLLECTING,
@@ -1972,9 +1973,9 @@ class JobService(PlanJobReader):
                 self.host.prohibit_start()
             return result
 
-    def activity_snapshot(self, *, project: str | None = None) -> ActivitySnapshot:
+    def activity_snapshot(self) -> ActivitySnapshot:
         """Read every Studio row, keeping each invalid record as its own failure."""
-        snapshot = self.host.jobs_snapshot(project=project)
+        snapshot = self.host.jobs_snapshot()
         return ActivitySnapshot(
             cursor=host_cursor(snapshot["cursor"]),
             rows=tuple(self._activity_results(snapshot["jobs"]).values()),
@@ -2225,7 +2226,7 @@ class JobService(PlanJobReader):
         )
 
     def run_events(self, job_id: str) -> list[StudioJobEvent]:
-        """One Studio job's events in order, as its run shows them: without continuation markers."""
+        """One Studio job's events in order, as its run shows them: without those of its Activity row alone."""
         rows = self.host.jobs(job_id=job_id)
         if not rows or not is_studio_job(rows[0]):
             raise job_missing(job_id)
@@ -2233,7 +2234,7 @@ class JobService(PlanJobReader):
         after = 0
         while True:
             page = self.host.job_events(job_id, after=after)
-            events.extend(_project_event(event) for event in page["events"] if event["kind"] != "continued")
+            events.extend(_project_event(event) for event in page["events"] if event["kind"] not in _ROW_EVENTS)
             if not page["more"]:
                 return events
             after = page["events"][-1]["cursor"]
@@ -2249,7 +2250,7 @@ class JobService(PlanJobReader):
     def _visible_events(
         self, events: list[dict[str, Any]], *, activity: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
-        visible = [event for event in events if activity or event["kind"] != "continued"]
+        visible = [event for event in events if activity or event["kind"] not in _ROW_EVENTS]
         if not visible:
             return [], {}
         ids = tuple(dict.fromkeys(event["job_id"] for event in visible))

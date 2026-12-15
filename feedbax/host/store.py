@@ -472,7 +472,7 @@ def _pending_checkpoint(attempt: sqlite3.Row, boundary: dict | None, absent: Seq
     }
 
 
-OWN_JOB_EVENTS = frozenset({"progress", "phase", "frame", memory.CLAIM_EVENT, "memory_use", "host_resumed"})
+OWN_JOB_EVENTS = frozenset({"progress", "phase", "frame", memory.CLAIM_EVENT, "memory_use", "host_resumed", "redefined"})
 """The kinds of event that change nothing but their own job's row, so that no evidence of a job that reads it changes
 with one. Any other kind can change an edge, a checkpoint, a state a reader waits on or a held output."""
 
@@ -584,14 +584,36 @@ class Store:
             if self.db.in_transaction:
                 self.db.execute("ROLLBACK")
 
-    def _record_address_requests(self, response: dict) -> None:
-        """Record the request a submission gave each address it names, reused or started, as that address's current
-        request."""
-        record = response["record"]
+    def _record_address_requests(self, record: dict) -> None:
+        """Record the request a submission gives each address it names, reused or started, as that address's current
+        request, and append a ``redefined`` event to each job whose request stops or starts being the current one of
+        its address; an address with none recorded counts each of its jobs' requests as current. It is called before
+        the submission's own jobs are inserted: their ``queued`` events carry their rows, and follow these, so that
+        Activity lists the new jobs as the latest."""
         project, root = record.get("project"), (record.get("command") or {}).get("store")
         runs = record.get("runs") or {}
         if project is None or root is None or not runs:
             return
+        changed = self.db.execute(
+            """SELECT c.key, a.request, json_extract(c.value, '$.request_id') AS new
+               FROM json_each(?) c LEFT JOIN address_requests a ON a.project=? AND a.root=? AND a.address=c.key
+               WHERE new IS NOT NULL AND a.request IS NOT new""",
+            (dump(runs), project, root),
+        ).fetchall()
+        if not changed:
+            return
+        redefined = self.db.execute(
+            """SELECT j.id, j.project
+               FROM json_each(?) c CROSS JOIN jobs j INDEXED BY jobs_by_run_key
+                 ON json_extract(j.data, '$.run_key') = json_extract(c.value, '$[0]')
+               WHERE j.project=? AND json_extract(j.data, '$.manifest_root')=?
+                 AND (coalesce(json_extract(c.value, '$[1]'), j.request) = j.request)
+                     != (json_extract(c.value, '$[2]') = j.request)
+               ORDER BY j.seq""",
+            (dump([list(row) for row in changed]), project, root),
+        ).fetchall()
+        for row in redefined:
+            self.append(row, "redefined", {})
         self.db.execute(
             """INSERT INTO address_requests(project, root, address, request)
                SELECT ?, ?, key, json_extract(value, '$.request_id') FROM json_each(?) WHERE json_extract(value, '$.request_id') IS NOT NULL
@@ -1519,6 +1541,7 @@ class Store:
             item = None
             try:
                 self._recheck_reuses(items, record)
+                self._record_address_requests(record)
                 for item in items:
                     job = item["job"]
                     run_key = require_text(item["run_key"], "run key")
@@ -1769,7 +1792,6 @@ class Store:
                 "INSERT INTO submissions VALUES (?,?,?)", (response["id"], token, dump(response))
             )
             self._record_attempt_addresses(response)
-            self._record_address_requests(response)
         return response
 
     def insert_queued(self, job: dict) -> sqlite3.Row:

@@ -2,6 +2,7 @@
 counts what each read costs."""
 
 from collections import Counter
+from collections.abc import Sequence
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -129,9 +130,13 @@ class CountedHost:
         self._values += values(reply)
         return reply
 
-    def jobs_snapshot(self, *, start_host: bool = True, request=None, job_id=None, job_ids=(), **arguments):
+    def jobs_snapshot(
+        self, *, start_host: bool = True, project=None, request=None, job_id=None, job_ids=(), include_launch=False,
+        **arguments,
+    ):
         snapshot = self._answer(
-            "jobs_snapshot", request=request, job_id=job_id, job_ids=list(job_ids) or None, **arguments,
+            "jobs_snapshot", project=project, request=request, job_id=job_id, job_ids=list(job_ids) or None,
+            include_launch=include_launch, **arguments,
         )
         self._rows += len(snapshot["jobs"])
         self._read.extend(snapshot.get("requests", ()))
@@ -139,6 +144,16 @@ class CountedHost:
 
     def touched_requests(self, *, start_host: bool = True, **arguments):
         return self._answer("touched_requests", **arguments)
+
+    def events(self, after, *, projects: Sequence[str] = (), limit: int = 256, wait: float = 0):
+        return self._answer("events", after=after, projects=list(projects), limit=limit)
+
+    def record_get_many(self, keys: Sequence[str]):
+        return self._answer("record_get_many", keys=list(keys))
+
+    def address_requests(self, addresses: Sequence[tuple[str, str, str]]):
+        rows = self._answer("address_requests", addresses=[list(address) for address in addresses])
+        return {(project, root, address): request for project, root, address, request in rows}
 
     def counted(self) -> Cost:
         cost = Cost(self._ops, self._rows, sorted(self._read), self._steps, self._values)

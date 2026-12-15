@@ -7,16 +7,17 @@ shows, not the Host's other jobs or the submissions it accepted before.
 """
 
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import replace
 import json
 from pathlib import Path
 import sqlite3
+from threading import Semaphore
 
 import pytest
 
-from feedbax.feeds import Cursor
+from feedbax.feeds import Cursor, Journal
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.model_checkpoint import model_replica_array_path
 from feedbax.contracts.project import Project
@@ -32,6 +33,7 @@ from feedbax.persistence.method_checkpoint import verify_method_checkpoint_conte
 from feedbax.persistence.receipt_summaries import _studio
 from feedbax.persistence.train_job import publications, read_train_job
 from feedbax.project_folder import ProjectFolder
+from feedbax.web.services.job_activity import JobActivity
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 from tests.support.host import held_until_released, inline_job, token, wait_until
 from tests.support.inline_host import inline_host_at
@@ -200,6 +202,14 @@ def _studio_record(project: str, store: str, runs: dict) -> dict:
     }
 
 
+def _row_data(address: str, store: str) -> dict:
+    """What a Studio job at ``address`` of ``store`` states."""
+    return {
+        "run_key": address, "manifest_root": store, "label": address, "stage_id": "train", "scenario_id": "default",
+        "coordinates": {},
+    }
+
+
 def _admit_rows(
     host: HostClient, name: str, project: str, store: str, addresses: list[str], *, actor: bool = True,
     waiting_on: str | None = None,
@@ -212,11 +222,7 @@ def _admit_rows(
                 f"{name}-{address}", _FAILS, project=project, request=f"train:{name}-{address}",
                 edges=(Edge(waiting_on),) if waiting_on is not None else (),
             ),
-            data={
-                "run_key": address, "manifest_root": store, "label": address, "stage_id": "train",
-                "scenario_id": "default", "coordinates": {},
-                **({"actor": {"client": "cli", "label": "probe"}} if actor else {}),
-            },
+            data=_row_data(address, store) | ({"actor": {"client": "cli", "label": "probe"}} if actor else {}),
         )
         for address in addresses
     ]
@@ -289,7 +295,7 @@ def test_activity_marks_the_row_a_later_submission_gave_another_request(tmp_path
         ladder.STEPS[0](database)
 
     def activity(host):
-        rows = JobService(host, new_application_registry_bundle()).activity_snapshot(project=project).rows
+        rows = JobService(host, new_application_registry_bundle()).activity_snapshot().rows
         return {row.job_id: (row.earlier_definition, row.actor and row.actor.label) for row in rows}
 
     with inline_host_at(root) as host:
@@ -299,6 +305,151 @@ def test_activity_marks_the_row_a_later_submission_gave_another_request(tmp_path
             record=_studio_record(project, store, {address: {"request_id": a.request, "reused_job_id": a.id}}),
         )
         assert activity(host) == {a.id: (False, "probe"), b.id: (True, "probe")}
+
+
+def test_a_window_following_activity_holds_what_a_fresh_read_gives_after_each_submission(tmp_path):
+    """Caught: a submission changes which request is current at an address, by a new job, a reuse or a live job
+    attached there, and an open window keeps the earlier definition of the rows at that address."""
+    project, store = "probe", str(tmp_path / "results")
+    release = tmp_path / "release"
+    with inline_host_at(tmp_path / "host") as host:
+        (a,) = _admit_rows(host, "a", project, store, ["x"])
+        (b,) = _admit_rows(host, "b", project, store, ["x"])
+        gate = inline_job("gate", held_until_released(release), project=project)
+        host.admit(token("gate"), [AdmissionItem(gate.id, gate)], record={})
+        wait_until(lambda: host.jobs(job_id=gate.id)[0]["state"] == "running")
+        (live,) = _admit_rows(host, "live", project, store, ["z"], waiting_on=gate.id)
+
+        def new(name: str, address: str):
+            return AdmissionItem(address, replace(
+                live, id=name, request=f"train:{name}", data=live.data | {"run_key": address, "label": name},
+            )), {"request_id": f"train:{name}"}
+
+        def reused(job):
+            return AdmissionItem("x", disposition="reused"), {"request_id": job.request, "reused_job_id": job.id}
+
+        attached = AdmissionItem("x", replace(live, id="other", data=live.data | {"run_key": "x"})), {"request_id": live.request}
+        service = JobService(host, new_application_registry_bundle())
+        activity = JobActivity(service, Journal("backend", 64))
+
+        def current() -> set[str]:
+            """The jobs at x that Activity shows as of the current definition."""
+            return {row.job_id for row in activity.snapshot().jobs if row.run_key == "x" and not row.earlier_definition}
+
+        try:
+            assert current() == {b.id}
+            for name, submitted, shown in (
+                ("new", [new("c", "x")], {"c"}),
+                ("new and reused", [new("d", "y"), reused(a)], {a.id}),
+                ("reused", [reused(b)], {b.id}),
+                ("new and attached", [new("e", "w"), attached], set()),
+                ("reused again", [reused(b)], {b.id}),
+                ("unchanged", [reused(b)], {b.id}),
+            ):
+                head = host.ping()["stream_id"], host.events(None)["cursor"]
+                host.admit(
+                    token(name), [item for item, _ in submitted],
+                    record=_studio_record(project, store, {item.run_key: run for item, run in submitted}),
+                )
+                activity.advance()
+                fresh = service.activity_snapshot().rows
+                assert {row.job_id: row for row in activity.snapshot().jobs} == {row.job_id: row for row in fresh}, name
+                assert current() == shown, name
+                if name == "unchanged":
+                    assert (host.ping()["stream_id"], host.events(None)["cursor"]) == head
+            assert not any(
+                event.kind == "redefined" for job in (a, b) for event in service.run_events(job.id)
+            )
+        finally:
+            activity.close()
+            release.touch()
+
+
+class _FollowedHost(CountedHost):
+    """A counted Host whose wait for an event ends when the test says the Host has one."""
+
+    def __init__(self, database: Path) -> None:
+        super().__init__(database)
+        self.closed = False
+        self.wrote = Semaphore(0)
+
+    def events(self, after, *, projects=(), limit: int = 256, wait: float = 0):
+        if not self.closed:
+            self.wrote.acquire()
+        return super().events(after, projects=projects, limit=limit, wait=wait)
+
+    def close(self) -> None:
+        self.closed = True
+        self.wrote.release()
+
+
+def _redefinition(directory: Path, *, changed: int, named: int = 2, others: int = 10, history: int = 0) -> Cost:
+    """What a window's Activity reads after a submission that admits one job and reuses a result at ``named`` addresses,
+    each with an ended job of request a and one of request b, where ``changed`` of them get another current request; on a Host with
+    ``others`` open jobs of the same project and ``history`` ended ones, each with a submission of its own."""
+    opened = open_requests(directory, readers=others // 2, ended=history)
+
+    def submit(name: str, request: Callable[[int], str]) -> int:
+        """Reuse ``request`` of each address there and admit a job ``name``, and return how many events that writes."""
+        made = replace(
+            inline_job(name, "pass", project=PROJECT, request=f"train:{name}"), data=_row_data(name, opened.store),
+        )
+        store = Store(opened.database)
+        with closing(store.db):
+            before = store.head()
+            store.admit(
+                name, [item.to_payload() for item in (
+                    AdmissionItem(name, made), *(AdmissionItem(f"at-{n}", disposition="reused") for n in range(named)),
+                )],
+                _studio_record(PROJECT, opened.store, {name: {"request_id": made.request}} | {
+                    f"at-{n}": {"request_id": f"train:{request(n)}-{n}"} for n in range(named)
+                }),
+            )
+            return store.head() - before
+
+    store = Store(opened.database)
+    with closing(store.db), store.db:
+        store.db.executemany(
+            """INSERT INTO jobs(id, project, request, launch, slot, data, state, submitted_at_ms, ended_at_ms, outcome)
+               VALUES (?, ?, ?, '{}', 'compute', ?, 'failed', 1, 2, '{"outcome": "failed"}')""",
+            [
+                (f"{kind}-{n}", PROJECT, f"train:{kind}-{n}", json.dumps(_row_data(f"at-{n}", opened.store)))
+                for n in range(named) for kind in "ab"
+            ],
+        )
+    assert submit("first", lambda n: "b") == named + 1
+    assert submit("unchanged", lambda n: "b") == 1
+    host = _FollowedHost(opened.database)
+    activity = JobActivity(JobService(host, new_application_registry_bundle()), Journal("backend", 4096))  # type: ignore[arg-type]
+
+    def current() -> set[str]:
+        return {
+            row.job_id for row in activity.snapshot().jobs if row.run_key.startswith("at-") and not row.earlier_definition
+        }
+
+    try:
+        assert current() == {f"b-{n}" for n in range(named)}
+        host.counted()
+        assert submit("later", lambda n: "a" if n < changed else "b") == 2 * changed + 1
+        host.wrote.release()
+        wait_until(lambda: current() == {f"{'a' if n < changed else 'b'}-{n}" for n in range(named)})
+        return host.counted()
+    finally:
+        host.close()
+        activity.close()
+
+
+def test_a_window_reads_the_rows_a_submission_redefines_and_no_other_job_of_the_project(tmp_path):
+    """Caught: a submission makes a window's Activity read every job of the project again (5.4 MB at 1,000 open on 15
+    Dec), or writes an event for each row it names whose definition it leaves as it was."""
+    base = _redefinition(tmp_path / "base", changed=1)
+    two = _redefinition(tmp_path / "two", changed=2)
+    assert (base.rows, two.rows) == (3, 5)
+    assert two.values > 1.4 * base.values
+    for name, sizes in {"open": {"others": 1000}, "history": {"history": 2000}, "submission": {"named": 1000}}.items():
+        large = _redefinition(tmp_path / name, changed=1, **sizes)
+        assert (large.ops, large.rows, large.values) == (base.ops, base.rows, base.values), name
+        assert large.steps <= 1.5 * base.steps, (name, large.steps, base.steps)
 
 
 def test_a_host_whose_submissions_sum_past_the_message_cap_still_serves_activity(tmp_path, monkeypatch):
@@ -317,7 +468,7 @@ def test_a_host_whose_submissions_sum_past_the_message_cap_still_serves_activity
             )
         (shown,) = _admit_rows(host, "shown", project, store, ["shown"])
         service = JobService(host, new_application_registry_bundle())
-        assert [row.job_id for row in service.activity_snapshot(project=project).rows] == [shown.id]
+        assert [row.job_id for row in service.activity_snapshot().rows] == [shown.id]
         page = service.activity_page(after=Cursor(host.ping()["stream_id"], 0), wait=0)
         assert {entry.activity.job_id for entry in page.entries if entry.activity is not None} == {shown.id}
 
