@@ -9,9 +9,13 @@ import sys
 
 import pytest
 
-from scripts.develop_run import KEPT_RUNS, Commit, Origin, Refused, RunRecord, Started, Told, develop_run, new_run_folder
 from scripts import post_merge
+from scripts.develop_run import (
+    KEPT_RUNS, Checkout, Commit, Failure, Findings, Flaky, LaterMerge, Origin, Refused, RunRecord, Started, Told,
+    attribute, develop_run, new_run_folder, settle, when_quiet,
+)
 from scripts.post_merge import Job, Run, trigger
+from scripts.pytest_watch import Ending, Result
 from tests.support.git_fixtures import run_fixture_git
 from tests.support.host import wait_until
 
@@ -23,6 +27,7 @@ class Issue:
     title: str
     priority: str
     caused_by: tuple[str, ...]
+    body: str = ""
     open: bool = True
     comments: list[str] = field(default_factory=list)
 
@@ -43,11 +48,14 @@ class FakeLedger:
 
     def file_issue(self, title: str, body: str, priority: str, caused_by: Sequence[str]) -> str:
         issue = f"i{len(self.issues):06d}"
-        self.issues[issue] = Issue(title, priority, tuple(caused_by))
+        self.issues[issue] = Issue(title, priority, tuple(caused_by), body)
         return issue
 
     def comment(self, issue: str, body: str) -> None:
         self.issues[issue].comments.append(body)
+
+    def naming(self, test: str) -> str | None:
+        return next((issue for issue in sorted(self.open_issues()) if test in self.issues[issue].title), None)
 
     def is_open(self, issue: str) -> bool:
         return self.issues[issue].open
@@ -142,7 +150,7 @@ FLAKY_TEST = """import os
 
 
 def test_alone_only():
-    assert "FEEDBAX_DEVELOP_RUN_WANTED" in os.environ
+    assert "FEEDBAX_PYTEST_WANTED" in os.environ
 """
 
 
@@ -259,15 +267,15 @@ def test_merges_to_develop_run_in_the_private_checkout_and_one_run_follows_those
     )
     root_before = run_fixture_git(repo, "status", "--porcelain")
 
-    first = merge(repo, "feature/a", {"a.txt": "a\n"}, "Add a")
+    first = merge(repo, "feature/a", {"a.py": "a = 1\n"}, "Add a")
     assert post_merge.record(repo, job.hooks)
     assert trigger(job, repo)
     wait_until(lambda: events.exists())
     assert events.read_text().split() == ["prepare", str(state / "checkout"), first]
-    second = merge(repo, "feature/b", {"b.txt": "b\n"}, "Add b")
+    second = merge(repo, "feature/b", {"b.py": "b = 1\n"}, "Add b")
     assert post_merge.record(repo, job.hooks)
     assert trigger(job, repo)
-    third = merge(repo, "feature/c", {"c.txt": "c\n"}, "Add c")
+    third = merge(repo, "feature/c", {"c.py": "c = 1\n"}, "Add c")
     assert post_merge.record(repo, job.hooks)
     assert trigger(job, repo)
     gate.touch()
@@ -291,3 +299,116 @@ def test_a_new_run_folder_past_the_bound_removes_the_oldest(tmp_path: Path) -> N
         (runs / name / "pytest.log").write_text("log")
     new_run_folder(runs, "20261202T000000Z-def")
     assert sorted(entry.name for entry in runs.iterdir()) == [*names[1:], "20261202T000000Z-def"]
+
+
+@pytest.fixture
+def pytests(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The groups the develop run started, each of which passes without starting a process."""
+    started: list[str] = []
+
+    def passing(self, sha, group, roots, wanted):
+        started.append(group)
+        return Result(returncode=0)
+
+    monkeypatch.setattr(Checkout, "pytest", passing)
+    return started
+
+
+def test_merges_that_no_python_test_reads_stand_on_the_last_green_run(repo: Path, tmp_path: Path, pytests: list[str]) -> None:
+    commit_files(repo, {"uv.lock": "lock\n"}, "Lock")
+    run = Runner(repo, tmp_path, FakeLedger())
+    prose = merge(repo, "feature/early", {"AGENTS.md": "Early.\n"}, "Say it early")
+    assert run().outcome == "green" and pytests, "no ancestor was green, so the run had nothing to stand on"
+
+    pytests.clear()
+    for text in ("One.\n", "Two.\n"):
+        merge(repo, f"feature/{text[:3]}", {"AGENTS.md": text}, "Say it")
+        record = run()
+        assert (record.outcome, record.stands_on, run.checkouts, pytests) == ("skipped", prose, 0, [])
+        prose = record.head
+
+    merge(repo, "feature/code", {"feedbax/core.py": "VALUE = 1\n"}, "Change the code")
+    assert run().outcome == "green" and pytests
+
+
+def test_a_session_that_did_not_exit_is_filed_with_its_stacks_and_its_results_stand(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ending = Ending("its session finished 30 s ago and the process did not exit", "Thread 1: left_behind")
+    monkeypatch.setattr(
+        Checkout, "pytest",
+        lambda self, sha, group, roots, wanted: Result(0, stuck_exit=ending if group == "in-process" else None),
+    )
+    ledger = FakeLedger()
+    record = Runner(repo, tmp_path, ledger)()
+    assert record.outcome == "red" and set(record.group_exit_codes.values()) == {0}
+    [issue] = ledger.issues.values()
+    assert "did not exit" in issue.title and "left_behind" in issue.body
+
+
+HISTORY = [Commit(sha, sha, (), f"Merge {sha}: x") for sha in ("head", "parent", "grandparent")]
+TEST = Failure("in-process", "tests/test_a.py::test_it[1]")
+
+
+class Script:
+    """Answers each repeat of `TEST` at a commit from a string such as "FFP", and keeps the order of the repeats."""
+
+    def __init__(self, **outcomes: str) -> None:
+        self.outcomes = {sha: iter(text) for sha, text in outcomes.items()}
+        self.order: list[str] = []
+
+    def __call__(self, sha: str, tests: set[Failure]) -> set[Failure]:
+        self.order.append(sha)
+        return tests if next(self.outcomes[sha]) == "F" else set()
+
+
+@pytest.mark.parametrize(("outcomes", "blamed"), [
+    ({"head": "FFF", "parent": "PPP"}, "head"),
+    ({"head": "FFF", "parent": "FFF", "grandparent": "PPP"}, "parent"),
+    ({"head": "P"}, None),
+    ({"head": "FFP", "parent": "PPP"}, None),
+    ({"head": "FP", "parent": "PPP"}, None),
+    ({"head": "F", "parent": "PPF"}, None),
+    ({"head": "F", "parent": "PF"}, None),
+])
+def test_a_merge_is_blamed_only_when_every_run_on_it_fails_and_every_run_on_its_parent_passes(
+    outcomes: dict[str, str], blamed: str | None
+) -> None:
+    script = Script(**outcomes)
+    verdicts = settle(HISTORY, None, {TEST}, script)
+    assert verdicts.blamed == ({blamed: {TEST}} if blamed else {})
+    assert verdicts.intermittent == (set() if blamed else {TEST}) and not verdicts.unexplained
+    if blamed:
+        assert script.order[-1] == blamed and script.order.count(blamed) == 3
+
+
+def test_a_test_that_fails_to_the_end_of_the_walk_is_unexplained_unless_it_passed_at_a_green_commit() -> None:
+    assert settle(HISTORY, None, {TEST}, Script(head="F", parent="F", grandparent="F")).unexplained == {TEST}
+    assert settle(HISTORY, 1, {TEST}, Script(head="F", parent="F")).intermittent == {TEST}
+
+
+@pytest.mark.parametrize("outcomes", [{"head": "P"}, {"head": "FFF", "parent": "PPP"}])
+def test_a_failure_an_open_issue_names_is_commented_there_and_files_nothing(tmp_path: Path, outcomes: dict[str, str]) -> None:
+    ledger = FakeLedger()
+    known = ledger.file_issue("`test_it` misses changes under load", "", "normal", ())
+    findings = Findings(tmp_path / "findings.json", [])
+    attribute(RunRecord("head", "red", ""), HISTORY, None, {TEST}, Script(**outcomes), findings, ledger)
+    assert list(ledger.issues) == [known] and len(ledger.issues[known].comments) == 1
+    assert ledger.told == ledger.sessions == []
+    [finding] = Findings.load(findings.path).open
+    assert (finding.cause, finding.issue, finding.tests) == (Flaky(), known, [TEST])
+
+
+def test_a_timed_test_is_repeated_only_once_the_machine_is_quiet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("scripts.develop_run.QUIET_SECONDS", 0.01)
+    monkeypatch.setattr("os.cpu_count", lambda: 8)
+    job = Job("Develop run", tmp_path, ())
+    run, said = Run(job, tmp_path, "head"), []
+    script, loads = Script(head="F"), iter([9.0, 9.0, 5.0, 3.9])
+    assert when_quiet(run, script, said.append, lambda: next(loads))("head", {TEST}) == {TEST}
+    assert next(loads, None) is None and len(said) == 1
+
+    job.request.touch()
+    with pytest.raises(LaterMerge):
+        when_quiet(run, script, said.append, lambda: 9.0)("head", {TEST})
+    assert script.order == ["head"]
