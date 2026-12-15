@@ -589,8 +589,8 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
             "Move what the plan with this id lists and is still removable to the trash, which holds it for the "
             "project's Keep Removed period (none deletes it at once), and delete the earlier removals it lists. "
             "Nothing else is removed: what it lists and leaves is printed with why, and what became removable since "
-            "waits for a new plan. A plan can be applied once, for seven days, at the --keep it was made with. Only "
-            "deleting frees space."
+            "waits for a new plan. A plan can be applied for seven days, at the --keep it was made with, until an "
+            "apply removes something on it. Only deleting frees space."
         ),
     )
     gc.add_argument(
