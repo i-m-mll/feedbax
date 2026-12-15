@@ -90,6 +90,8 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 
 FOLLOWER_THREAD = "studio-job-activity"
+READER_THREADS = frozenset({"compile-session"})
+"""Threads that hold a project's reader and end by themselves, without its being closed."""
 HOST_FIXTURES = frozenset({"host", "private_host", "private_hosts"})
 _STEP_SECONDS = 0.02
 _LISTEN_SECONDS = 0.2
@@ -638,10 +640,48 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> 
         # release their handles when collected.
         if isinstance(item, pytest.Function):
             item.funcargs.clear()
-        gc.collect()
+        let_go()
         if watches := _watched() - watched:
             pytest.fail(f"The test left the process's file source watching {sorted(watches)}; close each reader.")
     return result
+
+
+def let_go() -> None:
+    """Collect the readers nothing holds, once the threads that hold one only until they finish have finished: a
+    compile's, which works on after it has answered its last request, and the file source's follower, in a call to a
+    reader. Each is waited on by its state."""
+    for thread in threading.enumerate():
+        if thread.name in READER_THREADS:
+            thread.join(HANG_SECONDS)
+    files, follower = _process_files()
+    follower.delivered(files.journal.cursor, HANG_SECONDS)
+    _collect()
+
+
+def _collect() -> None:
+    """Collect every generation. While another thread is in a collection, which can yield to this one in a finalizer or
+    a callback, `gc.collect` returns at once and collects nothing; that collection's end is waited for."""
+    collected = False
+    ended = threading.Event()
+    here = threading.get_ident()
+
+    def seen(phase: str, info: Mapping[str, int]) -> None:
+        nonlocal collected
+        if phase == "stop":
+            ended.set()
+        elif threading.get_ident() == here and info["generation"] == 2:
+            collected = True
+
+    gc.callbacks.append(seen)
+    try:
+        while True:
+            gc.collect()
+            if collected:
+                return
+            if not ended.wait(HANG_SECONDS):
+                pytest.fail(f"Another thread has been collecting garbage for {HANG_SECONDS} s.")
+    finally:
+        gc.callbacks.remove(seen)
 
 
 def _watched() -> frozenset[str]:
