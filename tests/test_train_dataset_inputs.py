@@ -26,6 +26,7 @@ from feedbax.contracts.project import Project
 from feedbax.contracts.request_identity import decode_request
 from feedbax.examples import load_shipped_projects
 from feedbax.planner.project_plan import compile_project
+from feedbax.validity.admission import LONG_RUN_THRESHOLD
 from tests.support.application_registry import application_registries
 from tests.support.train_dataset_inputs import (
     ARMS, CALIBRATIONS, _ARMS, budget_project, compile_budget, run_budgets, swept_budget_project,
@@ -181,7 +182,7 @@ def test_a_run_behind_current_trains_whose_calibration_reruns_starts_no_train(bu
         targets = tuple(run.key for run in review.plan.runs if run.key.step == "responses")
         before = {job["id"] for job in host.jobs(project=review.project_id)}
         submission = admit_run_selection(
-            read, targets, folders, jobs, token=token("responses-behind-calibration"), named=targets,
+            read, targets, folders, jobs, token=token("responses-behind-calibration"), long_run=LONG_RUN_THRESHOLD, named=targets,
         )
         assert {item.disposition for item in submission.items} <= {"admitted", "reused", "attached"}
         started = wait_until(lambda: (

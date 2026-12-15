@@ -24,7 +24,8 @@ if TYPE_CHECKING:
 
 
 QUICK_RECEIPT_DURATION = timedelta(seconds=2)
-LONG_RECEIPT_DURATION = timedelta(seconds=60)
+LONG_RUN_THRESHOLD = timedelta(seconds=30)
+"""The Long Run Threshold of a home whose settings store none."""
 
 
 def _canonical_order[T: ReferenceValue](items: Iterable[T]) -> tuple[T, ...]:

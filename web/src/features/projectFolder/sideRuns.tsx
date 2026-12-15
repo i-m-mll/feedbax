@@ -220,8 +220,8 @@ export interface SideRunInputs {
   readonly busy: boolean;
   readonly refusal?: Refusal;
   readonly perform: Perform;
-  /** Asks to start upstream Trains, by run ID, then calls `start` with those confirmed. */
-  confirmLong(runs: readonly LongRun[], start: (confirmed: readonly string[]) => void): void;
+  /** Asks about the long runs a refusal names, then calls `start` with the runs, by ID, confirmed before and now. */
+  confirmLong(refusal: RunsUnconfirmed, confirmed: readonly string[], start: (confirmed: readonly string[]) => void): void;
   stop(jobIds: string[], mode: 'checkpoint' | 'force'): void;
   /** Resumes `job`, an attempt of `sideRun`, naming the row the side run was launched from. */
   resume(job: StudioActivityJob, sideRun: StudioSideRun): Promise<unknown>;
@@ -298,7 +298,7 @@ export function useSideRuns(inputs: SideRunInputs) {
           token: token([revision, gathered.run, patches, note, start]), confirmed: start,
         });
         if (answer.refused) {
-          inputs.confirmLong(longRuns(answer.refusal), (runs) => launch(gathered, [...confirmed, ...runs]));
+          inputs.confirmLong(answer.refusal, confirmed, (runs) => launch(gathered, runs));
           return;
         }
         const { id, submission: result } = answer.answer;
@@ -325,7 +325,7 @@ export function useSideRuns(inputs: SideRunInputs) {
       const start = confirmed.map(savedRunKey);
       const answer = await rerunSideRun(project, id, { token: token(['rerun', id, start]), confirmed: start });
       if (answer.refused) {
-        inputs.confirmLong(longRuns(answer.refusal), (runs) => rerun(line, [...confirmed, ...runs]));
+        inputs.confirmLong(answer.refusal, confirmed, (runs) => rerun(line, runs));
         return;
       }
       const reason = admitted(answer.answer.submission);

@@ -18,6 +18,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.contracts.refusal import Refused
 from feedbax.web.services.result_keeping import ResultKeeping, _marks_edit
 from feedbax.web.services.trial_scope import preview_stored
+from feedbax.validity.admission import LONG_RUN_THRESHOLD
 from tests.support.host import wait_until
 from tests.support.held_outputs import PRODUCER, READER, _definition, _session
 from tests.support.saved_project import save_project
@@ -294,7 +295,7 @@ def test_stop_keeping_result_is_refused_on_an_output_a_train_reads_compiling_onl
     folders = ProjectFolderService(tmp_path / "projects", budget_bundle)
     save_project(folders.root / "budgets", Project.model_validate(raw))
     revision = folders.read("budgets").revision
-    keeping = ResultKeeping(folders, None, None)
+    keeping = ResultKeeping(folders, None, None, lambda: LONG_RUN_THRESHOLD)
 
     with counting(Derivation(compose_step, key=lambda arguments: arguments["step"])) as counts:
         with pytest.raises(Refused) as refused:
@@ -317,7 +318,7 @@ def test_stop_keeping_result_on_a_shared_document_is_refused_for_a_train_reading
     raw["steps"]["calibration-spare"] = raw["steps"]["calibration-low"] | {"label": "Spare calibration"}
     folders = ProjectFolderService(tmp_path / "projects", budget_bundle)
     save_project(folders.root / "budgets", Project.model_validate(raw))
-    keeping = ResultKeeping(folders, None, None)
+    keeping = ResultKeeping(folders, None, None, lambda: LONG_RUN_THRESHOLD)
 
     with pytest.raises(Refused) as refused:
         keeping.keep_edit("budgets", folders.read("budgets").revision, "calibration-spare", "crossing", False)

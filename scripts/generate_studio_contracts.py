@@ -62,6 +62,7 @@ from feedbax.contracts.window_arrangement import ProjectWindowView
 from feedbax.desktop.last_seen import register_last_seen
 from feedbax.desktop.preferences import register_preferences
 from feedbax.studio.library import first_train_task
+from feedbax.validity.admission import LONG_RUN_THRESHOLD
 from feedbax.web.app import create_app
 from scripts.studio_json_schema import emit_contracts
 
@@ -356,6 +357,7 @@ def generate() -> str:
         f"{_refusal_texts()}\n"
         f"{_step_kinds()}\n"
         f"export const gpuComputeSlots = {GPU_COMPUTE_SLOTS};\n\n"
+        f"export const defaultLongRunThreshold = {LONG_RUN_THRESHOLD.total_seconds():g};\n\n"
         f"export const projectWindowViews = {json.dumps(get_args(ProjectWindowView.__value__))} as const;\n\n"
         f"export const firstTrainTask: Document = {json.dumps(first_train_task(StoredRegionRegistries(load_application().bundle)).model_dump(mode='json', by_alias=True), indent=2)};\n\n"
         f"{REFINEMENT_HELPERS}\n"

@@ -1,4 +1,4 @@
-import { expect, test } from './fixtures/studio';
+import { expect, storeSettings, test } from './fixtures/studio';
 import type { Locator } from '@playwright/test';
 import { captureStudioWindow, chooseSweepValue, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { managedContinuations, sweptManagedTrain } from './fixtures/seeds/pipelineMap';
@@ -11,7 +11,7 @@ async function box(locator: Locator) {
   return bounds!;
 }
 
-test('the map card draws one sweep in a line, its head as glyph and name, and the add control outside its border', async ({ page, request }, info) => {
+test('the map card draws one sweep in a line, its head as glyph and name, and the add control outside its border', async ({ page, request, studio }, info) => {
   const { snapshot } = await seedManagedProject(request, await sweptManagedTrain([
     { key: 'batch-size', path: 'training_config.batch_size', values: [2, 4, 8, 16] },
   ]));
@@ -47,10 +47,8 @@ test('the map card draws one sweep in a line, its head as glyph and name, and th
   };
   await shoot('map-light');
   await captureStudioWindow(page, info, 'window-light');
-  await page.evaluate(() => {
-    localStorage.setItem('feedbax.settings', JSON.stringify({ theme: 'dark' }));
-    window.dispatchEvent(new StorageEvent('storage', { key: 'feedbax.settings' }));
-  });
+  await storeSettings(studio.origin, { theme: 'dark' });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await shoot('map-dark');
 

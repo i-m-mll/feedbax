@@ -32,6 +32,7 @@ from feedbax.host.method_checkpoint import read_method_checkpoint
 from feedbax.runtime._graph_key_schedule import model_initialization_key
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, read_settled_project_plan
+from feedbax.validity.admission import LONG_RUN_THRESHOLD
 from tests.support.trial_replay import trial_rows
 from tests.support.store_walk import held
 from tests.support.host import ended, admit, held_until_released, job_row, restart, run_job, token, wait_until
@@ -158,7 +159,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     assert selector.reason.startswith("cannot_run /inputs/subject/checkpoint")
     view = read_settled_project_plan(plan, jobs)
     with pytest.raises(Refused) as unconfirmed:
-        admit_run_selection(view, (baseline,), folders, jobs, token=token("unconfirmed-train"), named=(baseline,))
+        admit_run_selection(view, (baseline,), folders, jobs, token=token("unconfirmed-train"), long_run=LONG_RUN_THRESHOLD, named=(baseline,))
     assert [refusal.model_dump() for refusal in unconfirmed.value.refusals] == [{
         "code": "runs_unconfirmed", "at": {"path": "/runs"}, "runs": ({"variant": "default", "step": "train", "row": "default"},),
         "reasons": ({"cause": "train"},),

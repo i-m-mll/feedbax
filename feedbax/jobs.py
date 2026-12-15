@@ -97,7 +97,7 @@ from feedbax.result_accounts import (
     UNREAD, BoundBest, EvaluationDetail, ResultNotKnown, ResultRemoved, ResultView, Unread, project_best_subject, unread,
 )
 from feedbax.application.bundle import ApplicationRegistryBundle
-from feedbax.validity.admission import LONG_RECEIPT_DURATION, QUICK_RECEIPT_DURATION, validity_reason
+from feedbax.validity.admission import QUICK_RECEIPT_DURATION, validity_reason
 from feedbax.validity.kept import KeptValidity
 from feedbax.host_evidence import KeptHostEvidence
 from feedbax.job_status import (
@@ -242,13 +242,15 @@ class PlanRunAdmission:
     """Decisions for one explicit Run after selecting its upstream rows. A long run (see `long_reason`) may start only
     when it is ``named`` (the user ran it or its step) or ``confirmed``; a current result is reused either way.
     ``to_confirm`` are the unnamed, unconfirmed Trains the plan already shows to start; other long runs are found at
-    admission, from what their last attempts and the other runs of their step took."""
+    admission, from what their last attempts and the other runs of their step took, against ``long_run``, the home's
+    Long Run Threshold when the Run was submitted."""
 
     targets: Collection[RunKey]
     named: Collection[RunKey]
     confirmed: Collection[RunKey]
     refused: Mapping[RunKey, str]
     to_confirm: tuple[RunKey, ...]
+    long_run: timedelta
 
 
 @dataclass(frozen=True)
@@ -735,14 +737,12 @@ class JobService(PlanJobReader):
         targets: TargetRegistry | None = None,
         automatic_run: AutomaticRun = DEFAULT_AUTOMATIC_RUN,
         quick_duration: timedelta = QUICK_RECEIPT_DURATION,
-        long_duration: timedelta = LONG_RECEIPT_DURATION,
         runtime: WorkerRuntime | None = None,
     ) -> None:
         """``runtime`` is what workers run in; by default this process's own environment."""
         super().__init__(host, components=registries.components, registries=registries)
         self._automatic_run = automatic_run
         self._quick_duration = quick_duration
-        self._long_duration = long_duration
         self.registries = registries
         self.targets = targets if targets is not None else TargetRegistry()
         self._live_validation_qualifications = {
@@ -1042,6 +1042,7 @@ class JobService(PlanJobReader):
                     )
                     if _run_of(key) not in expanded.named and _run_of(key) not in expanded.confirmed
                 } if expanded is not None else None,
+                long_run=expanded.long_run if expanded is not None else None,
             )
 
         admitted = self._admit_decided(
@@ -1822,7 +1823,8 @@ class JobService(PlanJobReader):
             demand |= demand_now
             unreadable |= unreadable_now
         if unconfirmed is not None:
-            why_long = self._long_reasons(current.plan, view, history)
+            assert decision.long_run is not None
+            why_long = self._long_reasons(current.plan, view, history, decision.long_run)
             confirm: dict[RunKey, LongReason] = {}
             for candidate in starting:
                 key = unconfirmed[candidate.run_key]
@@ -1890,10 +1892,11 @@ class JobService(PlanJobReader):
 
     def _long_reasons(
         self, plan: ProjectPlan, view: ResultView, history: Mapping[str, Sequence[dict[str, Any]]],
+        threshold: timedelta,
     ) -> Callable[[RunKey | ElementKey, RequestId], LongReason | None]:
-        """Why a run of ``plan`` is long (`long_reason`), from the Host's ``history`` and the Store. What the runs of a
-        step took is read once, however many of them are asked."""
-        from feedbax.validity.project_admission import elapsed, long_reason, request_kind
+        """Why a run of ``plan`` is long (`long_reason`) by ``threshold``, from the Host's ``history`` and the Store.
+        What the runs of a step took is read once, however many of them are asked."""
+        from feedbax.validity.project_admission import elapsed, is_long, long_reason, request_kind
 
         @cache
         def took(request: RequestId) -> timedelta | None:
@@ -1914,15 +1917,14 @@ class JobService(PlanJobReader):
                     and (node := row.elements.get(ElementKey(row.key, *element))) is not None
                 )
             return next((
-                duration for request in requests
-                if (duration := took(request)) is not None and duration > self._long_duration
+                duration for request in requests if is_long(duration := took(request), threshold)
             ), None)
 
         def reason(key: RunKey | ElementKey, request: RequestId) -> LongReason | None:
             run = _run_of(key)
             element = (key.name, key.member) if isinstance(key, ElementKey) else None
             return long_reason(
-                request_kind(request), self._long_duration, ended=_ended_without_result(history.get(request, ())),
+                request_kind(request), threshold, ended=_ended_without_result(history.get(request, ())),
                 last=lambda: took(request), other=lambda: long_run((run.variant, run.step), element),
             )
 
@@ -3038,6 +3040,8 @@ class _Decision:
     """Whether any current result may be reused; when not, every candidate is built."""
     unconfirmed: Mapping[str, RunKey | ElementKey] | None
     """The runs whose length the user has not stated, when an expansion was confirmed."""
+    long_run: timedelta | None
+    """What one of those must have taken to be long; None without an expansion."""
 
 
 def _built(candidates: Sequence[AdmissionItem | _Candidate], decision: _Decision) -> list[AdmissionItem]:

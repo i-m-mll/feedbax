@@ -1,27 +1,32 @@
 """Asking for a run makes it current: a current result is reused, `--again` re-runs one, and a long run starts only
 when named or confirmed (04c0be2)."""
 
-from contextlib import closing
+from contextlib import ExitStack, closing
 import json
 import sqlite3
 from datetime import timedelta
 from hashlib import sha256
 
+from fastapi.testclient import TestClient
 import pytest
 
 from feedbax.contracts.code_validity import FileSnapshot, SourcePath
+from feedbax.contracts.execution_target import LOCAL_TARGET_ID
 from feedbax.contracts.jobs import StudioJobSubmission
 from feedbax.contracts.receipt_validity import FileDifference, ReceiptValidity
 from feedbax.contracts.request_identity import decode_request
+from feedbax.desktop.preferences import register_preferences
 from feedbax.desktop.release import AppPaths
-from feedbax.host import deferred_reuse, light_worker
+from feedbax.host import HostClient, deferred_reuse, light_worker
 from feedbax.contracts.refusal import Refused
 from feedbax.jobs import JobService
 from feedbax.planner.project_plan import PlannedAnalyzeRun, PlannedRun
 from feedbax.validity import project_admission
-from feedbax.validity.project_admission import ProjectValidity, file_differences
+from feedbax.validity.admission import LONG_RUN_THRESHOLD
+from feedbax.validity.project_admission import ProjectValidity, file_differences, long_reason
+from feedbax.web.app import create_app
 from feedbax.web.services.project_plan import admit_run_selection, read_settled_project_plan
-from tests.support.commands import command_on
+from tests.support.commands import command, command_on
 from tests.support.host import token, wait_until
 from tests.support.inline_host import inline_host_at
 from tests.support.silent_files import silent_backend_files
@@ -91,7 +96,7 @@ def test_a_result_whose_data_file_was_replaced_runs_again_before_the_watcher_tel
         def admitted(name: str) -> str:
             submission = admit_run_selection(
                 read_settled_project_plan(review, jobs), (source.key,), folders, jobs, token=token(name),
-                named=(source.key,),
+                long_run=LONG_RUN_THRESHOLD, named=(source.key,),
             )
             (item,) = submission.items
             return item.disposition
@@ -150,11 +155,11 @@ def test_an_unnamed_out_of_date_evaluate_starts_only_when_short_or_confirmed(bud
         monkeypatch.setattr(deferred_reuse, "file_differences", changed_files)
 
         def bare(name, *, long, confirmed=(), named=(), again=()):
-            jobs = JobService(host, budget_bundle, long_duration=long)
+            jobs = JobService(host, budget_bundle)
             before = {job["id"] for job in host.jobs(project=review.project_id)}
             admit_run_selection(
                 read_settled_project_plan(review, jobs), every, folders, jobs, token=token(name),
-                named=named, confirmed=confirmed, again=again,
+                long_run=long, named=named, confirmed=confirmed, again=again,
             )
             return _started(host, review, before)
 
@@ -204,11 +209,11 @@ def test_a_long_failed_attempt_or_another_long_run_of_the_step_needs_confirming(
         host.policy(compute=1, light=1)
 
         def ask(name, *targets, threshold, confirmed=()):
-            jobs = JobService(host, budget_bundle, long_duration=threshold)
+            jobs = JobService(host, budget_bundle)
             before = {job["id"] for job in host.jobs(project=review.project_id)}
             admit_run_selection(
-                read_settled_project_plan(review, jobs), targets, folders, jobs, token=token(name), named=targets,
-                confirmed=confirmed,
+                read_settled_project_plan(review, jobs), targets, folders, jobs, token=token(name),
+                long_run=threshold, named=targets, confirmed=confirmed,
             )
             return {
                 requests[job["request"]]: job for job in _started(host, review, before) if job["request"] in requests
@@ -254,3 +259,72 @@ def test_a_long_failed_attempt_or_another_long_run_of_the_step_needs_confirming(
         assert refused("other-run") == {last.row: "other_run"}
         confirmed = ask("confirmed", *trains, threshold=long, confirmed=(last,))
         assert confirmed[last]["state"] == "succeeded", confirmed
+
+
+def test_a_run_is_judged_long_by_the_setting_its_home_stores_at_each_submission(budget_bundle, tmp_path, monkeypatch):
+    """Caught: a backend that reads the Long Run Threshold once, or from another home, or not where Studio's Settings
+    writes it, so that a Run in Studio or at the command line asks by another value than the one shown there."""
+    folders, review = saved_calibrations(budget_bundle, tmp_path)
+    upstream = {node.request_id for key, node in review.plan.elements.items() if key.run.step == "calibration"}
+    trains = [run.key for run in review.plan.runs]
+    inspect = ProjectValidity.inspect
+    changed = FileDifference(path=SourcePath(scope="project", path="classes.csv"), before="a" * 64, after="b" * 64)
+
+    def out_of_date(observer, view, published, **kwargs):
+        if published.receipt.request.id not in upstream:
+            return inspect(observer, view, published, **kwargs)
+        return ReceiptValidity(receipt=published.ref, state="stale", reasons=(changed,))
+
+    class Admitted(Exception):
+        pass
+
+    def admitted(*_, **__):
+        raise Admitted
+
+    with inline_host_at(AppPaths.resolve(instance_root=tmp_path / "host").host) as host, ExitStack() as homes:
+        run_budgets(host, folders, review, "source", "calibration")
+        monkeypatch.setattr(ProjectValidity, "inspect", out_of_date)
+        monkeypatch.setattr(project_admission, "elapsed", lambda *_, **__: timedelta(seconds=10))
+        monkeypatch.setattr(JobService, "_admit", admitted)
+
+        def home(name):
+            app = create_app(projects_dir=folders.root, automatic_run="off", host=HostClient(host.root, interpreter=None))
+            register_preferences(app, tmp_path / f"{name}.json")
+            return homes.enter_context(TestClient(app))
+
+        def store(client, seconds):
+            assert client.put("/api/desktop/preferences/app", json={"longRunThreshold": seconds}).status_code == 204
+
+        def asked(client):
+            code, _, err = command(client.app.state, "run", folders.root / "budgets", "campaign")
+            assert code and err.count("its last run took 0:00:10") == 2, err
+            assert "Pass --start-long to start them." in err
+            answer = client.post(f"/api/projects/{review.project_id}/train-runs", json={
+                "revision": review.revision, "token": token("asked"), "target": LOCAL_TARGET_ID,
+                "run_keys": [{"variant": key.variant, "step": key.step, "row": key.row} for key in trains],
+            })
+            assert "runs_unconfirmed" in answer.text, answer.text
+
+        def starts(client):
+            with pytest.raises(Admitted):
+                command(client.app.state, "run", folders.root / "budgets", "campaign")
+
+        first, second = home("first"), home("second")
+        starts(first)
+        store(first, 5)
+        store(second, 20)
+        asked(first)
+        starts(second)
+        store(first, 20)
+        starts(first)
+        store(first, 10)
+        asked(first)
+
+
+def test_a_run_that_took_exactly_the_threshold_is_long():
+    """Caught: starting and removing (`runRemoval.test.ts`) judging the same run differently at the threshold."""
+    def reason(took):
+        return long_reason("analyze", LONG_RUN_THRESHOLD, ended=None, last=lambda: took, other=lambda: None)
+
+    assert reason(LONG_RUN_THRESHOLD).cause == "last_run"
+    assert reason(LONG_RUN_THRESHOLD - timedelta(milliseconds=1)) is None

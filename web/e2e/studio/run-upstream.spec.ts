@@ -1,4 +1,5 @@
-import { expect, jobTimeout, test } from './fixtures/studio';
+import { expect, jobTimeout, storeSettings, test } from './fixtures/studio';
+import { runStep } from './fixtures/page';
 import { studioFormat, studioName } from '../../src/components/activity/studioVocabulary';
 import type { StudioJobSubmission } from '../../src/generated/studioContracts';
 import { mapCard, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
@@ -49,4 +50,44 @@ test('Run on an Analyze with nothing run asks once about its Train, then brings 
     }
     expect(submitted).toHaveLength(1);
     await expect(run).toBeDisabled();
+  });
+
+// Catches: the second question's answer replacing the first's, so that the Service asks about the Trains again and the
+// two questions alternate without end; and a long run listed without why it is long.
+test('a Run that needs Trains and other long runs asks about each once, then starts them', { tag: '@jobs' },
+  async ({ page, studio }, info) => {
+    await storeSettings(studio.origin, { longRunThreshold: 0 });
+    const project: string = JSON.parse(await runProjectFixture(
+      'web.e2e.studio.fixtures.canonical_evaluate', 'seed-swept-mean-figure', studio.home, 'run-two-questions',
+    ));
+    const path = `/api/projects/${encodeURIComponent(project)}`;
+    await page.goto('/?project=' + encodeURIComponent(project));
+    await runStep(page, path, 'train', { firstRow: true });
+    await runStep(page, path, 'baseline', { firstRow: true });
+
+    await mapStep(page, 'analyze').click();
+    await page.getByRole('button', { name: studioName('run'), exact: true }).first().click();
+    const confirmation = page.getByRole('dialog', { name: studioName('startLongRuns'), exact: true });
+    const runs = confirmation.locator('li[data-run-id]');
+    const start = confirmation.getByRole('button', { name: studioName('start'), exact: true });
+    const shoot = async (name: string) => {
+      const path = info.outputPath(`${name}.png`);
+      await confirmation.screenshot({ path, animations: 'disabled' });
+      await info.attach(name, { path, contentType: 'image/png' });
+    };
+    await expect(runs).toHaveCount(1);
+    await expect(runs).toHaveAttribute('data-run-id', /"train"/);
+    await shoot('trains');
+    await start.click();
+    await expect(runs).toHaveAttribute('data-run-id', /"baseline"/);
+    await expect(runs).toHaveCount(1);
+    await expect(runs).toContainText(studioFormat('otherRunTook', { duration: '' }).trim());
+    await shoot('other-runs');
+    const admitted = page.waitForResponse((response) =>
+      response.request().method() === 'POST' && new URL(response.url()).pathname === `${path}/train-runs`);
+    await start.click();
+    const response = await admitted;
+    expect(response.status(), await response.text()).toBe(202);
+    await expect(confirmation).toBeHidden();
+    await expect(mapCard(page, 'analyze').locator('[data-status-mark="succeeded"]')).toHaveCount(2, { timeout: jobTimeout * 3 });
   });

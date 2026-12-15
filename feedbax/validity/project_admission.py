@@ -241,26 +241,32 @@ def is_quick(receipt: Success, duration: timedelta, view: SuccessView) -> bool:
     return (took := elapsed(receipt, view, beyond=duration)) is not None and took <= duration
 
 
+def is_long(took: timedelta | None, threshold: timedelta) -> bool:
+    """Whether a run that took ``took`` is long: at least ``threshold``, as a window judges the runs an edit removes
+    (`removalCost`). A run with no known duration is not."""
+    return took is not None and took >= threshold
+
+
 def request_kind(request: str) -> str:
     """The kind of step a request id was made for: ``train``, ``evaluate``, ``analyze``, ..."""
     return request.partition(":")[0]
 
 
 def long_reason(
-    kind: str, duration: timedelta, *, ended: tuple[Literal["failed", "interrupted"], timedelta] | None,
+    kind: str, threshold: timedelta, *, ended: tuple[Literal["failed", "interrupted"], timedelta] | None,
     last: Callable[[], timedelta | None], other: Callable[[], timedelta | None],
 ) -> LongReason | None:
     """Why a run of ``kind`` starts only when named or confirmed, or None when it may start unasked: it is a Train, or
-    more than ``duration`` was taken by its last attempt, ``ended`` without a result, by its ``last`` success, or by an
+    a run that `is_long` by ``threshold`` was its last attempt, ``ended`` without a result, by its ``last`` success, or by an
     ``other`` run of its step. A run with no known duration is not long. Each is read only when those before it do not
     answer."""
     if kind == "train":
         return LongReason(cause="train")
-    if ended is not None and ended[1] > duration:
+    if ended is not None and is_long(ended[1], threshold):
         return LongReason(cause=ended[0], seconds=round(ended[1].total_seconds()))
-    if (took := last()) is not None and took > duration:
+    if (took := last()) is not None and is_long(took, threshold):
         return LongReason(cause="last_run", seconds=round(took.total_seconds()))
-    if (took := other()) is not None and took > duration:
+    if (took := other()) is not None and is_long(took, threshold):
         return LongReason(cause="other_run", seconds=round(took.total_seconds()))
     return None
 

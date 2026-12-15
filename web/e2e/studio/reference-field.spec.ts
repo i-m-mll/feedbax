@@ -1,4 +1,4 @@
-import { expect, test } from './fixtures/studio';
+import { expect, storeSettings, test } from './fixtures/studio';
 import type { Page } from '@playwright/test';
 import { modelDocumentSchemaId, taskDocumentSchemaId, type StudioProjectDocument, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { appendManagedFiles, mapStep, runProjectFixture, stepTrials } from './fixtures/canonicalTrain';
@@ -86,7 +86,7 @@ test('one reference field sets an Evaluate subject by list and by crosshair, and
 test('Evaluate edits that remove runs ask first and keep the other results', { tag: '@jobs' }, async ({ page, studio }) => {
   // The Evaluate `trials` reads a Task of its own with fewer trials than its subject's, so the trials it offers are its own.
   const project: string = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.canonical_evaluate', 'seed-own-trials', studio.home, 'reference-removal'));
-  await page.addInitScript(() => window.localStorage.setItem('feedbax.settings', JSON.stringify({ removalThreshold: 0 })));
+  await storeSettings(studio.origin, { longRunThreshold: 0 });
   await page.goto('/?project=' + encodeURIComponent(project));
   await runStep(page, `/api/projects/${project}`, 'train');
   await runStep(page, `/api/projects/${project}`, 'trials');

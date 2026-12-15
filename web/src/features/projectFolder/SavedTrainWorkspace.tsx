@@ -66,6 +66,7 @@ import {
   type StudioCheckpointRuleRequest, type JsonValue, type SweepExceptionTerms, type StudioPlanReviewSource, type StudioProjectWindowMapException, type ModelAddress, type PatchValue,
   type StudioClassField, type StudioProjectSnapshot, type StudioProjectFilePatch, type InputBinding, type Step, type StudioPlannedOutput,
   type KeptOutput, stepKinds,
+  type RunsUnconfirmed,
 } from '@/generated/studioContracts';
 import { useConnection } from '@/api/connection';
 import { useMachinesShown, useStudioJobActions, useStudioJobs } from '@/hooks/useStudioJobs';
@@ -1138,13 +1139,16 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const resumable = exactJob && jobsById.get(exactJob.job_id);
   const sideRunStep = step && stepKinds[step.kind].side_runs ? step : undefined;
   const selectedOne = step ? selectedRuns(step, state.selection) : [];
+  /** Asks about the runs a refusal names, and starts again with those confirmed before and these. */
+  const confirmLong = (refusal: RunsUnconfirmed, confirmed: readonly string[], start: (confirmed: readonly string[]) => void) =>
+    setLongConfirmation({ runs: longRuns(refusal), start: (runs) => start([...confirmed, ...runs]) });
   const sideRuns = useSideRuns({
     editor, project: saved.project_id, step: sideRunStep, state, jobs: jobs.data?.jobs ?? [], applies, busy, refusal, perform,
     shown: windowState.mode !== 'map' && slots.some((slot) => (slot === 'primary' ? primaryView : secondaryView) === 'runs' && !held[slot].step),
     select: (next) => selection.select(next),
     hold: sideRunStep && variant !== null ? runHold([plans.stepCheck(variant, sideRunStep.id)]) : undefined,
     run: selectedOne.length === 1 ? selectedOne[0] : undefined,
-    confirmLong: (runs, start) => setLongConfirmation({ runs, start }),
+    confirmLong,
     stop, resume: (job, sideRun) => actions.resume({ ...job, run_key: JSON.stringify([variants[0], sideRun.step, sideRun.row]) }), refresh: actions.refresh,
     describe: (patches) => exceptionPatchTexts(patches, {}, trainLabels, trainClasses, (id) => labelOf(saved.project.steps, id)),
     openResults: () => {
@@ -1255,9 +1259,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         // The plan changed between the read and the click, or a run is long by its last duration: the Service names
         // the runs to confirm now.
         await refetchPlan();
-        setLongConfirmation({
-          runs: longRuns(result.refusal), start: (runs) => run([...confirmed ?? [], ...runs], until, again),
-        });
+        confirmLong(result.refusal, confirmed ?? [], (runs) => run(runs, until, again));
       }
     }, refuseRuns(runTargets.map(({ runId }) => runId))).then(() => refetchPlan()).finally(() => setRunSending(false));
   }

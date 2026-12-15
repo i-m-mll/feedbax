@@ -6,6 +6,7 @@ from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
+from datetime import timedelta
 from functools import cache, cached_property, partial
 from itertools import chain, count
 import logging
@@ -1584,17 +1585,17 @@ def saved_resumed_run(folders: SavedProjectPlans, project: str, key: RunKey) -> 
 
 def admit_run_selection(
     read: ProjectPlanRead, targets: Sequence[RunKey], folders: SavedProjectPlans, jobs: JobService, *,
-    token: str, named: Collection[RunKey], confirmed: Collection[RunKey] = (), again: Collection[RunKey | ElementKey] = (),
-    viewed: Mapping[RunKey, Collection[str]] = MappingProxyType({}),
+    token: str, long_run: timedelta, named: Collection[RunKey], confirmed: Collection[RunKey] = (),
+    again: Collection[RunKey | ElementKey] = (), viewed: Mapping[RunKey, Collection[str]] = MappingProxyType({}),
     actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"), until: int | None = None,
     side_run: tuple[SettledProjectPlan, SideRunAdmission] | None = None,
     status: Callable[[str], None] = lambda text: None,
 ) -> StudioJobSubmission:
     """Admit ``targets`` and the rows they wait for, making each current: a current result is reused, except for the
-    rows ``again``, and a long run starts only if the user ``named`` or ``confirmed`` it; an Evaluate that starts makes
-    the outputs ``viewed`` names of it for a window (`JobService.admit_plan`). With ``side_run``, the one
-    target is the row a side run was launched from, and the side run's row in its edited plan is admitted in its
-    place. ``status`` hears what the admission waits for."""
+    rows ``again``, and a run that is long by ``long_run``, the home's Long Run Threshold now, starts only if the user
+    ``named`` or ``confirmed`` it; an Evaluate that starts makes the outputs ``viewed`` names of it for a window
+    (`JobService.admit_plan`). With ``side_run``, the one target is the row a side run was launched from, and the side
+    run's row in its edited plan is admitted in its place. ``status`` hears what the admission waits for."""
     named = set(named)
     again = set(again)
     selected = run_selection(read, targets)
@@ -1624,7 +1625,8 @@ def admit_run_selection(
     phases.mark("selection", rows=len(keys))
     return jobs.admit_plan(
         folders, reviewed, run_keys=keys, token=token, actor=actor,
-        again=again, viewed=viewed, expanded=PlanRunAdmission(targets, named, confirmed, refused, to_confirm), until=until,
+        again=again, viewed=viewed, until=until,
+        expanded=PlanRunAdmission(targets, named, confirmed, refused, to_confirm, long_run),
         side_run=side_run[1] if side_run is not None else None, steps=read.steps, status=status,
     )
 
