@@ -1032,7 +1032,9 @@ def _placed_part(model: ModelDocument, named: frozenset[tuple[str, ...]]) -> Mod
 
 
 def _with_fields(placed: ModelDocument, part: ModelDocument, model: ModelDocument) -> ModelDocument:
-    """``placed``, lowered from ``part`` of ``model``, with the fields that ``part`` leaves out."""
+    """``placed``, lowered from ``part`` of ``model``, with the fields that ``part`` leaves out.
+
+    A field the lowering wrote keeps what it wrote, so the check of the published Model's owners sees the change."""
     def restored(placed: GraphInterior, part: GraphInterior, whole: GraphInterior) -> GraphInterior:
         components = dict(placed.components)
         for name, component in whole.components.items():
@@ -1045,7 +1047,7 @@ def _with_fields(placed: ModelDocument, part: ModelDocument, model: ModelDocumen
             elif content_key(given) == content_key(left):
                 components[name] = component
             elif component.fields and not left.fields:
-                components[name] = given.model_copy(update={"fields": component.fields})
+                components[name] = given.model_copy(update={"fields": component.fields | given.fields})
         return placed.model_copy(update={"components": components})
 
     if content_key(placed) == content_key(part):
