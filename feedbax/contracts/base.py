@@ -7,13 +7,13 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 from collections.abc import Mapping
-from typing import Any, Literal, NamedTuple, Optional, Self
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Optional, Self
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from feedbax._frozen_json import freeze_json
-
+from feedbax._frozen_json import FrozenObject
 from feedbax.contracts.canonical_json import canonical_json_v1_bytes
+from feedbax.contracts.identity import KEYED, derived_once, freeze_json, shared_model
 
 
 
@@ -45,25 +45,48 @@ def sent_json(record: BaseModel) -> str:
     return record.model_dump_json(by_alias=True, exclude_unset=True)
 
 
-class SharedModel(StrictModel):
-    """A record the compiler shares and keys by content: it never changes, so a change builds a new one.
+class _SharedModelType(type(BaseModel)):
+    if not TYPE_CHECKING:
+        def __call__(cls, /, **fields: Any) -> Any:
+            # `BaseModel.__init__` fills the object it is called on, so it could not return an equal one.
+            return cls.__pydantic_validator__.validate_python(fields)
 
-    Its lists and dicts are read-only too.
+
+class SharedModel(StrictModel, metaclass=_SharedModelType):
+    """A compiler value: it never changes, so a change builds a new one, and equal ones are one object.
+
+    Building one equal to one that is alive returns that one. Its lists and dicts are read-only, and shared too.
     """
+
+    # What `identity.derived_once` computed from the value; no field, so no comparison, copy or dump reads it.
+    __slots__ = ("__derived__",)
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    def model_post_init(self, context: Any, /) -> None:
-        for name, member in self.__dict__.items():
-            if type(member) is dict or type(member) is list:
-                object.__setattr__(self, name, freeze_json(member))
+    @model_validator(mode="after")
+    def _one_per_content(self) -> Self:
+        if id(self) in KEYED:
+            return self
+        return shared_model(type(self), self.__dict__, self.__pydantic_fields_set__, self)
+
+    @classmethod
+    def model_construct(cls, _fields_set: set[str] | None = None, **values: Any) -> Self:
+        return super().model_construct(_fields_set, **values)._one_per_content()
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return shared_model, (type(self), self.__dict__, self.__pydantic_fields_set__)
 
     def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> Self:
-        """A copy with ``update``, its JSON read-only like the rest. A copy shares its members, which never change."""
+        """The value with ``update``. Nothing in a value can change, so ``deep`` makes no difference."""
         del deep
-        return super().model_copy(update=None if update is None else {
-            name: freeze_json(value) for name, value in update.items()
-        })
+        if not update:
+            return self
+        return shared_model(type(self), {**self.__dict__, **update}, self.__pydantic_fields_set__ | update.keys())
+
+    @derived_once
+    def encoded(self, *, stated: bool = False) -> FrozenObject:
+        """The value's JSON, with only its ``stated`` fields or all of them: read-only, and kept as long as the value."""
+        return freeze_json(self.model_dump(mode="json", exclude_unset=stated))
 
 
 class ValidationFailure(NamedTuple):

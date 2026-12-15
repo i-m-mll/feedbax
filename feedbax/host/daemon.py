@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from functools import cache, partial
 from pathlib import Path
 from typing import get_args
+from weakref import WeakValueDictionary
 
 from feedbax._secure_fs import directory_operation
 from feedbax.contracts.artifact_custody import ContentObjectRef
@@ -191,6 +192,40 @@ def _size(value) -> int:
 
 
 _timing: ContextVar[_Timing | None] = ContextVar("feedbax_host_timing", default=None)
+
+
+def _remove(folder: Path) -> None:
+    """Remove a folder the Host is done with; what is already gone, as when the Host's root is being deleted, is
+    removed."""
+    def failed(function, path, error: BaseException) -> None:
+        if not isinstance(error, FileNotFoundError):
+            raise error
+
+    shutil.rmtree(folder, onexc=failed)
+
+
+class _Listener(socket.socket):
+    """The Host's listening socket, which holds each connection from its accept until the Host has it. The event loop
+    accepts a connection in one turn and hands it over in a later one; a server closed between the two neither serves
+    nor closes it, and its client would wait on a Host that never heard of it."""
+
+    def __init__(self, address: Path) -> None:
+        super().__init__(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.accepted: WeakValueDictionary[int, socket.socket] = WeakValueDictionary()
+        """By descriptor, the connections accepted and not handed over."""
+        try:
+            self.bind(str(address))
+        except BaseException:
+            self.close()
+            raise
+
+    def accept(self) -> tuple[socket.socket, object]:
+        connection, address = super().accept()
+        self.accepted[connection.fileno()] = connection
+        return connection, address
+
+    def handed(self, writer: asyncio.StreamWriter) -> None:
+        self.accepted.pop(writer.get_extra_info("socket").fileno(), None)
 
 
 class Host:
@@ -404,7 +439,7 @@ class Host:
                 if entry.name == logs.FILE:
                     continue
                 if entry.is_dir() and not entry.is_symlink():
-                    shutil.rmtree(entry)
+                    _remove(entry)
                 else:
                     entry.unlink()
             if not any(delivery.iterdir()):
@@ -445,7 +480,7 @@ class Host:
             pid = self.executor.start(profile, profile_dir, token, theirs)
         except BaseException:
             ours.close()
-            shutil.rmtree(profile_dir)
+            _remove(profile_dir)
             raise
         worker = Worker(pid, token, ours, key, profile_dir, profile["runtime_owner"])
         self.workers[pid] = worker
@@ -1014,7 +1049,7 @@ class Host:
                 self.workers.pop(pid)
                 if worker.served == 0:
                     self.profiles.pop(worker.profile_key, None)
-                shutil.rmtree(worker.profile_dir)
+                _remove(worker.profile_dir)
                 threading.Thread(target=jax_cache.at(self.cache).collect, name="jax-cache", daemon=True).start()
         active = self.store.active()
         for row in active:
@@ -1252,6 +1287,7 @@ class Host:
         op = message.pop("op")
         access = message.pop("session", None)
         fence = self.session
+        permit = None
         if fence is None:
             if access is not None or op in {
                 "session_epoch", "adopt_session", "session_status", "acknowledge_collection", "claim_session_close",
@@ -1261,18 +1297,22 @@ class Host:
         elif op == "ping" and access is None:
             return {"stopping": self.exiting}
         elif op not in _UNAUTHENTICATED:
-            fence.authenticate(access)
+            permit = partial(_permit, fence, access, op, message)
+            permit()
             if op == "session_status":
                 return await self._read(lambda store: self._session_status(store, fence))
-            policy_read = (op == "policy" and all(message.get(slot) is None for slot in ("compute", "light"))) or (
-                op == "memory" and message.get("limit") is None and not message.get("default")
-            )
-            if op not in _SESSION_READS and op != "claim_session_close" and not policy_read:
-                fence.require_open()
         for root in _named_roots(op, message):
             await self._settle_conversion(root)
         if op in WRITES:
-            return await self._write(op, _WRITERS[op](self, message, fence))
+            write = _WRITERS[op](self, message, fence)
+
+            def permitted():
+                # An adoption or a close can run between the request's arrival and its turn on the writer.
+                if permit is not None:
+                    permit()
+                return write()
+
+            return await self._write(op, permitted)
         if op == "job_frame":
             return await self._read(lambda store: frames.latest(store.db, self.frames, **message))
         if op == "job_log":
@@ -1349,6 +1389,7 @@ class Host:
     def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         # Registered at the accept itself: a shutdown or an idle exit that begins before the handler first runs still
         # finds it.
+        self.listener.handed(writer)
         self.connections.add(writer)
         request = self.loop.create_task(self.serve(reader, writer))
         self.requests.add(request)
@@ -1428,7 +1469,8 @@ class Host:
     async def run(self) -> None:
         self.address.unlink(missing_ok=True)
         self._watch_owner()
-        server = await asyncio.start_unix_server(self._accept, str(self.address), limit=MAX_RPC_BYTES)
+        self.listener = _Listener(self.address)
+        server = await asyncio.start_unix_server(self._accept, sock=self.listener, limit=MAX_RPC_BYTES)
         try:
             async with server:
                 try:
@@ -1439,6 +1481,7 @@ class Host:
                     # serving them out: cancel the requests still waiting, such as event long polls, and
                     # abort every transport, since closing one waits until a client reads its buffered reply.
                     self.closing = True
+                    await self._stop_accepting(server)
                     for request in tuple(self.requests):
                         request.cancel()
                     for connection in tuple(self.connections):
@@ -1464,12 +1507,20 @@ class Host:
                     self.writer.shutdown()
                     self.lock.close()
 
+    async def _stop_accepting(self, server: asyncio.Server) -> None:
+        """Stop listening, once the Host has every connection accepted so far. One still waiting to be accepted is
+        closed unanswered."""
+        if server.is_serving():
+            self.loop.remove_reader(self.listener)
+            while self.listener.accepted:
+                await asyncio.sleep(0)
+            server.close()
+
     async def _answer_accepted(self, server: asyncio.Server) -> None:
         """End an idle Host's endpoint before its lock: remove the address, so that a client arriving now finds no
-        Host and starts one, stop listening, and answer every request already accepted. A connection still waiting to
-        be accepted is closed unanswered."""
+        Host and starts one, stop listening, and answer every request already accepted."""
         self.address.unlink(missing_ok=True)
-        server.close()
+        await self._stop_accepting(server)
         self.accepting = False
         for condition in (self.changed, self.logs_changed):
             async with condition:
@@ -1489,6 +1540,17 @@ class Host:
             # Nothing will recover the jobs of an abandoned Host.
             self._end_all_workers()
         self.executor.hold_awake(False)
+
+
+def _permit(fence: SessionFence, access: object, op: str, message: dict) -> None:
+    """Refuse `op` unless `access` is the venue's current controller's and, for more than a read, the session is
+    open."""
+    fence.authenticate(access)
+    policy_read = (op == "policy" and all(message.get(slot) is None for slot in ("compute", "light"))) or (
+        op == "memory" and message.get("limit") is None and not message.get("default")
+    )
+    if op not in _SESSION_READS and op not in ("session_status", "claim_session_close") and not policy_read:
+        fence.require_open()
 
 
 def _fenced(fence: SessionFence | None) -> SessionFence:

@@ -1,8 +1,7 @@
 """Read-only JSON objects and arrays, for values that are shared instead of copied.
 
 They are ``dict`` and ``list`` to every reader, serializer and comparison; a write raises ``TypeError``. A copy is
-made to be edited, so a shallow copy is a plain ``dict`` or ``list`` and a deep copy is plain throughout. Pickling restores
-the same read-only value.
+made to be edited, so a shallow copy is a plain ``dict`` or ``list`` and a deep copy is plain throughout.
 """
 
 from __future__ import annotations
@@ -15,6 +14,9 @@ def _refuse(self: object, *_args: Any, **_kwargs: Any) -> NoReturn:
 
 
 class FrozenObject(dict[str, Any]):
+    # `__derived__` holds what `identity.derived_once` computed from the object.
+    __slots__ = ("__derived__", "__weakref__")
+
     __setitem__ = __delitem__ = clear = pop = popitem = setdefault = update = __ior__ = _refuse
 
     def __copy__(self) -> dict[str, Any]:
@@ -23,11 +25,10 @@ class FrozenObject(dict[str, Any]):
     def __deepcopy__(self, _memo: dict[int, Any]) -> dict[str, Any]:
         return thaw_json(self)
 
-    def __reduce__(self) -> tuple[type[FrozenObject], tuple[dict[str, Any]]]:
-        return FrozenObject, (dict(self),)
-
 
 class FrozenArray(list[Any]):
+    __slots__ = ("__weakref__",)
+
     __setitem__ = __delitem__ = append = clear = extend = insert = pop = remove = reverse = sort = _refuse
     __iadd__ = __imul__ = _refuse
 
@@ -36,18 +37,6 @@ class FrozenArray(list[Any]):
 
     def __deepcopy__(self, _memo: dict[int, Any]) -> list[Any]:
         return thaw_json(self)
-
-    def __reduce__(self) -> tuple[type[FrozenArray], tuple[list[Any]]]:
-        return FrozenArray, (list(self),)
-
-
-def freeze_json(value: Any) -> Any:
-    """``value`` with every object and array in it read-only."""
-    if isinstance(value, dict) and type(value) is not FrozenObject:
-        return FrozenObject((key, freeze_json(item)) for key, item in value.items())
-    if isinstance(value, list) and type(value) is not FrozenArray:
-        return FrozenArray(freeze_json(item) for item in value)
-    return value
 
 
 def thaw_json(value: Any) -> Any:

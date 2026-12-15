@@ -10,6 +10,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 
+from feedbax._frozen_json import thaw_json
 from feedbax._secure_fs import directory_operation
 from feedbax.host import progress
 from feedbax.host.delivery import current_delivery
@@ -321,7 +322,7 @@ def _compute(
     if operation is not None:
         assert isinstance(spec, AnalysisRequestSpec)
         registry = operation_application()
-        parameters = operation.value.parameter_model.model_validate(spec.params)
+        parameters = operation.value.parameter_model.model_validate(thaw_json(spec.params))
         if parameters.model_dump(mode="json") != spec.params:
             raise ValueError(f"Operation {operation.key!r} settings differ from their validated values")
         readers = {

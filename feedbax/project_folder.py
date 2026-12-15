@@ -84,7 +84,7 @@ from feedbax.contracts.project_io import (
 from feedbax.feeds import Answer, Cursor, Follower, Journal, ReadAgain, weakly
 from feedbax.file_feed import FileFeed, FileHandle, process_files
 from feedbax.contracts.jobs import StudioCursor
-from feedbax.planner.compile_session import Advanced, CompiledSteps, CompileSession, CompileState, SessionClosed, StepAt
+from feedbax.planner.compile_session import Advanced, CompiledSteps, CompileSession, CompileState, SessionClosed, StepAt, is_unasked
 from feedbax.planner.kept_compile import KeptCompiles, KeptProject
 from feedbax.planner.project_plan import (
     AuthoredRead, CompileShared, ProjectChanges, ProjectPlan, RunKey, _Compiler, _PlanWork, advance,
@@ -695,6 +695,8 @@ class SavedPlanMemo:
         self._settles: dict[int, _Settle] = {}
         self._stated = StatedRequests()
         self._session: CompileSession | None = None
+        self._begun_unasked = False
+        """Whether nothing but an `unasked` read has asked the session yet."""
         self._shared = CompileShared()
 
     def work(self, registries: ApplicationRegistryBundle) -> _PlanWork | None:
@@ -720,7 +722,9 @@ class SavedPlanMemo:
         if self._session is None:
             self._session = CompileSession(
                 listener=self._told, keep=self.kept.keep if self.kept is not None else None, completed=self._completed,
+                background=not is_unasked(),
             )
+            self._begun_unasked = is_unasked()
             self.started.add(self._session)
         return self._session
 
@@ -733,6 +737,9 @@ class SavedPlanMemo:
         text, readers = settle.text, settle.readers
         with self.lock:
             session = self.session()
+            if self._begun_unasked and not is_unasked():
+                self._begun_unasked = False
+                session.ask()
             position = files.position
             saved = self.states.get(stamp)
             if saved is not None and not saved.state.failed and saved.state.published_plan() is None:

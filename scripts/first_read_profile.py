@@ -9,7 +9,8 @@ the Evaluates' Task and runs everything again, so that every result has one more
 `groups` for the project's size and `rounds` for its history.
 
 The measurement restores the fixture's home without what earlier backends kept, which a release makes unusable, opens the
-application and runs the command twice, and then does the same in another process on the home the first one left. It
+application and runs the command twice, and then does the same in another process on the home the first one left. Then
+it restores the home again, has one process make the read that follows an update, and runs the commands in another. It
 prints each start's CPU time, then for each command the line a backend logs,
 which splits the time by phase and the Store's share by what was read, and the instructions the process retired, which
 hardly change with the machine's load. The Host runs in the same process, so `process CPU` includes its answer; `CPU`
@@ -122,6 +123,31 @@ def _build(folder: Path, groups: int, rows: int, rounds: int) -> None:
                 raise SystemExit(f"{len(failed)} jobs of the fixture failed: {failed[0]}")
 
 
+def _read_again(folder: Path) -> None:
+    """Read the project in a new backend after a release as the Service has one do, and keep what that made."""
+    from feedbax.desktop.read_again import read_again
+    from feedbax.project_location import ProjectFolderLocation
+
+    _release(folder)
+    print("The read after a release", flush=True)
+    client, _ = _application(folder)
+    with client:
+        location = ProjectFolderLocation.selected(folder / _PROJECT)
+        client.app.state.project_folders.open_native_selection(location)
+        cpu = time.process_time()
+        read_again(client.app.state, location.project_id)
+        client.app.state.project_folders.compiles.writer.flush()
+        print(f"Read and kept: {time.process_time() - cpu:.2f} s of CPU\n", flush=True)
+
+
+def _release(folder: Path) -> None:
+    """Put back the fixture's home as it was built, without what its backends kept."""
+    shutil.rmtree(folder / _HOME, ignore_errors=True)
+    shutil.copytree(folder / _KEPT, folder / _HOME)
+    for kept in ("compiled", "store-reads"):
+        shutil.rmtree(folder / _HOME / "cache" / kept, ignore_errors=True)
+
+
 def _measure(folder: Path, *, released: bool) -> None:
     """Read in a new backend: after a release, on the fixture's home as it was built, or else on the home as it is."""
     from scripts.compile_profile import _instructions
@@ -131,10 +157,7 @@ def _measure(folder: Path, *, released: bool) -> None:
         logging.getLogger(name).setLevel(logging.WARNING)
     cache = folder / _HOME / "cache"
     if released:
-        shutil.rmtree(folder / _HOME, ignore_errors=True)
-        shutil.copytree(folder / _KEPT, folder / _HOME)
-        for kept in ("compiled", "store-reads"):
-            shutil.rmtree(cache / kept, ignore_errors=True)
+        _release(folder)
     print("After a release" if released else "Another start, nothing changed", flush=True)
     start = time.process_time()
     client, _ = _application(folder)
@@ -162,7 +185,7 @@ def main() -> None:
     parser.add_argument("--rows", type=int, default=22)
     parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument("--build", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--measure", choices=("release", "unchanged"), help=argparse.SUPPRESS)
+    parser.add_argument("--measure", choices=("release", "unchanged", "read-again"), help=argparse.SUPPRESS)
     args = parser.parse_args()
     folder = args.folder.resolve()
     size = {"groups": args.groups, "rows": args.rows, "rounds": args.rounds}
@@ -171,12 +194,14 @@ def main() -> None:
     sizes = [f"--{name}={value}" for name, value in size.items()]
     if args.build:
         _build(folder, **size)
+    elif args.measure == "read-again":
+        _read_again(folder)
     elif args.measure:
         _measure(folder, released=args.measure == "release")
     elif (folder / _KEPT).is_dir():
         if json.loads((folder / "size.json").read_text()) != size:
             raise SystemExit(f"{folder} holds a fixture of another size: name another folder")
-        for start in ("release", "unchanged"):
+        for start in ("release", "unchanged", "read-again", "unchanged"):
             subprocess.run([*own, str(folder), *sizes, "--measure", start], check=True)
     else:
         if folder.exists() and any(folder.iterdir()):

@@ -18,6 +18,7 @@ from feedbax.contracts.expression_sequence import sequence_definition
 from feedbax.contracts.expression_values import (
     DrawValue, Expression, LiteralValue, NameValue, SequenceValue, UnresolvedValue, ValueRecord, children,
 )
+from feedbax.contracts.identity import derived_once
 
 
 type IndexName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z_0-9]*$")]
@@ -131,21 +132,26 @@ def index_rule_count(rule: IndexRule) -> int:
     return _index_values(rule)[0]
 
 
+@derived_once
+def _sequence_values(rule: SequenceValue) -> tuple[_IndexValue, ...]:
+    values = []
+    for position, member in enumerate(sequence_definition(rule).members()):
+        number = int(member.value) if rule.rule == "span" else position
+        key = str(number) if number >= 0 else f"m{-number}"
+        values.append(_IndexValue(key, member, str(print_stored_expression(member))))
+    return tuple(values)
+
+
 def _index_values(rule: IndexRule) -> tuple[int, Iterator[_IndexValue]]:
     if isinstance(rule, UnresolvedValue):
         parsed = parse_sequence_rule(rule.text)
         assert isinstance(parsed, tuple)
         raise ValueError(parsed[0].reason)
     if isinstance(rule, SequenceValue):
-        sequence = sequence_definition(rule)
-
         def sequence_values():
-            for position, member in enumerate(sequence.members()):
-                number = int(member.value) if sequence.rule == "span" else position
-                key = str(number) if number >= 0 else f"m{-number}"
-                yield _IndexValue(key, member, str(print_stored_expression(member)))
+            yield from _sequence_values(rule)
 
-        return sequence.count, sequence_values()
+        return sequence_definition(rule).count, sequence_values()
 
     def named_values():
         for key, item in rule.items():

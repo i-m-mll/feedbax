@@ -19,6 +19,8 @@ from feedbax._private_json import read_private_json, read_private_json_value, wr
 from feedbax.project_location import ProjectFolderLocation
 from feedbax.validity.admission import LONG_RUN_THRESHOLD
 
+PLAN_AFTER_UPDATE = timedelta(days=7)
+"""The Plan After Update of a home whose settings store none: a project used within it is read again after an update."""
 _MAX_BYTES = 128 * 1024
 _MAX_WINDOW_SESSION_BYTES = 1024 * 1024
 
@@ -30,12 +32,23 @@ def _stored(path: Path) -> dict:
         return {}
 
 
+def _duration(path: Path, setting: str, unit: timedelta, default: timedelta) -> timedelta:
+    """The duration the settings file at ``path`` stores now as a number of ``unit``, or ``default`` when it stores
+    none."""
+    count = _stored(path).get("app", {}).get(setting)
+    if isinstance(count, bool) or not isinstance(count, int | float) or not 0 <= count <= timedelta.max / unit:
+        return default
+    return count * unit
+
+
 def long_run_threshold(path: Path) -> timedelta:
-    """The Long Run Threshold the settings file at ``path`` stores now, or the default when it stores no duration."""
-    seconds = _stored(path).get("app", {}).get("longRunThreshold")
-    if isinstance(seconds, bool) or not isinstance(seconds, int | float) or not 0 <= seconds <= timedelta.max.total_seconds():
-        return LONG_RUN_THRESHOLD
-    return timedelta(seconds=seconds)
+    """The Long Run Threshold the settings file at ``path`` stores now, or the default."""
+    return _duration(path, "longRunThreshold", timedelta(seconds=1), LONG_RUN_THRESHOLD)
+
+
+def plan_after_update(path: Path) -> timedelta:
+    """The Plan After Update the settings file at ``path`` stores now, or the default."""
+    return _duration(path, "planAfterUpdate", timedelta(days=1), PLAN_AFTER_UPDATE)
 
 
 def _legacy_bindings(settings: Path, alias: str) -> list[object]:

@@ -21,8 +21,9 @@ from pydantic import (
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.expression_values import SignalSpace
-from feedbax.contracts.base import StrictModel
+from feedbax.contracts.base import SharedModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes, validate_canonical_json_v2
+from feedbax.contracts.identity import freeze_json
 from feedbax.contracts.refusal import Key, Name as RefusalName, Refusal, absent
 from feedbax.contracts.request_refs import ContentRef, ReferenceValue, Sha256
 
@@ -46,7 +47,7 @@ type FieldDType = Literal["bool", "int", "float", "complex", "text"]
 type StackCoordinateKind = Literal["member", "axis", "axis_value", "step_identity"]
 
 
-class TrialFigureTime(StrictModel):
+class TrialFigureTime(SharedModel):
     """A recorded trial clock, measured from the named epoch or the trial start."""
 
     model_config = ConfigDict(frozen=True)
@@ -54,7 +55,7 @@ class TrialFigureTime(StrictModel):
     zero_epoch: StrictStr | None = None
 
 
-class FieldDescriptor(StrictModel):
+class FieldDescriptor(SharedModel):
     """A field's labelled dimensions, display name and scientific metadata."""
 
     model_config = ConfigDict(frozen=True)
@@ -78,6 +79,11 @@ class FieldDescriptor(StrictModel):
             validate_canonical_json_v2(list(value))
         return value
 
+    @field_validator("inline_values")
+    @classmethod
+    def _share_inline_json(cls, values: tuple[JsonValue, ...] | None) -> tuple[JsonValue, ...] | None:
+        return None if values is None else tuple(map(freeze_json, values))
+
     @field_validator("dims")
     @classmethod
     def _distinct_dims(cls, dims: tuple[str, ...]) -> tuple[str, ...]:
@@ -99,7 +105,7 @@ def replica_coordinate(ids: tuple[str, ...] | None = None) -> FieldDescriptor:
     return FieldDescriptor(dims=(REPLICATE_DIM,), dtype="text", label="Replicate", inline_values=ids)
 
 
-class DatasetDescriptor(StrictModel):
+class DatasetDescriptor(SharedModel):
     """Versioned semantic fields and sizes, independent of physical tensor headers."""
 
     model_config = ConfigDict(frozen=True)

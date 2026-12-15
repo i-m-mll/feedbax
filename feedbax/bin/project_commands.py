@@ -5,7 +5,8 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable, Collection, Mapping, Sequence
 import os
-from dataclasses import dataclass
+from contextlib import ExitStack
+from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
 import sys
@@ -108,6 +109,8 @@ class CommandBackend:
     state: State
     cwd: Path
     environment: Mapping[str, str]
+    using: ExitStack = field(default_factory=ExitStack)
+    """Ends with the command, and holds each project it opened as in use."""
 
     def read_project(
         self, project_dir: Path, selectors: Sequence[str] = (), *, variants: Collection[str] | None = None,
@@ -193,6 +196,7 @@ class CommandBackend:
         root, declaration = locate_text_project(self.cwd / project_dir)
         location = folders.locations.folder(root)
         folders.open_native_selection(location, declaration=declaration, exact=True)
+        self.using.enter_context(self.state.project_uses.held((location.project_id,)))
         return location.project_id
 
 
@@ -738,7 +742,8 @@ def run_project_command(
     output = CommandOutput(name, json=args.json, stdout=stdout, stderr=stderr)
     with answering(), phases.logged(f"Command {shlex.join(argv)}", last="answer"):
         execute = getattr(import_module(f"feedbax.bin.{command.module}"), command.execute)
-        return answered(output, lambda: execute(args, output, CommandBackend(state, cwd, environment)))
+        with ExitStack() as using:
+            return answered(output, lambda: execute(args, output, CommandBackend(state, cwd, environment, using)))
 
 
 def _usage_error(

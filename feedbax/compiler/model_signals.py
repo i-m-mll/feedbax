@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Hashable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 import jax.tree_util as jtu
@@ -790,7 +790,10 @@ class _Resolve:
         dims = UNITS.get(unit) if unit is not None else None
         if unit is not None and dims is None:
             self.problem(address, f"Unknown expression unit {unit!r}")
-        stated = _Facts.from_claim(claim.model_copy(update={"unit": unit, "space": claim.space or properties.space}))
+        stated = replace(
+            _Facts.from_claim(claim), dimensions=dims.dimensions if dims else None, unit=unit,
+            space=claim.space or properties.space,
+        )
         base, shape = port.prototypes.get(path, (None, None))
         proto = _Facts(base, shape)
         if not connected and shape is not None and not _shape_accepts(claim.shape, shape):

@@ -4,6 +4,7 @@ Activity windows and every project with no environment of its own to the home ba
 from __future__ import annotations
 
 import http.client
+import json
 import logging
 import os
 import secrets
@@ -11,7 +12,7 @@ import shutil
 import socket
 import subprocess
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
@@ -28,7 +29,8 @@ from feedbax.contracts.refusal import (
     BackendExited, BackendFailed, BackendUnavailable, HostDidNotStart, HostDisconnected, HostSourceDiffers, HostUnanswered,
     ProtocolVersionDiffers, Refused, RunningServiceDiffers, ServiceStopping, WindowMustReconnect, declared_refusals,
 )
-from feedbax.desktop.control import Endpoint, _LocalConnection, bind_studio, call_control, call_ticket, forward
+from feedbax.desktop.control import CONTROL_ROUTE, Endpoint, _LocalConnection, bind_studio, call_control, call_ticket, forward
+from feedbax.desktop.last_use import LastUses, UsedProject
 from feedbax.desktop.release import AppPaths, ServiceRuntime
 from feedbax.host import HostClient, require_matching_host
 from feedbax.host.python import python_argv
@@ -254,12 +256,14 @@ class Backends:
     remote session is live and forwards to it every call of the remote runs, starting it if none runs. It holds itself
     while a session is live, and otherwise ends by the same rule as any backend.
 
+    ``last_uses`` records the use of each project; without it, none is recorded.
+
     ``entry`` is the module each backend runs: `BACKEND_ENTRY`, or a browser test's stand-in for it."""
 
     def __init__(
         self, paths: AppPaths, runtime: ServiceRuntime, *,
         idle_seconds: float = IDLE_SECONDS, holds_window: Callable[[Path | None], bool] = lambda root: False,
-        entry: str = BACKEND_ENTRY,
+        entry: str = BACKEND_ENTRY, last_uses: LastUses | None = None,
     ) -> None:
         self._paths = paths
         self._entry = entry
@@ -270,6 +274,8 @@ class Backends:
         self._runtime = runtime
         self.feedbax = StudioFeedbax(host_source(), runtime.feedbax_project)
         self._supervisor = BackendSupervisor[_Backend]()
+        self._last_uses = last_uses
+        self._closing = Event()
         self._forwarding = 0
         """Requests of the remote runs sent to the home backend that it has not yet begun to answer, which keep it from
         ending."""
@@ -318,6 +324,19 @@ class Backends:
         """The ready state of a ticket for ``window`` from the backend of the project's environment, or from the home
         backend; ``routed`` hears that environment's root, None for the home backend, before the backend is asked,
         while no backend of it can end."""
+        if isinstance(window, ProjectWindow):
+            location = window.location
+            self._used([UsedProject(path=location.path, inode=location.inode, used=time.time())])
+        return self._ticket(window, preparing, starting, routed)
+
+    def _used(self, projects: Iterable[UsedProject]) -> None:
+        if self._last_uses is not None:
+            self._last_uses.used(projects)
+
+    def _ticket(
+        self, window: Window, preparing: Callable[[], None], starting: Callable[[], None],
+        routed: Callable[[Path | None], None],
+    ) -> dict:
         if isinstance(window, ProjectWindow) and (root := environment_root(window.location.path)) is not None:
             timed = _Phases(root)
             with self._gated(root, timed):
@@ -341,6 +360,49 @@ class Backends:
         with self._gated(None, timed):
             routed(None)
             return self._ready(None, window, self._runtime.python, self.feedbax.source, starting, timed)
+
+    def read_again(self, projects: Iterable[UsedProject]) -> None:
+        """Have the backend of each of ``projects`` read it again, one after another, each backend started if none
+        runs, and ended before the next project unless something else uses it. It is no use of the project, and holds no
+        window. A project that cannot be read is passed over."""
+        for project in projects:
+            if self._closing.is_set():
+                return
+            try:
+                self._read_again(project.location)
+            except Exception as error:  # noqa: BLE001  The other projects are read whatever one of them raises.
+                _LOG.warning("Could not read %s again after the update: %r", project.path, error)
+
+    def _read_again(self, location: ProjectFolderLocation) -> None:
+        window = ProjectWindow(location, location.verify_declaration().name)
+        routed: list[Path | None] = []
+        try:
+            ticket = self._ticket(window, lambda: None, lambda: None, routed.append)["ticket"]
+            self._ask_read(routed[-1], location, ticket)
+        finally:
+            for root in routed:
+                with self._gated(root, _Phases(root)):
+                    if (backend := self._supervisor.kept(root)) is not None:
+                        self._end_if_unused(root, backend)
+
+    def _ask_read(self, root: Path | None, location: ProjectFolderLocation, ticket: str) -> None:
+        """Wait while the backend of ``root`` reads the project it opened with ``ticket``."""
+        backend = self._supervisor.kept(root)
+        if backend is None:
+            raise Refused(BackendUnavailable())
+        connection = _LocalConnection(backend.control, timeout=None)
+        try:
+            connection.request(
+                "POST", f"{CONTROL_ROUTE}/read-again",
+                body=json.dumps({"project_id": location.project_id, "ticket": ticket}),
+                headers={"Content-Type": "application/json"},
+            )
+            with connection.getresponse() as response:
+                states = [line for line in map(json.loads, response) if "seconds" not in line]
+        finally:
+            connection.close()
+        if states != [{"state": "read"}]:
+            raise Refused(BackendUnavailable())
 
     def _ready(
         self, root: Path | None, window: Window, interpreter: Path, source: HostSource, starting: Callable[[], None],
@@ -553,30 +615,32 @@ class Backends:
         something only the Service knows uses the backend."""
         wait = self.idle_seconds
         while not backend.ended.wait(wait):
-            wait = self.idle_seconds
             gate = self._supervisor.gate(root)
             if not gate.acquire(blocking=False):
+                wait = self.idle_seconds
                 continue
             try:
-                if self._kept_for(root):
-                    continue
-                try:
-                    answer = call_control(backend.control, "end-unused", body={}, timeout=None)
-                except (OSError, http.client.HTTPException, ValueError, Refused) as error:
-                    _LOG.warning("Could not ask the backend of %s whether it is used: %s", root or "the home", error)
-                    continue
-                if not answer["ended"]:
-                    wait = answer["idle_in"]
-                    continue
-                if self._supervisor.discard(root, backend):
-                    _LOG.info(
-                        "Ending the backend of %s, which nothing has used for %g s.", root or "the home",
-                        self.idle_seconds,
-                    )
-                    backend.close()
-                return
+                wait = self._end_if_unused(root, backend)
             finally:
                 gate.release()
+
+    def _end_if_unused(self, root: Path | None, backend: _Backend) -> float:
+        """Close ``backend`` if it has ended as unused, and otherwise give the seconds until it could be. Records the
+        uses of projects it answers with. Called under the gate of ``root``."""
+        if self._kept_for(root):
+            return self.idle_seconds
+        try:
+            answer = call_control(backend.control, "end-unused", body={}, timeout=None)
+        except (OSError, http.client.HTTPException, ValueError, Refused) as error:
+            _LOG.warning("Could not ask the backend of %s whether it is used: %s", root or "the home", error)
+            return self.idle_seconds
+        self._used(UsedProject.model_validate(project) for project in answer["projects"])
+        if not answer["ended"]:
+            return answer["idle_in"]
+        if self._supervisor.discard(root, backend):
+            _LOG.info("Ending the backend of %s, which nothing uses.", root or "the home")
+            backend.close()
+        return self.idle_seconds
 
     def represented(self, generation: str, body: dict) -> dict:
         for backend in self._supervisor.active():
@@ -585,6 +649,7 @@ class Backends:
         raise Refused(WindowMustReconnect())
 
     def close(self) -> None:
+        self._closing.set()
         self._supervisor.close()
 
 

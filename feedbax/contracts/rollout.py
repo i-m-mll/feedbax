@@ -12,6 +12,7 @@ from pydantic import Field, TypeAdapter, field_validator
 from feedbax.contracts.authored_canonical import canonical_sha256
 from feedbax.contracts.base import SharedModel, StrictModel, sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
+from feedbax._frozen_json import FrozenObject
 from feedbax.contracts.identity import derived_once, read_payload
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.project_sources import pointer
@@ -118,7 +119,14 @@ def authored_rollout_settings(raw: object) -> RolloutSettings:
     settings share them and their variation is keyed by identity."""
     if not isinstance(raw, dict):
         return RolloutSettings.model_validate(raw)
+    return _settings_kept(raw) if type(raw) is FrozenObject else _settings(raw)
+
+
+def _settings(raw: dict) -> RolloutSettings:
     return read_payload(RolloutSettings, {name: value for name, value in raw.items() if name not in {"trial_set", "trials"}})
+
+
+_settings_kept = derived_once(_settings)
 
 
 def authored_variation(edits: VariationEdits) -> Iterator[tuple[str, OverridePatch]]:

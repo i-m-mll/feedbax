@@ -1,10 +1,10 @@
-import { createContext, useCallback, useContext, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
 import type {
   StudioProjectFilePatch, StudioProjectWindowMapRow, StudioSavedTrainKey, StudioSavedTrainRuns, AttemptProvenance,
 } from '@/generated/studioContracts';
 import { defaultLongRunThreshold } from '@/generated/studioContracts';
 import { reviewRemovedRuns } from '@/api/studioAuthoring';
-import { readSettings, subscribeSettings, writeSetting } from '@/appearance/appSettings';
+import { durationSetting, readSettings } from '@/appearance/appSettings';
 import { studioFormat } from '@/components/activity/studioVocabulary';
 import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
@@ -12,16 +12,7 @@ import { StudioName } from '@/help/StudioName';
 
 /** The Long Run Threshold: a run that took at least this many seconds is long, as the backend judges it. A Train always is. */
 export function longRunThreshold(view: Window = window) {
-  const seconds = readSettings(view).longRunThreshold;
-  return typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 0 ? seconds : defaultLongRunThreshold;
-}
-
-export function setLongRunThreshold(seconds: number, view: Window = window) {
-  void writeSetting(view, 'longRunThreshold', seconds);
-}
-
-export function useLongRunThreshold() {
-  return useSyncExternalStore((notify) => subscribeSettings(window, notify), () => longRunThreshold());
+  return durationSetting(readSettings(view).longRunThreshold, defaultLongRunThreshold);
 }
 
 /** Selects the window-map rows a command removes. */

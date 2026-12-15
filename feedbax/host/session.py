@@ -91,7 +91,8 @@ def initialize_session(
 
 
 class SessionFence:
-    """Mutated by the single Host process while it holds the venue's Host lock."""
+    """Mutated by the single Host process, on its writer thread, while it holds the venue's Host lock. Other threads
+    read it meanwhile: a change stands once it is saved, and until then the state before it does."""
 
     def __init__(self, path: Path, state: _FenceState):
         self.path = path
@@ -186,10 +187,10 @@ class SessionFence:
         return {"session_id": self.state.session_id, "operator": self.state.operator, "epoch": self.state.epoch}
 
     def _persist(self, state: _FenceState) -> None:
-        self._state = None
         try:
             write_json(self.path, asdict(state))
         except OSError:
+            self._state = None
             # A failed directory sync can follow rename. Never keep granting access
             # until the state on disk is durable again.
             sync_directory(self.path.parent)

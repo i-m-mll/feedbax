@@ -165,6 +165,11 @@ def _loop_statements(loop: ast.While) -> Iterator[ast.stmt]:
             stack.extend(getattr(stmt, field, []))
 
 
+def _yields(sleep: ast.Call) -> bool:
+    """Whether a sleep is of a literal zero: it gives up its turn and waits for no time."""
+    return [ast.unparse(argument) for argument in sleep.args] == ["0"]
+
+
 def _timeout_argument(call: ast.Call) -> ast.expr | None:
     for keyword in call.keywords:
         if keyword.arg == "timeout":
@@ -197,7 +202,7 @@ def _findings(path: Path) -> Iterator[Finding]:
         ):
             yield Finding(path, node.lineno, _CLOCK_COMPARISON)
         if isinstance(node, ast.Call):
-            if _name(node.func) == "sleep":
+            if _name(node.func) == "sleep" and not _yields(node):
                 yield Finding(path, node.lineno, _SLEEP)
             if (timeout := _timeout_argument(node)) is not None and _literal_number(timeout):
                 yield Finding(path, timeout.lineno, _LITERAL_TIMEOUT)

@@ -1,13 +1,16 @@
-"""Content keys stay the same while identity lookups are dropped; a payload is checked when first read, and a refusal
-names its place."""
+"""A content keeps its key whichever values are alive; a payload is checked when first read, and a refusal
+names its place; equal shared values are one object."""
+
+import gc
+import pickle
+import weakref
 
 import pytest
 from pydantic import BaseModel, ConfigDict, JsonValue
 
-from feedbax._frozen_json import freeze_json
-from feedbax.contracts import identity
+from feedbax.contracts.base import SharedModel
 from feedbax.contracts.canonical_json import CanonicalJsonError, CanonicalJsonErrorCode
-from feedbax.contracts.identity import content_key, read_payload
+from feedbax.contracts.identity import content_key, freeze_json, read_payload
 from feedbax.planner.compile_counts import counting
 
 
@@ -17,22 +20,36 @@ class _Frozen(BaseModel):
     value: int
 
 
-def test_values_held_for_identity_lookup_overflowing_keep_every_content_its_key(monkeypatch):
-    """Caught: dropping the objects held for lookup by identity also drops contents, so a cache keyed earlier misses."""
-    monkeypatch.setattr(identity, "_HELD_LIMIT", 8)
-    before = content_key({"document": [1, 2]})
-    for value in range(64):
+def test_a_content_keeps_its_key_when_the_values_that_had_it_have_ended():
+    """Caught: a key that depends on which values are alive, so a cache keyed earlier misses."""
+    before = content_key(_Frozen(value=1)), content_key({"document": [1, 2]})
+    gc.collect()
+    for value in range(2, 64):
         content_key(_Frozen(value=value))
-    assert content_key({"document": [1, 2]}) == before
+    assert (content_key(_Frozen(value=1)), content_key({"document": [1, 2]})) == before
+
+
+def test_a_value_ends_though_its_encoded_form_is_the_payload_it_was_read_from():
+    """Caught: what is derived from a value is held outside it, so a payload and the value read from it keep each other
+    alive, and a backend keeps every edit it ever read."""
+
+    class _Read(SharedModel):
+        names: dict[str, str]
+
+    payload = freeze_json({"names": {"a": "b"}})
+    value = read_payload(_Read, payload)
+    assert value.encoded() is payload
+    ended = weakref.ref(value)
+    del payload, value
+    gc.collect()
+    assert ended() is None
 
 
 def test_a_payload_read_again_is_not_checked_again():
-    """Caught: every read of an already read payload checks it again, or a read-only payload is not found by the
-    content of the plain one it equals."""
+    """Caught: every read of an already read payload checks it again, or a read-only payload and the plain one it
+    equals are read as two values."""
 
-    class _Read(BaseModel):
-        model_config = ConfigDict(frozen=True)
-
+    class _Read(SharedModel):
         names: dict[str, str]
 
     first = read_payload(_Read, {"names": {"a": "b"}})
@@ -75,3 +92,24 @@ def test_a_non_string_key_is_refused_whether_or_not_its_spelling_was_read():
     read_payload(_Read, {"names": {"1": "x"}})
     with pytest.raises(CanonicalJsonError):
         read_payload(_Read, {"names": {1: "x"}})
+
+
+class _Value(SharedModel):
+    value: bool | int | float | list[JsonValue] | dict[str, JsonValue] | tuple[JsonValue, ...] = 0
+    inner: "_Value | None" = None
+
+
+def test_equal_shared_values_are_one_object_and_values_that_spell_differently_are_not():
+    """Caught: a copy of a compiler value is kept beside it, or a value takes the place of one that is written, stated
+    or ordered differently."""
+    for content in (1, 0.5, [1, {"a": [2]}], {"a": 1, "b": [0.0]}):
+        kept = _Value(inner=_Value(value=content))
+        assert _Value.model_validate({"inner": {"value": content}}) is kept
+        assert _Value().model_copy(update={"inner": _Value(value=content)}) is kept
+        assert pickle.loads(pickle.dumps(kept)) is kept
+    for first, second in (
+        (1, True), (1, 1.0), (0.0, -0.0), ([1], [True]), ([0.0], [-0.0]), ({"a": 1, "b": 2}, {"b": 2, "a": 1}),
+    ):
+        one, other = _Value(value=first), _Value(value=second)
+        assert one is not other and repr(one) != repr(other)
+    assert _Value().model_fields_set == set() and _Value(value=0).model_fields_set == {"value"}

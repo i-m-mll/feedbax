@@ -8,8 +8,9 @@ from math import isfinite
 import re
 from typing import Annotated, ClassVar, Literal, TypeGuard, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, field_validator, model_validator
+from pydantic import ConfigDict, Field, JsonValue, StringConstraints, field_validator, model_validator
 
+from feedbax.contracts.base import SharedModel
 from feedbax.checkpoint_coordinates import (
     MAX_CHECKPOINT_COORDINATE, MAX_CHECKPOINT_MEMBERS, cadence_coordinates, finite_coordinates,
 )
@@ -39,7 +40,7 @@ def axis_values_id(values: Mapping[str, str]) -> str:
     )
 
 
-class ReferenceValue(BaseModel):
+class ReferenceValue(SharedModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 

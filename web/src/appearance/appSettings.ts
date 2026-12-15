@@ -68,6 +68,10 @@ export function readSettings(view: Window): StoredSettings {
   return view.__FEEDBAX_SETTINGS__;
 }
 
+/** The duration a stored setting gives, in its own unit, or `fallback` when it gives none, as the backend reads it. */
+export const durationSetting = (stored: unknown, fallback: number) =>
+  typeof stored === 'number' && Number.isFinite(stored) && stored >= 0 ? stored : fallback;
+
 export function writeSetting(view: Window, name: string, value: unknown) {
   const settings = { ...readSettings(view), [name]: value };
   replace(view, settings);

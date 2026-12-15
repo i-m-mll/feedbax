@@ -10035,6 +10035,7 @@ export const stepKinds: Readonly<Record<StepKind, StepKindRecord>> = {
 export const gpuComputeSlots = 1;
 
 export const defaultLongRunThreshold = 30;
+export const defaultPlanAfterUpdate = 7;
 
 export const projectWindowViews = ["runs", "model", "task", "objective", "set", "training", "scene", "results", "analysis", "figures", "document"] as const;
 

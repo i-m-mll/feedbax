@@ -173,6 +173,11 @@ class AppPaths:
         return self.cache / "last-seen"
 
     @property
+    def last_use(self) -> Path:
+        """The Service's record of when each project was last used."""
+        return self.cache / "last-use.json"
+
+    @property
     def host(self) -> Path:
         return self.state / "host"
 

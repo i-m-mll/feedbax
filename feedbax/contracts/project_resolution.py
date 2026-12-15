@@ -17,7 +17,7 @@ from feedbax._recent import Recent
 from feedbax.contracts.code_validity import SourcePath
 from feedbax.contracts.base import diagnostic_detail, sha256_bytes, validation_failures
 from feedbax.contracts.expression_values import TextSpan
-from feedbax.contracts.identity import content_key, read_payload
+from feedbax.contracts.identity import content_key, freeze_json, read_payload
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, is_figure_document_pin
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
@@ -761,7 +761,9 @@ class _Documents:
         if not isinstance(content, dict):
             raise problem(ResolutionCode.INVALID_DOCUMENT, "base.document", f"{label} is not an object")
         try:
-            payload = apply_document_differences(document.schema_id, content, document.differences, registries=self.regions)
+            payload = freeze_json(
+                apply_document_differences(document.schema_id, content, document.differences, registries=self.regions),
+            )
         except DifferenceNotApplied as error:
             raise problem(ResolutionCode.INVALID_DELTA, f"differences.{error.path}", str(error)) from error
         try:

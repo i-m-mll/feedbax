@@ -240,17 +240,20 @@ class ModelDocument(SharedModel):
         validate_cross_field_refinements("ModelDocument", self)
         return self
 
-    @derived_once
     def with_keyed_root_ports(self) -> ModelDocument:
         """Use stable port keys for the external names of a managed graph."""
-        updated = {}
-        for direction in ("inputs", "outputs", "physical"):
-            ports = getattr(self.ports, direction)
-            if any(port.name != port.id for port in ports):
-                updated[direction] = tuple(port.model_copy(update={"name": port.id}) for port in ports)
-        if not updated:
+        if all(port.name == port.id for group in (self.ports.inputs, self.ports.outputs, self.ports.physical)
+               for port in group):
             return self
-        return self.model_copy(update={"ports": self.ports.model_copy(update=updated)})
+        return self._root_ports_keyed()
+
+    @derived_once
+    def _root_ports_keyed(self) -> ModelDocument:
+        return self.model_copy(update={"ports": self.ports.model_copy(update={
+            direction: tuple(port.model_copy(update={"name": port.id}) for port in ports)
+            for direction in ("inputs", "outputs", "physical")
+            for ports in (getattr(self.ports, direction),) if any(port.name != port.id for port in ports)
+        })})
 
     def scientific_projection(self, *, keyed_root_ports: bool = False) -> dict[str, JsonValue]:
         value = self.model_dump(mode="json")
