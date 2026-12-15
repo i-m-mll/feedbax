@@ -42,7 +42,7 @@ from feedbax.host.protocol import (
 )
 from feedbax.host.python import python_argv
 from feedbax.host.source import HostSource
-from feedbax.host.records import Admission, AdmissionItem, JobsSnapshot, TouchedRequests
+from feedbax.host.records import Admission, AdmissionItem, HeldTotals, JobsSnapshot, TouchedRequests
 from feedbax.home import HOST_ROOT_VARIABLE, home_directory
 from feedbax.process_state import (
     WAIT_NOTICE_SECONDS, Absent, Answer, Failed, Kind, Launched, Mismatch, Ready, Start, Work, reach,
@@ -554,9 +554,9 @@ class HostClient:
         reading: Sequence[str] | None = None,
         background: bool = False,
     ) -> JobsSnapshot:
-        """``held_store`` adds what the Host holds (`feedbax.host.held_outputs.held_state`) for that Store id. With
-        ``requests`` and ``standing_root``, a request's jobs are its live jobs, its last job and the job of its current receipt in
-        the Store at ``standing_root`` (`feedbax.host.store.Store.jobs_snapshot`)."""
+        """With ``requests``, the jobs of those requests; with ``standing_root`` as well, of each only its live jobs,
+        its last job and the job of its current receipt in that Store; with ``held_store``, what the Host holds of them
+        for that Store id (`feedbax.host.store.Store.jobs_snapshot`)."""
         snapshot = cast(
             JobsSnapshot,
             self._call(
@@ -589,6 +589,10 @@ class HostClient:
     def live_projects(self) -> list[str]:
         """The projects with a job that may still run. Asking neither starts the Host nor counts as its use."""
         return cast(list[str], self._call("live_projects", start_host=False, background=True))
+
+    def held_totals(self, *, start_host: bool = True) -> HeldTotals:
+        """What the Host holds over every Store (`feedbax.host.held_outputs.held_totals`)."""
+        return cast(HeldTotals, self._call("held_totals", start_host=start_host))
 
     def touched_requests(
         self, *, project: str, after: HostCursor, live_store_id: str | None = None,

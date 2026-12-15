@@ -209,7 +209,7 @@ def _activity(journey: Journey) -> tuple[set[tuple[str, str]], dict, set[str]]:
     """What the original project shows of the Host and its Store: its job list with the live jobs of its Store, the
     plan of a collection that keeps no past result, and the jobs that hold anything in its Store."""
     key = journey.store.store_id
-    snapshot = journey.host.jobs_snapshot(project=project_id(journey.folder), live_store_id=key, held_store=key)
+    snapshot = journey.host.jobs_snapshot(project=project_id(journey.folder), live_store_id=key)
     plan = journey.succeeds("store", "gc", ".", "--keep", "none")
     return (
         {(str(job["id"]), str(job["state"])) for job in cast(list[dict[str, Any]], snapshot["jobs"])},

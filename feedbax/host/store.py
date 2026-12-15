@@ -47,7 +47,7 @@ from feedbax.host.deferred_reuse import DeferredAdmissions
 from feedbax.host.bindings import (
     DISMISSED_PREFIX, bindings, forget_reads, forget_superseded, inputs as job_inputs, job_inputs as inputs_of, readers, record_reads,
 )
-from feedbax.host.held_outputs import HELD_DIRECTORY, HeldOutputs, held_state
+from feedbax.host.held_outputs import HELD_DIRECTORY, HeldOutputs, held_requests, held_totals
 from feedbax.persistence.artifact_custody import content_object_relative_path
 from feedbax.host import memory
 from feedbax.contracts.outputs import Custody, custody, makes_not_kept
@@ -55,7 +55,7 @@ from feedbax.host.protocol import (
     EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES,
     AdmissionItems, HostCursor, MalformedCall, StoreAt, StoreRoot,
 )
-from feedbax.host.records import TerminalReuse
+from feedbax.host.records import HeldTotals, TerminalReuse
 from feedbax.persistence.store_damage import Unreadable, inspect_without_recording, opening
 
 if TYPE_CHECKING:
@@ -451,20 +451,18 @@ def _held_observation(job: dict, pin: HeldTrainSubject, points: Sequence[dict]) 
 
 
 def _pending_checkpoint(attempt: sqlite3.Row, boundary: dict | None, absent: Sequence[int]) -> dict:
+    """What a reader of ``absent`` updates waits on from ``attempt``. It states nothing of the attempt's progress, as
+    a progress event reaches no reader (`OWN_JOB_EVENTS`); a Train publishes each update it saves before it passes
+    it, so the next one to publish is the next one it reaches."""
     state = attempt["state"]
     recovering = state not in LIVE_STATES
     recovery_update = boundary["completed_updates"] if boundary is not None else None
     published = -1 if recovery_update is None else recovery_update
-    completed = published
     if not recovering:
-        progress = json.loads(attempt["progress"] or "{}")
         latest = json.loads(attempt["checkpoint"] or "{}")
         published = max(published, latest.get("completed_updates", -1))
-        completed = max(published, progress.get("completed", 0))
     saved = set(_train_launch(attempt).saved_updates)
-    next_update = min((
-        update for update in absent if update > published and update >= completed and update in saved
-    ), default=None)
+    next_update = min((update for update in absent if update > published and update in saved), default=None)
     return {
         "producer_job_id": attempt["id"],
         "producer_request_id": attempt["request"],
@@ -472,6 +470,11 @@ def _pending_checkpoint(attempt: sqlite3.Row, boundary: dict | None, absent: Seq
         "next_update": next_update,
         "recovery_update": recovery_update if recovering else None,
     }
+
+
+OWN_JOB_EVENTS = frozenset({"progress", "phase", "frame", memory.CLAIM_EVENT, "memory_use", "host_resumed"})
+"""The kinds of event that change nothing but their own job's row, so that no evidence of a job that reads it changes
+with one. Any other kind can change an edge, a checkpoint, a state a reader waits on or a held output."""
 
 
 class Store:
@@ -2111,8 +2114,8 @@ class Store:
         """Read job rows and their lifecycle times. A job's `continues` is the attempt it continues: its row's, or for a
         continuation of an attempt collected from another Host, which has no row here, the one its launch names.
 
-        With ``requests``, reads only the jobs made for those requests; with ``states``, only the jobs in those states,
-        through ``jobs_by_state``."""
+        With ``requests``, reads only the jobs made for those requests, through ``jobs_by_request``, as SQLite may
+        otherwise walk every live job; with ``states``, only the jobs in those states."""
         conditions: list[str] = []
         params: list = []
         if project is not None:
@@ -2141,7 +2144,8 @@ class Store:
         rows = self.db.execute(
             f"""SELECT jobs.*, {_STUDIO_CONTINUATION} AS continued, {_unpublished("jobs")} AS unpublished,
                        COALESCE(jobs.continues, json_extract(jobs.launch, '$.payload.collected_resume')) AS resumes
-                FROM jobs {where} ORDER BY jobs.seq""",
+                FROM jobs {"INDEXED BY jobs_by_request" if requests is not None and ids is None else ""} {where}
+                ORDER BY jobs.seq""",
             params,
         )
         result = []
@@ -2330,7 +2334,8 @@ class Store:
         those continues; its other attempts are detail, read by job id. With ``launch_states``, a returned job carries its launch
         only in one of those states; what is derived from the launches is the same. With ``reading`` instead of
         ``requests``, reads the jobs of those requests and the jobs that may still run and read them
-        (`feedbax.host.bindings`).
+        (`feedbax.host.bindings`). With ``held_store`` as well as ``requests``, gives the size of each output held for that
+        Store id of the requests read in full.
         """
         addressed = None
         if attempt_addresses is not None:
@@ -2349,7 +2354,9 @@ class Store:
         if read is not None:
             snapshot["requests"] = sorted(read)
         if held_store is not None:
-            snapshot["held"] = held_state(self.db, held_store)
+            if read is None:
+                raise MalformedCall("A read of held outputs names the requests it asks for.")
+            snapshot["held"] = held_requests(self.db, held_store, read)
         if checkpoint_objective_root is not None and not filters.get("job_id"):
             raise MalformedCall("A checkpoint objective read needs one Evaluate attempt.")
         root = checkpoint_objective_root or checkpoint_progress_root
@@ -2380,6 +2387,10 @@ class Store:
                 if job["state"] not in launch_states:
                     job.pop("launch", None)
         return snapshot
+
+    def held_totals(self) -> HeldTotals:
+        """What the Host holds over every Store (`feedbax.host.held_outputs.held_totals`)."""
+        return held_totals(self.db)
 
     def _jobs_of_requests(
         self, requests: list[str], attempt_addresses: tuple[str, list[str]] | None,
@@ -2482,21 +2493,26 @@ class Store:
         """The requests an event after ``after`` can have changed the evidence of, and the cursor this read is at;
         or ``read_again`` for a cursor this stream cannot answer from.
 
-        These are the requests of this project's or Store's jobs with such an event, and the requests whose jobs
-        have an edge to one of those requests' jobs, whose producer rows and checkpoints the event can change. What
-        the Host holds for a request changes only with an event of it: the terminal event of the job that installs
-        its output, and the `RELEASED` event of the release that deletes it."""
+        These are the requests of this project's or Store's jobs with such an event and, when the event is not one of
+        `OWN_JOB_EVENTS`, the requests whose jobs have an edge to one of those requests' jobs, whose edges and
+        checkpoints the event can change."""
         position = self.position(after)
         if position is None:
             return self.read_again()
-        changed = self._requests_changed_after(position, project, live_store_id)
+        changed = {request: bool(reaches) for request, reaches in self.db.execute(
+            f"""SELECT j.request, max(e.kind NOT IN ({",".join("?" * len(OWN_JOB_EVENTS))}))
+                FROM events e JOIN jobs j ON j.id=e.job
+                WHERE e.cursor>? AND (e.project=? OR j.store_id=?) GROUP BY j.request""",
+            (*sorted(OWN_JOB_EVENTS), position, project, live_store_id),
+        )}
+        reaching = sorted(request for request, reaches in changed.items() if reaches)
         readers = {row[0] for row in self.db.execute(
             """SELECT DISTINCT child.request FROM jobs parent
                JOIN edges e ON e.parent=parent.id JOIN jobs child ON child.id=e.job
                WHERE parent.request IN (SELECT value FROM json_each(?))""",
-            (dump(sorted(changed)),),
-        )} if changed else set()
-        return {"cursor": self.cursor(), "requests": sorted(changed | readers)}
+            (dump(reaching),),
+        )} if reaching else set()
+        return {"cursor": self.cursor(), "requests": sorted(changed.keys() | readers)}
 
     def _attempt_addresses(self, project: str, root: str, addresses: list[str]) -> dict[str, list[str]]:
         """Read which authored rows were given each exact attempt, including attached aliases and reused results."""

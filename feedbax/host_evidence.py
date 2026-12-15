@@ -5,10 +5,9 @@ touched; it reads those again and nothing else (list, then watch from the cursor
 read did not ask for is forgotten, to be read in full when it is asked for again. When the Host cannot say what
 changed since the cursor, because its database is not the one read or the cursor is ahead of it, the evidence is
 dropped and read again. An address is read again after this
-backend admits at it, since an admission can give an address a job that no event names. What the Host holds for a
-request changes only with an event of that request (the terminal event that installs its output, the release that
-deletes it), so it is kept as the latest Host read gave it; the Host-wide byte totals of that read are not kept: only
-the Host's own reply carries them, and an admission reads that. How a finished
+backend admits at it, since an admission can give an address a job that no event names. An event that changes only its
+own job's row, as a running producer's progress does, touches that job's request and not the requests that read it
+(`feedbax.host.store.OWN_JOB_EVENTS`); a producer an asked request's job names is read again as an asked one is. How a finished
 Evaluate's or Analyze's checkpoint input compares with the Store's checkpoints changes without an event, when a
 checkpoint is damaged in place; the Store's journal names each damage record written or cleared, so a read after
 which the journal names one, or cannot say what changed, asks the Host to compare the asked results again and
@@ -26,7 +25,7 @@ from feedbax.contracts.request_refs import RequestId
 from feedbax.host.client import HostClient
 from feedbax.host.protocol import LIVE_STATES
 from feedbax.host.protocol import HostCursor
-from feedbax.host.records import HeldRequests, JobsSnapshot, KeptEvidence, TouchedRequests
+from feedbax.host.records import HeldRequests, JobsSnapshot, TouchedRequests
 from feedbax.feeds import Changed, Cursor
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 
@@ -53,9 +52,8 @@ class _Evidence:
     addresses: dict[str, tuple[str, ...]] = field(default_factory=dict)
     """The jobs recorded at each address read."""
     address_requests: dict[str, frozenset[RequestId]] = field(default_factory=dict)
-    held: dict[RequestId, dict[str, int]] | None = None
-    """The size of each output the Host held for the Store at the latest read; an entry stands until an event of its
-    request. The Host-wide totals of that read are not kept."""
+    held: HeldRequests | None = None
+    """The size of each output the Host holds of the requests read in full; None when the Store has no identity."""
     lock: Lock = field(default_factory=Lock)
 
     def forget(self, requests: Iterable[RequestId]) -> None:
@@ -72,13 +70,11 @@ class _Evidence:
             for job in self.own.pop(request, ()):
                 self.differences.pop(job, None)
             self.derived.discard(request)
-            for kept in (self.catalogs, self.finished, self.retained):
+            for kept in (self.catalogs, self.finished, self.retained, self.held or {}):
                 kept.pop(request, None)
 
     def apply(self, snapshot: JobsSnapshot, read: Collection[RequestId], addresses: Collection[str]) -> None:
         """Take in a Host read of the requests ``read`` with their checkpoint evidence, and of ``addresses``."""
-        if "held" in snapshot:
-            self.held = snapshot["held"]["requests"]
         rows = cast(list[dict[str, Any]], snapshot["jobs"])
         full = set(snapshot.get("requests", read))
         jobs: dict[RequestId, list[str]] = {request: [] for request in full}
@@ -87,6 +83,9 @@ class _Evidence:
             if row["request"] in jobs:
                 jobs[row["request"]].append(row["id"])
         self._drop(read)
+        if "held" in snapshot:
+            kept_held = self.held or {}
+            self.held = {request: held for request, held in kept_held.items() if request not in full} | snapshot["held"]
         self.own.update((request, tuple(ids)) for request, ids in jobs.items())
         self.derived.update(read)
         differences = snapshot.get("checkpoint_differences", {})
@@ -136,9 +135,20 @@ class _Evidence:
             else:
                 self.differences[job] = difference
 
-    def snapshot(self, requests: Collection[RequestId], addresses: Collection[str]) -> KeptEvidence:
+    def _wanted(self, requests: Collection[RequestId], addresses: Iterable[str]) -> set[RequestId]:
+        """``requests``, and the requests of the jobs kept at ``addresses``."""
+        return set(requests).union(*(self.address_requests.get(address, ()) for address in addresses))
+
+    def producers(self, requests: Collection[RequestId], addresses: Iterable[str]) -> set[RequestId]:
+        """The requests of the producers that the kept jobs of ``requests`` and at ``addresses`` name on their edges."""
+        return {
+            producer["request"] for request in self._wanted(requests, addresses) for job in self.own.get(request, ())
+            for edge in self.rows[job]["edges"] if (producer := self.rows.get(edge["job_id"])) is not None
+        }
+
+    def snapshot(self, requests: Collection[RequestId], addresses: Collection[str]) -> JobsSnapshot:
         """What is kept of ``requests`` and the requests at ``addresses``, in the form of the Host's snapshot."""
-        wanted = set(requests).union(*(self.address_requests[address] for address in addresses))
+        wanted = self._wanted(requests, addresses)
         ids = [job for request in sorted(wanted) for job in self.own.get(request, ())]
         parents = {edge["job_id"] for job in ids for edge in self.rows[job]["edges"]} - set(ids)
         jobs = [self.rows[job] for job in (*ids, *sorted(parents)) if job in self.rows]
@@ -147,7 +157,7 @@ class _Evidence:
         for address in addresses:
             for job in self.addresses[address]:
                 named.setdefault(job, []).append(address)
-        snapshot = KeptEvidence(
+        snapshot = JobsSnapshot(
             cursor=self.cursor, jobs=jobs,
             checkpoint_differences={job: self.differences[job] for job in ids if job in self.differences},
             checkpoint_catalogs={request: self.catalogs[request] for request in trains if request in self.catalogs},
@@ -156,9 +166,7 @@ class _Evidence:
             attempt_addresses=named,
         )
         if self.held is not None:
-            snapshot["held"] = HeldRequests(
-                requests={request: held for request, held in self.held.items() if request in wanted},
-            )
+            snapshot["held"] = {request: held for request, held in self.held.items() if request in wanted}
         return snapshot
 
 
@@ -172,10 +180,11 @@ class KeptHostEvidence:
     def read(
         self, host: HostClient, *, project: str, root: str, store_id: str | None,
         requests: Collection[RequestId], addresses: Collection[str] = (),
-    ) -> KeptEvidence:
+    ) -> JobsSnapshot:
         """The Host's evidence of ``requests``: their jobs and the producer jobs their edges name, their checkpoint
         evidence, the jobs recorded at ``addresses`` and the requests of those jobs, and the size of each output the Host
-        holds for the Store ``store_id``, as of the returned cursor, with no Host-wide totals. Raises the Host's error, keeping what it kept."""
+        holds of those requests for the Store ``store_id``, as of the returned cursor. Raises the Host's error, keeping
+        what it kept."""
         key = project, root, store_id
         with self._lock:
             evidence = self._kept.get(key)
@@ -199,14 +208,17 @@ class KeptHostEvidence:
     def _advance(
         self, host: HostClient, evidence: _Evidence, touched: TouchedRequests, project: str, root: str,
         store_id: str | None, requests: Collection[RequestId], addresses: Collection[str],
-    ) -> KeptEvidence:
-        """Bring ``evidence`` to the cursor of ``touched``, reading again what it names among what is asked."""
+    ) -> JobsSnapshot:
+        """Bring ``evidence`` to the cursor of ``touched``, reading again what it names among what is asked and the
+        producers the kept jobs of what is asked name."""
         changed = set(touched["requests"])
         asked = set(requests)
         journal = ImmutableArtifactBlobProvider(root).changes(evidence.store)
         damaged = not isinstance(journal, Changed) or any(name.startswith("integrity/") for name in journal.names)
-        evidence.forget((evidence.derived if damaged else changed) - asked)
-        read = (set(requests) - evidence.derived) | (changed & asked)
+        stale = changed | evidence.derived if damaged else changed
+        producers = evidence.producers(asked, addresses) & stale
+        evidence.forget(stale - asked)
+        read = (asked - evidence.derived) | (changed & asked) | (producers - asked)
         unread = [address for address in addresses if address not in evidence.addresses]
         if read or unread:
             snapshot = self._read(host, project, root, store_id, read, unread)

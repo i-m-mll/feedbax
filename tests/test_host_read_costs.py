@@ -22,6 +22,8 @@ from feedbax.contracts.model_checkpoint import model_replica_array_path
 from feedbax.contracts.project import Project
 from feedbax.contracts.jobs import StudioActivityJob
 from feedbax.host import AdmissionItem, Edge, HostClient, ladder
+from feedbax.host.store import Store
+from feedbax.host_evidence import KeptHostEvidence
 from feedbax.jobs import JobService, resumed_run, take_custody
 from feedbax.job_status import host_cursor
 from feedbax.persistence import artifact_custody
@@ -34,6 +36,7 @@ from tests.support.application_registry import application_registries, new_appli
 from tests.support.host import held_until_released, inline_job, token, wait_until
 from tests.support.inline_host import inline_host_at
 from tests.support.managed_train_fixture import managed_train_project
+from tests.support.open_requests import PRODUCER, PROJECT, Cost, CountedHost, open_requests, values
 from tests.support.object_memo import forget_read_objects
 from tests.support.store_damage import writable_store_object
 from tests.support.exact_operation_checkpoint import PROBE
@@ -227,14 +230,6 @@ def _admit_rows(
     return jobs
 
 
-def _nodes(value) -> int:
-    if isinstance(value, dict):
-        return 1 + sum(_nodes(item) for item in value.values())
-    if isinstance(value, list):
-        return 1 + sum(_nodes(item) for item in value)
-    return 1
-
-
 def _activity_reads(tmp_path: Path, *, shown: int, others: int, history: int) -> dict[str, int]:
     """The JSON values of each Host reply one Activity event page reads, on a Host of its own that holds `others`
     ended jobs and `history` submissions of 50 reused rows, accepted before the page's `shown` jobs. The shown jobs
@@ -261,7 +256,7 @@ def _activity_reads(tmp_path: Path, *, shown: int, others: int, history: int) ->
 
         def counted(op, **request):
             reply = call(op, **request)
-            replies[op] += _nodes(reply)
+            replies[op] += values(reply)
             return reply
 
         host._call = counted
@@ -333,7 +328,6 @@ def _evidence_reply(tmp_path: Path, *, succeeded: int, failed: int, monkeypatch)
     import logging
 
     from feedbax.host import daemon
-    from feedbax.host_evidence import KeptHostEvidence
 
     monkeypatch.setattr(daemon, "SLOW_OPERATION_SECONDS", 0.0)
     project, store = "probe", str(tmp_path / f"results-{succeeded}-{failed}")
@@ -549,3 +543,55 @@ def test_a_read_of_what_reads_requests_returns_their_jobs_and_readers_and_no_oth
         wait_until(lambda: host.jobs(job_id=held.id)[0]["outcome"])
         reply = host.jobs_snapshot(project=project, include_launch=True, reading=["analyze:producer"])
         assert {job["id"] for job in reply["jobs"]} == {producer.id}
+
+
+def _open_costs(directory: Path, *, readers: int, ended: int) -> dict[str, Cost]:
+    """What a backend's evidence reads cost on a Host whose running producer ``readers`` queued Evaluates read, after
+    ``ended`` jobs: bringing the evidence of every open request current after one progress event of the producer, after
+    one of the producer and one of a reader, and after one queued job ends; and a first read of ten requests."""
+    opened = open_requests(directory, readers=readers, ended=ended)
+    host = CountedHost(opened.database)
+
+    def read(kept: KeptHostEvidence, requests: list[str]) -> Cost:
+        held = kept.read(
+            host, project=PROJECT, root=opened.store, store_id=opened.store_id, requests=requests,
+        ).get("held")
+        assert held is not None and set(held) == {request for request in requests if request.startswith("evaluate:held-")}
+        return host.counted()
+
+    def progress(store: Store, *jobs: str) -> None:
+        for job in jobs:
+            store.ingest(store.get(job), "progress", {"fraction": 0.5, "completed": 1, "total": 2})
+
+    kept, every = KeptHostEvidence(), [
+        PRODUCER, *(f"{kind}-{n}" for kind in ("evaluate:reader", "analyze:summary") for n in range(readers)),
+    ]
+    read(kept, every)
+    costs = {}
+    for name, write in {
+        "progress": lambda store: progress(store, "producer"),
+        "two changed": lambda store: progress(store, "producer", "reader-0"),
+        "ended": lambda store: store.finished(store.get("summary-0"), {"outcome": "failed"}),
+    }.items():
+        store = Store(opened.database)
+        with closing(store.db), store.db:
+            write(store)
+        costs[name] = read(kept, every)
+    costs["ten asked"] = read(KeptHostEvidence(), [f"evaluate:{kind}-{n}" for kind in ("reader", "held") for n in range(5)])
+    return costs
+
+
+def test_one_changed_job_costs_a_whole_project_reader_one_request_however_many_are_open(tmp_path):
+    """Caught: a progress event of a running producer makes `feedbax status` read every request that reads it again
+    (21.8 MB at 1,000 open on 15 Dec), or an evidence read walks every live job or every held output and its readers."""
+    small = _open_costs(tmp_path / "small", readers=10, ended=0)
+    assert small["progress"].read == [PRODUCER]
+    assert small["two changed"].read == [PRODUCER, "evaluate:reader-0"]
+    assert small["two changed"].steps > 1.5 * small["progress"].steps
+    assert small["two changed"].values > 1.5 * small["progress"].values
+    for name, sizes in {"open": {"readers": 1000, "ended": 0}, "history": {"readers": 10, "ended": 2000}}.items():
+        large = _open_costs(tmp_path / name, **sizes)
+        for read, cost in large.items():
+            assert cost.read == small[read].read, (name, read)
+            assert cost.steps <= 1.5 * small[read].steps, (name, read, cost.steps, small[read].steps)
+            assert cost.values <= 1.5 * small[read].values, (name, read, cost.values, small[read].values)

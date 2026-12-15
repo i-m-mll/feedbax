@@ -18,6 +18,7 @@ from feedbax.jobs import plan_attempt_key
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from tests.support.host import vm_steps
 from tests.support.inline_host import inline_host_at
+from tests.support.open_requests import CountedHost
 from tests.support.asking_makes_current import saved_responses
 from tests.support.train_dataset_inputs import run_budgets
 
@@ -128,43 +129,6 @@ def test_an_older_host_database_gains_the_addresses_its_submissions_recorded(sav
     assert upgraded["attempt_addresses"] == shown["attempt_addresses"] != {}
 
 
-class _CountedHost:
-    """A backend's Host client over a copy of the database: each read in a read transaction of its own, counted by
-    operation, by the job rows it returns and by the requests it reads in full."""
-
-    def __init__(self, database) -> None:
-        self.database = database
-        self.ops: Counter[str] = Counter()
-        self.rows = 0
-        self.read: list[str] = []
-
-    def _answer(self, op: str, **arguments):
-        reader = Store.reader(self.database)
-        try:
-            with reader.reading():
-                return getattr(reader, op)(**arguments)
-        finally:
-            reader.db.close()
-
-    def jobs_snapshot(self, *, start_host: bool = True, request=None, job_id=None, job_ids=(), **arguments):
-        snapshot = self._answer(
-            "jobs_snapshot", request=request, job_id=job_id, job_ids=list(job_ids) or None, **arguments,
-        )
-        self.ops["jobs_snapshot"] += 1
-        self.rows += len(snapshot["jobs"])
-        self.read.extend(snapshot.get("requests", ()))
-        return snapshot
-
-    def touched_requests(self, *, start_host: bool = True, **arguments):
-        self.ops["touched_requests"] += 1
-        return self._answer("touched_requests", **arguments)
-
-    def counted(self) -> tuple[Counter[str], int, list[str]]:
-        counted = self.ops, self.rows, sorted(self.read)
-        self.ops, self.rows, self.read = Counter(), 0, []
-        return counted
-
-
 def _earlier_attempts(database, requests, attempts: int) -> None:
     """Give each of ``requests`` ``attempts`` earlier failed jobs, with their events."""
     writer = Store(database)
@@ -220,13 +184,13 @@ def test_a_check_after_one_with_no_event_since_reads_no_job(saved, tmp_path):
         copy = _copied(database, tmp_path / f"{name}.sqlite")
         if grow is not None:
             grow(copy)
-        host = _CountedHost(copy)
+        host = CountedHost(copy)
         reader = PlanJobReader(host)
         first = _check(reader, arguments, requests)
-        ops, rows, _ = host.counted()
+        ops, rows, *_ = host.counted()
         assert rows and ops["jobs_snapshot"] == 1, (name, ops, rows)
         again = _check(reader, arguments, requests)
-        assert host.counted() == (Counter(touched_requests=1), 0, []), name
+        assert host.counted()[:3] == (Counter(touched_requests=1), 0, []), name
         assert (again.by_request, again.by_address) == (first.by_request, first.by_address), name
 
 
@@ -237,7 +201,7 @@ def test_an_event_on_one_request_reads_that_request_again_and_no_other(saved):
 
     database, arguments = saved
     requests = arguments["requests"]
-    host = _CountedHost(database)
+    host = CountedHost(database)
     reader = PlanJobReader(host)
     _check(reader, arguments, requests)
     host.counted()
@@ -254,7 +218,7 @@ def test_an_event_on_one_request_reads_that_request_again_and_no_other(saved):
         writer.append(writer.get(job), "progress", {})
     writer.db.close()
     checked = _check(reader, arguments, requests)
-    ops, rows, read = host.counted()
+    ops, _, read, *_ = host.counted()
     assert ops == Counter(touched_requests=1, jobs_snapshot=1) and read == [request], (ops, read)
     (attempt,) = [attempt for attempt in checked.by_request[request] if attempt.job_id == job]
     assert attempt.progress is not None and attempt.progress.completed == 7

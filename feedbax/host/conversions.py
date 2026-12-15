@@ -12,7 +12,7 @@ conversion, and admission settles before it reads the Store, so no row admitted 
 it; both times are stamped on the Host's machine.
 
 The Host settles a Store's conversion when it starts, for each Store a job that is not finished names; before each pass
-of its scheduler, for each Store a queued job names; and before each call that names a Store. So no read or write of a
+of its scheduler, for each Store a queued job names (`QueuedStores`); and before each call that names a Store. So no read or write of a
 converted Store, and none of the scheduler's reads of a queued job's request, meets a row from before it unsettled. The record
 the Host last settled for each Store is kept, so settling a Store again whose record is unchanged reads one ref. Settling
 is idempotent, so emptying what the Host kept settles each converted Store again.
@@ -132,12 +132,79 @@ def settle_reached(db: sqlite3.Connection, root: str) -> int | None | StoreUnrea
     return len(ended)
 
 
-def unfinished_roots(db: sqlite3.Connection, states: tuple[str, ...] = UNFINISHED) -> list[str]:
-    """The Stores the Host's jobs in ``states`` name: those not finished, which the Host settles when it starts, or
-    those queued, which it settles before each pass of its scheduler reads them."""
+def unfinished_roots(db: sqlite3.Connection) -> list[str]:
+    """The Stores the Host's jobs that are not finished name, which the Host settles when it starts."""
     return [root for (root,) in db.execute(
         f"""SELECT DISTINCT json_extract(launch, '$.payload.manifest_root') FROM jobs
-            WHERE state IN ({",".join("?" * len(states))}) AND NOT before_conversion
+            WHERE state IN ({",".join("?" * len(UNFINISHED))}) AND NOT before_conversion
             AND json_extract(launch, '$.payload.manifest_root') IS NOT NULL""",
-        states,
+        UNFINISHED,
     )]
+
+
+_WAITING = ("queued", "assigned")
+"""The states of a queued job and of one whose delivery can return it to the queue."""
+
+
+class QueuedStores:
+    """The Stores the queued jobs of the Host database ``db`` name, which the Host settles before each pass of its
+    scheduler reads those jobs.
+
+    A job's launch is read once, when its event first shows it queued. Each Store is kept with one job that names it
+    and is queued or assigned, as an assigned job can return to the queue; when that job is neither any longer, another
+    takes its place, and the Store is forgotten when there is none. So a pass costs one indexed read for each Store,
+    however many jobs are queued and however large their launches."""
+
+    def __init__(self, db: sqlite3.Connection) -> None:
+        self._db = db
+        self._seen = 0
+        """The event cursor read through."""
+        self._named: dict[tuple[str | None, str], int] = {}
+        """By a Store's key, as its jobs record it, and its path: the ``seq`` of one queued or assigned job."""
+
+    def roots(self) -> list[str]:
+        """The paths of the Stores that queued jobs name now."""
+        self._read_queued()
+        for (store_id, root), job in list(self._named.items()):
+            if self._waits(store_id, job):
+                continue
+            if (other := self._other(store_id, root)) is None:
+                del self._named[store_id, root]
+            else:
+                self._named[store_id, root] = other
+        return list(dict.fromkeys(root for _, root in self._named))
+
+    def _read_queued(self) -> None:
+        """Take in the jobs queued since the last pass; the first pass takes in every one."""
+        (head,) = self._db.execute("SELECT coalesce(max(cursor), 0) FROM events").fetchone()
+        if head == self._seen:
+            return
+        for store_id, job, root in self._db.execute(
+            f"""SELECT store_id, seq, json_extract(launch, '$.payload.manifest_root') FROM jobs
+                WHERE state IN {_WAITING}""" if self._seen == 0 else
+            f"""SELECT jobs.store_id, jobs.seq, json_extract(jobs.launch, '$.payload.manifest_root')
+                FROM events CROSS JOIN jobs ON jobs.id=events.job
+                WHERE events.cursor>{self._seen} AND events.kind='queued' AND jobs.state IN {_WAITING}""",
+        ):
+            if root is not None:
+                self._named[store_id, root] = max(job, self._named.get((store_id, root), 0))
+        self._seen = head
+
+    def _waits(self, store_id: str | None, job: int) -> bool:
+        return self._db.execute(
+            f"""SELECT 1 FROM jobs INDEXED BY jobs_by_store_state
+                WHERE store_id IS ? AND state IN {_WAITING} AND seq=?""",
+            (store_id, job),
+        ).fetchone() is not None
+
+    def _other(self, store_id: str | None, root: str) -> int | None:
+        """The newest job, queued or else assigned, that names the Store at ``root``: the last the scheduler takes."""
+        for state in _WAITING:
+            if (found := self._db.execute(
+                """SELECT seq FROM jobs INDEXED BY jobs_by_store_state
+                   WHERE store_id IS ? AND state=? AND json_extract(launch, '$.payload.manifest_root')=?
+                   ORDER BY seq DESC LIMIT 1""",
+                (store_id, state, root),
+            ).fetchone()) is not None:
+                return found[0]
+        return None
