@@ -1733,6 +1733,29 @@ def test_a_folder_that_stops_parsing_has_its_window_read_it_again(study):
     assert _read(client)["revision"] == load_text_project(root).revision
 
 
+@pytest.mark.real_process("The operating system must really say that the project folder left its path.")
+def test_a_folder_that_leaves_its_path_has_its_window_read_it_again(study):
+    """Caught: a window that goes on showing a project whose folder was moved away, or does not recover when the folder
+    comes back: the operating system names the folder alone, and none of its files."""
+    root, client = study
+    project = _read(client)["project_id"]
+    after = opened_at(client.app)
+
+    def told(count):
+        asyncio.run(frames_until(
+            client.app, f"{after}&folder={project}",
+            lambda frames: [frame.event for frame in frames].count("project_read_again") == count,
+        ))
+
+    away = root.with_name("moved-away")
+    root.rename(away)
+    told(1)
+    assert client.get(_URL).status_code == 422
+    away.rename(root)
+    told(2)
+    assert _read(client)["revision"] == load_text_project(root).revision
+
+
 _BATCHES = "/training_config/n_batches"
 _RATE = "/settings/optimizer/learning_rate/value"
 

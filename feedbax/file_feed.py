@@ -35,6 +35,8 @@ _log = logging.getLogger(__name__)
 
 type FileStamp = tuple[int, int, int, int]
 type FileChange = tuple[int, str]
+_MODIFIED = 2
+"""The change of a path that was neither added nor removed, as `watchfiles` numbers it."""
 
 
 def file_stamp(info: os.stat_result) -> FileStamp:
@@ -506,17 +508,26 @@ class FileFeed:
     def _scan(self, watch: _Watch) -> None:
         """Stat every file ``watch`` covers once, after it may have lost events."""
         with self._lock:
-            directories = list(watch.directories)
-            names = {name for directory in directories for key in self._directory_keys.get(directory, ()) for name in self._keys[key]}
-            folders = [folder for directory in directories if (folder := self._folders.get(directory)) is not None]
-        for folder in folders:
-            names.update(_files(folder))
-        self._restat(names)
+            names, folders = self._in_directories(watch.directories)
+        self._restat(names.union(*map(_files, folders)))
+
+    def _in_directories(self, directories: Iterable[str]) -> tuple[set[str], set[str]]:
+        """The names the source holds in watched ``directories``, and the folders followed at them."""
+        directories = list(directories)
+        return (
+            {name for directory in directories for key in self._directory_keys.get(directory, ()) for name in self._keys[key]},
+            {folder for directory in directories if (folder := self._folders.get(directory)) is not None},
+        )
 
     def _apply(self, changes: set[FileChange]) -> None:
-        """Stat the names that ``changes`` name in watched directories, after nothing but a lookup for the others."""
+        """Stat the names that ``changes`` name in watched directories, after nothing but a lookup for the others. A
+        watched directory that came to or left its path changes every name in it and in the watched ones under it:
+        the operating system tells of the directory alone."""
         with self._lock:
-            names: set[str] = set()
+            moved = {path for change, path in changes if change != _MODIFIED and path in self._covers}
+            names, folders = self._in_directories(
+                directory for path in moved for directory in self._covers[path].directories if _within(directory, path)
+            )
             for _, path in changes:
                 directory = os_path.dirname(path)
                 if directory not in self._covers:
@@ -531,7 +542,7 @@ class FileFeed:
                 for name, keys in retargeted.items():
                     if name in self._name_keys:
                         self._index(name, keys)
-        self._restat(names)
+        self._restat(names.union(*map(_files, folders)))
 
     def _restat(self, names: Iterable[str]) -> None:
         with self._lock:
