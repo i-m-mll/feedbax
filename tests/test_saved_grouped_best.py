@@ -15,7 +15,7 @@ from feedbax.contracts.request_refs import BestRank, ProductRef
 from feedbax.contracts.studio_project import StudioProjectPatchBatch
 from feedbax.contracts.studio_subset import StudioSubsetToRowsRequest
 from feedbax.persistence.train_metrics import final_metric_score
-from feedbax.jobs import JobService
+from feedbax.jobs import JobService, plan_attempt_key
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evaluation_subject import evaluation_subject_objects
@@ -214,15 +214,28 @@ def test_saved_grouped_best_binds_and_freezes_each_group(inline_host, tmp_path, 
     admit(inline_host, token("gate"), gate)
     wait_until(lambda: job_row(inline_host, gate.id, "running"))
     runs = [*trains, *ranks.values()]
-    submitted = jobs.admit_plan(folders, saved, run_keys=tuple(run.key for run in runs), token=token("grouped"))
-    assert [item.disposition for item in submitted.items] == ["admitted"] * len(runs)
-    ids = {run.key: item.job_id for run, item in zip(runs, submitted.items, strict=True)}
+    submitted = jobs.admit_plan(folders, saved, run_keys=tuple(run.key for run in trains), token=token("grouped-trains"))
+    bound = tmp_path / "bound"
+    bound_gate = inline_job("bound-gate", held_until_released(bound), project=project)
+    admit(inline_host, token("bound-gate"), bound_gate)
+    ranked_items = jobs.admit_plan(
+        folders, saved, run_keys=tuple(run.key for run in ranks.values()), token=token("grouped"),
+    ).items
+    assert [item.disposition for item in submitted.items] == ["admitted"] * len(trains)
+    ids = {run.key: item.job_id for run, item in zip(trains, submitted.items, strict=True)}
+    by_key = {item.run_key: item.job_id for item in ranked_items if item.disposition == "admitted"}
+    ids |= {run.key: by_key[plan_attempt_key(run.key)] for run in ranks.values()}
     for run in ranks.values():
         row = job_row(inline_host, ids[run.key], "queued")
         sources = [ids[key] for key in run.inputs["subject"].candidates]
         assert {edge["job_id"] for edge in row["edges"]} == set(sources)
         assert len(sources) == 2 and all(not edge["satisfied"] for edge in row["edges"])
     release.touch()
+    wait_until(lambda: job_row(inline_host, bound_gate.id, "running"))
+    waiting = service.read(project, revision=saved.revision).evaluations.standings
+    chosen = {key: standing.latest.bound().producer_job_id for key, standing in waiting.items()}
+    assert set(chosen.values()) == {ids[run.key] for run in trains}, chosen
+    bound.touch()
     for run in runs:
         row = ended(inline_host, ids[run.key])
         assert row["state"] == "succeeded", row["outcome"]
