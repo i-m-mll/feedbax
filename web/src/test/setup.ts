@@ -30,7 +30,12 @@ if (typeof window !== 'undefined' && 'jsdom' in window) {
   Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true });
 }
 
+import { configure } from '@testing-library/dom';
 import { vi } from 'vitest';
+
+// A state a test waits for may take longer than the default second on a busy machine. It stays below Vitest's own limit
+// for a test, so that a state that never comes is still reported with what the page showed.
+configure({ asyncUtilTimeout: 4_000 });
 
 // Neither test environment runs workers, so the map is laid out in-process.
 vi.mock('elkjs/lib/elk-api.js', async () => {
