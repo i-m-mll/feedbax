@@ -633,12 +633,14 @@ class DesktopTransport(_Transport):
             return
         else:
             async def browser_send(message) -> None:
+                """Give a response the browser's headers; one Studio draws in a frame of its own asks for SAMEORIGIN."""
                 if message["type"] == "http.response.start":
-                    headers = list(message["headers"])
-                    headers = [(key, value) for key, value in headers
-                               if key.decode("ascii") not in _BROWSER_HEADERS]
-                    headers.extend((key.encode(), value.encode())
-                                   for key, value in _BROWSER_HEADERS.items())
+                    fixed = dict(_BROWSER_HEADERS)
+                    if (b"x-frame-options", b"SAMEORIGIN") in message["headers"]:
+                        fixed["x-frame-options"] = "SAMEORIGIN"
+                    headers = [(key, value) for key, value in message["headers"]
+                               if key.decode("ascii") not in fixed]
+                    headers.extend((key.encode(), value.encode()) for key, value in fixed.items())
                     message = {**message, "headers": headers}
                 await send(message)
 

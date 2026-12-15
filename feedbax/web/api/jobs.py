@@ -516,6 +516,7 @@ def saved_light_product(
     headers = {"Cache-Control": response.headers["cache-control"], "X-Content-Type-Options": "nosniff"}
     if product.content_security_policy is not None:
         headers["Content-Security-Policy"] = product.content_security_policy
+        headers["X-Frame-Options"] = "SAMEORIGIN"
     return Response(product.content, media_type=product.media_type, headers=headers)
 
 
