@@ -5064,16 +5064,15 @@ class _Compiler:
                             train_rows.prepared = trial, prepared
                 if prepared_train is None:
                     payload, authored_model = self.lower_producer_model(key, payload, document_ids, document_pointers)
-                from feedbax.compiler.set_fields import SetFieldProblem, lower_trial_sets
+                from feedbax.compiler.set_fields import SetFieldProblem, place_in_trials
 
                 if isinstance(payload, dict) and authored_model is not None and fields:
                     trial = payload if flat else payload["trial_documents"]
                     try:
                         stored_task = read_payload(StoredTaskDocument, trial.get("task"))
-                        model, task, set_origins = lower_trial_sets(
-                            authored_model.model, stored_task.lower(), fields,
-                            read, self.registries.components,
-                            functions=self.registries.expression_functions,
+                        model, task, set_origins = place_in_trials(
+                            authored_model.model, stored_task.lower(), self.registries.components,
+                            functions=self.registries.expression_functions, sets=(fields, read),
                         )
                     except StoredTaskDraftError as error:
                         problem = _task_draft_problem(
@@ -5882,6 +5881,7 @@ class _Compiler:
     ) -> Payload | ProjectDiagnostic | _EvaluatePayload:
         """Resolve the trials and fields of a rollout. ``display`` is the Model that labels its outputs, where the
         Evaluate names one."""
+        from feedbax.compiler.interface_part import interface_model
         from feedbax.execution.trial_resolution import resolve_python_task
         from feedbax.tasks.document import DocumentTask
         from feedbax.contracts.rollout import CannotRun
@@ -6027,17 +6027,19 @@ class _Compiler:
                 compiled = self.objective_in_trials(
                     scored, documents.model, pairing, read, inherited=objective is None,
                 ) if scored is not None else None
+                shown = display or model_source.model
                 _, evaluation = self.share(
-                    ("evaluation port", id(pairing), content_key(documents.model), update_axis,
-                     content_key(scored), objective is None, content_key(trials), content_key(variant.task),
-                     to_json(task_labels), content_key(labels), names_key, replicates, updates, model_source.stamp, content_key(display)),
+                    ("evaluation port", id(pairing.model), id(pairing.task), content_key(interface_model(documents.model)),
+                     update_axis, content_key(scored), objective is None, content_key(trials), content_key(variant.task),
+                     to_json(task_labels), content_key(labels), names_key, replicates, updates, model_source.stamp,
+                     content_key(interface_model(shown))),
                     read,
                     lambda _: (pairing, _evaluation_field_port(
                         pairing, documents.model, update_axis,
                         components=self.registries.components,
                         objective=scored, compiled=compiled, trials=trials, task=variant.task,
                         task_labels=task_labels, variable_labels=labels, replicate=replicate,
-                        copies=replicates * updates, value_labels=value_labels, display=display or model_source.model,
+                        copies=replicates * updates, value_labels=value_labels, display=shown,
                     )),
                 )
             else:
@@ -6206,6 +6208,7 @@ class _Compiler:
         from feedbax.compiler.resolution import resolve_graph_parameters
         from feedbax.application.task_signals import matched_task_inputs, model_task_signals
         from feedbax.compiler.graph_schema import SchemaValidationIssue, validate_graph_connection_schema
+        from feedbax.compiler.interface_part import interface_resolution, interface_resolution_key
         from feedbax.contracts.rollout import CannotRun
         from feedbax.training.evaluation_variant import resolve_evaluation_task, resolve_evaluation_variant
 
@@ -6264,10 +6267,17 @@ class _Compiler:
                     port.name: signal.type for port, signal in bound
                 })
                 resolution = resolve_graph_parameters(effective.graph, prototypes, components, allow_incomplete=True)
-                issues = validate_graph_connection_schema(
-                    effective.graph, "/graph", component_registry=components, _resolution=resolution,
+                part = interface_resolution(resolution)
+
+                def refusal(_read: Callable[[str], Document | None]) -> SchemaValidationIssue | None:
+                    return next((issue for issue in validate_graph_connection_schema(
+                        part.graph, "/graph", component_registry=components, _resolution=part,
+                    ) if issue.severity == "error"), None)
+
+                # An error's reason can state a number, so only a graph without errors shares its check.
+                return refusal(read) if resolution.errors else self.share(
+                    ("connection schema", interface_resolution_key(part)), read, refusal,
                 )
-                return next((issue for issue in issues if issue.severity == "error"), None)
 
             # `attached` is kept by the work shared above for the whole compile, so its identity names it.
             issue = self.share(
@@ -7548,14 +7558,16 @@ class _Compiler:
     ) -> ObjectiveExecutor | tuple[Problem, ...]:
         """``objective`` compiled in the trials of ``pairing`` and the outputs of ``model``, once in a compile;
         ``inherited`` rebinds the Objective its subject was trained with."""
+        from feedbax.compiler.interface_part import interface_model
         from feedbax.compiler.model_signals import model_measure_scope
         from feedbax.execution.trial_resolution import compile_trial_objective
         from feedbax.objectives.document import ObjectiveUse
 
         use = ObjectiveUse.INHERITED if inherited else ObjectiveUse.TRAIN
-        # The share keeps `pairing`, so its identity names it for the whole compile.
+        # The share keeps `pairing`, so the identities of its Model and Task name them for the whole compile.
         _, compiled = self.share(
-            ("objective in trials", content_key(objective), content_key(model), id(pairing), use), read,
+            ("objective in trials", content_key(objective), content_key(interface_model(model)), id(pairing.model),
+             id(pairing.task), use), read,
             lambda _: (pairing, compile_trial_objective(
                 objective, model_measure_scope(model, pairing.model.signals), pairing.task,
                 self.registries.expression_functions, use=use,
