@@ -1,5 +1,6 @@
 """Author the signed Evaluate fixture and observe one selected Analysis variable."""
 
+from contextlib import closing
 from copy import deepcopy
 from itertools import islice
 import json
@@ -78,12 +79,12 @@ def _evaluation_project():
 
 def _seed(home: str, project_id: str, raw: dict, presentation: dict | None = None):
     paths = AppPaths.resolve(instance_root=Path(home))
-    folders = ProjectFolderService(paths.web / "projects", application_registries())
-    project = Project.model_validate(raw)
-    save_project(folders.root / project_id, project)
-    if presentation is not None:
-        (folders.root / project_id / "presentation.json").write_text(json.dumps(presentation) + "\n")
-    return folders.open(project_id).snapshot.project_id
+    with closing(ProjectFolderService(paths.web / "projects", application_registries())) as folders:
+        project = Project.model_validate(raw)
+        save_project(folders.root / project_id, project)
+        if presentation is not None:
+            (folders.root / project_id / "presentation.json").write_text(json.dumps(presentation) + "\n")
+        return folders.open(project_id).snapshot.project_id
 
 
 def seed(home: str, project_id: str):
