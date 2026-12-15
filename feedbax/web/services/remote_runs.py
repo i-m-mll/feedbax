@@ -1075,7 +1075,7 @@ class StudioRemoteRuns:
                     self._reconciled_openings.add(target)
             openings = composed.openings[target]
             records = {entry.launch.request.id: entry for entry in venue.driver.records()}
-            visible_openings.extend(openings.visibility(records))
+            visible_openings.extend(openings.visibility())
             for record in records.values():
                 if record.launch.request.target != venue.driver.provider.target:
                     continue
