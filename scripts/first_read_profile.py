@@ -1,4 +1,5 @@
-"""Profile the first `feedbax status` of a new backend, after a release, on a project with saved results.
+"""Profile the first `feedbax status` of a new backend, after a release and when nothing has changed, on a project with
+saved results.
 
     uv run python scripts/first_read_profile.py FOLDER [--rows 22] [--groups 5] [--rounds 1]
 
@@ -7,11 +8,13 @@ Analyze steps that read it, six requests and jobs a seed, whose jobs run in this
 the Evaluates' Task and runs everything again, so that every result has one more earlier attempt. Vary `rows` or
 `groups` for the project's size and `rounds` for its history.
 
-The measurement restores the fixture's home without its kept compile results, which a release makes unusable, opens the
-application and runs the command twice. It prints the start's CPU time, then for each command the line a backend logs,
+The measurement restores the fixture's home without what earlier backends kept, which a release makes unusable, opens the
+application and runs the command twice, and then does the same in another process on the home the first one left. It
+prints each start's CPU time, then for each command the line a backend logs,
 which splits the time by phase and the Store's share by what was read, and the instructions the process retired, which
 hardly change with the machine's load. The Host runs in the same process, so `process CPU` includes its answer; `CPU`
-is the command's own thread.
+is the command's own thread. Last come the CPU time and instructions of writing what is kept, which no command waits
+for, and the size of what is kept.
 """
 
 from __future__ import annotations
@@ -119,15 +122,20 @@ def _build(folder: Path, groups: int, rows: int, rounds: int) -> None:
                 raise SystemExit(f"{len(failed)} jobs of the fixture failed: {failed[0]}")
 
 
-def _measure(folder: Path) -> None:
+def _measure(folder: Path, *, released: bool) -> None:
+    """Read in a new backend: after a release, on the fixture's home as it was built, or else on the home as it is."""
     from scripts.compile_profile import _instructions
 
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
     for name in ("httpx", "feedbax.feeds"):
         logging.getLogger(name).setLevel(logging.WARNING)
-    shutil.rmtree(folder / _HOME, ignore_errors=True)
-    shutil.copytree(folder / _KEPT, folder / _HOME)
-    shutil.rmtree(folder / _HOME / "cache/compiled", ignore_errors=True)
+    cache = folder / _HOME / "cache"
+    if released:
+        shutil.rmtree(folder / _HOME, ignore_errors=True)
+        shutil.copytree(folder / _KEPT, folder / _HOME)
+        for kept in ("compiled", "store-reads"):
+            shutil.rmtree(cache / kept, ignore_errors=True)
+    print("After a release" if released else "Another start, nothing changed", flush=True)
     start = time.process_time()
     client, _ = _application(folder)
     with client:
@@ -136,7 +144,15 @@ def _measure(folder: Path) -> None:
             instructions, cpu = _instructions(), time.process_time()
             _command(client, folder, "status", ".")
             retired = "" if instructions is None else f", {(_instructions() - instructions) / 1e9:.1f} G instructions"
-            print(f"{label}: {time.process_time() - cpu:.2f} s of CPU{retired}\n", flush=True)
+            print(f"{label}: {time.process_time() - cpu:.2f} s of CPU{retired}", flush=True)
+            instructions, cpu = _instructions(), time.process_time()
+            client.app.state.project_folders.compiles.writer.flush()
+            retired = "" if instructions is None else f", {(_instructions() - instructions) / 1e9:.1f} G instructions"
+            print(f"Keeping what it made: {time.process_time() - cpu:.2f} s of CPU{retired}\n", flush=True)
+    for kept in ("compiled", "store-reads"):
+        size = sum(path.stat().st_size for path in (cache / kept).rglob("*") if path.is_file())
+        print(f"{kept}: {size / 1e6:.1f} MB", flush=True)
+    print(flush=True)
 
 
 def main() -> None:
@@ -146,21 +162,25 @@ def main() -> None:
     parser.add_argument("--rows", type=int, default=22)
     parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument("--build", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--measure", choices=("release", "unchanged"), help=argparse.SUPPRESS)
     args = parser.parse_args()
     folder = args.folder.resolve()
     size = {"groups": args.groups, "rows": args.rows, "rounds": args.rounds}
+    # The build and each measured start have a process of their own, so that each starts cold.
+    own = [sys.executable, str(Path(__file__).resolve())]
+    sizes = [f"--{name}={value}" for name, value in size.items()]
     if args.build:
         _build(folder, **size)
+    elif args.measure:
+        _measure(folder, released=args.measure == "release")
     elif (folder / _KEPT).is_dir():
         if json.loads((folder / "size.json").read_text()) != size:
             raise SystemExit(f"{folder} holds a fixture of another size: name another folder")
-        _measure(folder)
+        for start in ("release", "unchanged"):
+            subprocess.run([*own, str(folder), *sizes, "--measure", start], check=True)
     else:
         if folder.exists() and any(folder.iterdir()):
             raise SystemExit(f"{folder} holds something this command did not finish building: name another folder")
-        # The build has a process of its own, so that the measured one starts cold.
-        own = [sys.executable, str(Path(__file__).resolve())]
-        sizes = [f"--{name}={value}" for name, value in size.items()]
         subprocess.run([*own, str(folder), *sizes, "--build"], check=True)
         (folder / "size.json").write_text(json.dumps(size))
         (folder / _HOME).rename(folder / _KEPT)
