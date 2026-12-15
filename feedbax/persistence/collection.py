@@ -1,23 +1,37 @@
-"""Apply a collection plan, put a removal back from the trash, and empty the trash.
+"""Keep a collection plan for its review, apply it, put a removal back from the trash, and empty the trash.
 
-An apply takes the Store lock, computes the plan again and requires the id the caller reviewed. It retires the due
-results through the retirement's planning, with the refusals every removal has (`removal_roots`), and writes one
-retirement record that
-also lists the unreferenced objects and leftovers it removes; every file it removes goes to ``trash/<record>/``.
+A plan is the list that was reviewed (`CollectionList`), kept in the Store's folder as ``collection-plans/<id>.json``
+until it is applied or seven days old. An apply takes the Store lock, computes the plan again and removes what is both
+on the list and in the plan as it is then: what came back into use stays, and so does what became removable since. It
+retires the due results through the retirement's planning, with the refusals every removal has (`removal_roots`), and
+writes one retirement record that also lists the unreferenced objects and leftovers it removes; every file it removes
+goes to ``trash/<record>/``.
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 import os
+from pathlib import Path
+import re
+from typing import Literal
 
+from pydantic import ValidationError
+
+from feedbax._atomic import write_bytes_atomic
+from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.job_bindings import JobBinding
 from feedbax.contracts.refusal import Refused, RetiredBeforeConversion
+from feedbax.contracts.store_collection import COLLECTION_PLANS, CollectionList
 from feedbax.persistence import trash
-from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.liveness import CollectionPlan, Days, DocumentRoot, Refusal, Removal, plan_collection
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
+from feedbax.persistence.committed import CommittedResults
+from feedbax.persistence.liveness import (
+    CollectionPlan, Days, DocumentRoot, PastResult, Refusal, Removal, due, plan_collection,
+)
+from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
 from feedbax.persistence.request_restatement import read_conversion
 from feedbax.persistence.retirement import (
@@ -29,12 +43,57 @@ from feedbax.persistence.store_refs import read_ref_file
 from feedbax.persistence.store_snapshot import RETIRED_REFS
 
 
-class CollectionChanged(ValueError):
-    """The Store changed after the collection plan the caller reviewed; nothing was removed."""
+PLAN_KEPT = timedelta(days=7)
 
-    def __init__(self, plan: CollectionPlan) -> None:
-        self.plan = plan
-        super().__init__(f"The plan is now {plan.id}; review it and apply that id.")
+
+def _plan_path(store: ImmutableArtifactBlobProvider, plan: str) -> Path:
+    return store.root / COLLECTION_PLANS / f"{plan}.json"
+
+
+def _drop_old_plans(store: ImmutableArtifactBlobProvider, now: datetime) -> None:
+    folder = store.root / COLLECTION_PLANS
+    if not folder.is_dir():
+        return
+    for entry in os.scandir(folder):
+        try:
+            if now.timestamp() - entry.stat(follow_symlinks=False).st_mtime >= PLAN_KEPT.total_seconds():
+                os.unlink(entry.path)
+        except FileNotFoundError:
+            continue
+
+
+def keep_plan(store: ImmutableArtifactBlobProvider, plan: CollectionPlan) -> None:
+    """Keep what ``plan``, a plan of ``store``, lists, so that its id can be applied for seven days. A folder that is
+    not a Store yet, and a Store reached through a record, keep none."""
+    if store.recorded or plan.stored_id is None:
+        return
+    _drop_old_plans(store, datetime.now(UTC))
+    listed = plan.listed
+    write_bytes_atomic(_plan_path(store, listed.id), listed.stored())
+
+
+def read_plan(store: ImmutableArtifactBlobProvider, plan: str) -> CollectionList:
+    """The list of the plan ``plan`` of ``store``; raises `ValueError` when the Store keeps no such plan, its file is not
+    what the id was made from, or it was made for another Store."""
+    if not re.fullmatch(r"[0-9a-f]{16}", plan):
+        raise ValueError(f"{plan!r} is not the id of a collection plan")
+    _drop_old_plans(store, datetime.now(UTC))
+    try:
+        data = _plan_path(store, plan).read_bytes()
+    except FileNotFoundError:
+        raise ValueError(
+            f"The Store keeps no collection plan {plan}: a plan is kept until it is applied, for at most "
+            f"{PLAN_KEPT.days} days. Nothing was removed"
+        ) from None
+    try:
+        listed = CollectionList.model_validate_json(data)
+    except ValidationError:
+        listed = None
+    if listed is None or listed.stored() != data or listed.id != plan:
+        raise ValueError(f"The file of collection plan {plan} was changed after it was written; nothing was removed")
+    if listed.store != store.read_stored_id() or listed.path != os.path.realpath(store.root):
+        raise ValueError(f"Collection plan {plan} was made for the Store at {listed.path}; nothing was removed")
+    return listed
 
 
 def _size(record: RetirementRecord) -> int:
@@ -59,15 +118,102 @@ def removals(store: ImmutableArtifactBlobProvider) -> tuple[Removal, ...]:
 
 
 @dataclass(frozen=True)
+class Left:
+    """Something on the reviewed list that the apply left, and why."""
+
+    kind: Literal["result", "object", "leftover", "removal"]
+    name: str
+    """The result's attempt, the object's digest, the leftover's path or the removal's record."""
+    why: str
+    request: str | None = None
+    """The request of a result the Store still holds."""
+
+
+@dataclass(frozen=True)
+class Unlisted:
+    """What became removable after the plan was made: it stays, and a new plan lists it."""
+
+    results: int
+    objects: int
+    leftovers: int
+    removals: int
+
+
+@dataclass(frozen=True)
 class Applied:
     record: RetirementRecord | None
     """The record of what the collection removed; None when it removed nothing."""
     emptied: tuple[Removal, ...]
+    left: tuple[Left, ...]
+    unlisted: Unlisted
+
+
+def _left(
+    store: ImmutableArtifactBlobProvider, listed: CollectionList, plan: CollectionPlan, removed: Collection[str],
+    emptied: Collection[str], held: Sequence[Removal], summaries: ReceiptSummaries,
+) -> tuple[Left, ...]:
+    """What ``listed`` names that the apply of ``plan`` did not take: not among its due results, the objects and
+    leftovers ``removed``, or the removals ``emptied``."""
+    results = {item.attempt for item in plan.due}
+    stays = {item.attempt: item for item in (*plan.waiting, *plan.trains)}
+    details = {gap.subject: gap.detail for gap in plan.gaps}
+    blocking = [gap for gap in plan.gaps if gap.blocks in ("removal", "unreferenced")]
+    blocked = f"cannot tell whether it is in use: {blocking[0].subject}: {blocking[0].detail}" if blocking else None
+    unstated = next((f"may be in use: {gap.detail}" for gap in plan.gaps if gap.blocks == "unstated"), "in use")
+    committed, closures = CommittedResults(store), ReceiptClosure(store)
+    left = []
+    for attempt in listed.attempts:
+        if attempt in results:
+            continue
+        if (ref := committed.attempt_ref(attempt)) is None:
+            left.append(Left("result", attempt, "no longer in the Store"))
+            continue
+        if (why := details.get(f"result of attempt {attempt}")) is not None:
+            left.append(Left("result", attempt, why))
+            continue
+        why = unstated if (item := stays.get(attempt)) is None else _waits(item, plan, blocked)
+        left.append(Left("result", attempt, why, summaries.get(closures, ref).request))
+    young = {ref.sha256 for ref in plan.young}
+    for digest in listed.objects:
+        if digest in removed:
+            continue
+        if not os.path.lexists(store.root / content_object_relative_path(digest)):
+            why = "no longer in the Store"
+        elif digest in young:
+            why = "written again in the last day"
+        else:
+            why = blocked or "in use"
+        left.append(Left("object", digest, why))
+    for path in listed.leftovers:
+        if path not in removed:
+            there = os.path.lexists(store.root / path)
+            left.append(Left("leftover", path, "written again in the last day" if there else "no longer in the Store"))
+    trashed = {removal.record: removal for removal in held}
+    for name in listed.removals:
+        if name in emptied:
+            continue
+        if (removal := trashed.get(name)) is None or removal.removed_at is None:
+            why = "no longer in the trash"
+        else:
+            why = f"kept in the trash until {(removal.removed_at + timedelta(days=plan.keep_removed.days)).date()}"
+        left.append(Left("removal", name, why))
+    return tuple(left)
+
+
+def _waits(item: PastResult, plan: CollectionPlan, blocked: str | None) -> str:
+    """Why the past result ``item`` stays."""
+    if item.held_by:
+        return "held by " + ", ".join(f"job {job.label or job.job} ({job.state})" for job in item.held_by)
+    if item.read_by_waiting:
+        return "read by a result that stays"
+    if blocked is not None and due(item.since, plan.keep, plan.at):
+        return blocked
+    return f"not due until {item.due_at.date()}" if item.due_at is not None else "a Train's result is never due"
 
 
 def apply_collection(
     store: ImmutableArtifactBlobProvider,
-    plan_id: str,
+    listed: CollectionList,
     *,
     source: str,
     stated: Collection[str] | None,
@@ -79,20 +225,24 @@ def apply_collection(
     now: datetime | None = None,
     summaries: ReceiptSummaries | None = None,
 ) -> Applied:
-    """Apply the collection plan ``plan_id`` of ``store``, computing it again under the Store lock from the same roots.
+    """Remove what ``listed`` (`read_plan`) names and the plan computed under the Store lock still removes, then drop the
+    kept plan.
 
-    ``source`` is the digest of the code that applies it. Raises `CollectionChanged` when the plan is no longer
-    ``plan_id``, and `RetirementRefused` when retiring its due results is refused; nothing is removed then."""
+    ``source`` is the digest of the code that applies it. Raises `RetirementRefused` when retiring a listed result is
+    refused; nothing is removed then, and the plan is kept."""
     summaries = summaries if summaries is not None else ReceiptSummaries(None)
     with store._exclusive_lock(create=False), inspect_without_recording():
+        held = removals(store)
         plan = plan_collection(
             store, stated=stated, documents=documents, refusals=refusals, bindings=bindings, keep=keep,
-            trash=removals(store), keep_removed=keep_removed, now=now, summaries=summaries,
+            only=frozenset(listed.attempts), trash=held, keep_removed=keep_removed, now=now, summaries=summaries,
         )
-        if plan.id != plan_id:
-            raise CollectionChanged(plan)
+        on_list = frozenset((*listed.objects, *listed.leftovers, *listed.removals))
+        unreferenced = tuple(ref for ref in plan.unreferenced if ref.sha256 in on_list)
+        leftovers = tuple(item for item in plan.leftovers if item.path in on_list)
+        emptied = tuple(removal for removal in plan.emptied if removal.record in on_list)
         record = None
-        if plan.due or plan.unreferenced or plan.leftovers:
+        if plan.due or unreferenced or leftovers:
             selectors = (f"gc --keep {keep.json()}",)
             retiring = RetirementPlan()
             if plan.due:
@@ -107,19 +257,30 @@ def apply_collection(
             record = commit(
                 store,
                 retiring.model_copy(update={
-                    "unreferenced": tuple(ref for ref in plan.unreferenced if ref.sha256 not in retired),
-                    "leftovers": tuple(StoreFile(path=item.path, size=item.size) for item in plan.leftovers),
+                    "unreferenced": tuple(ref for ref in unreferenced if ref.sha256 not in retired),
+                    "leftovers": tuple(StoreFile(path=item.path, size=item.size) for item in leftovers),
                 }),
                 source=source, act="collection", command=None, selectors=selectors, keep_removed=keep_removed,
                 reason=(
                     f"Results past for {keep.days} days, objects no root holds and crash leftovers older than a day"
                 ),
             )
-        for removal in plan.emptied:
+        for removal in emptied:
             trash.empty(store.root, removal.record)
+        removed: tuple[ContentObjectRef, ...] = ()
+        if record is not None:
+            removed = (*record.plan.objects, *record.plan.unreferenced)
+        left = _left(
+            store, listed, plan, {*(ref.sha256 for ref in removed), *(item.path for item in leftovers)},
+            {removal.record for removal in emptied}, held, summaries,
+        )
+        _plan_path(store, listed.id).unlink(missing_ok=True)
     if record is not None:
-        forget_removed(store, (*record.plan.objects, *record.plan.unreferenced), summaries)
-    return Applied(record, plan.emptied)
+        forget_removed(store, removed, summaries)
+    return Applied(record, emptied, left, Unlisted(
+        len(plan.unlisted), len(plan.unreferenced) - len(unreferenced), len(plan.leftovers) - len(leftovers),
+        len(plan.emptied) - len(emptied),
+    ))
 
 
 def empty_trash(store: ImmutableArtifactBlobProvider) -> tuple[Removal, ...]:

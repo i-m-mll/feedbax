@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from dataclasses import replace
+from dataclasses import asdict, replace
 import json
 import os
 from pathlib import Path
@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from feedbax.bin.project_commands import CommandBackend, CommandOutput
+    from feedbax.persistence.collection import Applied
     from feedbax.persistence.retirement import Planned, RetirementRecord, Selection
     from feedbax.contracts.project_io import TextProject
     from feedbax.contracts.store_closure import StoreClosureRef
@@ -113,8 +114,8 @@ def _size(count: int) -> str:
 
 
 _TRASH = (
-    "A removal stays in the trash for the project's Keep Removed period; `feedbax store gc --apply` then deletes "
-    "it, and `feedbax store gc --empty` deletes everything the trash holds at once."
+    "A removal stays in the trash for the project's Keep Removed period; `feedbax store gc --apply` of a plan "
+    "made after that deletes it, and `feedbax store gc --empty` deletes everything the trash holds at once."
 )
 
 
@@ -273,7 +274,6 @@ def _collect(text: TextProject, args: argparse.Namespace, output: CommandOutput,
     """Print the collection plan of the project's Store, apply the plan ``--apply`` names, or empty the trash;
     refused when the Host cannot say which jobs may still run."""
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-    from feedbax.persistence.collection import CollectionChanged
     from feedbax.persistence.liveness import Days
     from feedbax.persistence.retirement import RetirementRefused
 
@@ -288,21 +288,45 @@ def _collect(text: TextProject, args: argparse.Namespace, output: CommandOutput,
     if args.apply is not None:
         try:
             applied = collection.apply(text, args.apply, keep)
-        except CollectionChanged as changed:
-            _show_collection(changed.plan, output)
-            raise ValueError(f"The plan is now {changed.plan.id}, not {args.apply}; nothing was removed") from None
         except RetirementRefused as refused:
             raise ValueError(f"Nothing was removed: {refused}") from None
-        if applied.record is not None:
-            _show_record(ImmutableArtifactBlobProvider(text.store_path), applied.record, output)
-        if applied.emptied:
-            output.write(
-                f"Emptied {len(applied.emptied)} removals ({_size(sum(item.size for item in applied.emptied))}) "
-                "from the trash"
-            )
+        _show_applied(ImmutableArtifactBlobProvider(text.store_path), applied, output)
         return 0
     _show_collection(collection.plan(text, keep), output)
     return 0
+
+
+def _show_applied(store: ImmutableArtifactBlobProvider, applied: Applied, output: CommandOutput) -> None:
+    """What an apply removed, each thing on the plan's list it left and why, and what the list did not name."""
+    unlisted = applied.unlisted
+    if output.json:
+        print(json.dumps({
+            **({"record": None} if applied.record is None else _record_json(store, applied.record, applied.record.id)),
+            "emptied": [{"record": item.record, "bytes": item.size} for item in applied.emptied],
+            "left": [
+                {"kind": item.kind, "name": item.name, "why": item.why, **({"request": item.request} if item.request else {})}
+                for item in applied.left
+            ],
+            "unlisted": asdict(unlisted),
+        }, indent=2), file=output.stdout)
+        return
+    if applied.record is not None:
+        _show_record(store, applied.record, output)
+    elif not applied.emptied:
+        output.write("Removed nothing")
+    if applied.emptied:
+        output.write(
+            f"Emptied {len(applied.emptied)} removals ({_size(sum(item.size for item in applied.emptied))}) "
+            "from the trash"
+        )
+    for item in applied.left:
+        output.write(f"left\t{item.kind}\t{f'{item.request}\t' if item.request else ''}{item.name}\t{item.why}")
+    newer = ", ".join(f"{count} {name}" for count, name in (
+        (unlisted.results, "past results"), (unlisted.objects, "unreferenced objects"),
+        (unlisted.leftovers, "leftovers"), (unlisted.removals, "earlier removals"),
+    ) if count)
+    if newer:
+        output.write(f"Leaves {newer} that became removable after the plan was made; a new plan lists them")
 
 
 def _show_collection(plan, output: CommandOutput) -> None:
@@ -442,18 +466,22 @@ def _not_kept(args: argparse.Namespace, output: CommandOutput, backend: CommandB
     )
 
 
+def _record_json(store: ImmutableArtifactBlobProvider, record: RetirementRecord, name: str) -> dict:
+    from feedbax.persistence.retirement import plan_listing
+
+    return {
+        "record": name, "retired_at": record.retired_at.isoformat(), "reason": record.why,
+        "source": record.source, "act": record.act, "selectors": list(record.selectors),
+        **plan_listing(store, record.plan, record.shared),
+    }
+
+
 def _show_record(
     store: ImmutableArtifactBlobProvider, record: RetirementRecord, output: CommandOutput, name: str | None = None,
 ) -> None:
-    from feedbax.persistence.retirement import plan_listing
-
     plan = record.plan
     if output.json:
-        print(json.dumps({
-            "record": name or record.id, "retired_at": record.retired_at.isoformat(), "reason": record.why,
-            "source": record.source, "act": record.act, "selectors": list(record.selectors),
-            **plan_listing(store, plan, record.shared),
-        }, indent=2), file=output.stdout)
+        print(json.dumps(_record_json(store, record, name or record.id), indent=2), file=output.stdout)
         return
     subjects = (
         f"{len(plan.set_aside.requests)} results set aside" if plan.set_aside is not None

@@ -576,8 +576,8 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
         help=(
             "Show the collection plan: past results due, those not yet due, unreferenced objects, crash leftovers and "
             "the removals the trash has held for its period. What a plan removes goes to the trash and frees nothing "
-            "until the trash is deleted: by --apply once the project's Keep Removed period has passed, or at once by "
-            "--empty."
+            "until the trash is deleted: by --apply of a plan made once the project's Keep Removed period has passed, "
+            "or at once by --empty."
         ),
     )
     gc.add_argument(
@@ -586,8 +586,10 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
     gc.add_argument(
         "--apply", metavar="PLAN_ID",
         help=(
-            "Move what the plan with this id lists to the trash, which holds it for the project's Keep Removed "
-            "period (none deletes it at once), and delete the earlier removals whose period has passed. Only "
+            "Move what the plan with this id lists and is still removable to the trash, which holds it for the "
+            "project's Keep Removed period (none deletes it at once), and delete the earlier removals it lists. "
+            "Nothing else is removed: what it lists and leaves is printed with why, and what became removable since "
+            "waits for a new plan. A plan can be applied once, for seven days, at the --keep it was made with. Only "
             "deleting frees space."
         ),
     )
@@ -611,8 +613,8 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
         "retire",
         help=(
             "Remove chosen attempts and what only they reach from the Store, into the trash; without --apply, show "
-            "the plan. What it removes frees nothing until the trash is deleted: by gc --apply once the project's Keep "
-            "Removed period has passed, or at once by gc --empty."
+            "the plan. What it removes frees nothing until the trash is deleted: by gc --apply of a plan made once the "
+            "project's Keep Removed period has passed, or at once by gc --empty."
         ),
     )
     retire.add_argument("--attempt", action="append", default=[], metavar="ID", help="Retire this attempt.")
