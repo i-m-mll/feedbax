@@ -61,6 +61,12 @@ def modulated_gru_bundle(tmp_path, monkeypatch):
 
 
 @pytest.fixture
+def started_gain_bundle(tmp_path, monkeypatch):
+    """The application with `tests.support.started_gain`'s component."""
+    yield from _install("started_gain", _module("started_gain"), tmp_path, monkeypatch)
+
+
+@pytest.fixture
 def array_metric_bundle(tmp_path, monkeypatch):
     """The application with `tests.support.array_metric_method`'s Train method, whose metric's coordinates are a
     lambda, which pickles by no name, as a method may build its metrics in a function."""

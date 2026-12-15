@@ -41,6 +41,8 @@ JAX = Kind(1 << 30, suffix="-cache")
 """The JAX compilation cache: one file per compiled program."""
 KEPT_COMPILES = Kind(4 << 30, depth=2)
 """Studio's kept compile results, over all projects: ``<project>/<code key>/``."""
+KEPT_STORE_READS = Kind(4 << 30, depth=2)
+"""What backends read of each Store: ``<Store key>/<code key>/``."""
 SNAPSHOTS = Kind(2 << 30, depth=2)
 """Sealed project snapshots and Feedbax wheels for remote sessions: ``<name key>/<sha256>/``, ``feedbax/<commit>/``."""
 FRAMES = Kind(256 << 20, suffix=".json")

@@ -1,11 +1,14 @@
 """Keep Result, Stop Keeping Result and Recompute Result, and the viewer holds that keep a recomputed output."""
 
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
 
+from fastapi.testclient import TestClient
 import pytest
 
+from feedbax import result_accounts
 from feedbax.contracts.project import Project, StepBase, step_keep
 from feedbax.contracts.project_resolution import compose_step
 from feedbax.host import held_outputs
@@ -14,6 +17,8 @@ from feedbax.persistence import artifact_custody
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.store_check import check_store
 from feedbax.planner.compile_counts import Derivation, counting
+from feedbax.home import CACHE_VARIABLE
+from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.contracts.refusal import Refused
 from feedbax.web.services.result_keeping import ResultKeeping, _marks_edit
@@ -401,6 +406,47 @@ def test_stop_keeping_removes_nothing_and_retire_not_kept_releases_the_output_wi
         assert session.produced(remade).recorded == output.content
         _, problems = session.shown(PRODUCER)
         assert not [problem for problem in problems if problem["code"] == "not_reproducible"]
+
+
+def test_an_output_released_while_no_backend_ran_shows_as_not_kept_at_the_next_start(own_host, tmp_path, monkeypatch):
+    """Caught: a backend that starts after a release shows the output as kept, from what an earlier backend kept of its
+    reads, so the owner believes they still have it; or shows the output's reader out of date."""
+    from tests.support.commands import command, command_on
+
+    def started(cache: str) -> None:
+        result_accounts._store_accounts.cache_clear()
+        monkeypatch.setenv(CACHE_VARIABLE, str(tmp_path / cache))
+
+    def read(session) -> tuple[dict, dict, str]:
+        code, out, err = command(session.client.app.state, "result", "outputs", "analyze", "--project-dir", project, "--json")
+        assert code == 0, err
+        return session.shown(PRODUCER)[0]["result"], session.shown(READER)[0]["result"], out
+
+    started("kept")
+    with _session(tmp_path, own_host, monkeypatch, producer_kept=True) as session:
+        project = tmp_path / session.project
+        jobs = session.submit("first")
+        _keeping(session).set_keep(session.project, "analyze", PRODUCER, False)
+        before = read(session)
+        assert "not_kept" not in before[0]
+    assert list((tmp_path / "kept").rglob("reads.sqlite"))
+
+    started("elsewhere")
+    retire = ("store", "retire", project, "--not-kept", PRODUCER)
+    code, out, err = command_on(own_host, tmp_path, *retire, "--json")
+    assert code == 0, err
+    code, _, err = command_on(own_host, tmp_path, *retire, "--apply", json.loads(out)["plan"], "--reason", "released by test")
+    assert code == 0, err
+
+    shown = []
+    for cache in ("kept", "kept", "nothing"):
+        started(cache)
+        with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+            shown.append(read(replace(session, client=client)))
+    assert shown[0] == shown[1] == shown[2]
+    producer, reader, outputs = shown[0]
+    assert producer["not_kept"] is True and producer["job_id"] == session.element(jobs, PRODUCER)["id"]
+    assert reader["validity"]["state"] == "current" and outputs != before[2]
 
 
 def test_remove_kept_results_releases_what_stop_keeping_result_named_and_a_refusal_leaves_the_mark_saved(

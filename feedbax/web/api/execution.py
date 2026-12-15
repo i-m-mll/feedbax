@@ -15,7 +15,7 @@ from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.contracts.base import StrictModel
 from feedbax.compiler.model_anchors import anchored_outputs
 from feedbax.contracts.expression_values import Level, Problem, ProblemCode, ValueBase
-from feedbax.contracts.graph import GraphSpec
+from feedbax.compiler.evaluated_model import EvaluatedGraph
 from feedbax.contracts.jobs import StudioSavedTrainKey
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.objective_document import ObjectiveDocument
@@ -125,7 +125,7 @@ def sample_task_trials(
 
 
 def _sample_trials(
-    payload: TaskTrialSampleRequest, bundle: ApplicationRegistryBundle, *, graph_override: GraphSpec | None = None,
+    payload: TaskTrialSampleRequest, bundle: ApplicationRegistryBundle, *, graph_override: EvaluatedGraph | None = None,
     set_choices: Sequence[SetChoices] | None = None,
 ) -> TaskTrialSampleResponse:
     selected = payload.task if payload.task is not None else payload.python_task

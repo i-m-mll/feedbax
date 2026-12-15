@@ -25,6 +25,7 @@ import numpy as np
 from pydantic import JsonValue
 from pydantic_core import to_json
 
+from feedbax._secure_fs import directory_operation
 from feedbax.contracts.base import StrictModel, diagnostic_detail
 from feedbax.feeds import Journal, ReadAgain, weakly
 from feedbax.analysis.report_document import PLOTLY_SCRIPT_NAME, REPORT_HTML_NAME, report_content_security_policy
@@ -199,6 +200,7 @@ from feedbax.jobs import (
     stream_events,
 )
 from feedbax.job_status import host_absent
+from feedbax.keeping import underway
 from feedbax.orchestration.session_jobs import ApprovedRowStatus
 from feedbax.project_folder import KEPT_COMPILE_SESSIONS, PlanProgress, SavedProjectPlans
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -2129,7 +2131,8 @@ class ProjectPlanService:
                 planned = {at: kept.steps[at].window_map for at in batch}
             assert settled is not None
             try:
-                self._check_steps(kept, check, settled, planned, _Batch(number, whole, admits, checked, scope))
+                with underway():
+                    self._check_steps(kept, check, settled, planned, _Batch(number, whole, admits, checked, scope))
             except Exception as error:
                 if self._closing.is_set():
                     check.draining = False
@@ -2944,6 +2947,7 @@ _HELD_STATUSES = frozenset({JobStatus.FAILED, JobStatus.STOPPED, JobStatus.INTER
 """How a machine's attempt that ended without success is shown while its record is held."""
 
 
+@directory_operation()
 def read_settled_project_plan(
     settled: SettledProjectPlan, reader: PlanJobReader, *,
     remote_attempts: Sequence[StudioActivityJob] = (),

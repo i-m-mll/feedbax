@@ -24,6 +24,7 @@ import logging
 from threading import Condition, Lock, RLock, Thread
 from weakref import WeakSet
 
+from feedbax.keeping import underway
 from feedbax.planner.collection import collecting_for_compile
 from feedbax.planner.project_plan import (
     ProjectDiagnostic, ProjectPlan, RunKey, SelectedRunDefinition, _Compiler, _PlanWork,
@@ -111,7 +112,8 @@ def answering() -> Iterator[None]:
     with _requests.lock:
         _requests.count += 1
     try:
-        yield
+        with underway():
+            yield
     finally:
         with _requests.lock:
             _requests.count -= 1

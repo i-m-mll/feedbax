@@ -1,14 +1,12 @@
-"""Authored Model attachment differences, shared by Project and Studio."""
+"""The Model fields a sweep or a Set writes on one run, and the attachment edits Studio sends."""
 
 from typing import Annotated, Literal
 
 from pydantic import Field, JsonValue, TypeAdapter, model_validator
 
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.model_address import (
-    ComponentElement, ModelAddress, ModelElementId, SignalSource, SignalTarget, WireElement,
-)
-from feedbax.contracts.stored_model import StoredLeafComponent, StoredWireAttachment
+from feedbax.contracts.model_address import ModelAddress, ModelElementId
+from feedbax.contracts.stored_model import StoredWireAttachment
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.studio_refinements import validate_cross_field_refinements
 
@@ -49,42 +47,12 @@ class SetField(StrictModel):
     value: JsonValue
 
 
-class AddModelComponent(StrictModel):
-    op: Literal["add_component"]
-    address: ModelAddress
-    component: StoredLeafComponent
-
-    @model_validator(mode="after")
-    def _component_address(self) -> "AddModelComponent":
-        if not isinstance(self.address.element, ComponentElement):
-            raise ValueError("A component addition requires a component address")
-        return self
-
-
-class ModelWireDifference(StrictModel):
-    op: Literal["add_wire", "rewire"]
-    address: ModelAddress
-    source: SignalSource
-    target: SignalTarget
-
-    @model_validator(mode="after")
-    def _wire_address(self) -> "ModelWireDifference":
-        if not isinstance(self.address.element, WireElement):
-            raise ValueError("A wire difference requires a wire address")
-        return self
-
-
-AttachmentDifference = AddModelAttachment | ChangeModelAttachment | RemoveModelAttachment
-ModelAttachmentDifference = Annotated[AttachmentDifference, Field(discriminator="op")]
-EditableModelDifference = Annotated[AttachmentDifference | SetField, Field(discriminator="op")]
-ModelDifference = Annotated[
-    AttachmentDifference | SetField | AddModelComponent | ModelWireDifference,
-    Field(discriminator="op"),
+ModelAttachmentDifference = Annotated[
+    AddModelAttachment | ChangeModelAttachment | RemoveModelAttachment, Field(discriminator="op"),
 ]
 
 MODEL_ATTACHMENTS = "model_attachments"
-MODEL_ATTACHMENT_BATCHES = TypeAdapter(dict[ProjectName, list[ModelAttachmentDifference]])
-MODEL_DIFFERENCE_BATCHES = TypeAdapter(dict[ProjectName, list[ModelDifference]])
+MODEL_DIFFERENCE_BATCHES = TypeAdapter(dict[ProjectName, list[SetField]])
 
 
 def is_trial_binding(name: str) -> bool:
