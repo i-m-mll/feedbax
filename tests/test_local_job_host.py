@@ -11,12 +11,14 @@ import json
 import os
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import psutil
 import pytest
@@ -837,6 +839,22 @@ def _run_host(tmp_path, probe, *, accepted=None):
             await asyncio.gather(task, return_exceptions=True)
 
     return asyncio.run(main())
+
+
+@pytest.mark.parametrize("keyed", [False, True])
+def test_a_read_that_cannot_open_the_database_fails_alone(tmp_path, monkeypatch, keyed):
+    """Caught: one failed open, as when files run out for a moment, broke every later read of the Host
+    ([issue:19c7ae7])."""
+    from feedbax.host.store import Store
+
+    async def probe(host, _task):
+        with monkeypatch.context() as patched:
+            patched.setattr(Store, "reader", Mock(side_effect=sqlite3.OperationalError("unable to open database file")))
+            with pytest.raises(sqlite3.OperationalError):
+                await host._read(Store.stream_id, keyed=keyed)
+        assert await host._read(Store.stream_id, keyed=keyed) == host.store.instance
+
+    _run_host(tmp_path, probe)
 
 
 def _held(monkeypatch, operation: str, holds) -> tuple["threading.Event", "threading.Event"]:

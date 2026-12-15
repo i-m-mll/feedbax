@@ -287,12 +287,8 @@ class Host:
             self.writer.shutdown()
             self.lock.close()
             raise
-        self.readers = ThreadPoolExecutor(
-            READERS, thread_name_prefix="feedbax-host-reader", initializer=self._open_reader,
-        )
-        self.keyed_readers = ThreadPoolExecutor(
-            KEYED_READERS, thread_name_prefix="feedbax-host-keyed-reader", initializer=self._open_reader,
-        )
+        self.readers = ThreadPoolExecutor(READERS, thread_name_prefix="feedbax-host-reader")
+        self.keyed_readers = ThreadPoolExecutor(KEYED_READERS, thread_name_prefix="feedbax-host-keyed-reader")
         self.reader = threading.local()
         # The write running on the writer thread, and when it started, for `ping`.
         self.writing: tuple[str, float] | None = None
@@ -356,8 +352,12 @@ class Host:
             raise
         return store
 
-    def _open_reader(self) -> None:
-        self.reader.store = Store.reader(self.database)
+    def _reader(self) -> Store:
+        """This reader thread's connection, opened by its first read. An open that fails fails that read alone, and the
+        thread's next read opens again."""
+        if not hasattr(self.reader, "store"):
+            self.reader.store = Store.reader(self.database)
+        return self.reader.store
 
     def _notify(self) -> None:
         """Wake the scheduler, from any thread."""
@@ -367,7 +367,7 @@ class Host:
         """Run `operation(store)` on a reader thread, one of those for reads by id or cursor if `keyed`, in one read
         transaction."""
         def run():
-            store = self.reader.store
+            store = self._reader()
             with directory_operation(), store.reading():
                 return operation(store)
 
