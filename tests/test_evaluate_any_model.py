@@ -505,6 +505,24 @@ def test_an_evaluations_own_change_to_a_learned_value_is_a_problem_on_it(stated)
     assert [(document, path, text) for _, document, path, text in _problems(data)] == [(*place, detail) for place in places]
 
 
+@pytest.mark.parametrize(("component", "fields", "detail"), [
+    ("readout", {"gain": _STATED}, "Motor command · Gain is learned, and its value comes from the trained Model."),
+    ("cell", {"hidden_size": 6}, "The values of Recurrent controller have other shapes here."),
+])
+def test_a_problem_of_a_component_given_its_fields_whole_is_on_the_field(component, fields, detail):
+    """Caught: the Problem on the Model, or on no field, where the edit is of a component that states no field."""
+    data = _data()
+    _learned_gain(data)
+    _reads(data, "check", "model", "model")
+    data["steps"]["check"]["sweep"] = {"axes": {"seed": {"values": {"own": {"value": 731, "patches": {
+        "params.seed": {"value": 731},
+        f"documents.model.payload.interior.components.{component}.fields": {"value": fields},
+    }}}}}}
+    (problem,) = _plan(data).diagnostics
+    assert problem.detail == detail
+    assert problem.model_address.stored_path() == ("interior", "components", component, "fields", *fields)
+
+
 def test_a_learned_value_stated_only_in_the_named_model_gives_way_to_the_trained_one(
     started_gain_bundle, inline_host, tmp_path,
 ):

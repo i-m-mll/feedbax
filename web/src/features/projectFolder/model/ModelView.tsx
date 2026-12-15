@@ -629,7 +629,9 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       : field.address.element.kind === 'field' ? elementFieldHelp(field.address.element) : undefined;
     return {
       owner: addressKey(ownerAddress),
-      field: { ...model, id: fieldName(field.address), help, reason: field.problems?.[0]?.reason, span: field.problems?.[0]?.span ?? undefined },
+      field: { ...model, id: fieldName(field.address), help,
+        reason: field.problems?.[0]?.reason ?? problems?.find(({ address }) => addressKey(address) === addressKey(field.address))?.reason,
+        span: field.problems?.[0]?.span ?? undefined },
     };
   }));
   /** The fields a selected owner projects for itself; a composite's Inspector also lists those of its exposed members. */
