@@ -2415,8 +2415,9 @@ class Store:
             (dump(sorted(requests)),),
         ))
 
-    def bindings(self, store_id: str) -> list[dict]:
-        """What each job of the Store ``store_id`` that may still run names in it (`feedbax.host.bindings`)."""
+    def bindings(self, store_id: str, root: StoreRoot) -> list[dict]:
+        """What each job of the Store ``store_id`` at ``root`` that may still run names in it (`feedbax.host.bindings`).
+        The Host settles the Store's conversion at ``root`` before it answers."""
         return [binding.model_dump(mode="json") for binding in bindings(self.db, store_id)]
 
     def _latest_attempts(self, requests: set[str]) -> set[str]:
@@ -2655,8 +2656,9 @@ class Store:
     def record_get(self, key: str) -> dict | None:
         return self.record_get_many([key]).get(key)
 
-    def hold_output(self, store_id: str, request: str) -> dict[str, dict[str, str]]:
-        """Place or renew a viewer's hold on the outputs of `request`; the held objects' paths (`HeldOutputs.hold`)."""
+    def hold_output(self, store_id: str, root: StoreRoot, request: str) -> dict[str, dict[str, str]]:
+        """Place or renew a viewer's hold on the outputs of `request` in the Store `store_id` at `root`, whose conversion
+        the Host settles first; the held objects' paths (`HeldOutputs.hold`)."""
         return self.held.hold(store_id, request)
 
     def keep_success(self, job: str, receipt: dict) -> None:

@@ -13,6 +13,7 @@ import pytest
 from feedbax.contracts.store_closure import StoreClosureRef
 from feedbax.contracts.effective_success import RequestObject
 from feedbax.host import conversions, daemon, ladder, protocol
+from tests.support.inline_host import inline_host_at
 from feedbax.host.bindings import bindings
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.request_restatement import SET_ASIDE_REF, Conversion, _record, read_conversion
@@ -25,7 +26,8 @@ NAMES_NO_STORE = {
     "record", "request", "requests", "service", "session_id", "states", "store_id", "token", "update", "value",
 }
 """Parameters of the Host's calls that name no Store by its path. `held_store`, `live_store_id` and `store_id` name a
-Store by its key, which the Host reads only in its own record."""
+Store by its key. A key alone is enough only where the Host's answer is not read against the Store; a call that is
+(`bindings`, `hold_output`) also takes the Store's path."""
 
 UNSETTLED = {("address_requests", "addresses")}
 """Parameters that name a Store's path and that the Host answers from its own record, opening no Store."""
@@ -145,7 +147,6 @@ def test_step_18_settles_a_store_settled_by_request_lists_again(tmp_path):
     """Caught: a Host whose record already settled a Store by the record's lists of requests keeps its unlisted
     stopped job unmarked after the upgrade."""
     store, at = _converted(tmp_path / "results", unchanged=_request("unchanged"))
-    key = store.read_store_id()
     database = tmp_path / "host.sqlite"
     with closing(Store(database).db) as db:
         _job(db, store, "stopped", "stopped", at - timedelta(days=1), _request("stopped"))
@@ -172,3 +173,24 @@ def test_retiring_what_a_conversion_set_aside_is_refused_only_by_a_later_job(hos
     refused = [refusal for refusal in plan_set_aside(store, bindings=bindings(host, key)).refusals
                if refusal.subject.startswith("job:")]
     assert [(refusal.subject, refusal.detail.startswith("cannot be walked")) for refusal in refused] == [("job:later", True)]
+
+
+def test_a_store_with_no_unfinished_job_is_settled_before_the_first_call_that_names_it_by_key(tmp_path):
+    """Caught: the Host answers `bindings` for a converted Store, whose Host rows are all ended, before settling its
+    conversion, because the call names the Store by its key alone; its jobs from before the conversion then stay
+    among the jobs that may still run, and root the Store."""
+    store, at = _converted(tmp_path / "results", unchanged=_request("unchanged"))
+    key = store.read_store_id()
+    home = tmp_path / "host"
+    home.mkdir(mode=0o700)
+    with closing(Store(home / "host.sqlite").db) as db:
+        _job(db, store, "stopped", "stopped", at - timedelta(days=1), _request("stopped"))
+        _job(db, store, "failed", "failed", at - timedelta(days=2), _request("failed"))
+        with db:
+            db.execute("UPDATE jobs SET outcome=json_object('outcome', state)")
+            db.execute("INSERT INTO conversions(store_id, record) VALUES (?, 'as the old rule left it')", (key,))
+            db.execute(f"PRAGMA user_version={ladder.STEPS.index(ladder._step_18)}")
+    with inline_host_at(home) as host:
+        assert host.bindings(key, str(store.root)) == []
+    with closing(sqlite3.connect(home / "host.sqlite")) as db:
+        assert _marked(db) == {"failed": (True, 0), "stopped": (True, 0)}

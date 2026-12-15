@@ -1487,7 +1487,7 @@ class JobService(PlanJobReader):
         held and nothing needs holding, unless ``start_host``."""
         try:
             for request in requests:
-                self.host.hold_output(store.store_id, request, start_host=start_host)
+                self.host.hold_output(store.store_id, str(store.root), request, start_host=start_host)
         except Refused as error:
             if start_host or not host_absent(error):
                 raise
@@ -1499,7 +1499,7 @@ class JobService(PlanJobReader):
         from feedbax.persistence.canonical_evaluate import HeldObjects
 
         try:
-            held = self.host.hold_output(store.read_store_id(), request, start_host=False)
+            held = self.host.hold_output(store.read_store_id(), str(store.root), request, start_host=False)
         except Refused as error:
             if host_absent(error):
                 return None

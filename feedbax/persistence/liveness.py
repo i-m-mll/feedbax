@@ -433,7 +433,7 @@ def note_stated(store_path: Path, stated: frozenset[str] | None, *, now: datetim
 
 
 class BindingSource(Protocol):
-    def bindings(self, store_id: str) -> Sequence[JobBinding]: ...
+    def bindings(self, store_id: str, root: str) -> Sequence[JobBinding]: ...
 
 
 def job_bindings(host: BindingSource, store: ImmutableArtifactBlobProvider) -> tuple[tuple[JobBinding, ...], tuple[str, ...]]:
@@ -444,7 +444,7 @@ def job_bindings(host: BindingSource, store: ImmutableArtifactBlobProvider) -> t
     if (store_id := store.read_store_id()) is None:
         return (), ()
     try:
-        return tuple(host.bindings(store_id)), ()
+        return tuple(host.bindings(store_id, str(store.root))), ()
     except Refused as error:
         return (), (f"Host job bindings unavailable: {error}",)
 

@@ -66,11 +66,11 @@ def _released(store: Store) -> list[tuple[str, str, str, str]]:
 def test_a_viewer_hold_keeps_an_output_ten_minutes_from_its_last_renewal_and_while_its_request_runs(tmp_path):
     store, clock = _host_store(tmp_path)
     path = _install(store, tmp_path, "analyze:p", b"held", "ab" * 32)
-    store.hold_output("store", "analyze:p")
+    store.hold_output("store", "/store", "analyze:p")
     assert store.held.release() == []
 
     clock.now += 599
-    store.hold_output("store", "analyze:p")
+    store.hold_output("store", "/store", "analyze:p")
     clock.now += 599
     assert _released(store) == [] and path.exists()
 
@@ -88,7 +88,7 @@ def test_bytes_a_viewer_holds_are_held_now_but_not_held_for_failed_runs(tmp_path
     store, _ = _host_store(tmp_path)
     _install(store, tmp_path, "analyze:viewed", b"viewed", "ab" * 32)
     _install(store, tmp_path, "analyze:failed", b"failed reader", "cd" * 32)
-    store.hold_output("store", "analyze:viewed")
+    store.hold_output("store", "/store", "analyze:viewed")
     with store.db:
         _job(store, "reader", "analyze:reader", "failed")
         store.db.execute("INSERT INTO job_reads(job, request) VALUES ('reader', 'analyze:failed')")
@@ -99,9 +99,9 @@ def test_bytes_a_viewer_holds_are_held_now_but_not_held_for_failed_runs(tmp_path
 def test_a_hold_names_the_held_objects_and_none_once_released(tmp_path):
     store, _ = _host_store(tmp_path)
     path = _install(store, tmp_path, "analyze:p", b"held", "ab" * 32)
-    assert store.hold_output("store", "analyze:p") == {"out": {"out": str(path)}}
+    assert store.hold_output("store", "/store", "analyze:p") == {"out": {"out": str(path)}}
     assert store.db.execute("SELECT 1 FROM viewer_holds WHERE request='analyze:p'").fetchone() is not None
-    assert store.hold_output("store", "analyze:unmade") == {}
+    assert store.hold_output("store", "/store", "analyze:unmade") == {}
 
 
 def _authored(session) -> Project:

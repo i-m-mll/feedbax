@@ -645,24 +645,28 @@ class HostClient:
         rows = cast(list[list[str]], self._call("address_requests", addresses=[list(address) for address in addresses]))
         return {(project, root, address): request for project, root, address, request in rows}
 
-    def bindings(self, store_id: str) -> "list[JobBinding]":
-        """What each job of the Store ``store_id`` that may still run names in it (`feedbax.host.bindings`)."""
+    def bindings(self, store_id: str, root: str) -> "list[JobBinding]":
+        """What each job of the Store ``store_id`` at ``root`` that may still run names in it (`feedbax.host.bindings`).
+        The Host settles the Store's conversion first."""
         from feedbax.contracts.job_bindings import JobBinding
 
         return [
             JobBinding.model_validate(item)
-            for item in cast(list[JsonObject], self._call("bindings", store_id=store_id))
+            for item in cast(list[JsonObject], self._call("bindings", store_id=store_id, root=root))
         ]
 
     def record_put(self, key: str, value: JsonObject) -> None:
         self._call("record_put", key=key, value=value)
 
-    def hold_output(self, store_id: str, request: str, *, start_host: bool = True) -> dict[str, dict[str, str]]:
-        """Place or renew a viewer's hold on the outputs of ``request`` in the Store ``store_id``, which the Host then
+    def hold_output(
+        self, store_id: str, root: str, request: str, *, start_host: bool = True,
+    ) -> dict[str, dict[str, str]]:
+        """Place or renew a viewer's hold on the outputs of ``request`` in the Store ``store_id`` at ``root``, which the Host then
         keeps for ten minutes, and while a job of the request is live, whether or not they are made yet. Returns the
         path of each output the Host holds, by role and name."""
         return cast(
-            dict[str, dict[str, str]], self._call("hold_output", start_host=start_host, store_id=store_id, request=request),
+            dict[str, dict[str, str]],
+            self._call("hold_output", start_host=start_host, store_id=store_id, root=root, request=request),
         )
 
     def keep_success(self, job: str, receipt: Json) -> None:

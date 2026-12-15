@@ -566,7 +566,7 @@ class ResultKeeping:
         if not made:
             return False
         try:
-            held = self.jobs.host.hold_output(store.store_id, request, start_host=False)
+            held = self.jobs.host.hold_output(store.store_id, str(store.root), request, start_host=False)
         except Refused as error:
             if host_absent(error):
                 return False
