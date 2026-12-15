@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, StrictStr, StringConstraints
 
-from feedbax.contracts.base import StrictModel
+from feedbax.contracts.base import SharedModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.strict_json import strict_json_loads, strict_model_validate_json
 
@@ -28,7 +28,7 @@ FieldIndex = Annotated[int, Field(strict=True, ge=0, le=2**53 - 1)]
 FieldPath = Annotated[tuple[StrictStr | FieldIndex, ...], Field(min_length=1)]
 
 
-class _AddressRecord(StrictModel):
+class _AddressRecord(SharedModel):
     model_config = ConfigDict(frozen=True)
 
 

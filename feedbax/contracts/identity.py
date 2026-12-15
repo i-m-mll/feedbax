@@ -9,19 +9,21 @@ number. Memo tables key on that number (`content_key`); stamps that outlive the 
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable, Mapping
+from collections.abc import Callable, Collection, Container, Hashable, Iterable, Mapping
+import copyreg
 from enum import Enum
 from functools import wraps
 from hashlib import sha256
 from itertools import count
 import marshal
 from typing import Any, Concatenate, cast
-from weakref import ReferenceType, finalize, ref
+from weakref import finalize, ref
 
 from pydantic import BaseModel, JsonValue, TypeAdapter
 from pydantic_core import PydanticSerializationError, to_json, to_jsonable_python
 
-from feedbax._recent import Recent
+from feedbax._frozen_json import FrozenArray, FrozenObject
+from feedbax._recent import Latest, Recent
 from feedbax.contracts.canonical_json import refuse_non_string_keys, refuse_unspellable_text
 
 type Identified = object
@@ -38,11 +40,128 @@ _NUMBERS = count()
 _CONTENTS: dict[tuple, int] = {}
 _CONTENT_OF: dict[int, tuple] = {}
 _DIGESTS: dict[int, str] = {}
-_MODELS: dict[int, tuple[ReferenceType[BaseModel], int]] = {}
-"""By ``id`` of a frozen model, a weak reference to it and its number. The entry ends with the model, before its ``id``
-can be reused."""
+
+
+class _Held(ref):
+    """A weak reference to a compiler value, with its ``id``, its key in `_SHARED` and, once asked for, its number."""
+
+    __slots__ = ("key", "number", "owner")
+    key: tuple | None
+    number: int | None
+    owner: int
+
+
+_MODELS: dict[int, _Held] = {}
+"""By ``id``, each shared value alive, and each other frozen model keyed. The entry ends with the value, before its
+``id`` can be reused."""
+KEYED: Container[int] = _MODELS
+_SHARED: dict[tuple, _Held] = {}
+"""The one value alive of each content, by its class and its members: a scalar as itself, any other member by its
+``id``, which stays that member's while the value holds it."""
+_RECENT = Latest(1 << 14)
+"""The values made last, kept alive. One that nothing keeps, such as each number of a sequence that is expanded again
+and again, is then found instead of made, held and dropped each time. It must outlast the longest such sequence."""
+_FIELDS: dict[frozenset[str], frozenset[str]] = {}
+"""Each distinct set of stated fields, held once."""
 _SEQUENCES: dict[tuple[int, ...], tuple[tuple, int]] = {}
 """By the ``id`` of each item of a tuple, a tuple of those items, which keeps those ``id`` theirs, and its number."""
+
+
+def _ended(held: _Held, models: dict[int, _Held] = _MODELS, shared: dict[tuple, _Held] = _SHARED) -> None:
+    # The tables are arguments because a process that ends clears this module's names before the last values.
+    if models.get(held.owner) is held:
+        del models[held.owner]
+    if held.key is not None and shared.get(held.key) is held:
+        del shared[held.key]
+
+
+def _hold(value: object, key: tuple | None) -> _Held:
+    held = _Held(value, _ended)
+    held.key = key
+    held.number = None
+    held.owner = owner = id(value)
+    _MODELS[owner] = held
+    return held
+
+
+_ATOMS = frozenset((str, int, bool, float, type(None)))
+_TEXT = frozenset((str,))
+_PLAIN = frozenset((dict, list))
+_JSON = frozenset((dict, list, FrozenObject, FrozenArray))
+
+
+def _entries(kinds: list[type], members: Collection[object]) -> Iterable[object]:
+    """What tells each of ``members``, of these ``kinds``, from every other member of its class, in a key of `_SHARED`."""
+    if _ATOMS.issuperset(kinds) and not (float in kinds and 0.0 in members):
+        return members
+    # 0.0 equals -0.0. A NaN equals only itself, so a value that holds one is shared with copies alone.
+    return [
+        (member or member.hex()) if kind is float else member if kind in _ATOMS
+        else _tuple_entry(member) if kind is tuple else id(member)
+        for kind, member in zip(kinds, members)
+    ]
+
+
+def _tuple_entry(members: tuple) -> tuple:
+    kinds = [type(member) for member in members]
+    return *kinds, *_entries(kinds, members)
+
+
+def shared_model[ModelT: BaseModel](
+    cls: type[ModelT], members: dict[str, Any], stated: set[str], made: ModelT | None = None,
+) -> ModelT:
+    """The one value of the frozen ``cls`` with ``members``, of which ``stated`` were stated.
+
+    It is an equal one that is alive, else ``made``, whose own ``members`` these are, else a new one.
+    """
+    kinds = [type(member) for member in members.values()]
+    if not _PLAIN.isdisjoint(kinds):
+        for name, member in members.items():
+            if type(member) is dict or type(member) is list:
+                members[name] = freeze_json(member)
+        kinds = [type(member) for member in members.values()]
+    key = (cls, frozenset(stated), *kinds, *_entries(kinds, members.values()))
+    if (held := _SHARED.get(key)) is not None and (kept := held()) is not None:
+        return kept
+    if made is None:
+        made = cls.__new__(cls)
+        object.__setattr__(made, "__dict__", members)
+        object.__setattr__(made, "__pydantic_fields_set__", stated)
+        object.__setattr__(made, "__pydantic_extra__", None)
+        object.__setattr__(made, "__pydantic_private__", None)
+    _SHARED[key] = _hold(made, key)
+    _RECENT.add(made)
+    return made
+
+
+def freeze_json(value: Any) -> Any:
+    """``value`` with every object and array in it read-only, and the one value with that content."""
+    cls = type(value)
+    if cls not in _JSON:
+        if isinstance(value, dict):
+            return freeze_json(dict(value))
+        return freeze_json(list(value)) if isinstance(value, list) else value
+    if id(value) in _MODELS:
+        return value
+    keyed = cls is dict or cls is FrozenObject
+    items = value.values() if keyed else value
+    kinds = [type(item) for item in items]
+    if not _ATOMS.issuperset(kinds):
+        items = [item if kind in _ATOMS else freeze_json(item) for kind, item in zip(kinds, items)]
+        kinds = [type(item) for item in items]
+    entries = _entries(kinds, items)
+    key = (tuple(value), *kinds, *entries) if keyed else (*kinds, *entries)
+    if (held := _SHARED.get(key)) is not None and (kept := held()) is not None:
+        return kept
+    made = FrozenObject(zip(value, items)) if keyed else FrozenArray(items)
+    if not keyed or _TEXT.issuperset(map(type, value)):
+        _SHARED[key] = _hold(made, key)
+    _RECENT.add(made)
+    return made
+
+
+copyreg.pickle(FrozenObject, lambda value: (freeze_json, (dict(value),)))
+copyreg.pickle(FrozenArray, lambda value: (freeze_json, (list(value),)))
 
 
 class _Unspellable(Exception):
@@ -60,8 +179,10 @@ def content_key(value: Identified) -> Hashable:
     if len(_SEQUENCES) > _HELD_LIMIT:
         _SEQUENCES.clear()
     if len(_CONTENTS) > _CONTENT_LIMIT:
-        for kept in (_CONTENTS, _CONTENT_OF, _DIGESTS, _MODELS, _SEQUENCES):
+        for kept in (_CONTENTS, _CONTENT_OF, _DIGESTS, _SEQUENCES):
             kept.clear()
+        for held in tuple(_MODELS.values()):
+            held.number = None
     try:
         return _key(value)
     except _Unspellable:
@@ -96,15 +217,22 @@ def _key(value: object) -> Hashable:
         return key
     if cls is list:
         return _intern((list, *map(_key, cast(list, value))))
+    if cls is FrozenObject or cls is FrozenArray:
+        if (held := _MODELS.get(id(value))) is not None and held() is value:
+            if (number := held.number) is None:
+                held.number = number = _mapping_key(value) if cls is FrozenObject else _intern((list, *map(_key, value)))
+            return number
     if isinstance(value, BaseModel):
         if not value.model_config.get("frozen", False):
             return _intern((cls, frozenset(value.model_fields_set), *map(_key, value.__dict__.values())))
-        if (kept := _MODELS.get(id(value))) is not None and kept[0]() is value:
-            return kept[1]
-        key = _intern((cls, frozenset(value.model_fields_set), *map(_key, value.__dict__.values())))
-        owner = id(value)
-        _MODELS[owner] = ref(value, lambda _, owner=owner: _MODELS.pop(owner, None)), key
-        return key
+        if (held := _MODELS.get(id(value))) is None or held() is not value:
+            held = _hold(value, None)
+        if (number := held.number) is None:
+            fields = frozenset(value.model_fields_set)
+            held.number = number = _intern(
+                (cls, _FIELDS.setdefault(fields, fields), *map(_key, value.__dict__.values()))
+            )
+        return number
     if isinstance(value, list):
         return _intern((list, *map(_key, value)))
     if isinstance(value, Mapping):

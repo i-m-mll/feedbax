@@ -1,6 +1,6 @@
 """The most recently used results of pure work, shared by every caller in the process."""
 
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from threading import Lock
 from weakref import WeakSet
 
@@ -36,10 +36,20 @@ class Recent[K, V]:
             self._values.clear()
 
 
-_EVERY: WeakSet[Recent] = WeakSet()
+class Latest:
+    """The ``size`` values added last, kept alive."""
+
+    def __init__(self, size: int) -> None:
+        values: deque[object] = deque(maxlen=size)
+        self.add = values.append
+        self.clear = values.clear
+        _EVERY.add(self)
+
+
+_EVERY: WeakSet[Recent | Latest] = WeakSet()
 
 
 def forget_every_recent() -> None:
-    """Clear every `Recent` in the process, as a new process starts."""
+    """Clear every `Recent` and `Latest` in the process, as a new process starts."""
     for recent in tuple(_EVERY):
         recent.clear()

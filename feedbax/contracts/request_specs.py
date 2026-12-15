@@ -7,9 +7,8 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
-from feedbax._frozen_json import freeze_json
-
 from feedbax.contracts.figure_document import FigureDocument
+from feedbax.contracts.identity import freeze_json
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.report_document import ReportDocument
 from feedbax.contracts.request_refs import Name, UpdateCadence, UpdateCheckpoint, UpdateRule, first_update, update_coordinates
