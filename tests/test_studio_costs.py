@@ -740,6 +740,53 @@ def test_one_session_compiles_a_project_and_its_states_alive_stay_within_the_mem
     assert len(alive) <= _SAVED_PLAN_CACHE_SIZE
 
 
+def test_a_first_compile_collects_only_new_objects_and_a_compile_of_an_edit_collects_older_ones(tmp_path, monkeypatch):
+    """Caught: a project's first compile walks again what it has kept, at a cost that grows with the square of the
+    project; or the compiles of saved edits never free the results they replace, so a backend's memory grows."""
+    from feedbax.planner import collection
+    from feedbax.planner.project_plan import _Compiler
+    from tests.support.compile_projects import branching
+
+    wait_until(lambda: not collection._from_nothing)
+    stepping = threading.local()
+    collected: list[int] = []
+
+    def seen(phase: str, info: dict[str, int]) -> None:
+        if phase == "start" and getattr(stepping, "now", False):
+            collected.append(info["generation"])
+
+    compile_step = _Compiler.compile_step
+
+    def watched(*arguments):
+        outer, stepping.now = getattr(stepping, "now", False), True
+        try:
+            return compile_step(*arguments)
+        finally:
+            stepping.now = outer
+
+    monkeypatch.setattr(_Compiler, "compile_step", watched)
+    monkeypatch.setattr(collection, "_YOUNG_THRESHOLD", 100)
+    usual = gc.get_threshold()
+    gc.set_threshold(100, 10, 10)
+    gc.callbacks.append(seen)
+    try:
+        folders, project = _branching_folder(tmp_path)
+        folders.read_plan(project, revision=folders.read(project).revision)
+        first = Counter(collected)
+        wait_until(lambda: not collection._from_nothing)
+        collected.clear()
+        edited = branching()
+        edited.steps["train"].base.inline["seed"] = 5
+        save_project(tmp_path / project, edited)
+        folders.read_plan(project, revision=folders.read(project).revision)
+        wait_until(lambda: not collection._from_nothing)
+    finally:
+        gc.callbacks.remove(seen)
+        gc.set_threshold(*usual)
+    assert first[0] > 11 and first.keys() == {0}
+    assert Counter(collected).keys() > {0}
+
+
 def test_the_identity_table_follows_the_models_alive_however_many_revisions_are_saved(tmp_path):
     """Caught: every model keyed stays held by the identity table, so a backend's memory grows with each revision saved."""
     from feedbax.contracts import identity

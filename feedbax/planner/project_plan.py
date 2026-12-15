@@ -18,7 +18,7 @@ from pydantic_core import to_json, to_jsonable_python
 from feedbax._recent import Recent
 from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.checkpoint_coordinates import MAX_CHECKPOINT_COORDINATE
-from feedbax.planner.collection import collect_less_often
+from feedbax.planner.collection import collecting_for_compile
 from feedbax.plugins.declarations import UnknownDeclaration, missing_declaration
 from feedbax.contracts import request_identity
 from feedbax.contracts._request_codec import same_typed_value
@@ -4138,7 +4138,7 @@ class _Compiler:
             )
 
     def plan(self) -> ProjectPlan:
-        with collect_less_often():
+        with collecting_for_compile(from_nothing=self.previous is None):
             self.prepare()
             for at in self.order():
                 self.step(*at, ())
@@ -8779,7 +8779,7 @@ def compile_project(
     if steps is None:
         plan = compiler.plan()
     else:
-        with collect_less_often():
+        with collecting_for_compile(from_nothing=compiler.previous is None):
             compiler.prepare()
             for at in steps:
                 compiler.step(*at, ())
