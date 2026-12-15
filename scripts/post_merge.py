@@ -343,7 +343,7 @@ def _once(job: Job, root: Path, work: Callable[[Run], None], now: float) -> Done
 
 @dataclass(frozen=True)
 class Movement:
-    """One move of develop, from its reflog."""
+    """One move of develop, from its reflog, whose times are whole seconds."""
 
     commit: str
     time: float
@@ -364,21 +364,24 @@ class Missed:
     runs: int
 
 
-def missed(moves: Sequence[Movement], runs: Sequence[float], since: Movement, now: float,
+def missed(moves: Sequence[Movement], runs: Sequence[str], since: Movement, now: float,
            ) -> tuple[Missed | None, Movement]:
     """Compare the moves of develop after `since` with the hook runs recorded for them.
 
-    A run counts for the newest move at or before it. The newest move is left out while it is younger
-    than the grace period, with any run already recorded for it. Returns the shortfall, if any, and the
-    move counted up to.
+    `runs` holds the commit each run recorded, which says its move: several moves can share a second, so
+    times cannot. The newest move is left out while it is younger than the grace period, with any run
+    already recorded for it. Returns the shortfall, if any, and the move counted up to.
     """
-    later = [move for move in moves if move.time > since.time]
+    later = (
+        list(moves[moves.index(since) + 1:]) if since in moves
+        else [move for move in moves if move.time > since.time]  # The reflog has expired `since`.
+    )
     if later and now - later[-1].time < RECORD_GRACE_SECONDS:
         later = later[:-1]
     if not later:
         return None, since
-    end = next((move.time for move in moves if move.time > later[-1].time), float("inf"))
-    counted = sum(1 for run in runs if later[0].time <= run < end)
+    commits = {move.commit for move in later}
+    counted = sum(run in commits for run in runs)
     shortfall = Missed(since, later[-1], len(later), counted) if counted < len(later) else None
     return shortfall, later[-1]
 
@@ -389,7 +392,7 @@ def _report_missed(job: Job, root: Path, now: float) -> None:
         _reconcile(job, moves[-1])
         return
     stored = json.loads(job.reconciled.read_text())
-    runs = [json.loads(line)["time"] for line in job.hooks.read_text().splitlines()] if job.hooks.exists() else []
+    runs = [json.loads(line)["commit"] for line in job.hooks.read_text().splitlines()] if job.hooks.exists() else []
     shortfall, reached = missed(moves, runs, Movement(stored["commit"], stored["time"]), now)
     if shortfall is not None:
         job.ledger.file(

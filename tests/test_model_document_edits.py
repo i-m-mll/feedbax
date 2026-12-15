@@ -249,6 +249,21 @@ def test_an_evaluation_field_edit_makes_a_based_document_that_marks_and_resets_i
         assert project.ids() == prior
 
 
+@pytest.mark.parametrize(("trained", "evaluated", "changed"), [
+    ("model-2", "model-2", False), ("model-2", "model", True), ("model", "model-2", True),
+])
+def test_an_evaluation_marks_the_values_that_differ_from_the_trained_model(tmp_path, trained, evaluated, changed):
+    """Caught: a value the subject was trained at marked as changed by the Evaluate, or one it was not as trained."""
+    data = _data()
+    _based(data, "model-2", with_mass(_model(data), 2.0))
+    data["steps"]["fee"]["base"]["inline"]["trial_documents"]["model"] = {"document": trained}
+    data["steps"]["check"]["base"]["inline"]["trial_documents"] = {"model": {"document": evaluated}}
+    project = _Project(tmp_path, data)
+    with project.client:
+        fields = project.fields("check", None, document=evaluated, evaluate_scope={"kind": "step"})["fields"]
+        assert {field["address"] == MASS: field["changed"] for field in fields} == {True: changed, False: False}
+
+
 def test_an_evaluation_edit_with_its_subject_chosen_is_written_to_the_subjects_document(tmp_path):
     project = _Project(tmp_path, _data())
     with project.client:
