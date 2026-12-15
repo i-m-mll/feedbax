@@ -13,7 +13,8 @@ from feedbax.contracts.execution_target import ExecutionTargets, SessionTargetPr
 from feedbax.contracts.jobs import RemoteRunsState
 from feedbax.contracts.project_resolution import RunKey
 from feedbax.orchestration.session import KeepOpen, SessionDriver
-from feedbax.orchestration.session_jobs import ApprovedRunClosed, ApprovedSessionRuns, Delegation
+from feedbax.orchestration.delegation import Delegation
+from feedbax.orchestration.session_jobs import ApprovedRunClosed, ApprovedSessionRuns
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.orchestration.venue_history import VenueHistory
 from tests.support.held import REQUEST

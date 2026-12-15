@@ -56,7 +56,7 @@ from feedbax.contracts.studio_place import path_parts
 from feedbax.contracts.table_document import table_default_format, table_field_dtype, table_header
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch
 from feedbax.contracts.refusal import Refused
-from feedbax.jobs import JobConflict
+from feedbax.job_requests import JobConflict
 from feedbax.planner.project_plan import EVALUATION_MODEL, PlannedAnalyzeRun, PlannedRun, ProjectPlan, RunKey
 from feedbax.plot.templates import FigureTemplateRegistry
 from feedbax.project_members import figure_role_names, generated_name

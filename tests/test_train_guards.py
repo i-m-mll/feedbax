@@ -7,7 +7,8 @@ import pytest
 from feedbax.contracts.studio_project import StudioProjectCreateFiles
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.contracts.train_guard import Guard
-from feedbax.jobs import JobConflict, JobService, resumed_run
+from feedbax.job_requests import JobConflict
+from feedbax.jobs import JobService, resumed_run
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest

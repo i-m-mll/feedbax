@@ -45,15 +45,17 @@ from feedbax.planner.project_plan import PlannedRun, RunKey
 from feedbax.host.logs import LogPart
 from feedbax.host.protocol import LIVE_STATES, JsonObject
 from feedbax.contracts.train_guard import Guard
+from feedbax.job_requests import JobConflict, ResumedRun
 from feedbax.jobs import (
-    JobConflict, JobService, ResumedRun, held_activity, job_missing,
+    JobService, held_activity, job_missing,
 )
 from feedbax.orchestration.session import (
     HeldAttempt, LiveSession, ProviderMachineObservation, SessionAuthorization, SessionDriver, SessionError,
     RecordsBehind, SessionRecord, SessionRequest, now_ms, recorded_held, recorded_live_sessions,
 )
+from feedbax.orchestration.delegation import Delegation
 from feedbax.orchestration.session_jobs import (
-    ApprovedRowStatus, ApprovedRunClosed, ApprovedRunVisibility, ApprovedSessionRuns, Delegation,
+    ApprovedRowStatus, ApprovedRunClosed, ApprovedRunVisibility, ApprovedSessionRuns,
     SessionJobs, continued_attempts, freeze_saved_delegation, queue_session_stops, recorded_failed_openings,
 )
 from feedbax.orchestration.targets import TargetRegistry

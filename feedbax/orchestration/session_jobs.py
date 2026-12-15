@@ -13,7 +13,7 @@ import time
 from typing import TYPE_CHECKING, Literal, NamedTuple, Never
 from uuid import UUID
 
-from pydantic import Field, JsonValue, TypeAdapter
+from pydantic import JsonValue, TypeAdapter
 
 from feedbax.contracts.refusal import AdmissionLost, OutputUnreadable, ProducerHasNoResult, Refusal, Refused
 from feedbax.host.protocol import HostDefect
@@ -21,7 +21,6 @@ from feedbax.contracts.artifact_custody import ContentBinding, ContentObjectRef,
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
 from feedbax.contracts.execution_target import SESSION_RUN_KINDS, OpeningStep, SessionTarget, TargetId
 from feedbax.contracts.jobs import JobStatus, StudioJobSubmission
-from feedbax.contracts.project_inputs import ProjectName
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_refs import RequestId
 from feedbax.contracts.strict_json import strict_json_loads, strict_model_validate_json, strict_validate_json
@@ -29,9 +28,11 @@ from feedbax.host.plan_history import plan_run_key
 from feedbax.host import logs as host_logs
 from feedbax.host.protocol import LIVE_STATES, EventPage, HostCursor, StopMode
 from feedbax.host.records import JobsSnapshot
-from feedbax.jobs import JobConflict, JobService, attempt_evidence, resumed_run, take_custody
+from feedbax.job_requests import JobConflict
+from feedbax.jobs import JobService, attempt_evidence, resumed_run, take_custody
+from feedbax.orchestration.delegation import Delegation
 from feedbax.orchestration.session import (
-    Digest, Nonnegative, SessionAuthorization, SessionDriver, SessionError, SessionModel,
+    Nonnegative, SessionAuthorization, SessionDriver, SessionError, SessionModel,
     SessionOpeningFailed, SessionOpeningRejected, SessionRecord, SessionRequest, DELEGATION_SHOWN, JOURNAL_INDEXES,
     UNSETTLED_OPENINGS, recorded_db, recorded_tables,
 )
@@ -58,36 +59,6 @@ _ROWS = TypeAdapter(tuple[RunKey, ...])
 
 _REPLY_INTERVAL = 1.0
 """Seconds between reads of a venue admission that is still running."""
-
-
-class Delegation(SessionModel):
-    project: ProjectName
-    revision: Digest
-    semantic_root: Digest
-    run_keys: tuple[RunKey, ...]
-    request_ids: tuple[RequestId, ...] | None = None
-    files: dict[str, str] | None = None
-    """The saved project as frozen for the machine; removed once the delegation's runs are collected or its session
-    is closed (`_SNAPSHOT_ENDS`)."""
-    local_store: str | None = None
-    project_root: str | None = None
-    environment: str | None = None
-    upstream: tuple[RequestId, ...] = Field(default=(), exclude_if=lambda value: not value)
-    """The requests whose results the delegated runs read and do not themselves make."""
-    until: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
-    """The update each delegated Train attempt stops at; none runs it to the end."""
-    continues: tuple[dict[str, JsonValue], ...] = Field(default=(), exclude_if=lambda value: not value)
-    """For a Resume: the attempt the one delegated Train continues, last, naming its newest publication in this Mac's
-    Store, which is shipped to the venue's Store with what the venue lacks of the attempts it continues
-    (``continued_attempts``). A delegation saved before publications were chained also names those attempts first."""
-    predecessors: dict[RequestId, ContentObjectRef] = Field(default_factory=dict, exclude_if=lambda value: not value)
-    """The receipt here of each delegated row's current result when it was approved. The machine's Store has none of
-    it, so the row runs there, and its attempt names that receipt as the result it supersedes."""
-
-    @property
-    def resumed(self) -> str | None:
-        """The attempt this delegation resumes, or None when it starts its runs."""
-        return str(self.continues[-1]["id"]) if self.continues else None
 
 
 def continued_attempts(store: ImmutableArtifactBlobProvider, request: RequestId, job_id: str) -> tuple[dict[str, JsonValue], ...]:

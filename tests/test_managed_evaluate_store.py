@@ -323,7 +323,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
             assert [entry.address for entry in report.findings] == [states_binding.object_ref.object_id]
             assert [entry.path for entry in report.findings] == [str(path)] and diagnostics == []
         assert path.read_bytes() == altered and SuccessView(store).attempt_refs() == before
-        from feedbax.jobs import JobConflict
+        from feedbax.job_requests import JobConflict
         from feedbax.persistence.store_damage import read_damage
 
         reopened = ImmutableArtifactBlobProvider(plan.store_path)

@@ -25,7 +25,7 @@ from feedbax.contracts.jobs import (
     StudioSpendingGrant,
 )
 from feedbax._private_json import read_private_json, write_private_json
-from feedbax.jobs import JobConflict
+from feedbax.job_requests import JobConflict
 from feedbax.orchestration.session import SessionAuthorization, SessionError, SessionRequest
 from feedbax.web.services.remote_runs import SessionSpend, SpendSettled
 
