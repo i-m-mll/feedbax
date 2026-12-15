@@ -340,8 +340,8 @@ def test_runs_that_put_a_set_in_trials_share_its_lowering_and_the_others_do_no_s
     from tests.support.compile_projects import patched_set_entries
 
     def work(rows: int) -> dict[str, int]:
-        project = patched_set_entries(2, rows)
         first_compile()
+        project = patched_set_entries(2, rows)
         with counting(*_MODEL_WORK) as counts:
             plan = compile_project(project, application_registries())
         assert not plan.diagnostics, plan.diagnostics
@@ -360,8 +360,8 @@ def test_listed_model_documents_are_lowered_once_each_whatever_the_runs_that_rea
     from tests.support.compile_projects import listed_subjects
 
     def work(rows: int) -> dict[str, int]:
-        project = listed_subjects(rows)
         first_compile()
+        project = listed_subjects(rows)
         with counting(*_MODEL_WORK, _STEP_COMPILES) as counts:
             plan = compile_project(project, application_registries())
         assert not plan.diagnostics, plan.diagnostics
@@ -476,10 +476,10 @@ def test_rows_that_share_a_model_walk_it_for_its_identity_once_whatever_their_nu
     for rows in (2, 5):
         COMPLETED.clear()
         PAIRS.clear()
-        model_walks = Derivation("feedbax.contracts.identity:_intern", key=lambda arguments: arguments["content"][0])
+        model_walks = Derivation("feedbax.contracts.identity:_walked", key=lambda arguments: arguments["kind"])
         with counting(model_walks) as counts:
             compile_project(project(rows), application_registries())
-        walks[rows] = counts["_intern"].inputs[ModelDocument]
+        walks[rows] = counts["_walked"].inputs[ModelDocument]
     assert walks[2] == walks[5], walks
 
 
@@ -491,13 +491,13 @@ def test_rows_that_share_their_documents_walk_them_and_their_scopes_for_keys_onc
     """Caught: a graph, Task, Model or scope of names that every row keys is rebuilt or left unfrozen, so each row walks
     its content again."""
     def kind(arguments) -> str:
-        return arguments["content"][0].__name__ if isinstance(arguments["content"][0], type) else ""
+        return arguments["kind"].__name__
 
     # Builds the application's registries, which a compile does not repeat.
     compile_project(shared_rows(1), application_registries())
     walks = {
-        rows: _compile_cold(partial(shared_rows, rows), first_compile, Derivation("feedbax.contracts.identity:_intern", key=kind))
-        ["_intern"].inputs
+        rows: _compile_cold(partial(shared_rows, rows), first_compile, Derivation("feedbax.contracts.identity:_walked", key=kind))
+        ["_walked"].inputs
         for rows in (2, 5)
     }
     assert all(walks[2][name] for name in _SHARED_MEMBERS), walks[2]
@@ -863,13 +863,47 @@ def test_the_identity_table_follows_the_models_alive_however_many_revisions_are_
         folders.read_plan(project, revision=folders.read(project).revision)
         if number in (2 * _SAVED_PLAN_CACHE_SIZE, 4 * _SAVED_PLAN_CACHE_SIZE - 1):
             gc.collect()
-            held.append((len(identity._MODELS), len(identity._SEQUENCES)))
-    assert held[1][0] == held[0][0] and held[1][1] <= held[0][1]
+            held.append(len(identity._MODELS))
+    assert held[1] == held[0]
+
+
+def test_every_table_a_backend_keeps_by_content_is_as_large_after_twice_the_edits(tmp_path):
+    """Caught: an entry of an identity table, or of what a session's compiles share, outlives the value, request or step
+    it is about, so a backend's memory grows with each edit that makes a new request."""
+    from feedbax._recent import forget_every_recent
+    from feedbax.contracts import identity
+    from tests.support.compile_projects import branching
+
+    folders, project = _branching_folder(tmp_path)
+    edited = branching()
+    held = []
+    for number in range(4 * _SAVED_PLAN_CACHE_SIZE):
+        edited.steps["train"].base.inline["seed"] = 10 + number
+        save_project(tmp_path / project, edited)
+        read = folders.read_plan(project, revision=folders.read(project).revision)
+        # The thread that compiled holds the revision it compiled last until it ends, and a later step removes the
+        # entries of the outputs collected before it.
+        wait_until(lambda: not any(thread.name == "compile-session" for thread in threading.enumerate()))
+        gc.collect()
+        if number in (2 * _SAVED_PLAN_CACHE_SIZE, 4 * _SAVED_PLAN_CACHE_SIZE - 1):
+            # What a `Recent` keeps ends by its own size.
+            forget_every_recent()
+            gc.collect()
+            assert len(folders.plan_memo(read.project_id).states) == _SAVED_PLAN_CACHE_SIZE
+            shared = folders.plan_memo(read.project_id)._shared
+            held.append({
+                **{name: len(getattr(identity, name)) for name in ("_MODELS", "_SHARED", "_READS")},
+                **{name: len(getattr(shared, name)) for name in ("requests", "documents", "decoded_specs")},
+                "holders": len(shared.edges.holders), "asked": len(read.plan.requests),
+            })
+    assert held[1] == held[0]
+    assert held[0]["requests"] > held[0]["asked"]
+    folders.close()
 
 
 _DOCUMENT_VALUES = (
     "LeafComponent", "ModelWire", "GraphInterior", "ModelDocument", "ComponentSpec", "WireSpec", "GraphSpec",
-    "ModelAddress", "OverridePatch", "TaskDocument", "Signal", "ObjectiveDocument", "Site", "CallValue", "LiteralValue",
+    "ModelAddress", "TaskDocument", "Signal", "ObjectiveDocument", "Site", "CallValue", "LiteralValue",
     "NameValue", "ValueType",
 )
 """What the Models, Tasks and Objectives of a project's runs are made of, as authored, lowered and compiled."""
@@ -903,14 +937,14 @@ def test_a_compile_keeps_one_of_each_document_value_whatever_its_seeds_and_adds_
     small = kept(2, 2)
     assert all(small.values()), small
     assert kept(4, 2) == small
-    # Each of the 2 Evaluates writes 2 more masses: an edit and a plant for each, with its label and named by its key, and
-    # the values that lead to them.
+    # Each of the 2 Evaluates writes 2 more masses: a plant for each, with its label and named by its key, and the values
+    # that lead to it.
     few, many = kept(2, 4), kept(2, 6)
     assert many - few == few - small
     grown = few - small
-    assert (grown["OverridePatch"], grown["LeafComponent"]) == (4, 8), grown
+    assert grown["LeafComponent"] == 8, grown
     assert grown.keys() == {
-        "OverridePatch", "LeafComponent", "GraphInterior", "ModelDocument", "ComponentSpec", "GraphSpec",
+        "LeafComponent", "GraphInterior", "ModelDocument", "ComponentSpec", "GraphSpec",
     }, grown
 
 
@@ -1328,7 +1362,6 @@ _SHARED_DOCUMENT_WORK = (
 def _compile_cold(project: Callable[[], Project], forget: Callable[[], None], *derivations: Target):
     """The work of building ``project`` and compiling it, with no value of an earlier build or compile alive."""
     forget()
-    gc.collect()
     with counting(*derivations) as counts:
         assert not compile_project(project(), application_registries()).diagnostics
     return counts
@@ -1404,10 +1437,10 @@ def test_models_that_differ_in_one_member_share_their_other_members_their_task_a
             partial(swept_evaluate, entries, seeds, masses), first_compile,
             "feedbax.contracts.stored_members:project_member", _address_text,
             *(f"feedbax.contracts.stored_model:{name}" for name in _LOWERED_MEMBERS),
-            Derivation("feedbax.contracts.identity:_intern", key=lambda arguments: arguments["content"][0]),
+            Derivation("feedbax.contracts.identity:_walked", key=lambda arguments: arguments["kind"]),
         )
-        walks = counts["_intern"].inputs
-        return {name: count.calls for name, count in counts.derivations.items() if name != "_intern"} | {
+        walks = counts["_walked"].inputs
+        return {name: count.calls for name, count in counts.derivations.items() if name != "_walked"} | {
             f"walks of {kind.__name__}": walks[kind] for kind in (Variable, ValidationTrial)
         }
 
@@ -1629,6 +1662,7 @@ def test_refusing_a_train_that_reads_an_output_not_kept_adds_no_derivation(budge
     for keep in (True, False):
         raw = budget_project()
         raw["steps"]["calibration-low"]["keep"] = keep
+        plan = None  # What the last plan holds is not made again.
         first_compile()
         with counting(*work) as counted:
             plan = compile_budget(budget_bundle, raw)

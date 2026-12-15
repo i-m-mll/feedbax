@@ -58,6 +58,9 @@ class SharedModel(StrictModel, metaclass=_SharedModelType):
     Building one equal to one that is alive returns that one. Its lists and dicts are read-only, and shared too.
     """
 
+    # What `identity.derived_once` computed from the value; no field, so no comparison, copy or dump reads it.
+    __slots__ = ("__derived__",)
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     @model_validator(mode="after")
