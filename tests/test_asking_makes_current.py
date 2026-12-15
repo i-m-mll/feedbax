@@ -1,7 +1,9 @@
 """Asking for a run makes it current: a current result is reused, `--again` re-runs one, and a long run starts only
 when named or confirmed (04c0be2)."""
 
+from contextlib import closing
 import json
+import sqlite3
 from datetime import timedelta
 from hashlib import sha256
 
@@ -12,7 +14,7 @@ from feedbax.contracts.jobs import StudioJobSubmission
 from feedbax.contracts.receipt_validity import FileDifference, ReceiptValidity
 from feedbax.contracts.request_identity import decode_request
 from feedbax.desktop.release import AppPaths
-from feedbax.host import deferred_reuse
+from feedbax.host import deferred_reuse, light_worker
 from feedbax.contracts.refusal import Refused
 from feedbax.jobs import JobService
 from feedbax.planner.project_plan import PlannedAnalyzeRun, PlannedRun
@@ -24,7 +26,7 @@ from tests.support.host import token, wait_until
 from tests.support.inline_host import inline_host_at
 from tests.support.silent_files import silent_backend_files
 from tests.support.train_dataset_inputs import run_budgets
-from tests.support.asking_makes_current import saved_responses
+from tests.support.asking_makes_current import saved_calibrations, saved_responses
 
 
 def _started(host, review, before):
@@ -161,6 +163,7 @@ def test_an_unnamed_out_of_date_evaluate_starts_only_when_short_or_confirmed(bud
         (unconfirmed,) = refused.value.refusals
         assert unconfirmed.code == "runs_unconfirmed"
         assert [key.step for key in unconfirmed.runs] == ["responses"], unconfirmed
+        assert [reason.cause for reason in unconfirmed.reasons] == ["last_run"], unconfirmed
 
         short = bare("short", long=timedelta(hours=1))
         assert [job["request"] for job in _executed(short, {high.request_id})] == [high.request_id]
@@ -175,7 +178,79 @@ def test_an_unnamed_out_of_date_evaluate_starts_only_when_short_or_confirmed(bud
         stale_attempts.add(calibration)
         calibrations = tuple(key for key in every if key.step.startswith("calibration-"))
         trains = tuple(key for key in every if runs[key].kind == "train")
+        # The reservation of the Evaluate settles once its calibration has run again: a short one runs, a long one not.
+        quick = bare("settled-short", long=timedelta(hours=1), named=calibrations, confirmed=trains)
+        assert [job["request"] for job in _executed(quick, {high.request_id})] == [high.request_id]
+        stale_attempts.update(job["id"] for job in quick)
         settled = bare("settled", long=timedelta(), named=calibrations, confirmed=trains)
     (blocked,) = [job for job in settled if job["request"] == high.request_id]
     assert blocked["state"] == "blocked", blocked["outcome"]
     assert blocked["outcome"]["error"]["code"] == "runs_unconfirmed"
+
+
+def test_a_long_failed_attempt_or_another_long_run_of_the_step_needs_confirming(budget_bundle, tmp_path, monkeypatch):
+    """Caught: an upstream Analyze that a Run did not name starts again unasked after its last attempt failed or was
+    interrupted after long, or when another run of its step was long (44d2ea3); a job that was only blocked since hides
+    that attempt; or the question is asked of a run never attempted, or of one that failed quickly."""
+    folders, review = saved_calibrations(budget_bundle, tmp_path)
+    trains = tuple(run.key for run in review.plan.runs)
+    first, last = (row.key for row in review.plan.rows if row.key.step == "calibration")
+    requests = {
+        node.request_id: key.run for key, node in review.plan.elements.items() if key.run.step == "calibration"
+    }
+    long, short = timedelta(), timedelta(hours=1)
+    root = AppPaths.resolve(instance_root=tmp_path / "host").host
+    with inline_host_at(root) as host:
+        host.policy(compute=1, light=1)
+
+        def ask(name, *targets, threshold, confirmed=()):
+            jobs = JobService(host, budget_bundle, long_duration=threshold)
+            before = {job["id"] for job in host.jobs(project=review.project_id)}
+            admit_run_selection(
+                read_settled_project_plan(review, jobs), targets, folders, jobs, token=token(name), named=targets,
+                confirmed=confirmed,
+            )
+            return {
+                requests[job["request"]]: job for job in _started(host, review, before) if job["request"] in requests
+            }
+
+        def refused(name):
+            with pytest.raises(Refused) as raised:
+                ask(name, *trains, threshold=long)
+            (unconfirmed,) = raised.value.refusals
+            assert unconfirmed.code == "runs_unconfirmed"
+            return {key.row: reason.cause for key, reason in zip(unconfirmed.runs, unconfirmed.reasons, strict=True)}
+
+        def fail(*_, **__):
+            raise light_worker.CannotRun("/operations/crossing", "broken")
+
+        def end_last_as(state):
+            """The inline Host cannot signal a worker, so the state a signal or a lost producer leaves is written."""
+            with closing(sqlite3.connect(root / "host.sqlite")) as database, database:
+                for request in requests:
+                    database.execute(
+                        "UPDATE jobs SET state=? WHERE seq=(SELECT max(seq) FROM jobs WHERE request=?)", (state, request),
+                    )
+
+        assert run_budgets(host, folders, review, "source")[0]["state"] == "succeeded"
+        with monkeypatch.context() as broken:
+            broken.setattr(light_worker, "_compute_products", fail)
+            never = ask("never-attempted", *trains, threshold=long)
+            assert {key: job["state"] for key, job in never.items()} == {first: "failed", last: "failed"}
+            assert refused("failed") == {first.row: "failed", last.row: "failed"}
+            again = ask("failed-quickly", *trains, threshold=short)
+            assert {key: job["state"] for key, job in again.items()} == {first: "failed", last: "failed"}
+        end_last_as("interrupted")
+        assert refused("interrupted") == {first.row: "interrupted", last.row: "interrupted"}
+        end_last_as("blocked")
+        assert refused("blocked-since") == {first.row: "failed", last.row: "failed"}
+
+        assert {job["state"] for job in ask("named", first, threshold=long).values()} == {"succeeded"}
+        with closing(sqlite3.connect(root / "host.sqlite")) as database, database:
+            database.execute(
+                "UPDATE jobs SET state='stopped' WHERE request=?",
+                (next(request for request, key in requests.items() if key == last),),
+            )
+        assert refused("other-run") == {last.row: "other_run"}
+        confirmed = ask("confirmed", *trains, threshold=long, confirmed=(last,))
+        assert confirmed[last]["state"] == "succeeded", confirmed

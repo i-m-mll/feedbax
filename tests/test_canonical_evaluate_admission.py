@@ -161,6 +161,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
         admit_run_selection(view, (baseline,), folders, jobs, token=token("unconfirmed-train"), named=(baseline,))
     assert [refusal.model_dump() for refusal in unconfirmed.value.refusals] == [{
         "code": "runs_unconfirmed", "at": {"path": "/runs"}, "runs": ({"variant": "default", "step": "train", "row": "default"},),
+        "reasons": ({"cause": "train"},),
     }]
     assert not host.jobs(project=plan.project_id)
 

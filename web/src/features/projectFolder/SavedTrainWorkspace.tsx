@@ -130,7 +130,7 @@ import {
 } from './StudioTrialAuthoring';
 import { TrialTaskDocument, trialTaskInspector, unfedTasks } from './task/trialTask';
 import { trainGuards } from './TrainGuards';
-import { useSideRuns } from './sideRuns';
+import { longRuns, useSideRuns, type LongRun } from './sideRuns';
 import { documentFamily, fittedModel, useProjectDocuments, type DocumentRole } from './useProjectDocuments';
 import { LoadedModelFacts } from './LoadedModelFacts';
 import { useManagedAnalyze } from './useManagedAnalyze';
@@ -312,8 +312,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const [machines, setMachines] = useState<Readonly<Record<string, string>>>({});
   const { data: authoringCatalog, error: catalogError } = useAuthoringCatalog();
   const [machineQuote, setMachineQuote] = useState<StudioMachineQuote>();
-  /** The upstream Trains a Run waits for the user to confirm, by run ID, and what starts them once confirmed. */
-  const [longConfirmation, setLongConfirmation] = useState<{ runs: readonly string[]; start(confirmed: readonly string[]): void }>();
+  /** The long runs a Run waits for the user to confirm, and what starts them once confirmed. */
+  const [longConfirmation, setLongConfirmation] = useState<{ runs: readonly LongRun[]; start(confirmed: readonly string[]): void }>();
   const [rename, setRename] = useState<{ name: string; revision: string }>();
   /** The update a Run Until or Resume Until being asked for stops at, while its dialog is open. */
   const [until, setUntil] = useState<{ command: 'runUntil' | 'resumeUntil'; update: number | null }>();
@@ -1226,7 +1226,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     if (!ready || !shown || !runChecked || !readiness || machineQuote || !machineReady) return;
     if (again ? againBlock(readiness.block) : readiness.block) return;
     if (!confirmed && readiness.confirm.length) {
-      setLongConfirmation({ runs: readiness.confirm.map(({ run }) => run.id), start: (runs) => run(runs, until, again) });
+      setLongConfirmation({ runs: readiness.confirm.map(({ run }) => ({ id: run.id })), start: (runs) => run(runs, until, again) });
       return;
     }
     setLongConfirmation(undefined);
@@ -1255,7 +1255,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         // The plan changed between the read and the click, or a run is long by its last duration: the Service names
         // the runs to confirm now.
         await refetchPlan();
-        setLongConfirmation({ runs: result.refusal.runs.map(savedRunId), start: (runs) => run(runs, until, again) });
+        setLongConfirmation({
+          runs: longRuns(result.refusal), start: (runs) => run([...confirmed ?? [], ...runs], until, again),
+        });
       }
     }, refuseRuns(runTargets.map(({ runId }) => runId))).then(() => refetchPlan()).finally(() => setRunSending(false));
   }
@@ -2595,17 +2597,17 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           {analyze.overlay}
           {report.overlay}
           {longConfirmation && <StudioLongRunConfirmation busy={busy}
-            runs={longConfirmation.runs.flatMap((id) => {
+            runs={longConfirmation.runs.flatMap(({ id, reason }) => {
               const owner = plan.steps.find((item) => item.runs.some((candidate) => candidate.id === id));
               const found = owner?.runs.find((candidate) => candidate.id === id);
               if (!owner || !found) return [];
               const provenance = trainRuns.get(id)?.result?.provenance ?? trainRuns.get(id)?.previous?.provenance;
               return [{
-                id, label: owner.runs.length > 1 ? studioFormat('stepRun', { step: stepName(owner), run: found.label }) : stepName(owner),
+                id, reason, label: owner.runs.length > 1 ? studioFormat('stepRun', { step: stepName(owner), run: found.label }) : stepName(owner),
                 lastSeconds: provenance ? (Date.parse(provenance.ended_at) - Date.parse(provenance.started_at)) / 1000 : undefined,
               }];
             })}
-            onStart={() => longConfirmation.start(longConfirmation.runs)} onCancel={() => setLongConfirmation(undefined)} />}
+            onStart={() => longConfirmation.start(longConfirmation.runs.map(({ id }) => id))} onCancel={() => setLongConfirmation(undefined)} />}
           {sideRuns.dialog}
           {until && <Dialog ariaLabel={studioName(until.command)} manageFocus
             onClose={() => { if (!busy) setUntil(undefined); }} panelClassName="w-[min(18rem,90vw)]">

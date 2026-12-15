@@ -9,7 +9,7 @@ import sys
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
-from functools import partial
+from functools import cache, partial
 from hashlib import sha256
 from pathlib import Path
 from threading import Lock
@@ -53,7 +53,7 @@ from feedbax.contracts.jobs import (
 from feedbax.contracts.model_origin import ModelProductKey
 from feedbax.contracts.studio_place import StudioAnalysisPlace
 from feedbax.contracts.refusal import (
-    AdmissionChanged, JobMissing, KeptOutput, NoSpace, ObjectInTrash, Place, Refused, RunHasResult, RunsUnconfirmed,
+    AdmissionChanged, JobMissing, KeptOutput, LongReason, NoSpace, ObjectInTrash, Place, Refused, RunHasResult, RunsUnconfirmed,
 )
 from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT, LiveEvaluationObservation
 from feedbax.project_environment import WorkerRuntime
@@ -229,19 +229,20 @@ class JobConflict(ValueError):
     pass
 
 
-def runs_unconfirmed(keys: Sequence[RunKey]) -> Refused:
-    """Long runs that would start without having been named or confirmed."""
+def runs_unconfirmed(reasons: Mapping[RunKey, LongReason]) -> Refused:
+    """Long runs that would start without having been named or confirmed, with why each is long."""
     return Refused(RunsUnconfirmed(
-        runs=tuple(ModelProductKey(variant=key.variant, step=key.step, row=key.row) for key in keys), at=Place(path="/runs"),
+        runs=tuple(ModelProductKey(variant=key.variant, step=key.step, row=key.row) for key in reasons),
+        reasons=tuple(reasons.values()), at=Place(path="/runs"),
     ))
 
 
 @dataclass(frozen=True)
 class PlanRunAdmission:
-    """Decisions for one explicit Run after selecting its upstream rows. A long run (see `is_long`) may start only
+    """Decisions for one explicit Run after selecting its upstream rows. A long run (see `long_reason`) may start only
     when it is ``named`` (the user ran it or its step) or ``confirmed``; a current result is reused either way.
     ``to_confirm`` are the unnamed, unconfirmed Trains the plan already shows to start; other long runs are found at
-    admission, from their last receipts."""
+    admission, from what their last attempts and the other runs of their step took."""
 
     targets: Collection[RunKey]
     named: Collection[RunKey]
@@ -861,7 +862,7 @@ class JobService(PlanJobReader):
         if previous:
             return previous
         if expanded is not None and expanded.to_confirm:
-            raise runs_unconfirmed(expanded.to_confirm)
+            raise runs_unconfirmed(dict.fromkeys(expanded.to_confirm, LongReason(cause="train")))
         launched = {
             (key.variant, key.step) for key in selected.values()
             if key in before and before[key].kind == "train" and key not in refused
@@ -1036,7 +1037,7 @@ class JobService(PlanJobReader):
                 reuse=bool(light) or expanded is not None
                 or not all(item.again for item in candidates if isinstance(item, _Candidate)),
                 unconfirmed={
-                    name: _run_of(key) for name, key in (
+                    name: key for name, key in (
                         *heavy_selection.items(), *((plan_attempt_key(key), key) for key in light),
                     )
                     if _run_of(key) not in expanded.named and _run_of(key) not in expanded.confirmed
@@ -1740,7 +1741,7 @@ class JobService(PlanJobReader):
         unreadable: set[str] = set()
         while True:
             decided: list[AdmissionItem | _Candidate] = []
-            needs_confirmation: dict[RunKey, str] = {}
+            starting: list[_Candidate] = []
             reused = {}
             runs = {key: dict(run) for key, run in record["runs"].items()}
             decisions: dict[str, tuple[int | None, DeferredReuse | None]] = {}
@@ -1760,10 +1761,7 @@ class JobService(PlanJobReader):
                 producer_request = candidate.last_checkpoint
                 unstated = unconfirmed is not None and candidate.run_key in unconfirmed
                 reusable = None
-                stale = "it is selected to run again"
-                if eligible and candidate.id in unreadable:
-                    stale = "its result cannot be read"
-                elif eligible:
+                if eligible and candidate.id not in unreadable:
                     policy = (
                         "unconfirmed" if unstated
                         else "prerequisite" if not selected and unconfirmed is None
@@ -1791,7 +1789,7 @@ class JobService(PlanJobReader):
                         # it is not, a run is demanded, and an automatic admission starts only quick runs.
                         reusable = self._reservation(reusable.attempt, reusable.receipt, "automatic")
                     if isinstance(reusable, str):
-                        stale, reusable = reusable, None
+                        reusable = None
                 if automatic and selected and reusable is None:
                     from feedbax.validity.project_admission import is_quick
 
@@ -1813,8 +1811,8 @@ class JobService(PlanJobReader):
                 else:
                     if unstated and reusable is None and not any(
                         row["state"] in _LIVE_STATES for row in history.get(candidate.request, ())
-                    ) and self._long(candidate.request, view):
-                        needs_confirmation[unconfirmed[candidate.run_key]] = stale
+                    ):
+                        starting.append(candidate)
                     decided.append(candidate)
                     decisions[candidate.id] = (snapshot["cursor"] if eligible else None, reusable)
             demand_now = _demanded(candidates, decided, reused, view)
@@ -1823,8 +1821,23 @@ class JobService(PlanJobReader):
                 break
             demand |= demand_now
             unreadable |= unreadable_now
-        if needs_confirmation:
-            raise runs_unconfirmed(tuple(needs_confirmation))
+        if unconfirmed is not None:
+            why_long = self._long_reasons(current.plan, view, history)
+            confirm: dict[RunKey, LongReason] = {}
+            for candidate in starting:
+                key = unconfirmed[candidate.run_key]
+                if _run_of(key) not in confirm and (reason := why_long(key, candidate.request)) is not None:
+                    confirm[_run_of(key)] = reason
+            if confirm:
+                raise runs_unconfirmed(confirm)
+            for item in decided:
+                if not isinstance(item, _Candidate):
+                    continue
+                cursor, reservation = decisions[item.id]
+                if reservation is not None and reservation.policy == "unconfirmed" and why_long(
+                    unconfirmed[item.run_key], item.request,
+                ) is None:
+                    decisions[item.id] = cursor, replace(reservation, policy="prerequisite")
         decided = _within_volumes(
             decided, current.store_path, self.host.root,
             held=lambda: self.host.jobs_snapshot(
@@ -1864,8 +1877,7 @@ class JobService(PlanJobReader):
         return replace(candidate, bound=tuple(bound))
 
     def _reservation(self, attempt: str, ref: ContentObjectRef, policy: ReusePolicy) -> DeferredReuse:
-        threshold = self._long_duration if policy == "unconfirmed" else self._quick_duration
-        return DeferredReuse(attempt, ref, policy, threshold.total_seconds())
+        return DeferredReuse(attempt, ref, policy, self._quick_duration.total_seconds())
 
     def _on_demand(
         self, result: PublishedSuccess, attempts: Mapping[str, dict[str, Any]], policy: ReusePolicy,
@@ -1876,17 +1888,45 @@ class JobService(PlanJobReader):
             return "its result is not kept"
         return self._reservation(result.receipt.attempt, result.ref, policy)
 
-    def _long(self, request: RequestId, view: ResultView) -> bool:
-        """Whether ``request`` is long by its kind or by its last success, which is read only for a run not a Train."""
-        from feedbax.validity.project_admission import is_long, request_kind
+    def _long_reasons(
+        self, plan: ProjectPlan, view: ResultView, history: Mapping[str, Sequence[dict[str, Any]]],
+    ) -> Callable[[RunKey | ElementKey, RequestId], LongReason | None]:
+        """Why a run of ``plan`` is long (`long_reason`), from the Host's ``history`` and the Store. What the runs of a
+        step took is read once, however many of them are asked."""
+        from feedbax.validity.project_admission import elapsed, long_reason, request_kind
 
-        kind = request_kind(request)
-        latest = None if kind == "train" else view.authored_ref(request)
-        try:
-            receipt = view.read_receipt(latest) if latest is not None else None
-        except (KeyError, OSError, ValueError):
-            receipt = None
-        return is_long(kind, receipt, self._long_duration, view)
+        @cache
+        def took(request: RequestId) -> timedelta | None:
+            try:
+                ref = view.authored_ref(request)
+                return elapsed(view.read_receipt(ref), view) if ref is not None else None
+            except (KeyError, OSError, ValueError):
+                return None
+
+        @cache
+        def long_run(step: tuple[str, str], element: tuple[str, str | None] | None) -> timedelta | None:
+            """What the first long run of ``step`` took, in its ``element`` for an Analyze."""
+            if element is None:
+                requests = (run.request_id for run in plan.runs_of({step}))
+            else:
+                requests = (
+                    node.request_id for row in plan.rows_of({step}) if isinstance(row, PlannedAnalyzeRun)
+                    and (node := row.elements.get(ElementKey(row.key, *element))) is not None
+                )
+            return next((
+                duration for request in requests
+                if (duration := took(request)) is not None and duration > self._long_duration
+            ), None)
+
+        def reason(key: RunKey | ElementKey, request: RequestId) -> LongReason | None:
+            run = _run_of(key)
+            element = (key.name, key.member) if isinstance(key, ElementKey) else None
+            return long_reason(
+                request_kind(request), self._long_duration, ended=_ended_without_result(history.get(request, ())),
+                last=lambda: took(request), other=lambda: long_run((run.variant, run.step), element),
+            )
+
+        return reason
 
     def _admit(self, token: str, items: list[AdmissionItem], record: dict[str, Any]) -> Admission:
         with self._launch_lock:
@@ -2272,7 +2312,7 @@ class JobService(PlanJobReader):
         """The retained result to reuse, a reservation to decide once its producers finish, or why it is not reused."""
         from feedbax.persistence.effective_success import PublishedSuccess
         from feedbax.validity.admission import validity_reason
-        from feedbax.validity.project_admission import is_long, is_quick, request_kind, reuse_disposition
+        from feedbax.validity.project_admission import is_quick, reuse_disposition
 
         inputs = candidate.inputs
         parents = tuple(edge for edge in inputs.edges if not edge.completion)
@@ -2327,7 +2367,6 @@ class JobService(PlanJobReader):
         )
         match reuse_disposition(
             result, policy, quick=lambda: is_quick(retained, self._quick_duration, view),
-            long=lambda: is_long(request_kind(candidate.request), retained, self._long_duration, view),
         ):
             case "reuse":
                 return published
@@ -2997,7 +3036,7 @@ class _Decision:
     build: SharedBuild
     reuse: bool
     """Whether any current result may be reused; when not, every candidate is built."""
-    unconfirmed: Mapping[str, RunKey] | None
+    unconfirmed: Mapping[str, RunKey | ElementKey] | None
     """The runs whose length the user has not stated, when an expansion was confirmed."""
 
 
@@ -3534,6 +3573,24 @@ def _job_progress(job: dict[str, Any]) -> JobProgress | None:
     """A job's progress, or None when it reports none of JobProgress's fields, as a record from before JobProgress does."""
     fields = {name: value for name, value in (job.get("progress") or {}).items() if name in JobProgress.model_fields}
     return JobProgress.model_validate(fields) if fields else None
+
+
+def _ended_without_result(
+    attempts: Sequence[dict[str, Any]],
+) -> tuple[Literal["failed", "interrupted"], timedelta] | None:
+    """How the last of a request's ``attempts`` that ended by itself or was stopped ended, and how long its worker had
+    run, when it failed or was interrupted; None for any other, or when its worker reported no phase."""
+    last = next((job for job in reversed(attempts) if job["state"] in (
+        "succeeded", "failed", "interrupted", "stopped",
+    )), None)
+    if last is None or last["state"] not in ("failed", "interrupted") or last["ended_at_ms"] is None:
+        return None
+    phase = last["phase"] or {}
+    if (entered := phase.get("at_ms")) is None:
+        return None
+    return last["state"], timedelta(
+        seconds=phase["elapsed_seconds"], milliseconds=max(0, last["ended_at_ms"] - entered),
+    )
 
 
 def _running_since_ms(job: dict[str, Any]) -> int | None:

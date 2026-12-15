@@ -33,7 +33,7 @@ from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
 from feedbax.persistence.store_damage import Unreadable, inspect_without_recording
 from feedbax.validity.admission import decide_validity, output_form_differences, validity_reason
 from feedbax.validity.project_admission import (
-    current_input_differences, file_differences, is_long, is_quick, request_kind, reuse_disposition,
+    current_input_differences, file_differences, is_quick, reuse_disposition,
 )
 from feedbax.validity.source import SourceCatalog
 
@@ -236,7 +236,6 @@ class DeferredAdmissions:
             self._execute_or_block(
                 row, pending, "its result is not kept",
                 quick=lambda: receipt is not None and is_quick(receipt, threshold, view),
-                long=lambda: is_long(request_kind(row["request"]), receipt, threshold, view),
             )
         elif not any(state == "queued" and stop_mode is None for state, stop_mode, _ in reading):
             pending = self._reservation(row["id"])
@@ -249,17 +248,12 @@ class DeferredAdmissions:
         try:
             published = self._published(row, pending, view)
         except _UNAVAILABLE:
-            self._execute_or_block(row, pending, "its result cannot be read", quick=lambda: False, long=lambda: (
-                is_long(request_kind(row["request"]), None, timedelta(), view)
-            ))
+            self._execute_or_block(row, pending, "its result cannot be read", quick=lambda: False)
             return
         threshold = timedelta(seconds=pending["threshold_seconds"])
 
         def quick() -> bool:
             return is_quick(published.receipt, threshold, view)
-
-        def long() -> bool:
-            return is_long(request_kind(row["request"]), published.receipt, threshold, view)
 
         try:
             origins, bindings = self._input_authority(row, view)
@@ -273,17 +267,17 @@ class DeferredAdmissions:
             self._block(row, "dependency_corrupt", str(error))
             return
         if not equal:
-            self._execute_or_block(row, pending, "an input it reads changed", quick=quick, long=long)
+            self._execute_or_block(row, pending, "an input it reads changed", quick=quick)
             return
         try:
             files = file_differences(view, published, SourceCatalog(_ROOTS.validate_json(pending["roots"])))
         except _UNAVAILABLE:
-            self._execute_or_block(row, pending, "its result cannot be read", quick=quick, long=long)
+            self._execute_or_block(row, pending, "its result cannot be read", quick=quick)
             return
         validity = decide_validity(
             published.ref, form_differences=output_form_differences(published.receipt), file_differences=files,
         )
-        match reuse_disposition(validity, pending["policy"], quick=quick, long=long):
+        match reuse_disposition(validity, pending["policy"], quick=quick):
             case "reuse" if self._released(row, published, view):
                 self.db.execute("UPDATE deferred_reuses SET confirmed=1 WHERE job=?", (row["id"],))
                 self._changed.add(row["id"])
@@ -328,9 +322,9 @@ class DeferredAdmissions:
         )
 
     def _execute_or_block(
-        self, row: sqlite3.Row, pending: sqlite3.Row, reason: str, *, quick: Callable[[], bool], long: Callable[[], bool],
+        self, row: sqlite3.Row, pending: sqlite3.Row, reason: str, *, quick: Callable[[], bool],
     ) -> None:
-        if pending["policy"] == "unconfirmed" and long():
+        if pending["policy"] == "unconfirmed":
             self._block_unconfirmed(row, reason)
         elif pending["policy"] == "automatic" and not quick():
             self._block(row, "explicit_run_required", "This request requires explicit Run.")
