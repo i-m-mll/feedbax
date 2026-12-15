@@ -146,7 +146,7 @@ from feedbax.planner.compile_session import Advanced, CompiledSteps, StepAt
 from feedbax.planner.figure_names import dataset_view_names
 from feedbax.planner.plan_requests import run_key
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_labels
-from feedbax.contracts.project_resolution import ProjectDiagnostic, diagnostic_refusal
+from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode, diagnostic_refusal
 from feedbax.contracts.refusal import defect_ref, CannotRunRequest, DatasetFieldMissing, JobMissing, NotReproducible, ObjectInTrash, PlanHasNoRun, PlanHasNoStep, Place, Refusal, Refused, UndeclaredMetric
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import parse_labels
@@ -742,6 +742,25 @@ def plan_step_structure(
 
 _HEADER_ONLY = frozenset({"variants", "regroup_refused"})
 _LIVE_ANALYSIS = frozenset({JobStatus.STARTING, JobStatus.RUNNING})
+
+
+def _with_packages(window_map, settled: SettledProjectPlan):
+    """A step's share of the window map as it is sent alone: with the Problem of each package its own name, which
+    belongs to no step and is known only once one that names it has compiled, so the header may lack it."""
+    named = {problem.package for problem in window_map.problems if problem.code == "missing_package"}
+    if not named:
+        return window_map
+    return window_map.model_copy(update={"problems": [
+        *(diagnostic_refusal(problem, declaration=project_declaration_name(settled.configuration.project))
+          for problem in settled.plan.project_diagnostics
+          if problem.code == ResolutionCode.PACKAGE_UNAVAILABLE and problem.package in named),
+        *window_map.problems,
+    ]})
+
+
+def _sent_structure(part: StudioPlanStructure, settled: SettledProjectPlan) -> StudioPlanStructure:
+    """``part`` as a ``plan_step`` event carries it."""
+    return part.model_copy(update={"window_map": _with_packages(part.window_map, settled)})
 
 
 def joined_structure(
@@ -1964,7 +1983,7 @@ class ProjectPlanService:
                 kept.steps[at] = part
             self.folders.step_events.publish(StudioPlanStepCompiled(
                 project_id=settled.project_id, step=StudioPlanStepAddress(variant=at[0], step_id=at[1]),
-                structure=part,
+                structure=_sent_structure(part, settled),
             ))
         self._follow_store(settled.store_path)
         with kept.lock:
@@ -2182,7 +2201,8 @@ class ProjectPlanService:
         for (variant, step), share in shares.items():
             self.folders.step_events.publish(StudioPlanStepChecked(
                 project_id=check.project_id, revision=settled.revision,
-                step=StudioPlanStepAddress(variant=variant, step_id=step), check=number, runs=share,
+                step=StudioPlanStepAddress(variant=variant, step_id=step), check=number,
+                runs=share.model_copy(update={"window_map": _with_packages(share.window_map, settled)}),
             ))
         if scoped.keys:
             self.jobs.admit_automatic(self.folders, settled, scoped)
@@ -2257,7 +2277,7 @@ class ProjectPlanService:
         """Once ``step`` and the steps it reads have compiled, its share of the revision's plan structure, as its
         ``plan_step`` event carries it. The revision's compile session compiles that step before any other."""
         at = (variant, step)
-        self.folders.read_plan(project_id, revision=revision, steps={at})
+        settled = self.folders.read_plan(project_id, revision=revision, steps={at})
         progress = self.folders.plan_progress(project_id, revision=revision)
         kept = self._session_structure(progress.session)
         with kept.lock:
@@ -2266,7 +2286,7 @@ class ProjectPlanService:
             raise Refused(PlanHasNoStep(at=Place(variant=variant, step=step)))
         return StudioPlanStepCompiled(
             project_id=self.folders.project_id(project_id), step=StudioPlanStepAddress(variant=variant, step_id=step),
-            structure=part,
+            structure=_sent_structure(part, settled),
         )
 
     def run_followed(self, project_id: str, *, revision: str, variant: str, step: str, row: str) -> StudioRunFollowed:
