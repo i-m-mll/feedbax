@@ -11,12 +11,16 @@ import type {
 import { lastSeenQuery, recordAfterMs } from './lastSeen';
 import { ProjectEditController, type ProjectEditTransport } from './projectEditController';
 import { drawnPlanView, drawnStepPlan, type DrawnPlan } from './projectWindowPlan';
-import { withStepChecked, withStepCompiled } from './planSteps';
+import { checkedStep, joinedReply, PlanParts, withStepChecked } from './planParts';
+import { withParts } from '@/test/planReplies';
 import { useSavedPlan } from './useSavedPlan';
 
 const fetchSavedTrainRuns = vi.hoisted(() => vi.fn());
 const fetchPlanStructure = vi.hoisted(() => vi.fn());
-vi.mock('@/api/jobs', () => ({ fetchPlanStructure, fetchSavedTrainRuns }));
+vi.mock('@/api/jobs', () => ({
+  fetchPlanStructure: (...asked: unknown[]) => fetchPlanStructure(...asked).then(withParts),
+  fetchSavedTrainRuns: (...asked: unknown[]) => fetchSavedTrainRuns(...asked).then(withParts),
+}));
 
 const hex = (number: number) => number.toString(16).padStart(64, '0');
 const snapshot: StudioProjectSnapshot = {
@@ -233,7 +237,7 @@ async function openTwoSteps() {
   return {
     editor, plans: result, structure,
     compile: (request: string, revision = hex(1)) => act(() => editor.planStep({
-      project_id: 'reach', step: { variant: 'base', step_id: 'second' }, structure: shareOf(revision, 'second', request),
+      project_id: 'reach', step: { variant: 'base', step_id: 'second' }, structure: withParts(shareOf(revision, 'second', request)),
     })),
     /** Saves the project as an edit elsewhere would, at `revision`, with `changes` to it. */
     edit: (revision = hex(5), changes: Partial<StudioProjectSnapshot> = {}) => act(() => {
@@ -389,9 +393,7 @@ it('reads a reply again when the event connection opened while it was on its way
   const { editor, plans, structure, steps } = await openTwoSteps();
   act(() => { void editor.readAgain().catch(() => {}); });
   const reads = fetchPlanStructure.mock.calls.length;
-  fetchPlanStructure.mockResolvedValue(withStepCompiled(partial(hex(1)), {
-    project_id: 'reach', step: { variant: 'base', step_id: 'second' }, structure: shareOf(hex(1), 'second', 'request-second'),
-  }));
+  fetchPlanStructure.mockResolvedValue(bothSteps(hex(1)));
   act(() => structure.resolve(partial(hex(1))));
   await waitFor(() => expect(plans.current.whole).toBe(true));
   expect(steps()).toEqual({ first: ['request-first'], second: ['request-second'] });
@@ -430,15 +432,21 @@ function checkedReply(checked: Readonly<Record<string, [number, Status]>>): Stud
   };
 }
 
+/** The reply `first` with each of `events` merged, as the window merges them. */
+function mergedChecks(first: StudioSavedTrainRuns, ...events: readonly { step: string; check: number; runs: StudioSavedTrainRuns }[]) {
+  const parts = new PlanParts<StudioSavedTrainRuns>();
+  return joinedReply(events.reduce((held, { step, check, runs }) => withStepChecked(held, checkedStep(parts, {
+    project_id: 'reach', revision: hex(1), step: { variant: 'base', step_id: step }, check, runs: withParts(runs),
+  })!), parts.read(withParts(first), new Map()))).window_map!;
+}
+
 // Catches: a plan whose lists follow the order its steps' checks arrived in rather than the pipeline's.
 it('holds each step of a checked reply in pipeline order whichever step is checked first', () => {
-  const event = (step: string, check: number) => ({
-    project_id: 'reach', revision: hex(1), step: { variant: 'base', step_id: step }, check, runs: checkedOf(hex(1), step, 'succeeded'),
-  });
-  const held = withStepChecked(checkedReply({ second: [1, 'succeeded'] }), event('first', 2));
-  const requests = held.window_map!.requests!.map(({ request_id }) => request_id);
-  expect(requests).toEqual(['request-first', 'request-second']);
-  expect(withStepChecked(held, event('second', 3)).window_map!.requests!.map(({ request_id }) => request_id)).toEqual(requests);
+  const event = (step: string, check: number) => ({ step, check, runs: checkedOf(hex(1), step, 'succeeded') });
+  const merged = (...events: ReturnType<typeof event>[]) =>
+    mergedChecks(checkedReply({ second: [1, 'succeeded'] }), ...events).requests!.map(({ request_id }) => request_id);
+  expect(merged(event('first', 2))).toEqual(['request-first', 'request-second']);
+  expect(merged(event('first', 2), event('second', 3))).toEqual(['request-first', 'request-second']);
 });
 
 it('states an unavailable package once, though the share of each step that needs it carries its Problem', () => {
@@ -446,13 +454,10 @@ it('states an unavailable package once, though the share of each step that needs
   const needing = (step: string) => ({ code: 'missing_package' as const, detail: '', package: 'absent', at: { variant: 'base', step } });
   const event = (step: string) => {
     const runs = checkedOf(hex(1), step, 'succeeded');
-    return {
-      project_id: 'reach', revision: hex(1), step: { variant: 'base', step_id: step }, check: 2,
-      runs: { ...runs, window_map: { ...runs.window_map!, problems: [unavailable, needing(step)] } },
-    };
+    return { step, check: 2, runs: { ...runs, window_map: { ...runs.window_map!, problems: [unavailable, needing(step)] } } };
   };
-  const held = withStepChecked(withStepChecked(checkedReply({}), event('first')), event('second'));
-  expect(held.window_map!.problems).toEqual([unavailable, needing('first'), needing('second')]);
+  expect(mergedChecks(checkedReply({}), event('first'), event('second')).problems)
+    .toEqual([unavailable, needing('first'), needing('second')]);
 });
 
 async function openChecked() {
@@ -469,7 +474,7 @@ async function openChecked() {
   return {
     editor, plans: result, reply,
     check: (step: string, check: number, status: Status) => act(() => editor.planStepChecked({
-      project_id: 'reach', revision: hex(1), step: { variant: 'base', step_id: step }, check, runs: checkedOf(hex(1), step, status),
+      project_id: 'reach', revision: hex(1), step: { variant: 'base', step_id: step }, check, runs: withParts(checkedOf(hex(1), step, status)),
     })),
     fail: (step: string, check: number, failure: CheckFailure) => act(() => editor.planCheckFailed({
       project_id: 'reach', revision: hex(1), steps: [{ variant: 'base', step_id: step }], check, ...failure,
@@ -581,4 +586,36 @@ it('shows a refusal that names a place on that place and not as a failed read of
   fail('second', 2, { refusals: [{ code: 'host_disconnected', at: { step: 'second', variant: 'base' } }] });
   await waitFor(() => expect(plans.current.shown?.window_map?.problems.map(({ code, at }) => [code, at?.step])).toEqual([['host_disconnected', 'second']]));
   expect(plans.current.resultsError).toBeNull();
+});
+
+// Catches: a window that missed a step's part draws the step without the runs that did not change since, or leaves it
+// pending for good; or one whose read again starts another check of every step.
+it('reads a reply again when an event completes a part it does not hold, and starts no check', async () => {
+  const { editor, plans, reply, statuses } = await openChecked();
+  act(() => reply.resolve(checkedReply({ first: [1, 'failed'], second: [1, 'running'] })));
+  await waitFor(() => expect(plans.current.complete).toBe(true));
+  expect(fetchSavedTrainRuns.mock.calls.at(-1)![2]).toMatchObject({ start: true });
+  const reads = fetchSavedTrainRuns.mock.calls.length;
+  fetchSavedTrainRuns.mockResolvedValue(checkedReply({ first: [1, 'failed'], second: [3, 'succeeded'] }));
+  const unchanged = checkedOf(hex(1), 'second', 'succeeded');
+  act(() => editor.planStepChecked({
+    project_id: 'reach', revision: hex(1), step: { variant: 'base', step_id: 'second' }, check: 3,
+    runs: { ...unchanged, window_map: { ...unchanged.window_map!, steps: [], rows: [], requests: [] }, parts: [{ variant: 'base', step_id: 'second', part: 10 ** 9 + 1, since: 10 ** 9 }] },
+  }));
+  await waitFor(() => expect(statuses()).toEqual({ first: { state: 'failed' }, second: { state: 'succeeded' } }));
+  expect(fetchSavedTrainRuns.mock.calls.slice(reads).map(([, , asked]) => asked.start)).toEqual([false]);
+});
+
+// Catches: a window that reads a whole plan again at each edit, because it does not say what it holds.
+it('after an edit, names the part it holds of each step', async () => {
+  const { plans, structure, compile, edit } = await openTwoSteps();
+  act(() => structure.resolve(partial(hex(1))));
+  compile('request-second');
+  await waitFor(() => expect(plans.current.whole).toBe(true));
+  const named = (call: readonly unknown[]) => [...call[2] as Iterable<number>];
+  expect(named(fetchPlanStructure.mock.calls.at(-1)!)).toEqual([]);
+  fetchPlanStructure.mockResolvedValue(partial(hex(5)));
+  edit();
+  await waitFor(() => expect(plans.current.drawn.plan?.revision).toBe(hex(5)));
+  expect(named(fetchPlanStructure.mock.calls.at(-1)!)).toHaveLength(2);
 });

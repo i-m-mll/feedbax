@@ -5048,18 +5048,19 @@ def test_a_step_with_parts_is_sent_its_new_status_when_its_last_parts_job_ends(t
         assert client.get("/api/jobs", params={"project": project}).status_code == 200
         requested_train_runs(client, project, revision)
         wait_until(lambda: _drained(client))
-        sent: list[tuple[str, str]] = []
+        sent: list[tuple[str, str | None]] = []
+        held: dict[str, str] = {}
+        """Each step's status of its own run, which an event leaves out when it has not changed."""
         with subscribed_steps(client.app.state.project_folders.step_events, [project]) as events:
 
-            def received() -> list[tuple[str, str]]:
+            def received() -> list[tuple[str, str | None]]:
                 """Each step's status of its own run in the checks sent since the last clear, in order."""
                 for event in events():
                     assert not isinstance(event, StudioPlanCheckFailed), event
                     if isinstance(event, StudioPlanStepChecked):
-                        sent.extend(
-                            (row.key.step, row.status) for row in event.runs.window_map.rows
-                            if row.key.step == event.step.step_id
-                        )
+                        step = event.step.step_id
+                        held.update((step, row.status) for row in event.runs.window_map.rows if row.key.step == step)
+                        sent.append((step, held.get(step)))
                 return sent
 
             def analyze() -> str | None:
