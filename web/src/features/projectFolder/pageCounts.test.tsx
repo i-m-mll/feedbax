@@ -9,7 +9,7 @@ import type {
 } from '@/generated/studioContracts';
 import type { StudioJobMessage, StudioJobPort } from '@/jobs/studioJobConnection';
 import { StudioJobsProvider } from '@/hooks/useStudioJobs';
-import { ProjectWindowPalette } from '@/features/projectWindow/ProjectWindow';
+import { ProjectWindowPage } from '@/features/projectWindow/ProjectWindow';
 
 const ports = vi.hoisted(() => [] as StudioJobPort[]);
 vi.mock('@/jobs/studioJobStream', () => ({
@@ -96,9 +96,9 @@ async function checkOneStep(count: number) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const { container } = render(
     <QueryClientProvider client={client}>
-      <ProjectWindowPalette>
+      <ProjectWindowPage>
         <StudioJobsProvider projectId="reach"><StudioProjectWorkspace document={project.document} /></StudioJobsProvider>
-      </ProjectWindowPalette>
+      </ProjectWindowPage>
     </QueryClientProvider>,
   );
   const done = () => container.querySelectorAll('[data-map-card] [data-status-mark="succeeded"]').length;

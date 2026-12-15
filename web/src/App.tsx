@@ -7,7 +7,7 @@ import { StudioJobsProvider } from '@/hooks/useStudioJobs';
 import { StudioActivityPane } from '@/components/activity/StudioActivity';
 import { Button } from '@/components/ui/Button';
 import { lastSeenQuery } from '@/features/projectFolder/lastSeen';
-import { ProjectlessWindow, ProjectWindowPalette } from '@/features/projectWindow/ProjectWindow';
+import { ProjectlessWindow, ProjectWindowPage } from '@/features/projectWindow/ProjectWindow';
 import { representedDocumentMoved } from '@/features/projectWindow/studioTitleBar';
 import { StartPage } from '@/features/projectWindow/StartPage';
 import { StudioName } from '@/help/StudioName';
@@ -62,8 +62,8 @@ export default function App({ projectId, activity }: { projectId: string | null;
   );
   if (projectId === null) return (
     <StudioJobsProvider projectId={null}>
-      <ProjectWindowPalette><StartPage /></ProjectWindowPalette>
+      <ProjectWindowPage><StartPage /></ProjectWindowPage>
     </StudioJobsProvider>
   );
-  return <ProjectWindowPalette><ProjectEntry requestedId={projectId} /></ProjectWindowPalette>;
+  return <ProjectWindowPage><ProjectEntry requestedId={projectId} /></ProjectWindowPage>;
 }

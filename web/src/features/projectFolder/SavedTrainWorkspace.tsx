@@ -281,7 +281,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const reachable = connectionKind !== 'unreachable';
   const queries = useQueryClient();
   const actions = useStudioJobActions();
-  const [windowState, setWindowState] = useProjectWindowState(saved.project_id);
+  const [windowState, setWindowState, windowEdited] = useProjectWindowState(saved.project_id);
   const drawerSections = useDrawerSections(windowState, setWindowState);
   const setShown = useSetShown(windowState, setWindowState);
   const elements = useElementSelectionStore();
@@ -2543,7 +2543,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     <FigureClockContext.Provider value={{ clock: trialClock.figure, declare: declareFigureDrawnFrom }}>
       <ProjectWindow
         projectSettings={projectSettings}
-        state={windowState} onStateChange={setWindowState} projectName={configuration.project}
+        state={windowState} stateEdited={windowEdited} onStateChange={setWindowState} projectName={configuration.project}
         saveStatus={pending || snapshot.error ? studioName('edited') : undefined}
         views={views}
         pins={{ primary: slotPinning('primary'), secondary: slotPinning('secondary') }}

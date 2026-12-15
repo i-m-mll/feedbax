@@ -115,7 +115,7 @@ function arrangementPayload({ focusedSlot: _focusedSlot, ...arrangement }: Proje
   return JSON.stringify(parseContract('WindowArrangement', arrangement));
 }
 
-export function useProjectWindowState(windowKey: string): [ProjectWindowState, Dispatch<SetStateAction<ProjectWindowState>>] {
+export function useProjectWindowState(windowKey: string): [ProjectWindowState, Dispatch<SetStateAction<ProjectWindowState>>, boolean] {
   const native = shellHost() === 'native';
   const store = useMemo(() => windowStore(native, 'arrangement', windowKey), [native, windowKey]);
   const [entry, setEntry] = useState(() => ({ key: windowKey, state: defaultProjectWindowState, edited: false }));
@@ -191,5 +191,5 @@ export function useProjectWindowState(windowKey: string): [ProjectWindowState, D
     });
   }, [windowKey]);
 
-  return [state, setState];
+  return [state, setState, entry.key === windowKey && entry.edited];
 }

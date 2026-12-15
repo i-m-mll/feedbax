@@ -3,8 +3,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ProjectWindow, ProjectWindowPalette } from './ProjectWindow';
-import { defaultProjectWindowState, type ProjectWindowState } from './projectWindowState';
+import { ProjectWindow, ProjectWindowPage } from './ProjectWindow';
+import { defaultProjectWindowState, type ProjectWindowState, type ProjectWindowView } from './projectWindowState';
 import { bindStudioCommand } from './studioCommands';
 import { studioName } from '@/components/activity/studioVocabulary';
 
@@ -33,7 +33,7 @@ it('covers the main area with Settings while the rail and gear keep working', ()
   });
   const zoom = vi.fn();
   vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
-  render(<QueryClientProvider client={new QueryClient()}><ProjectWindowPalette><Window zoom={zoom} /></ProjectWindowPalette></QueryClientProvider>);
+  render(<QueryClientProvider client={new QueryClient()}><ProjectWindowPage><Window zoom={zoom} /></ProjectWindowPage></QueryClientProvider>);
   const gear = screen.getByRole('button', { name: studioName('settings') });
   const runs = screen.getByRole('tab', { name: studioName('runs') });
   expect(runs.getAttribute('aria-selected')).toBe('true');
@@ -56,4 +56,25 @@ it('covers the main area with Settings while the rail and gear keep working', ()
   fireEvent.click(screen.getByRole('tab', { name: studioName('scene') }));
   expect(screen.queryByRole('region', { name: studioName('settings') })).toBeNull();
   expect(screen.getByRole('tab', { name: studioName('scene') }).getAttribute('aria-selected')).toBe('true');
+});
+
+/** Catches Settings closing by itself in a window just opened, as its saved arrangement or its plan's views arrive. */
+it('keeps Settings open while the window loads what it shows, and closes it at a gesture that changes that', () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
+  const client = new QueryClient();
+  const draw = (state: ProjectWindowState, stateEdited: boolean, available: readonly ProjectWindowView[]) => (
+    <QueryClientProvider client={client}><ProjectWindowPage>
+      <ProjectWindow state={state} stateEdited={stateEdited} onStateChange={() => {}} projectName="Reaching" views={{ available, absent: {} }}
+        renderView={() => ({ body: null })} map={null} mapDrawer={null} compactMap={null} commands={[]} />
+    </ProjectWindowPage></QueryClientProvider>
+  );
+  const page = render(draw(defaultProjectWindowState, false, []));
+  fireEvent.click(screen.getByRole('button', { name: studioName('settings') }));
+  const restored: ProjectWindowState = { ...defaultProjectWindowState, mode: 'details', primaryView: 'scene' };
+  page.rerender(draw(restored, false, []));
+  page.rerender(draw(restored, false, ['runs', 'scene']));
+  expect(screen.getByRole('region', { name: studioName('settings') })).toBeTruthy();
+  page.rerender(draw({ ...restored, primaryView: 'runs' }, true, ['runs', 'scene']));
+  expect(screen.queryByRole('region', { name: studioName('settings') })).toBeNull();
 });

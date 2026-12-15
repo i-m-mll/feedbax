@@ -13,6 +13,7 @@ from feedbax.contracts.refusal import HostDisconnected
 from feedbax.contracts.studio_project import StudioProjectDocumentsChanged, StudioProjectReadAgain
 from feedbax.feeds import Cursor, Journal
 from feedbax.jobs import ActivityEntry
+from feedbax.process_state import ProjectUses
 from feedbax.web.api import jobs
 from feedbax.web.services.job_activity import HostEvent
 from feedbax.web.services.plan_step_events import PlanStepEvents
@@ -56,6 +57,7 @@ def _app(journal: Journal):
     app.include_router(jobs.router)
     app.state.journal = journal
     app.state.remote_runs = None
+    app.state.project_uses = ProjectUses()
     return app
 
 
