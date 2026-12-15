@@ -41,7 +41,7 @@ from feedbax.contracts.train_guard import Guard
 from feedbax.contracts.project_resolution import StepTemplate, compose_step
 from feedbax.contracts.task_document import ValidationTrial, Variable
 from feedbax.contracts.request_identity import decode_request, encode_request, restore_encoded_spec
-from feedbax.execution.trial_resolution import PAIRS
+from feedbax.execution.trial_resolution import PAIRED_TASKS, PAIRS
 from feedbax.expression_compile import COMPILED
 from feedbax.home import WEB_DATA_VARIABLE
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -374,6 +374,67 @@ def test_listed_model_documents_are_lowered_once_each_whatever_the_runs_that_rea
     assert one == four, (one, four)
 
 
+_INTERFACE_WORK = (
+    "feedbax.compiler.model_document:_resolved_interface",
+    "feedbax.compiler.model_signals:resolve_model_signals",
+    "feedbax.tasks.document:compile_task",
+    "feedbax.compiler.graph_schema:validate_graph_connection_schema",
+    "feedbax.planner.project_plan:_evaluation_field_port",
+)
+"""What reads a Model's interface, and never the rest of it."""
+_PLACEMENT = "feedbax.compiler.set_fields:lower_trial_sets"
+"""Reads the wires a Set's entries change and the components they name."""
+
+
+def _swept_models(masses: int, *, widths: tuple[int, ...] = (2,), steps: int = 1) -> Project:
+    """`many_models` over ``masses``, its Model given a component `spare` whose number of inputs is ``widths``."""
+    from tests.support.compile_projects import many_models
+
+    raw = many_models(steps, 1, 1, masses).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    interior = raw["documents"]["point-mass"]["payload"]["interior"]
+    interior["components"]["spare"] = {
+        "kind": "leaf", "label": "Spare", "type": "feedbax.Concatenate", "fields": {"n_inputs": 2},
+    }
+    for port in ("in_0", "in_1"):
+        interior["wires"][f"spare-{port}"] = {
+            "source": {"owner": "component", "component": "cell", "port": "output"},
+            "target": {"owner": "component", "component": "spare", "port": port},
+        }
+    raw["steps"]["evaluate-0"]["sweep"]["axes"]["width"] = {
+        "path": "{component.spare.fields.n_inputs}", "values": list(widths),
+    }
+    return Project.model_validate(raw)
+
+
+def test_a_model_number_repeats_no_work_on_the_interface_and_a_port_count_repeats_it_once(first_compile):
+    """Caught: what reads a Model's interface, or places a Set in its trials, is keyed on the whole Model, so each
+    number in it repeats the work; or a value that changes the ports is taken for one that does not.
+
+    Varies the values asked for, the project's other Evaluates and the revisions compiled before.
+    """
+    def work(project: Project, *earlier: Project) -> dict[str, int]:
+        first_compile()
+        for revision in earlier:
+            compile_project(revision, application_registries())
+        with counting(*_INTERFACE_WORK, _PLACEMENT) as counts:
+            plan = compile_project(project, application_registries())
+        assert not plan.diagnostics, plan.diagnostics
+        return {name.rsplit(".", 1)[-1]: count.calls for name, count in counts.derivations.items()}
+
+    one = work(_swept_models(1))
+    assert all(one.values()), one
+    assert work(_swept_models(4)) == one
+    assert work(_swept_models(4, steps=3)) == one
+    # Every compile checks its graphs and states its steps' fields again, once; the rest is kept from an earlier one.
+    again = work(_swept_models(2), _swept_models(1))
+    assert again == {name: int(name in ("validate_graph_connection_schema", "_evaluation_field_port")) for name in one}
+    assert work(_swept_models(4), _swept_models(1), _swept_models(2), _swept_models(3)) == again
+    # `spare` is no component an entry names, so the placement does not read its ports.
+    wider = {name: calls + (name != "lower_trial_sets") for name, calls in one.items()}
+    assert work(_swept_models(1, widths=(2, 3))) == wider
+    assert work(_swept_models(4, widths=(2, 3))) == wider
+
+
 _EXPRESSION_WORK = (
     "feedbax.contracts.expression_text:_parsed_stored_text",
     "feedbax.contracts.expression_check:check",
@@ -391,6 +452,7 @@ def test_a_compile_parses_checks_and_compiles_each_expression_once_whatever_its_
         CHECKED.clear()
         COMPILED.clear()
         PAIRS.clear()
+        PAIRED_TASKS.clear()
         with counting(*_EXPRESSION_WORK) as counts:
             compile_project(shared_rows(rows), application_registries())
         work[rows] = {name: count.calls for name, count in counts.derivations.items()}

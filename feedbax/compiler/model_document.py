@@ -17,6 +17,10 @@ from feedbax._recent import Recent
 from feedbax.contracts.identity import content_key
 from feedbax.component_registry import ComponentRegistry
 from feedbax.component_registry.declarations import DeclaredComponent, split_lowering_metadata
+from feedbax.compiler.interface_part import (
+    InterfaceGraph, InterfaceModel, InterfaceResolution, interface_graph, interface_model, interface_resolution,
+    interface_resolution_key,
+)
 from feedbax.compiler.resolution import GraphParameterResolution, resolve_graph_parameters
 from feedbax.compiler.model_signals import (
     ModelSignalTable, ResolvedSignalLeaf, boundary_signal_port, resolve_model_signals, task_data_value_type,
@@ -1001,6 +1005,7 @@ class _Lower:
             ))
         return binding.model_copy(update={"bindings": result})
 
+
 @dataclass(frozen=True)
 class LoweredModelDocument:
     graph: GraphSpec
@@ -1013,45 +1018,20 @@ class LoweredModelDocument:
         *, input_prototypes: Mapping[tuple[str, str], object] | None = None,
         task_inputs: Mapping[str, ValueType] | None = None,
     ) -> ResolvedModelInterface:
-        """Project resolved sample types for task and objective pairing."""
+        """Project resolved sample types for task and objective pairing. Models of one interface share it."""
         prototypes = (
             prototypes_from_task_bindings(self.task) if self.task is not None else {}
         ) | dict(input_prototypes or {})
-        resolution = resolve_graph_parameters(self.graph, prototypes, components)
-        legacy_inputs = {
-            item.label: value for item in self.task.exposed_data
-            if item.bindable and (value := task_data_value_type(item)) is not None
-        } if self.task is not None else {}
-        table = resolve_model_signals(model, resolution, components, task_inputs=legacy_inputs | (task_inputs or {}))
-        for port in model.ports.inputs:
-            incoming = legacy_inputs.get(port.name)
-            if incoming is not None and (leaf := table.at(boundary_signal_port((), "inputs", port.id))) is not None:
-                if not leaf.accepts(incoming):
-                    raise ModelCompilationProblem(leaf.address, f"Task signal {port.name!r} does not fit the Model input")
-        lower = _Lower(model, components)
-        outputs = []
-        state_outputs = classify_state_outputs(self.graph, components)
-        projected_names = {name for name, _ in state_outputs.projection.outputs} if state_outputs.projection else set()
-        for port in model.ports.outputs:
-            if port.name not in self.graph.output_bindings:
-                continue
-            for leaf in table.at_port(boundary_signal_port((), "outputs", port.id)):
-                if (type_ := leaf.type) is not None:
-                    outputs.append(RolloutModelOutput(
-                        leaf.address.to_text(), port.name, leaf.path, type_, leaf.unit,
-                        reset_readable=port.name in state_outputs.names, projected=port.name in projected_names,
-                    ))
-        return ResolvedModelInterface(
-            lower.period,
-            _scoped_ports(model, table, "inputs"),
-            _scoped_ports(model, table, "outputs"),
-            tuple(_resolved_delay_links(resolution)),
-            self.plugins,
-            resolve_model_reset(resolution, components),
-            table,
-            resolve_retained_state_fields(resolution, components),
-            tuple(outputs),
+        resolution = interface_resolution(resolve_graph_parameters(self.graph, prototypes, components))
+        part, graph = interface_model(model, self.graph), interface_graph(self.graph)
+        key = (
+            components, content_key(part), content_key(graph), content_key(self.task), self.plugins,
+            interface_resolution_key(resolution), content_key(task_inputs or {}), jax.config.jax_enable_x64,
         )
+        if (interface := INTERFACES.get(key)) is None:
+            interface = _resolved_interface(part, graph, self.task, self.plugins, resolution, components, task_inputs or {})
+            INTERFACES.put(key, interface)
+        return interface
 
     def source_address(self, path: str) -> ModelAddress | None:
         parts = json_pointer_parts(path)
@@ -1084,6 +1064,45 @@ class ResolvedModelInterface:
     @property
     def readable_leaves(self) -> tuple[ResolvedSignalLeaf, ...]:
         return self.signals.readable_leaves
+
+
+def _resolved_interface(
+    model: InterfaceModel, graph: InterfaceGraph, task: StudioTaskBindingSpec | None, plugins: tuple[str, ...],
+    resolution: InterfaceResolution, components: ComponentRegistry, task_inputs: Mapping[str, ValueType],
+) -> ResolvedModelInterface:
+    legacy_inputs = {
+        item.label: value for item in task.exposed_data
+        if item.bindable and (value := task_data_value_type(item)) is not None
+    } if task is not None else {}
+    table = resolve_model_signals(model, resolution, components, task_inputs={**legacy_inputs, **task_inputs})
+    for port in model.ports.inputs:
+        incoming = legacy_inputs.get(port.name)
+        if incoming is not None and (leaf := table.at(boundary_signal_port((), "inputs", port.id))) is not None:
+            if not leaf.accepts(incoming):
+                raise ModelCompilationProblem(leaf.address, f"Task signal {port.name!r} does not fit the Model input")
+    outputs = []
+    state_outputs = classify_state_outputs(graph, components)
+    projected_names = {name for name, _ in state_outputs.projection.outputs} if state_outputs.projection else set()
+    for port in model.ports.outputs:
+        if port.name not in graph.output_bindings:
+            continue
+        for leaf in table.at_port(boundary_signal_port((), "outputs", port.id)):
+            if (type_ := leaf.type) is not None:
+                outputs.append(RolloutModelOutput(
+                    leaf.address.to_text(), port.name, leaf.path, type_, leaf.unit,
+                    reset_readable=port.name in state_outputs.names, projected=port.name in projected_names,
+                ))
+    return ResolvedModelInterface(
+        _Lower(model, components).period,
+        _scoped_ports(model, table, "inputs"),
+        _scoped_ports(model, table, "outputs"),
+        tuple(_resolved_delay_links(resolution)),
+        plugins,
+        resolve_model_reset(resolution, components),
+        table,
+        resolve_retained_state_fields(resolution, components),
+        tuple(outputs),
+    )
 
 
 class ResolvedModelInput(ScopedValue):
@@ -1164,6 +1183,8 @@ type _ModelLowering = LoweredModelDocument | tuple[ModelGraphProblem, ...]
 LOWERINGS: Recent[tuple, _ModelLowering] = Recent(512)
 """Lowered Models and their problems, by `lower_model_document`'s inputs. A graph states the precision it was lowered
 at."""
+INTERFACES: Recent[tuple, ResolvedModelInterface] = Recent(512)
+"""Resolved interfaces, by the part of a Model and its graph that decides them."""
 
 
 def lower_model_document(
