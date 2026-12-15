@@ -320,6 +320,28 @@ def test_wheel_build_rejects_dirty_source(
     assert "must be built from a clean source checkout" in result.stderr
 
 
+@pytest.mark.distribution("A real editable install builds from a source checkout with uncommitted changes.")
+def test_an_editable_install_of_a_dirty_source_builds_and_names_the_checkouts_revision(tmp_path: Path) -> None:
+    """Caught: a project that installs a Feedbax checkout as editable cannot be opened while the checkout has changes,
+    unless uv kept a build from when it had none."""
+    source = tmp_path / "dirty-source"
+    _run(["git", "clone", "--quiet", str(Path(__file__).resolve().parents[1]), str(source)], cwd=tmp_path)
+    (source / "feedbax" / "untracked.txt").write_text("")
+    environment = tmp_path / "environment"
+    _run(["uv", "venv", "--python", sys.executable, str(environment)], cwd=tmp_path)
+    python = environment / "bin" / "python"
+    installed = _run(
+        ["uv", "pip", "install", "--python", str(python), "--no-deps", "--editable", str(source)],
+        cwd=tmp_path, check=False, extra_env={"UV_CACHE_DIR": str(tmp_path / "uv-cache")},
+    )
+    assert installed.returncode == 0, installed.stderr
+    probe = "from feedbax.revision import resolve_feedbax_provenance as p; found = p(); print(found.revision, found.dirty)"
+    head = _run(["git", "rev-parse", "HEAD"], cwd=source).stdout.strip()
+    dependencies = str(Path(pytest.__file__).resolve().parent.parent)
+    observed = _run([str(python), "-c", f"import sys; sys.path.append({dependencies!r}); {probe}"], cwd=tmp_path)
+    assert observed.stdout.split() == [head, "True"]
+
+
 @pytest.mark.distribution("A real sdist and the wheel built from it carry the checkout's verified identity.")
 def test_git_sdist_wheel_preserves_exact_verified_identity(
     sdist_distribution: tuple[Path, Path, str],
