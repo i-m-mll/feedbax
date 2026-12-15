@@ -13,14 +13,14 @@ from feedbax.contracts.project_resolution import diagnostic_refusal
 from feedbax.contracts.model_attachment import MODEL_ATTACHMENTS, MODEL_DIFFERENCE_BATCHES, AttachmentDifference
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import (
-    STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument,
+    STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument, authored_model_payload, model_keyed_collection,
 )
 from feedbax.contracts.model_edit import (
     AxisValueRuns, EvaluateModelRequest, ListedRuns, EvaluateModelState,
     VariantRuns, StudioEvaluateValueSource, StudioStepNameReference,
 )
 from feedbax.contracts.project import (
-    LoadedModelDocument, Project, member_name,
+    Differences, LoadedModelDocument, Project, diff, member_name,
 )
 from feedbax.planner.project_plan import EVALUATION_MODEL, ProjectPlan, RunKey, SelectedRunDefinition
 from feedbax.contracts.project_io import project_declaration_name
@@ -58,6 +58,10 @@ class EvaluateReading:
     state: EvaluateModelState
     model: ModelDocument | None
     """The effective Model in the compiler's form."""
+    subject: ModelDocument | None
+    """The Model the subject's values were learned in."""
+    changes: Differences
+    """What the Model that runs changes of ``subject``, before the run's own Model differences."""
 
 
 def read_evaluate_model(
@@ -88,6 +92,8 @@ def read_evaluate_model(
     )
     differences = tuple(record for batch in effective.values() for record in batch)
     resolved = None
+    named = None
+    trained = None
     source = None
     field_sources = {}
 
@@ -102,11 +108,12 @@ def read_evaluate_model(
             raise ProjectFolderInvalid("The selected run does not use this Model.")
         own = selected_model(definition, read)
         try:
-            base = _authored_model(own, components) if own is not None else pinned_model_labels(
-                definition.pinned_model, authored_pinned_model(selected.variant_projects[key.variant], read, regions),
+            trained = pinned_model_labels(
+                definition.pinned_model, authored_pinned_model(selected.variant_projects[key.variant], subject, regions),
             )
+            named = _authored_model(own, components) if own is not None else trained
             resolved = resolve_effective_model(
-                base, components, lower_model_difference_values(base, components, differences), functions=functions,
+                named, components, lower_model_difference_values(named, components, differences), functions=functions,
             )
         except ValueError as error:
             problems.append(located(ProjectDiagnostic(
@@ -127,14 +134,16 @@ def read_evaluate_model(
             read = row.document_ids.get(EVALUATION_MODEL)
             if model_document is not None and read != model_document:
                 raise ProjectFolderInvalid("The selected run does not use this Model.")
+            learned = selected_model(train, document) if document else None
             content = selected_model(definition, read) if read else None
-            if content is None and document and document == read:
-                content = selected_model(train, document)
+            if content is None and document == read:
+                content = learned
             if content is not None:
                 try:
-                    base = _authored_model(content, components)
+                    trained = _authored_model(learned, components) if learned is not None else None
+                    named = _authored_model(content, components)
                     resolved = resolve_effective_model(
-                        base, components, lower_model_difference_values(base, components, differences),
+                        named, components, lower_model_difference_values(named, components, differences),
                         functions=functions,
                     )
                 except ValueError as error:
@@ -165,7 +174,7 @@ def read_evaluate_model(
             diagnostic_refusal(problem, declaration=project_declaration_name(project_id))
             for problem in problems
         ],
-    ), resolved)
+    ), resolved, trained, _model_changes(trained, named, components))
 
 
 def authored_pinned_model(
@@ -182,6 +191,17 @@ def authored_pinned_model(
 
 def _authored_model(content: object, components: ComponentRegistry) -> ModelDocument:
     return StoredModelDocument.model_validate(content).lower(components)
+
+
+def _model_changes(
+    before: ModelDocument | None, after: ModelDocument | None, components: ComponentRegistry,
+) -> Differences:
+    if before is None or after is None or before == after:
+        return {}
+    return diff(
+        authored_model_payload(before, components), authored_model_payload(after, components),
+        keyed_collection=model_keyed_collection,
+    )
 
 
 def _editable(plan: ProjectPlan, key: RunKey, body: EvaluateModelRequest, *, has_problem: bool) -> bool:

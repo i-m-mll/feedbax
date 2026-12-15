@@ -84,6 +84,19 @@ it('draws the step and the seed for a subject listing two Train steps swept over
   expect(runColumns(step, step.runs).map(({ id }) => id).sort()).toEqual(['model', 'seed']);
 });
 
+it('draws a run that cannot run, and so has no edge, with the Train step the other runs on its member read', () => {
+  const copies = [1, 2].map((copy) => ({ value_id: `run-${copy}`, label: null, value: copy, axis_value: `run-${copy}` }));
+  const rows = ['train-a', 'train-b'].flatMap((train) => copies.map((run) => row('evaluate', `${train}-${run.value_id}`, {
+    coordinates: { run }, input_axes: { subject: { value_id: train, label: train, carries: [], axis_value: train } },
+  })));
+  const edges = rows.filter(({ coordinates }) => coordinates.run.value === 1).map((to) => ({
+    from_key: { variant: 'base', step: to.input_axes!.subject.value_id, row: 'seed=0' }, to_key: to.key,
+  }));
+  const step = evaluateStep(['train-a', 'train-b'], rows, edges);
+  expect(step.sweeps.map(({ id }) => id).sort()).toEqual(['model', 'run']);
+  expect(step.runs.map(({ values }) => values.model)).toEqual(['train-a', 'train-a', 'train-b', 'train-b']);
+});
+
 it('draws the rank of a Best subject, which nothing the members carry tells apart', () => {
   const step = evaluateStep(['train'], [1, 2].map((rank) => row('evaluate', `subject=rank-${rank}`, {
     input_axes: { subject: { value_id: `rank-${rank}`, label: `Best ${rank}`, carries: [], axis_value: `rank-${rank}` } },
