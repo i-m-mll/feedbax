@@ -27,6 +27,7 @@ from tests.support.journey import (
     relocate, run_reference, write_code,
 )
 from feedbax.persistence.request_restatement import SET_ASIDE, _substituted
+from feedbax.validity.source import plugin_packages
 from tests.support.store_format import old_summaries, format_four, format_one, format_three, release_product
 
 ROW = "conditions@mass=nominal--model=default"
@@ -1124,7 +1125,9 @@ FIRST_RUNS: dict[str, Callable[[Journey], object]] = {
 @pytest.fixture(scope="session")
 def journey_code(tmp_path_factory) -> None:
     """The project's own code, written once for the session; each fixture that starts a process of the journey puts it
-    on the paths while it does (`code_installed`)."""
+    on the paths while it does (`code_installed`). The process has read the installed plugins before, as it has when
+    other tests ran in it first, so a worker that keeps that reading records no file the project's code reads."""
+    plugin_packages()
     install_code(tmp_path_factory.mktemp("journey-code"))
 
 
