@@ -3147,7 +3147,7 @@ def _light_history(
     current = next((attempt for attempt in reversed(attempts) if attempt.light_success is not None), None)
     addressed = jobs.by_address.get(plan_attempt_key(key), ())
     prior = next((attempt for attempt in reversed(addressed) if (
-        attempt.light_success is not None and attempt != current
+        attempt.light_success is not None and (current is None or attempt.job_id != current.job_id)
     )), None) or _superseded(view, current)
     changed = None
     if prior is not None and not attempts:
