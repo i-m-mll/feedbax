@@ -1,6 +1,7 @@
 """Profile one saved edit of an open project: what it recomputes, checks and sends, and where its time goes.
 
     uv run python -m scripts.edit_profile [PROJECT_FOLDER EDITS] [--rounds 3] [--part backend|window]
+    uv run python -m scripts.edit_profile [PROJECT_FOLDER] --part steps [--pace 4 0.25]
 
 EDITS is a JSON file that names each edit by the file of the number it changes and the keys that lead to it:
 ``{"evaluate": ["steps/cost.json", ["sweep", "axes", "noise", "values", 0]]}``. Without a folder, the project is
@@ -22,6 +23,10 @@ backend do: the window's two reads of the new revision, and its step events, eac
 
 The window part is the browser test `web/e2e/studio/edit-profile.spec.ts`, which times the same edits in a real window,
 from the save to the last row drawn, with the page's own work by part.
+
+The steps part edits nothing. The browser test `web/e2e/studio/open-steps.spec.ts` opens each step of the project in
+turn, one every ``--pace`` seconds, and reports by route the requests the page made, the time each took to answer, the
+CPU seconds its handler spent, and how many the page gave up and what those still cost.
 
 Instructions hardly change with the machine's load; times do. macOS alone counts instructions.
 """
@@ -328,19 +333,21 @@ def _backend(source: Path | None, edits: Path | None, rounds: int) -> dict[str, 
 
 def _window(source: Path | None, edits: Path | None, rounds: int, interpreter: Path) -> dict[str, list[Measured]]:
     """Each edit's measures in a real window, by round."""
+    asked = {"ROUNDS": str(rounds)} | ({"EDITS": str(edits)} if edits is not None else {})
+    return _browser("edit-profile.spec.ts", source, interpreter, asked)
+
+
+def _browser(spec: str, source: Path | None, interpreter: Path, asked: dict[str, str]) -> Any:
+    """What the browser test ``spec`` reports of the project, with ``asked`` as its `FEEDBAX_EDIT_PROFILE_` variables."""
     with tempfile.TemporaryDirectory(prefix="edit-profile-") as scratch:
-        report = Path(scratch) / "window.json"
-        environment = os.environ | {
-            "FEEDBAX_STUDIO_TIER": "release", "FEEDBAX_EDIT_PROFILE_REPORT": str(report),
-            "FEEDBAX_EDIT_PROFILE_ROUNDS": str(rounds),
+        report = Path(scratch) / "report.json"
+        environment = os.environ | {"FEEDBAX_STUDIO_TIER": "release"} | {
+            f"FEEDBAX_EDIT_PROFILE_{name}": value for name, value in (asked | {"REPORT": str(report)}).items()
         }
         if source is not None:
-            environment |= {
-                "FEEDBAX_STUDIO_E2E_PYTHON": str(interpreter), "FEEDBAX_EDIT_PROFILE_PROJECT": str(source),
-                "FEEDBAX_EDIT_PROFILE_EDITS": str(edits),
-            }
+            environment |= {"FEEDBAX_STUDIO_E2E_PYTHON": str(interpreter), "FEEDBAX_EDIT_PROFILE_PROJECT": str(source)}
         subprocess.run(
-            ["bun", "scripts/run-browser-tests.ts", "--config", "playwright.studio.config.ts", "edit-profile.spec.ts"],
+            ["bun", "scripts/run-browser-tests.ts", "--config", "playwright.studio.config.ts", spec],
             cwd=_CHECKOUT / "web", env=environment, check=True, stdout=sys.stderr,
         )
         return json.loads(report.read_text())
@@ -378,23 +385,52 @@ def _report(title: str, measured: dict[str, list[Measured]]) -> None:
             print(f"  {item:36}{cells}")
 
 
+def _report_steps(found: dict) -> None:
+    requests = found["requests"]
+    print(f"\n{found['steps']} steps opened, one every {found['pace']:g} s, in {found['opening']:.0f} s")
+    print(f"  {'route':36}{'asked':>7}{'median s':>10}{'max s':>8}{'CPU s':>8}{'given up':>10}{'their CPU s':>13}")
+    routes: dict[str, list[dict]] = {}
+    for each in requests:
+        routes.setdefault(each["route"], []).append(each)
+
+    def spent(of: list[dict]) -> float:
+        return sum(each.get("cpu", 0) for each in of)
+
+    for route, of in sorted([*routes.items(), ("all", requests)], key=lambda item: -spent(item[1])):
+        waits = [each["answered"] - each["asked"] for each in of if "answered" in each]
+        left = [each for each in of if "abandoned" in each]
+        print(
+            f"  {route:36}{len(of):>7}{median(waits) if waits else 0:>10.2f}{max(waits, default=0):>8.2f}"
+            f"{spent(of):>8.1f}{len(left):>10}{spent(left):>13.1f}"
+        )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("project", type=Path, nargs="?", help="a project folder; its saved results are not copied")
     parser.add_argument("edits", type=Path, nargs="?", help="a JSON file of its edits")
     parser.add_argument("--rounds", type=int, default=3)
-    parser.add_argument("--part", choices=("backend", "window"), help="measure only this part")
+    parser.add_argument("--part", choices=("backend", "window", "steps"), help="measure only this part")
+    parser.add_argument("--pace", type=float, nargs="+", default=[4, 0.25], help="seconds between the steps opened")
+    parser.add_argument("--json", type=Path, help="a folder for what each pace of the steps part measured")
     parser.add_argument("--measure", action="store_true", help=argparse.SUPPRESS)
     arguments = parser.parse_args()
     source = arguments.project.resolve() if arguments.project is not None else None
     edits = arguments.edits.resolve() if arguments.edits is not None else None
-    if (source is None) != (edits is None):
+    if arguments.part != "steps" and (source is None) != (edits is None):
         parser.error("a project folder needs a file of its edits")
     if arguments.measure:
         print(json.dumps(_backend(source, edits, arguments.rounds)))
         return 0
     interpreter = _interpreter(source) if source is not None else Path(sys.executable)
     print(f"Feedbax {_CHECKOUT}, project {source or f'edited_project{FIXTURE}'}")
+    if arguments.part == "steps":
+        for pace in arguments.pace:
+            found = _browser("open-steps.spec.ts", source, interpreter, {"PACE": str(round(pace * 1000))})
+            _report_steps(found)
+            if arguments.json is not None:
+                (arguments.json / f"steps-{pace:g}.json").write_text(json.dumps(found))
+        return 0
     if arguments.part != "window":
         _report("The backend", _child(interpreter, source, edits, arguments.rounds))
     if arguments.part != "backend":
