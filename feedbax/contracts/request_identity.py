@@ -24,7 +24,7 @@ from feedbax.contracts._request_codec import (
     same_typed_value,
 )
 from feedbax.contracts.base import sha256_bytes
-from feedbax.contracts.identity import Identified, content_digest
+from feedbax.contracts.identity import Identified, content_digest, freeze_json
 from feedbax.contracts.canonical_json import (
     CanonicalJsonError,
     canonical_json_v2_bytes,
@@ -508,9 +508,9 @@ def _restore_request(
             raise ValueError("Invalid stored request params")
         restored = decode(spec_payload | {"params": {}}, descriptor.spec_type, fields)
         spec = descriptor.spec_type.model_validate_json(json.dumps(restored))
-        return kind, spec.model_copy(update={"params": {
+        return kind, spec.model_copy(update={"params": freeze_json({
             name: _shared_parameter(value) for name, value in params.items()
-        }}), inputs
+        })}), inputs
     if descriptor.spec_type not in (DocumentTrainingRequestSpec, SynthesisRequestSpec):
         restored = decode(spec_payload, descriptor.spec_type, fields)
         return kind, descriptor.spec_type.model_validate_json(json.dumps(restored)), inputs
@@ -529,7 +529,7 @@ def _restore_request(
     spec = descriptor.spec_type.model_validate_json(json.dumps(restored))
     assert isinstance(spec, (DocumentTrainingRequestSpec, SynthesisRequestSpec))
     projection = restored["trial_documents"]
-    trial = _RestoredTrial(projection, _shared_trial_documents(spec.trial_documents, projection))
+    trial = _RestoredTrial(freeze_json(projection), _shared_trial_documents(spec.trial_documents, projection))
     _RESTORED_TRIALS.put(trial_key, trial)
     return kind, spec.model_copy(update={"trial_documents": trial.documents}), inputs
 
@@ -547,9 +547,9 @@ def _shared_parameter(value: JsonValue) -> JsonValue:
         return value
     digest = sha256(to_json(value)).digest()
     if (found := _PARAMETERS.get(digest)) is None:
-        found = list(map(_shared_item, value)) if isinstance(value, list) else {
+        found = freeze_json(list(map(_shared_item, value)) if isinstance(value, list) else {
             name: _shared_item(item) for name, item in value.items()
-        }
+        })
         _PARAMETERS.put(digest, found)
     return found
 
@@ -559,7 +559,7 @@ def _shared_item(item: JsonValue) -> JsonValue:
         return item
     digest = sha256(to_json(item)).digest()
     if (found := _PARAMETERS.get(digest)) is None:
-        _PARAMETERS.put(digest, found := item)
+        _PARAMETERS.put(digest, found := freeze_json(item))
     return found
 
 

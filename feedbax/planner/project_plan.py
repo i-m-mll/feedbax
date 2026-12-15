@@ -34,7 +34,7 @@ from feedbax.contracts.expression_values import (
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, FigureDocument, PlotlyFigurePort
 from feedbax.contracts.intent_diff import first_request_change
 from feedbax.contracts.graph import GraphSpec
-from feedbax.contracts.identity import content_digest, content_key, optional_digest, read_payload
+from feedbax.contracts.identity import content_digest, content_key, freeze_json, optional_digest, read_payload
 from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE, LOADED_MODEL_SCHEMA_ID, ImportedModelSource
 from feedbax.contracts.model_address import AttachmentElement, ComponentElement, FieldElement, ModelAddress, WireElement
 from feedbax.contracts.model_attachment import MODEL_ATTACHMENTS, MODEL_DIFFERENCE_BATCHES, SetField
@@ -1082,11 +1082,11 @@ def _lower_evaluation_task_edits(
         if edit.path == "task":
             origins.clear()
         origins[tuple(edit.path.split("."))] = origin
-    graph_edits = [edit.model_dump(mode="json", exclude_unset=True) for _, edit in edits
+    graph_edits = [edit.encoded(stated=True) for _, edit in edits
                    if edit.path.partition(".")[0] != "task"]
     if lowered != base:
-        graph_edits.insert(0, {"op": "replace", "path": "task", "value": lowered.model_dump(mode="json")})
-    return raw | {"variation": graph_edits}, origins, resolved if isinstance(resolved, StoredTaskDocument) else None
+        graph_edits.insert(0, {"op": "replace", "path": "task", "value": lowered.encoded()})
+    return raw | {"variation": freeze_json(graph_edits)}, origins, resolved if isinstance(resolved, StoredTaskDocument) else None
 
 
 def _restore_evaluation_task_origins(
@@ -3119,7 +3119,8 @@ def _encode_row(
             params_from["variation"] = settings.variation
 
             def patch_value(edit: OverridePatch) -> Payload:
-                return edit.model_dump(mode="json", exclude={"value"} if edit.op == "remove" else None)
+                # A removal states its path and its operation, and no value.
+                return edit.encoded(stated=edit.op == "remove")
 
             variation = (
                 {name: patch_value(edit) for name, edit in settings.variation.items()}
@@ -3128,7 +3129,7 @@ def _encode_row(
             params = spec.params | {"trial_policy": settings.trial_policy, "variation": variation}
             if not settings.input_bindings:
                 params.pop("input_bindings", None)
-            spec = spec.model_copy(update={"params": params})
+            spec = spec.model_copy(update={"params": freeze_json(params)})
         if isinstance(spec, (DocumentTrainingRequestSpec, SynthesisRequestSpec)):
             from feedbax.compiler.model_document import complete_model_fields
 
@@ -4853,7 +4854,7 @@ class _Compiler:
             task = read_payload(StoredTaskDocument, content)
             selected = StoredTaskDocument.from_lowered(
                 add_to_task(task.lower(), row.task_additions), validation_trials=task.validation_trials,
-            ).model_dump(mode="json", exclude_unset=True)
+            ).encoded(stated=True)
         except ValueError as error:
             return ProjectDiagnostic(
                 ResolutionCode.INVALID_PAYLOAD, path, diagnostic_detail(error), key.step, row=key.row, variant=key.variant,
@@ -5019,7 +5020,7 @@ class _Compiler:
 
         def lower_resolved(resolved: ResolvedStep, reader, previous) -> _LoweredRow:
             fields = resolved.set_fields
-            payload = resolved.payload
+            payload = freeze_json(resolved.payload)
             self.followed_payloads.setdefault(key, payload)
             document_ids = MappingProxyType(resolved.document_ids)
             document_uses = resolved.document_uses
@@ -5925,11 +5926,11 @@ class _Compiler:
                 if edit.path == "task" and edit.op == "replace":
                     task = edit.value
                 else:
-                    remaining.append(edit.model_dump(mode="json", exclude_unset=True))
+                    remaining.append(edit.encoded(stated=True))
             if candidate.request_id in candidate_tasks and not same_typed_value(candidate_tasks[candidate.request_id], task):
                 return problem(f"Best candidate {name} is the Train request of another candidate but has another Task.")
             candidate_tasks[candidate.request_id] = task
-            lowered = lowered | {"params": lowered["params"] | {"variation": remaining}}
+            lowered = lowered | {"params": lowered["params"] | {"variation": freeze_json(remaining)}}
             if common is not None and not same_typed_value(common, lowered):
                 return problem(f"Best candidate {name} resolves a different Evaluate definition or trial order.")
             common = lowered
@@ -6221,9 +6222,9 @@ class _Compiler:
                     ("task edit", content_key(evaluated_task), content_key(step)), read,
                     lambda _: OverridePatch(path="task", op="replace", value=evaluated_task.for_execution(
                         step_seconds=step,
-                    ).model_dump(mode="json")),
+                    ).encoded()),
                 ))
-            stored = [edit.model_dump(mode="json", exclude_unset=True) for edit in variation]
+            stored = freeze_json([edit.encoded(stated=True) for edit in variation])
             return attached, labels, variation, stored
 
         # The lowering adds the labels of what it adds to the Task; rows that share it add the same.
@@ -8353,7 +8354,7 @@ class _Compiler:
         if row is None or isinstance(template, ProjectDiagnostic):
             return None
         resolved = self.resolve_row(template, key, row, None, check_requires=False)
-        return resolved.payload if isinstance(resolved, ResolvedStep) else None
+        return freeze_json(resolved.payload) if isinstance(resolved, ResolvedStep) else None
 
     def followed_value(
         self, inputs: Mapping[str, tuple[PlannedInput, ...]], value: FollowedValue,
