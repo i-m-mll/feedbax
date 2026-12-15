@@ -1,4 +1,4 @@
-.PHONY: test test-release check lint lint-fatal typecheck format test-record compile-profile first-read-profile
+.PHONY: test test-release check lint lint-fatal typecheck format test-record compile-profile first-read-profile edit-profile
 
 BASE ?= $(shell git merge-base HEAD develop)
 
@@ -33,3 +33,6 @@ compile-profile:
 
 first-read-profile:
 	uv run --no-sync python scripts/first_read_profile.py $(FOLDER) $(ARGS)
+
+edit-profile:
+	uv run --no-sync python -m scripts.edit_profile $(PROJECT) $(EDITS) $(ARGS)

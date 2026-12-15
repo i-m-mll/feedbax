@@ -1,8 +1,8 @@
 """A Studio browser test's Service at the test's own home, and the backends it starts.
 
-``python -m <entry> service --home H [--frontend F] --jax-cache C --ready-fd D`` claims the new home ``H``, seeds its
+``python -m <entry> service --home H [--frontend F] [--backend-python P] --jax-cache C --ready-fd D`` claims the new home ``H``, seeds its
 JAX cache from ``C`` and serves the Service there, as the native client starts the installed one, with ``entry`` as the
-module each backend runs. It writes the Service's control socket to ``D`` once the Service answers. Once the Service
+module each backend runs, and ``P``, by default this interpreter, as what runs it. It writes the Service's control socket to ``D`` once the Service answers. Once the Service
 ends it ends the home's Host and the Host's workers, adds the home's new JAX cache entries to ``C`` and removes ``H``.
 It ends when the test runner named by ``FEEDBAX_OWNER_PID`` exits.
 
@@ -130,6 +130,7 @@ def _service(entry: str, arguments: list[str]) -> None:
     parser = argparse.ArgumentParser(prog=f"{entry} service")
     parser.add_argument("--home", type=Path, required=True)
     parser.add_argument("--frontend", type=Path, help="the built Studio to serve; none when Vite serves it")
+    parser.add_argument("--backend-python", help="the interpreter of the backends and the Host")
     parser.add_argument("--jax-cache", type=Path, required=True)
     parser.add_argument("--ready-fd", type=int, required=True, help="where to write the control socket once ready")
     args = parser.parse_args(arguments)
@@ -150,6 +151,9 @@ def _service(entry: str, arguments: list[str]) -> None:
         service = ["--home", str(home), "serve", "--owner-fd", str(lock)]
         if args.frontend is not None:
             service += ["--frontend", str(args.frontend)]
+        if args.backend_python is not None:
+            # The Service outside a release starts its backends and its Host with its own interpreter.
+            sys.executable = args.backend_python
         main(service, backend_entry=entry)
 
 

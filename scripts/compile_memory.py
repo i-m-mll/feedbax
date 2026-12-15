@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 import gc
 from hashlib import sha256
@@ -140,35 +140,28 @@ def _in_use() -> int | None:
     return statistics[1]
 
 
-def _open(source: Source, root: Path, edit: tuple[str, str] | None) -> tuple[Path, Callable[[int], None]]:
-    """A copy of ``source`` in ``root``, and what saves its edit of a given number."""
-    if not isinstance(source, Path):
-        from tests.support.compile_projects import many_models
-        from tests.support.saved_project import save_project
-
-        project, folder = many_models(*source), root / "many"
-
-        def save(number: int) -> None:
-            project.steps["evaluate-0"].sweep.axes["mass"].values[0] = 3 + number / 64
-            save_project(folder, project)
-
-        save(0)
-        return folder, save
-    from feedbax.file_feed import process_files
-
+def project_copy(source: Path, root: Path) -> Path:
+    """A copy of project folder ``source`` in ``root``, without its saved results."""
     (declaration,) = source.glob("*.feedbax")
     store = json.loads(declaration.read_text())["store"]
-    folder = root / source.name
-    shutil.copytree(source, folder, ignore=lambda at, _: {store} if Path(at) == source else set())
-    file, member = folder / edit[0], [int(part) if part.isdigit() else part for part in edit[1].split(".")]
+    return Path(shutil.copytree(
+        source, root / source.name, ignore=lambda at, _: {store} if Path(at) == source else set(),
+    ))
+
+
+def number_edit(file: Path, member: Sequence[str | int]) -> Callable[[int], None]:
+    """What saves the edit of a given number: it writes a new number at ``member``, the keys and places that lead
+    to it in ``file``, and returns once this process has heard of the change."""
+    from feedbax.file_feed import process_files
+
     content = json.loads(file.read_text())
     at = content
     for part in member[:-1]:
         at = at[part]
     first = at[member[-1]]
 
-    def write(number: int) -> None:
-        at[member[-1]] = first + number / 65536
+    def save(number: int) -> None:
+        at[member[-1]] = first + (number if isinstance(first, int) else number / 65536)
         files, follower = process_files()
         names = [str(file), str(file.parent.resolve() / file.name)]
         with files.handle() as handle:
@@ -177,7 +170,22 @@ def _open(source: Source, root: Path, edit: tuple[str, str] | None) -> tuple[Pat
             _, cursor = handle.read(set(names))
         assert follower.delivered(cursor, 30)
 
-    return folder, write
+    return save
+
+
+def _open(source: Source, root: Path, edit: tuple[str, str] | None) -> tuple[Path, Callable[[int], None]]:
+    """A copy of ``source`` in ``root``, and what saves its edit of a given number."""
+    if isinstance(source, Path):
+        assert edit is not None
+        folder = project_copy(source, root)
+    else:
+        from tests.support.compile_projects import many_models
+        from tests.support.saved_project import save_project
+
+        folder, edit = save_project(root / "many", many_models(*source)), ("steps/evaluate-0.json", "sweep.axes.mass.values.0")
+    return folder, number_edit(
+        folder / edit[0], [int(part) if part.isdigit() else part for part in edit[1].split(".")],
+    )
 
 
 def _read_after_edits(source: Source, edits: int, edit: tuple[str, str] | None, collect: bool) -> dict:

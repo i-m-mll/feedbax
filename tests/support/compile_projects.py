@@ -289,3 +289,15 @@ def many_models(steps: int, entries: int, seeds: int, masses: int) -> Project:
             "sweep": {"axes": {"run": {"input": "states"}}},
         }
     return Project.model_validate({"documents": documents, "steps": authored})
+
+
+def edited_project(steps: int, entries: int, seeds: int, masses: int) -> tuple[Project, dict[str, tuple[str, list[str | int]]]]:
+    """`many_models`, whose last Analyze has a document of its own, and one number of a Train, an Evaluate and that
+    Analyze, each by the file that holds it and the keys that lead to it: what `scripts/edit_profile.py` edits."""
+    project = many_models(steps, entries, seeds, masses).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    project["steps"][f"velocity-{steps - 1}"]["base"] = {"document": "wide-analysis"}
+    return Project.model_validate(project), {
+        "train": ("steps/train.json", ["base", "inline", "training_config", "n_batches"]),
+        "evaluate": ("steps/evaluate-0.json", ["sweep", "axes", "mass", "values", 0]),
+        "analyze": ("documents/wide-analysis.json", ["differences", "/operations/summarize/params/bounds_scale", "value"]),
+    }

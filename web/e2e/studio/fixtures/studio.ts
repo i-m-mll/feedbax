@@ -147,6 +147,8 @@ export async function launchStudio(backend: StudioBackend, frontend: StudioFront
     return () => logs(home, logPath).map((path) => readFileSync(path).subarray(sizes.get(path) ?? 0).toString()).join('');
   };
   const python = join(repo, '.venv', 'bin', 'python');
+  // A project that needs its own packages is served by its own interpreter, as `scripts/edit_profile.py` asks.
+  const backendPython = process.env.FEEDBAX_STUDIO_E2E_PYTHON;
   const dist = process.env.FEEDBAX_STUDIO_E2E_DIST;
   if (frontend === 'preview' && dist === undefined) throw new Error('The Studio global setup did not build the frontend');
   const jaxCache = process.env.FEEDBAX_STUDIO_E2E_JAX_CACHE;
@@ -155,6 +157,7 @@ export async function launchStudio(backend: StudioBackend, frontend: StudioFront
   const service = spawn(python, [
     '-B', '-m', backendModules[backend], 'service', '--home', home, '--jax-cache', jaxCache, '--ready-fd', '3',
     ...(frontend === 'preview' ? ['--frontend', dist!] : []),
+    ...(backendPython !== undefined ? ['--backend-python', backendPython] : []),
   ], {
     cwd: repo,
     env: { ...pythonEnvironment, FEEDBAX_OWNER_PID: String(process.pid), FEEDBAX_STUDIO_TEST_HOME: home },
