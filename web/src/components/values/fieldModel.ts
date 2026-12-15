@@ -338,7 +338,7 @@ export function completions(model: FieldModel, before: string): { token: string;
       mark: model.nameMarks?.get(id),
     }));
   const functions = model.functions.filter(({ id }) => id.toLowerCase().startsWith(lower))
-    .map(({ id, signature }) => ({ id: 'function:' + id, insert: id + '(', label: id, detail: signature }));
+    .map(({ id, signature, max_args }) => ({ id: 'function:' + id, insert: max_args === 0 ? id : id + '(', label: id, detail: signature }));
   return { token, items: [...names, ...functions] };
 }
 
@@ -369,7 +369,7 @@ export function parameterLabel(info: StudioFieldFunction, index: number) {
  */
 export function withFunction(draft: CallDraft, info: StudioFieldFunction): CallDraft {
   const kept = info.max_args === null ? draft.args : draft.args.slice(0, info.max_args);
-  const needed = Math.max(info.min_args, 1);
+  const needed = info.max_args === 0 ? 0 : Math.max(info.min_args, 1);
   return { function: info.id, args: kept.length >= needed ? kept : [...kept, ...Array.from({ length: needed - kept.length }, () => undefined)] };
 }
 

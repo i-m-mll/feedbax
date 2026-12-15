@@ -65,6 +65,29 @@ def _unit(reason: str) -> SignatureError:
     return SignatureError(ProblemCode.UNIT_MISMATCH, reason)
 
 
+def _on_argument(error: SignatureError, index: int) -> SignatureError:
+    return replace(error, path=("args", index))
+
+
+_ANGLE_MIXES = {
+    "add": "added", "sub": "subtracted",
+    **dict.fromkeys(("lt", "le", "gt", "ge", "eq", "ne"), "compared"),
+}
+
+
+def _unequal(operation: str | None, args: tuple[ValueType, ...]) -> SignatureError:
+    dimensions = [arg.dimensions for arg in args]
+    if operation in _ANGLE_MIXES and sorted(dimensions, key=ANGLE.__eq__) == [DIMENSIONLESS, ANGLE]:
+        return _on_argument(
+            _unit(
+                f"An angle and a plain number cannot be {_ANGLE_MIXES[operation]}. Write the number as an angle, "
+                "such as `90deg` or `1.5 rad`, or divide the angle by `1 rad`."
+            ),
+            dimensions.index(DIMENSIONLESS),
+        )
+    return _unit("Arguments require equal dimensions.")
+
+
 def _elementwise(
     args: tuple[ValueType, ...],
     _kwargs: Mapping[str, ValueType],
@@ -81,7 +104,7 @@ def _elementwise(
         return _type("Argument shapes differ.")
     unit = args[0].dimensions
     if dimensions == "same" and any(arg.dimensions != unit for arg in args[1:]):
-        return _unit("Arguments require equal dimensions.")
+        return _unequal(operation, args)
     if dimensions == "dimensionless" and any(arg.dimensions != DIMENSIONLESS for arg in args):
         return _unit("Expected dimensionless arguments.")
     if dimensions in ("product", "quotient"):
@@ -163,9 +186,11 @@ def _where(
 
 
 def _equality(
-    args: tuple[ValueType, ...], kwargs: Mapping[str, ValueType]
+    operation: str, args: tuple[ValueType, ...], kwargs: Mapping[str, ValueType]
 ) -> ValueType | SignatureError:
-    return _elementwise(args, kwargs, base=_BOOL, boolean=all(arg.base == _BOOL for arg in args))
+    return _elementwise(
+        args, kwargs, base=_BOOL, boolean=all(arg.base == _BOOL for arg in args), operation=operation,
+    )
 
 
 def _norm(
@@ -178,6 +203,79 @@ def _norm(
     if isinstance(result, SignatureError):
         return result
     return ValueType(base=_REAL, dimensions=result.dimensions.raised(power))
+
+
+def _calculator(
+    args: tuple[ValueType, ...],
+    _kwargs: Mapping[str, ValueType],
+    *,
+    angle: bool = False,
+    result: Dimensions = DIMENSIONLESS,
+) -> ValueType | SignatureError:
+    """The type of an elementwise function of one number without units, or of an angle where ``angle``."""
+    (value,) = args
+    if value.base == _BOOL:
+        return _on_argument(_type("Expected a numeric argument."), 0)
+    if value.dimensions != DIMENSIONLESS and not (angle and value.dimensions == ANGLE):
+        return _on_argument(
+            _unit("Expected an angle or a number without units." if angle else "Expected a number without units."), 0
+        )
+    return ValueType(base=_REAL, shape=value.shape, dimensions=result)
+
+
+def _halved(dimensions: Dimensions) -> Dimensions | None:
+    """The dimensions whose square is ``dimensions``, if their exponents are whole."""
+    powers = dimensions.model_dump()
+    if any(exponent % 2 for exponent in powers.values()):
+        return None
+    return Dimensions(**{name: exponent // 2 for name, exponent in powers.items()})
+
+
+def _sqrt(
+    args: tuple[ValueType, ...], _kwargs: Mapping[str, ValueType]
+) -> ValueType | SignatureError:
+    (value,) = args
+    if value.base == _BOOL:
+        return _on_argument(_type("Expected a numeric argument."), 0)
+    if (dimensions := _halved(value.dimensions)) is None:
+        return _on_argument(_unit("The square root of this unit has no whole exponents."), 0)
+    return ValueType(base=_REAL, shape=value.shape, dimensions=dimensions)
+
+
+def _sign(
+    args: tuple[ValueType, ...], _kwargs: Mapping[str, ValueType]
+) -> ValueType | SignatureError:
+    (value,) = args
+    if value.base == _BOOL:
+        return _on_argument(_type("Expected a numeric argument."), 0)
+    return ValueType(base=value.base, shape=value.shape)
+
+
+def _arctangent(
+    args: tuple[ValueType, ...], kwargs: Mapping[str, ValueType]
+) -> ValueType | SignatureError:
+    result = _elementwise(args, kwargs, base=_REAL)
+    if isinstance(result, SignatureError):
+        return _on_argument(result, 1)
+    return ValueType(base=_REAL, shape=result.shape, dimensions=ANGLE)
+
+
+def _vector_product(
+    args: tuple[ValueType, ...], _kwargs: Mapping[str, ValueType], *, cross: bool
+) -> ValueType | SignatureError:
+    left, right = args
+    for index, arg in enumerate(args):
+        if arg.base == _BOOL or len(arg.shape) != 1 or cross and arg.shape not in ((2,), (3,)):
+            return _on_argument(
+                _type("Expected a numeric vector of 2 or 3 components." if cross else "Expected a numeric vector."), index
+            )
+    if left.shape != right.shape:
+        return _on_argument(_type("The vectors differ in length."), 1)
+    return ValueType(
+        base=_REAL if _REAL in (left.base, right.base) else _INT,
+        shape=(3,) if cross and left.shape == (3,) else (),
+        dimensions=left.dimensions.combine(right.dimensions),
+    )
 
 
 def _polar(
@@ -256,6 +354,18 @@ def _operation(op: str, _context: CallContext, *args, **kwargs):
     import jax.numpy as jnp
 
     return getattr(jnp, op)(*args, **kwargs)
+
+
+def _real_operation(op: str, _context: CallContext, value):
+    import jax.numpy as jnp
+
+    return getattr(jnp, op)(jnp.asarray(value, dtype=jnp.result_type(value, 1.0)))
+
+
+def _pi(_context: CallContext):
+    import jax.numpy as jnp
+
+    return jnp.asarray(jnp.pi, dtype=float)
 
 
 def _power(_context: CallContext, base, exponent):
@@ -711,33 +821,6 @@ def _points(mode, context, at, values, *, over=None):
     return Evaluation(value, valid)
 
 
-def _sines_type(args, _kwargs):
-    center, amp, frequencies, phases = args
-    if any(arg.base == _BOOL for arg in args):
-        return _type("Sines requires numeric arguments.")
-    if len(frequencies.shape) != 1 or amp.shape not in ((), center.shape):
-        return _type("Sines needs a frequency vector and an amplitude compatible with the centre.")
-    if phases.shape not in (frequencies.shape, frequencies.shape + center.shape):
-        return _type("Phase must have one value or one array per frequency.")
-    if (
-        amp.dimensions != center.dimensions
-        or frequencies.dimensions != TIME.raised(-1)
-        or phases.dimensions != ANGLE
-    ):
-        return _unit(
-            "Amplitude must match the centre's units, with frequencies in Hz and phases as angles."
-        )
-    return ValueType(base=_REAL, shape=center.shape, dimensions=center.dimensions)
-
-
-def _sines(context, center, amp, frequencies, phases):
-    import jax.numpy as jnp
-
-    phase = 2 * jnp.pi * frequencies * context.axis["t"]
-    phase = phase.reshape(phase.shape + (1,) * (phases.ndim - 1))
-    return center + amp * jnp.sum(jnp.sin(phase + phases), axis=0)
-
-
 def _noise(context, mean, sd):
     import jax.numpy as jnp
     import jax.random as random
@@ -803,14 +886,18 @@ def _arithmetic_context(expected: OperandHint, known, _keywords):
 
 
 def _squared_context(expected: OperandHint, known, keywords):
-    dimensions = expected.dimensions
-    powers = dimensions.model_dump() if dimensions is not None else {}
-    operand = (
-        Dimensions(**{name: exponent // 2 for name, exponent in powers.items()})
-        if powers and all(exponent % 2 == 0 for exponent in powers.values())
-        else None
-    )
+    operand = _halved(expected.dimensions) if expected.dimensions is not None else None
     return _operand_context(OperandHint(operand, _REAL), known, keywords)
+
+
+def _root_context(expected: OperandHint, known, keywords):
+    operand = expected.dimensions.raised(2) if expected.dimensions is not None else None
+    return _operand_context(OperandHint(operand, _REAL), known, keywords)
+
+
+def _unexpected_context(_expected: OperandHint, known, keywords, *, base: ValueBase | None = None):
+    """Hints of a function whose result's unit says nothing about its operands'."""
+    return _operand_context(OperandHint(base=base), known, keywords)
 
 
 def _known_result(known, *, start=0, stop=None, power=1):
@@ -863,7 +950,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
             Function(
                 FunctionInfo(
                     id=name,
-                    signature=f"{name}({signature})",
+                    signature=name if maximum == 0 else f"{name}({signature})",
                     label=label,
                     parameters=tuple(FunctionParameter(name=item, label=text) for item, text in parameters),
                     variadic_parameter=FunctionParameter(name=variadic_parameter[0], label=variadic_parameter[1])
@@ -912,7 +999,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
             2,
             partial(
                 _elementwise, base=output, dimensions=dimensions,
-                operation=name if name in {"add", "sub", "mul"} else None,
+                operation=name,
             ),
             partial(_operation, operator),
             argument_context=_arithmetic_context
@@ -942,7 +1029,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
             name,
             operands,
             2,
-            _equality,
+            partial(_equality, name),
             partial(_operation, operator),
             result_dimensions=lambda _: DIMENSIONLESS,
             label=label,
@@ -1056,6 +1143,75 @@ def register_builtins(registry: FunctionRegistry) -> None:
             result_dimensions=lambda _: DIMENSIONLESS,
             label=label,
         )
+    add("pi", (), 0, lambda _args, _kwargs: ValueType(base=_REAL), _pi, result_dimensions=lambda _: DIMENSIONLESS, label="Pi")
+    for name, label, operator, angle, result in (
+        ("exp", "Exponential", "exp", False, DIMENSIONLESS),
+        ("log", "Natural logarithm", "log", False, DIMENSIONLESS),
+        ("log10", "Base-10 logarithm", "log10", False, DIMENSIONLESS),
+        ("sin", "Sine", "sin", True, DIMENSIONLESS),
+        ("cos", "Cosine", "cos", True, DIMENSIONLESS),
+        ("tan", "Tangent", "tan", True, DIMENSIONLESS),
+        ("asin", "Arcsine", "arcsin", False, ANGLE),
+        ("acos", "Arccosine", "arccos", False, ANGLE),
+        ("atan", "Arctangent", "arctan", False, ANGLE),
+        ("sinh", "Hyperbolic sine", "sinh", False, DIMENSIONLESS),
+        ("cosh", "Hyperbolic cosine", "cosh", False, DIMENSIONLESS),
+        ("tanh", "Hyperbolic tangent", "tanh", False, DIMENSIONLESS),
+        ("floor", "Round down", "floor", False, DIMENSIONLESS),
+        ("ceil", "Round up", "ceil", False, DIMENSIONLESS),
+        ("round", "Round to nearest", "round", False, DIMENSIONLESS),
+    ):
+        add(
+            name,
+            value,
+            1,
+            partial(_calculator, angle=angle, result=result),
+            partial(_real_operation, operator),
+            argument_context=partial(_operand_context, base=_REAL, dimensionless=True),
+            result_dimensions=lambda _, result=result: result,
+            label=label,
+        )
+    add(
+        "atan2",
+        (("y", "Y"), ("x", "X")),
+        2,
+        _arctangent,
+        partial(_operation, "arctan2"),
+        argument_context=partial(_unexpected_context, base=_REAL),
+        result_dimensions=lambda _: ANGLE,
+        label="Angle of a vector",
+    )
+    add(
+        "sqrt",
+        value,
+        1,
+        _sqrt,
+        partial(_real_operation, "sqrt"),
+        argument_context=_root_context,
+        result_dimensions=lambda known: _halved(known[0]) if known[0] is not None else None,
+        label="Square root",
+    )
+    add(
+        "sign",
+        value,
+        1,
+        _sign,
+        partial(_operation, "sign"),
+        argument_context=_unexpected_context,
+        result_dimensions=lambda _: DIMENSIONLESS,
+        label="Sign",
+    )
+    for name, label in (("dot", "Dot product"), ("cross", "Cross product")):
+        add(
+            name,
+            operands,
+            2,
+            partial(_vector_product, cross=name == "cross"),
+            partial(_operation, name),
+            argument_context=_arithmetic_context,
+            result_dimensions=partial(_known_arithmetic, power=1),
+            label=label,
+        )
     for name, label in (("diff", "Finite difference"), ("ddt", "Time derivative")):
         derivative = name == "ddt"
         add(
@@ -1122,24 +1278,6 @@ def register_builtins(registry: FunctionRegistry) -> None:
         ),
         result_dimensions=partial(_known_result, start=1),
         label="Interpolated points",
-    )
-    add(
-        "sines",
-        (("center", "Centre"), ("amp", "Amplitude"), ("frequencies", "Frequencies"), ("phases", "Phases")),
-        4,
-        _sines_type,
-        _sines,
-        implicit_names={"t": time},
-        display_class=_SHAPE,
-        level=Level.STEP,
-        argument_context=partial(
-            _operand_context,
-            stop=2,
-            base=_REAL,
-            fixed={2: OperandHint(TIME.raised(-1), _REAL), 3: OperandHint(ANGLE, _REAL)},
-        ),
-        result_dimensions=partial(_known_result, stop=2),
-        label="Sum of sines",
     )
     add(
         "noise",

@@ -356,7 +356,7 @@ class DocumentTask:
         """Emit the sample for step k using the same transition as ahead()."""
         values = dict(variables.values)
         values.update((name, sample.value) for name, sample in model_outputs.items())
-        values["time"] = k * self.period
+        values["time"] = values["t"] = k * self.period
         defined = {name: sample.defined for name, sample in model_outputs.items()}
         dynamic = {}
         dynamic_defined = {}
@@ -583,13 +583,15 @@ def _evaluate_constant(code: Compiled) -> np.ndarray | None:
 
 _TIME_TYPE = ValueType(base=ValueBase.REAL, dimensions=TIME)
 _TIME = ScopedValue(id="time", name="time", type=_TIME_TYPE, level=Level.STEP)
+_TRIAL_TIMES = (_TIME, ScopedValue(id="t", name="t", type=_TIME_TYPE, level=Level.STEP))
+"""The times a variable reads. No epoch bounds a variable, so its ``t`` starts with the trial, as ``time`` does."""
 _INTEGER = ValueType(base=ValueBase.INTEGER)
 _REPEAT_INDEX = ScopedValue(id="i", name="i", type=_INTEGER, level=Level.TRIAL)
 _AXES = tuple(
     ScopedValue(id=name, name=name, type=value_type, level=Level.STEP)
     for name, value_type in (("t", _TIME_TYPE), ("T", _TIME_TYPE), ("u", ValueType(base=ValueBase.REAL)))
 )
-"""The names every Task scope has, one value for every compile, so that a Site's names are keyed by identity."""
+"""The names every signal cell and condition has, one value for every compile, so that a Site's names are keyed by identity."""
 
 
 def compile_task(
@@ -692,7 +694,7 @@ def compile_task(
         names = (*(
             ScopedValue(id=key, name=item.name, type=item.type, level=Level.STEP)
             for key, item in variables.items()
-        ), time)
+        ), *_TRIAL_TIMES)
         for key, value in values.items():
             if isinstance(value, UnresolvedValue):
                 site = Site(expected=variables[key].type, finest=Level.STEP, names=(*model.outputs, *names))
@@ -759,7 +761,7 @@ def compile_task(
             variable.value,
             variable.type,
             Level.TRIAL if variable.set_choices is not None else Level.STEP,
-            (*model.outputs, *scope.values(), time),
+            (*model.outputs, *scope.values(), *_TRIAL_TIMES),
             ("variables", key, "value"),
             list_count=count,
         )
@@ -787,7 +789,7 @@ def compile_task(
         for key, variable in variables.items():
             sites[("variables", key, "value")] = Site(
                 expected=variable.type, finest=Level.STEP,
-                names=(*model.outputs, *scope.values(), time), list_count=scope[key].list_count,
+                names=(*model.outputs, *scope.values(), *_TRIAL_TIMES), list_count=scope[key].list_count,
             )
 
     indexes = {key: index for index, key in enumerate(epochs)}
