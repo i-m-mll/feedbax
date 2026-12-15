@@ -8,7 +8,7 @@ from feedbax.contracts.project import Project
 from feedbax.host import AdmissionItem, memory
 from feedbax.host.client import HostClient
 from feedbax.host.held_outputs import HeldOutputs
-from feedbax.jobs import JobService
+from feedbax.jobs import JobService, plan_attempt_key
 from feedbax.host.store import Store
 from feedbax.host_evidence import KeptHostEvidence
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -296,8 +296,9 @@ def test_a_progress_event_of_a_train_changes_nothing_an_evaluate_waiting_on_its_
     finally:
         release.touch()
     requests = {run.kind: run.request_id for run in plan.plan.runs}
-    with closing(sqlite3.connect(database)) as db:
-        (train,) = db.execute("SELECT id FROM jobs WHERE request=?", (requests["train"],)).fetchone()
+    # The shared Host can hold another test's job of the same Train request.
+    admitted = {item.run_key: item.job_id for item in items}
+    (train,) = [admitted[plan_attempt_key(run.key)] for run in plan.plan.runs if run.kind == "train"]
     root = str(plan.store_path)
 
     def start(store: Store) -> None:

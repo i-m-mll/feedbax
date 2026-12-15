@@ -24,7 +24,7 @@ def stored(inline_host, submission_id):
     return _project_submission(inline_host.submissions(id=submission_id)[0])
 
 
-def test_saved_cli_actor_and_studio_activity_survive_restart(inline_host, tmp_path, monkeypatch):
+def test_saved_cli_actor_and_studio_activity_survive_restart(inline_host, tmp_path, monkeypatch, request):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("FEEDBAX_ORCHESTRATION_ROOT", str(tmp_path / "orchestration"))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "controller.jsonl"))
@@ -39,6 +39,7 @@ def test_saved_cli_actor_and_studio_activity_survive_restart(inline_host, tmp_pa
     assert planned.key == key
 
     release = tmp_path / "release"
+    request.addfinalizer(release.touch)  # A failure before the release below must not leave the gate running.
     inline_host.policy(compute=1)
     gate = inline_job(
         "actor-gate",
@@ -115,7 +116,7 @@ def test_saved_cli_actor_and_studio_activity_survive_restart(inline_host, tmp_pa
         )
         assert legacy_attachment["items"][0]["disposition"] == "attached"
         assert stored(inline_host, legacy_attachment["id"]).actor.label == "Later actor"
-        assert [row.actor for row in jobs.activity_snapshot().rows if row.project_id == legacy_project] == [None]
+        assert [row.actor for row in jobs.activity_snapshot().rows if row.job_id == legacy.id] == [None]
 
         release.touch()
         finished = wait_until(lambda: job_row(inline_host, origin.job_id, "succeeded"))
