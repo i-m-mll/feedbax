@@ -465,6 +465,8 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
    */
   const refused = evaluate && answerKind(attachments.error) === 'refused' ? shownError(attachments.error)
     : evaluate && attachments.data && !attachments.data.resolved_model ? attachments.data.problems?.[0] && studioProblemDetail(attachments.data.problems[0]) : undefined;
+  /** Why the evaluation does not run the Model its picker names, whether or not that Model can be drawn. */
+  const unfit = evaluate ? attachments.data?.problems?.find(({ at }) => at?.path === 'payload.trial_documents.model') : undefined;
   /** A selected value's Model is the one its runs read; what it removes from the document is drawn as a ghost. */
   const shownModel = evaluate && !refused ? effectiveModel : valueRuns && projection.data?.resolved_model || model?.value;
   const drawnModel = useMemo(() => shownModel && withRemoved(shownModel, removed), [shownModel, removed]);
@@ -1941,7 +1943,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
 
   return {
     documentId: model?.id,
-    refusal: refused,
+    refusal: refused ?? (unfit && studioProblemDetail(unfit)),
     path: model && (!!entry || !!resolved?.entries.length || readOnly && !editTopology) && <>
       {entry && <span className="flex min-w-0 items-center gap-1" data-entry-scope>
         <span className="min-w-0 truncate">{entry.set} › {entry.label}</span>
