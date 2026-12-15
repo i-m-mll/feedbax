@@ -1206,15 +1206,21 @@ class PlanPart:
         return MappingProxyType({key: tuple(found) for key, found in problems.items()})
 
 
+type EdgeKind = Literal["readers", "holders", "authored", "files", "terminals", "packages"]
+"""What a step is named for in `PlanEdges`."""
+
+
 @dataclass(frozen=True, eq=False)
 class PlanEdges:
-    """A compile session's index of read edges: the steps that read each step, the steps that hold each request, the
-    steps that read each document and step file, and the steps that read each file.
+    """A compile session's index of read edges: for each thing a step's compile read or made, the steps that did.
 
-    One index serves every plan of the session, whatever its revision: it is added to as each step compiles, and a
-    request is removed once no part has it, so it may name a step whose part no longer reads the name. A plan's lookups
-    return only the steps it holds whose own part still names the key (`ProjectPlan.readers_of` and the methods beside
-    it)."""
+    One index serves every plan of the session, whatever its revision. A step is named for a key from when it compiles
+    until the last of its parts that named the key ends, so an entry may name a step whose part in a given plan does not
+    name the key. A plan's lookups return only the steps it holds whose own part still names the key
+    (`ProjectPlan.readers_of` and the methods beside it).
+
+    Only the session's compile thread changes it. A part can end on any thread, so it only queues its edges, and they
+    are removed when the next step completes."""
 
     readers: dict[tuple[str, str], tuple[tuple[str, str], ...]] = field(default_factory=dict)
     """The steps that read each step."""
@@ -1224,24 +1230,48 @@ class PlanEdges:
     """The steps whose compile read each document and each step's file, by variant, kind and name."""
     files: dict[FileRead, tuple[tuple[str, str], ...]] = field(default_factory=dict)
     """The steps whose compile read each file."""
+    terminals: dict[RequestId, tuple[tuple[str, str], ...]] = field(default_factory=dict)
+    """The steps whose compile read what the Store gave for each Train request."""
+    packages: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
+    """The steps whose Problems name each unavailable package."""
+    _parts: Counter[tuple[EdgeKind, Hashable, tuple[str, str]]] = field(default_factory=Counter)
+    """How many parts alive name each edge."""
+    _ended: deque[tuple[tuple[EdgeKind, Hashable, tuple[str, str]], ...]] = field(default_factory=deque)
+    """The edges of each part that ended and is not yet removed."""
 
-    def add(self, at: tuple[str, str], part: PlanPart) -> None:
-        """Record compiled step ``at``. Each entry is replaced whole, so a reader on another thread sees it before or
-        after, never in between; a step already named is not named again."""
-        for source in part.sources:
-            _named(self.readers, source, at)
-        for request in part.held:
-            _named(self.holders, request, at)
-        for kind, name in part.reads.authored:
-            _named(self.authored, (at[0], kind, name), at)
-        for file in part.reads.files:
-            _named(self.files, file, at)
+    def add(self, at: tuple[str, str], part: PlanPart, terminals: Iterable[RequestId]) -> None:
+        """Record compiled step ``at``, whose compile read what the Store gave for ``terminals``. Each entry is replaced
+        whole, so a reader on another thread sees it before or after, never in between."""
+        while self._ended:
+            for edge in self._ended.popleft():
+                self._remove(edge)
+        edges = tuple(dict.fromkeys((
+            *(("readers", source, at) for source in part.sources),
+            *(("holders", request, at) for request in part.held),
+            *(("authored", (at[0], kind, name), at) for kind, name in part.reads.authored),
+            *(("files", file, at) for file in part.reads.files),
+            *(("terminals", request, at) for request in terminals),
+            *(("packages", problem.package, at) for problem in part.diagnostics if problem.package is not None),
+        )))
+        for edge in edges:
+            kind, key, _ = edge
+            if not self._parts[edge]:
+                index = getattr(self, kind)
+                index[key] = (*index.get(key, ()), at)
+            self._parts[edge] += 1
+        finalize(part, self._ended.append, edges)
 
-
-def _named[K](index: dict[K, tuple[tuple[str, str], ...]], key: K, at: tuple[str, str]) -> None:
-    named = index.get(key, ())
-    if at not in named:
-        index[key] = (*named, at)
+    def _remove(self, edge: tuple[EdgeKind, Hashable, tuple[str, str]]) -> None:
+        self._parts[edge] -= 1
+        if self._parts[edge]:
+            return
+        del self._parts[edge]
+        kind, key, at = edge
+        index = getattr(self, kind)
+        if left := tuple(named for named in index[key] if named != at):
+            index[key] = left
+        else:
+            del index[key]
 
 
 @dataclass(frozen=True, eq=False)
@@ -3479,10 +3509,8 @@ class _SessionMap[V](dict[str, V]):
     Only the session's compile thread changes it. An output can end on any thread, so it only queues its keys, and
     they are removed when the next step starts."""
 
-    def __init__(self, index: dict[str, Any] | None = None) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self._index = index if index is not None else {}
-        """An index by the same keys, whose entries end with this map's."""
         self._outputs: Counter[str] = Counter()
         self._ended: deque[list[str]] = deque()
 
@@ -3494,7 +3522,6 @@ class _SessionMap[V](dict[str, V]):
                 if not self._outputs[key]:
                     del self._outputs[key]
                     del self[key]
-                    self._index.pop(key, None)
         added = _Added[V]()
         added.keys_added = []
         finalize(added, self._ended.append, added.keys_added)
@@ -3674,27 +3701,21 @@ class _ByStep[K, V](MutableMapping[K, V]):
 
 class _Terminals(MutableMapping[RequestId, TerminalTrainSource]):
     """What the Store gave for each Train run read, stored with the step whose compile read it, and found from the
-    other steps by the session's index of the steps that read each request."""
+    other steps by the session's index of read edges, or while that step still compiles."""
 
-    def __init__(self, records: _Records, compiling: list[tuple[str, str]], index: dict[RequestId, tuple[tuple[str, str], ...]]) -> None:
+    def __init__(self, records: _Records, compiling: list[tuple[str, str]], edges: PlanEdges) -> None:
         self._records = records
         self._compiling = compiling
-        self._index = index
+        self._edges = edges
 
     def __getitem__(self, request: RequestId) -> TerminalTrainSource:
-        if self._compiling and (record := self._records.of.get(self._compiling[-1])) is not None and (
-            found := record.terminal_sources.get(request)
-        ) is not None:
-            return found
-        for at in self._index.get(request, ()):
+        for at in (*reversed(self._compiling), *self._edges.terminals.get(request, ())):
             if (record := self._records.of.get(at)) is not None and (found := record.terminal_sources.get(request)) is not None:
                 return found
         raise KeyError(request)
 
     def __setitem__(self, request: RequestId, terminal: TerminalTrainSource) -> None:
-        at = self._compiling[-1]
-        self._records.written(at, "terminal_sources").terminal_sources[request] = terminal
-        _named(self._index, request, at)
+        self._records.written(self._compiling[-1], "terminal_sources").terminal_sources[request] = terminal
 
     def __delitem__(self, request: RequestId) -> None:
         raise AssertionError("A compile does not remove what the Store gave.")
@@ -3711,20 +3732,13 @@ class CompileShared:
     """What every compile of one session shares, whatever its revision: the maps keyed by content, whose entries are
     the same for any compile that makes them, and the index of read edges."""
 
-    requests: _SessionMap[bytes] = field(init=False)
+    requests: _SessionMap[bytes] = field(default_factory=_SessionMap)
     documents: _SessionMap[bytes] = field(default_factory=_SessionMap)
     decoded_specs: WeakValueDictionary[RequestId, RequestSpec] = field(default_factory=WeakValueDictionary)
     """Each request's decoded form that a compile holds."""
     edges: PlanEdges = field(default_factory=PlanEdges)
-    terminal_readers: dict[RequestId, tuple[tuple[str, str], ...]] = field(default_factory=dict)
-    """The steps whose compile read what the Store gave for each Train request."""
-    packages: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
-    """The steps whose Problems name each unavailable package."""
     numbers: Iterator[int] = field(default_factory=count)
     """Numbers parts in the order they complete, across the session's compiles."""
-
-    def __post_init__(self) -> None:
-        self.requests = _SessionMap(self.edges.holders)
 
 
 class PackageProblems(Protocol):
@@ -3962,7 +3976,7 @@ class _Compiler:
         )
         self.expanded: _ByStep[RunKey, ExpandedRow] = _ByStep(records, "expanded", rows=True)
         self.followed_payloads: _ByStep[RunKey, Payload | None] = _ByStep(records, "followed_payloads", rows=True)
-        self.terminal_sources = _Terminals(records, self.compiling, shared.terminal_readers)
+        self.terminal_sources = _Terminals(records, self.compiling, shared.edges)
         self.requests: MutableMapping[RequestId, bytes] = _Recorded(shared.requests, self.outputs, "requests")
         self.decoded_specs: dict[RequestId, RequestSpec] = {}
         self.shared: dict[Hashable, tuple[object, tuple[str, ...], tuple[tuple[_FrameRead, _Observed], ...]]] = {}
@@ -4290,7 +4304,7 @@ class _Compiler:
         found = self.packages.needing(found)
         named = {problem.package for problem in found if problem.package is not None} | self.packages.failed
         named.update(
-            package for package, steps in self.shared_maps.packages.items() if package not in named and any(
+            package for package, steps in self.edges.packages.items() if package not in named and any(
                 (part := parts.get(at)) is not None and any(problem.package == package for problem in part.diagnostics)
                 for at in steps
             )
@@ -4363,9 +4377,7 @@ class _Compiler:
             self.compiling.pop()
             self.outputs.pop()
             self.parts[key] = part = self.part(key, runs, output, reads)
-            self.edges.add(key, part)
-            for package in {problem.package for problem in part.diagnostics if problem.package is not None}:
-                _named(self.shared_maps.packages, package, key)
+            self.edges.add(key, part, self.records.of[key].terminal_sources)
             self.work.finish(key)
         return self.runs[key]
 
