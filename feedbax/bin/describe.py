@@ -5,16 +5,8 @@ import json
 
 from pydantic import BaseModel
 
-from feedbax.bin.project_commands import CommandOutput
+from feedbax.bin.project_commands import CommandBackend, CommandOutput, loaded_application
 from feedbax.contracts.studio_authoring import AuthoringCatalog
-from feedbax.application.composition import load_application
-
-
-def configure_parser(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "selector", nargs="?",
-        help="Family, step kind or registry. Qualify with family:, step: or registry: as needed.",
-    )
 
 
 def _select(catalog: AuthoringCatalog, selector: str) -> tuple[str, str]:
@@ -47,17 +39,11 @@ def _select(catalog: AuthoringCatalog, selector: str) -> tuple[str, str]:
     )
 
 
-def run(args: argparse.Namespace, output: CommandOutput) -> int:
-    from feedbax.plugins.bootstrap import BootstrapError
+def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
+    from feedbax.contracts.refusal import Place, Refused, UnknownSelector
     from feedbax.studio.authoring import authoring_surface
 
-    from feedbax.contracts.refusal import PackagesUnloadable, Place, Refused, UnknownSelector
-
-    try:
-        state = load_application()
-    except BootstrapError as error:
-        raise Refused(PackagesUnloadable(detail=str(error))) from error
-    catalog = authoring_surface(state)
+    catalog = authoring_surface(loaded_application(backend))
     result = catalog
     if args.selector is not None:
         try:

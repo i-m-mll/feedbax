@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
     from starlette.datastructures import State
 
+    from feedbax.application.composition import BootstrapState
     from feedbax.contracts.project import Project
     from feedbax.contracts.project_resolution import ProjectDiagnostic
     from feedbax.project_folder import SettledProjectPlan
@@ -69,7 +70,14 @@ PROJECT_COMMANDS = {
         "result", "Keep or stop keeping outputs, recompute Analyze and Evaluate results, list kept outputs marked not kept, or list the outputs of results.",
         configure="configure_result_parser", backend=True,
     ),
-    "describe": ProjectCommand("describe", "Show authored schemas and registry declarations."),
+    "describe": ProjectCommand(
+        "describe", "Show authored schemas and registry declarations.",
+        configure="configure_describe_parser", backend=True,
+    ),
+    "help": ProjectCommand(
+        "help", "List Studio help ids without help text or catalogue entries that name nothing, or apply help edited in Studio.",
+        configure="configure_help_parser", backend=True,
+    ),
     "store": ProjectCommand(
         "store", "Inspect the project Store, retire results from it, or transfer a local receipt packet.",
         configure="configure_store_parser", backend=True,
@@ -176,6 +184,17 @@ def file_unavailable(error: OSError, path: str | Path) -> Refused:
     if isinstance(error, InTrash):
         return Refused(error.refusal())
     return Refused(ProjectFileUnavailable(at=Place(file=error.filename or str(path))))
+
+
+def loaded_application(backend: CommandBackend) -> BootstrapState:
+    """The packages this backend loaded, refused by name when one failed to import: a backend serves without such a
+    package, and a command that reads the declarations must not answer as if it were absent."""
+    from feedbax.contracts.refusal import PackagesUnloadable, Refused
+
+    state = backend.state.bootstrap_state
+    if state.failures:
+        raise Refused(PackagesUnloadable(detail=str(state.failures[0].bootstrap_error())))
+    return state
 
 
 def answered(output: CommandOutput, command: Callable[[], int]) -> int:
@@ -291,6 +310,49 @@ def configure_selection(parser: argparse.ArgumentParser) -> None:
 def configure_status_parser(parser: argparse.ArgumentParser) -> None:
     configure_selection(parser)
     add_home_argument(parser)
+
+
+def configure_describe_parser(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "selector", nargs="?",
+        help="Family, step kind or registry. Qualify with family:, step: or registry: as needed.",
+    )
+    parser.add_argument(
+        "--project-dir", type=Path, default=Path("."),
+        help="Project declaration file or directory whose backend's packages are described (default: search from "
+        "current directory).",
+    )
+    add_home_argument(parser)
+
+
+def configure_help_parser(parser: argparse.ArgumentParser) -> None:
+    commands = parser.add_subparsers(dest="help_command", required=True)
+
+    def common(command: argparse.ArgumentParser) -> None:
+        command.add_argument(
+            "--project-dir", type=Path, default=Path("."),
+            help="Project declaration file or directory whose backend's packages are read (default: search from "
+            "current directory).",
+        )
+        command.add_argument(
+            "--json", action="store_true", default=argparse.SUPPRESS, help="Write the result as a JSON array.",
+        )
+        add_home_argument(command)
+
+    for name, summary in (
+        ("missing", "Print each declared help id with no help, one per line."),
+        ("stale", "Print each catalogue entry that names no loaded declaration, port or parameter; exit 1 if any."),
+    ):
+        command = commands.add_parser(name, help=summary, description=summary)
+        command.add_argument("--package", help="Only this root package's catalogue, such as feedbax or rlrmp3.")
+        common(command)
+    summary = (
+        "Write the help edited in the addressed Studio into the catalogues of checkouts, and empty its pending edits. "
+        "Only a Studio started for editing help (dev.sh) has any."
+    )
+    apply = commands.add_parser("apply", help=summary, description=summary)
+    apply.add_argument("checkouts", type=Path, nargs="+", help="The checkouts whose catalogues take the edits.")
+    common(apply)
 
 
 def configure_run_parser(parser: argparse.ArgumentParser) -> None:

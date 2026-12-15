@@ -3,48 +3,44 @@
 from __future__ import annotations
 
 import argparse
-import sys
+import json
 from collections.abc import Sequence
-from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from feedbax.bin.project_commands import CommandBackend, CommandOutput
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="feedbax help", description=__doc__)
-    commands = parser.add_subparsers(dest="command", required=True)
-    for name, summary in (
-        ("missing", "Print each declared help id with no help, one per line."),
-        ("stale", "Print each catalogue entry that names no loaded declaration, port or parameter; exit 1 if any."),
-    ):
-        command = commands.add_parser(name, help=summary, description=summary)
-        command.add_argument("--package", help="only this root package's catalogue, such as feedbax or rlrmp3")
-    summary = "Write the help edited in a Studio home into the catalogues of checkouts, and empty its pending edits."
-    apply = commands.add_parser("apply", help=summary, description=summary)
-    apply.add_argument("--home", type=Path, required=True, help="the Studio home the edits were saved in (dev.sh --home)")
-    apply.add_argument("checkouts", type=Path, nargs="+", help="the checkouts whose catalogues take the edits")
-    args = parser.parse_args(argv)
+def _written(output: CommandOutput, lines: Sequence[str]) -> None:
+    """``lines``, one per line, or with ``--json`` as one JSON array."""
+    if output.json:
+        print(json.dumps(list(lines)), file=output.stdout)
+        return
+    for line in lines:
+        output.write(line)
 
-    if args.command == "apply":
-        from feedbax.desktop.release import addressed_home
-        from feedbax.help import PENDING_FILE, HelpApplyError, apply_pending_help
 
-        pending = addressed_home(args.home).paths.state / PENDING_FILE
+def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
+    from feedbax.bin.project_commands import loaded_application
+    from feedbax.contracts.refusal import HelpEditRefused, HelpNotEditable, Place, Refused, UnknownSelector
+    from feedbax.help import HelpApplyError, apply_pending_help, catalogue_status, pending_path
+
+    if args.help_command == "apply":
+        if (pending := pending_path()) is None:
+            raise Refused(HelpNotEditable())
         try:
-            written = apply_pending_help(pending, [checkout.expanduser().resolve() for checkout in args.checkouts])
+            written = apply_pending_help(pending, [(backend.cwd / checkout.expanduser()).resolve() for checkout in args.checkouts])
         except HelpApplyError as error:
-            print(f"feedbax help apply: {error}", file=sys.stderr)
-            return 1
-        for path in written:
-            print(path)
+            raise Refused(HelpEditRefused(detail=str(error))) from error
+        _written(output, [str(path) for path in written])
         return 0
 
-    from feedbax.application.composition import load_application
-    from feedbax.help import catalogue_status
-
-    status = catalogue_status(load_application().bundle)
+    status = catalogue_status(loaded_application(backend).bundle)
     if args.package is not None and args.package not in status:
-        parser.error(f"no loaded package {args.package!r}; loaded: {', '.join(status)}")
+        raise Refused(UnknownSelector(
+            detail=f"no loaded package {args.package!r}; loaded: {', '.join(status)}", at=Place(path=args.package),
+        ))
     roots = [args.package] if args.package is not None else list(status)
-    ids = sorted(id for root in roots for id in status[root][0 if args.command == "missing" else 1])
-    for id in ids:
-        print(id)
-    return int(args.command == "stale" and bool(ids))
+    ids = sorted(id for root in roots for id in status[root][0 if args.help_command == "missing" else 1])
+    _written(output, ids)
+    return int(args.help_command == "stale" and bool(ids))

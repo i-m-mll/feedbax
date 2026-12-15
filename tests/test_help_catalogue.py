@@ -52,3 +52,35 @@ def test_applied_edits_reach_each_catalogue_and_leave_nothing_pending(tmp_path):
     with pytest.raises(HelpApplyError):
         apply_pending_help(pending, [checkout])
     assert pending.exists() and (checkout / "pkg" / "help.json").read_text() == before
+
+
+def test_the_help_command_reads_the_backends_catalogue_and_applies_the_backends_pending_edits(
+    tmp_path, backend_at, monkeypatch,
+):
+    """Caught: `stale` that exits 0 with stale entries, an unknown package taken for none, `apply` that writes where
+    the backend runs instead of the client's checkout or applies edits of a Studio not started for editing help."""
+    import json
+
+    from feedbax.help import PENDING_VARIABLE, save_pending_help
+    from tests.support.commands import command
+
+    state = backend_at(tmp_path / "projects")
+    assert command(state, "help", "stale", "--package", "feedbax")[0] == 0
+    code, out, _ = command(state, "help", "missing", "--package", "feedbax", "--json")
+    assert code == 0 and json.loads(out) == sorted(json.loads(out))
+    code, _, err = command(state, "help", "stale", "--package", "absent")
+    assert code == 2 and "absent" in err
+
+    checkout = tmp_path / "client" / "checkout"
+    vocabulary = _checkout(checkout)
+    monkeypatch.delenv(PENDING_VARIABLE, raising=False)
+    code, _, err = command(state, "help", "apply", "checkout", cwd=checkout.parent)
+    assert code == 2 and "not started for editing help" in err
+
+    pending = tmp_path / "home" / "help-pending.json"
+    pending.parent.mkdir()
+    monkeypatch.setenv(PENDING_VARIABLE, str(pending))
+    save_pending_help(pending, "stop", "Ends the run.")
+    code, out, _ = command(state, "help", "apply", "checkout", cwd=checkout.parent)
+    assert code == 0 and out.split() == [str(vocabulary)]
+    assert json.loads(vocabulary.read_text())["help"] == {"stop": "Ends the run."}
