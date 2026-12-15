@@ -211,7 +211,8 @@ sharedTest('a mounted Model render failure reports to the service and retries on
 test('reopens the same live run and restores loss after backend and host restart', { tag: '@jobs' }, async ({
   page, request, studio,
 }) => {
-  const batches = 6000;
+  // Long enough to outlive the backend's restart.
+  const batches = 20000;
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', String(batches)), studio.origin);
   const mounted = '/?project=' + snapshot.project_id;
   const snapshots = new URL('/api/jobs', studio.origin);
