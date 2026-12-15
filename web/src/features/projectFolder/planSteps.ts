@@ -44,11 +44,19 @@ function merged<T>(held: readonly T[], more: readonly T[], at: Places): T[] {
   return [...joined, ...held.slice(next)];
 }
 
+/** `more` without what belongs to no step and `held` has, as a package's Problem that several steps' shares carry. */
+function unheld<T>(held: readonly T[], more: readonly T[], at: Places): readonly T[] {
+  const whole = new Set(held.filter((item) => itemPlace(item, at) === -1).map((item) => JSON.stringify(item)));
+  return whole.size ? more.filter((item) => itemPlace(item, at) !== -1 || !whole.has(JSON.stringify(item))) : more;
+}
+
 /** `base` with every list of `more` merged into its own in pipeline order. */
 function extended<T extends object>(base: T, more: T, at: Places): T {
   const joined = { ...base } as Record<string, unknown>;
   for (const [name, value] of Object.entries(more)) {
-    if (Array.isArray(value)) joined[name] = merged((joined[name] as unknown[] | undefined) ?? [], value, at);
+    if (!Array.isArray(value)) continue;
+    const held = (joined[name] as unknown[] | undefined) ?? [];
+    joined[name] = merged(held, unheld(held, value, at), at);
   }
   return joined as T;
 }

@@ -441,6 +441,20 @@ it('holds each step of a checked reply in pipeline order whichever step is check
   expect(withStepChecked(held, event('second', 3)).window_map!.requests!.map(({ request_id }) => request_id)).toEqual(requests);
 });
 
+it('states an unavailable package once, though the share of each step that needs it carries its Problem', () => {
+  const unavailable = { code: 'package_unavailable' as const, detail: 'Not installed.', package: 'absent' };
+  const needing = (step: string) => ({ code: 'missing_package' as const, detail: '', package: 'absent', at: { variant: 'base', step } });
+  const event = (step: string) => {
+    const runs = checkedOf(hex(1), step, 'succeeded');
+    return {
+      project_id: 'reach', revision: hex(1), step: { variant: 'base', step_id: step }, check: 2,
+      runs: { ...runs, window_map: { ...runs.window_map!, problems: [unavailable, needing(step)] } },
+    };
+  };
+  const held = withStepChecked(withStepChecked(checkedReply({}), event('first')), event('second'));
+  expect(held.window_map!.problems).toEqual([unavailable, needing('first'), needing('second')]);
+});
+
 async function openChecked() {
   const reply = held<StudioSavedTrainRuns>();
   fetchPlanStructure.mockResolvedValue(bothSteps(hex(1)));

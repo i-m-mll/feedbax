@@ -3429,7 +3429,7 @@ def _best_subject(job: dict[str, Any], view: ResultView) -> BoundBest | None:
         assert winner is not None
         checkpoint = StudioTrainCheckpointSource(
             job_id=winner.occurrence.provenance.run_id, request_id=chosen.request_id,
-            completed_updates=winner.clock.completed_updates,
+            completed_updates=winner.update,
         )
         return project_best_subject(
             rank, job["id"], checkpoint, best_rank_metadata(rank, binding)["candidates"],
