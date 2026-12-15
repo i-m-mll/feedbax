@@ -795,6 +795,29 @@ def test_a_host_whose_root_is_removed_exits_with_its_workers(local_host, tmp_pat
     shutil.rmtree(tmp_path / "garbage", ignore_errors=True)
 
 
+def test_a_host_whose_worker_folders_go_before_its_root_lasts_until_the_root_does(local_host, tmp_path):
+    """A deletion of the root reaches the folder of a worker that has exited before it reaches the root. Caught: the Host
+    ended on the missing folder while its root was still there, so it left the worker of its running job
+    ([issue:19c7ae7])."""
+    job, (busy, *idle) = _started_with_a_live_job(local_host, tmp_path)
+    shutil.rmtree(local_host.root / "workers")
+    for pid in idle:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
+    assert wait_until(lambda: all(_ended(pid) for pid in idle))
+    # A job admitted now starts in a later tick than the one that removes the exited workers' folders.
+    later = run_job("later", "")
+    admit(local_host, "later", later)
+    try:
+        assert wait_until(lambda: job_row(local_host, later.id, "succeeded"))
+        assert job_row(local_host, job.id, "running")
+        local_host.root.rename(tmp_path / "garbage")
+        assert wait_until(lambda: _exited(local_host) and _ended(busy))
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(busy, signal.SIGKILL)
+
+
 def _run_host(tmp_path, probe, *, accepted=None):
     """Runs a Host in this process and hands `probe` the Host and its task; `accepted` wraps each new connection."""
     from feedbax.host.daemon import Host

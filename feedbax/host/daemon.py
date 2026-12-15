@@ -194,6 +194,16 @@ def _size(value) -> int:
 _timing: ContextVar[_Timing | None] = ContextVar("feedbax_host_timing", default=None)
 
 
+def _remove(folder: Path) -> None:
+    """Remove a folder the Host is done with; what is already gone, as when the Host's root is being deleted, is
+    removed."""
+    def failed(function, path, error: BaseException) -> None:
+        if not isinstance(error, FileNotFoundError):
+            raise error
+
+    shutil.rmtree(folder, onexc=failed)
+
+
 class _Listener(socket.socket):
     """The Host's listening socket, which holds each connection from its accept until the Host has it. The event loop
     accepts a connection in one turn and hands it over in a later one; a server closed between the two neither serves
@@ -429,7 +439,7 @@ class Host:
                 if entry.name == logs.FILE:
                     continue
                 if entry.is_dir() and not entry.is_symlink():
-                    shutil.rmtree(entry)
+                    _remove(entry)
                 else:
                     entry.unlink()
             if not any(delivery.iterdir()):
@@ -470,7 +480,7 @@ class Host:
             pid = self.executor.start(profile, profile_dir, token, theirs)
         except BaseException:
             ours.close()
-            shutil.rmtree(profile_dir)
+            _remove(profile_dir)
             raise
         worker = Worker(pid, token, ours, key, profile_dir, profile["runtime_owner"])
         self.workers[pid] = worker
@@ -1039,7 +1049,7 @@ class Host:
                 self.workers.pop(pid)
                 if worker.served == 0:
                     self.profiles.pop(worker.profile_key, None)
-                shutil.rmtree(worker.profile_dir)
+                _remove(worker.profile_dir)
                 threading.Thread(target=jax_cache.at(self.cache).collect, name="jax-cache", daemon=True).start()
         active = self.store.active()
         for row in active:
