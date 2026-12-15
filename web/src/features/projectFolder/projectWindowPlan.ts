@@ -348,6 +348,19 @@ export function projectWindowPlan(
   const models = new Map((map?.edges ?? []).flatMap(({ from_key, to_key }) =>
     to_key.variant === scope && gathered.get(to_key.step)?.has(from_key.step)
       ? [[savedRunId(to_key), from_key.step] as const] : []));
+  /** The Train steps each gathered input member's runs read. A run that cannot run has no edge, and reads what the others on its member do. */
+  const memberModels = new Map<string, Set<string>>();
+  const inputMembers = ({ key, input_axes }: ShownMapRow) => Object.entries(input_axes ?? {}).map(([axis, { axis_value }]) =>
+    JSON.stringify([key.step, axis, axis_value]));
+  for (const row of map?.rows ?? []) {
+    const model = models.get(savedRunId(row.key));
+    if (model === undefined) continue;
+    for (const member of inputMembers(row)) memberModels.set(member, (memberModels.get(member) ?? new Set()).add(model));
+  }
+  const modelOf = (row: ShownMapRow) => models.get(savedRunId(row.key)) ?? inputMembers(row).flatMap((member) => {
+    const read = memberModels.get(member);
+    return read?.size === 1 ? [...read] : [];
+  })[0];
   /** Each step's axes as the window map gathers them: each axis's name, and its values' names by ID. */
   const sweepsByStep = new Map(map?.steps.filter(({ variant }) => variant === scope).map(({ step_id, axes }) =>
     [step_id, new Map(axes?.map(({ id, name, values, kind }): [string, NamedAxis] => [id, { label: name, kind, values: new Map(values.map((value) =>
@@ -403,7 +416,7 @@ export function projectWindowPlan(
   for (const row of map?.rows ?? []) {
     if (row.key.variant !== scope) continue;
     const values: Record<string, string> = {};
-    const model = models.get(savedRunId(row.key));
+    const model = modelOf(row);
     if (model !== undefined && !(gatheredModelAxis in row.coordinates)) {
       let entries = modelsByStep.get(row.key.step);
       if (!entries) modelsByStep.set(row.key.step, entries = new Map());
