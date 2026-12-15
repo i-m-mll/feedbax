@@ -23,7 +23,7 @@ from pydantic import BaseModel, JsonValue, TypeAdapter
 from pydantic_core import PydanticSerializationError, to_json, to_jsonable_python
 
 from feedbax._frozen_json import FrozenArray, FrozenObject
-from feedbax._recent import Latest, Recent
+from feedbax._recent import Recent
 from feedbax.contracts.canonical_json import refuse_non_string_keys, refuse_unspellable_text
 
 type Identified = object
@@ -58,9 +58,6 @@ KEYED: Container[int] = _MODELS
 _SHARED: dict[tuple, _Held] = {}
 """The one value alive of each content, by its class and its members: a scalar as itself, any other member by its
 ``id``, which stays that member's while the value holds it."""
-_RECENT = Latest(1 << 14)
-"""The values made last, kept alive. One that nothing keeps, such as each number of a sequence that is expanded again
-and again, is then found instead of made, held and dropped each time. It must outlast the longest such sequence."""
 _FIELDS: dict[frozenset[str], frozenset[str]] = {}
 """Each distinct set of stated fields, held once."""
 _SEQUENCES: dict[tuple[int, ...], tuple[tuple, int]] = {}
@@ -130,7 +127,6 @@ def shared_model[ModelT: BaseModel](
         object.__setattr__(made, "__pydantic_extra__", None)
         object.__setattr__(made, "__pydantic_private__", None)
     _SHARED[key] = _hold(made, key)
-    _RECENT.add(made)
     return made
 
 
@@ -156,7 +152,6 @@ def freeze_json(value: Any) -> Any:
     made = FrozenObject(zip(value, items)) if keyed else FrozenArray(items)
     if not keyed or _TEXT.issuperset(map(type, value)):
         _SHARED[key] = _hold(made, key)
-    _RECENT.add(made)
     return made
 
 
@@ -416,7 +411,10 @@ def _require_frozen(model: type[BaseModel]) -> None:
 
 
 def derived_once[**P, T](method: Callable[Concatenate[Any, P], T]) -> Callable[Concatenate[Any, P], T]:
-    """Compute a method of an immutable value once per object and argument list; arguments compare by equality."""
+    """Compute a method of an immutable value once per object and argument list; arguments compare by equality.
+
+    The result is kept until the value ends, so it must not be the value or hold it.
+    """
 
     @wraps(method)
     def derived(self: Any, *args: P.args, **kwargs: P.kwargs) -> T:

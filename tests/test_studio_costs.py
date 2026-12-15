@@ -7,7 +7,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
-from functools import wraps
+from functools import partial, wraps
 import gc
 import io
 import json
@@ -23,6 +23,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 import pytest
+from pydantic import BaseModel
 
 from feedbax.persistence.liveness import Days
 from tests.support.store_opens import opened as _opened
@@ -495,7 +496,7 @@ def test_rows_that_share_their_documents_walk_them_and_their_scopes_for_keys_onc
     # Builds the application's registries, which a compile does not repeat.
     compile_project(shared_rows(1), application_registries())
     walks = {
-        rows: _compile_cold(shared_rows(rows), first_compile, Derivation("feedbax.contracts.identity:_intern", key=kind))
+        rows: _compile_cold(partial(shared_rows, rows), first_compile, Derivation("feedbax.contracts.identity:_intern", key=kind))
         ["_intern"].inputs
         for rows in (2, 5)
     }
@@ -514,14 +515,13 @@ def test_a_step_that_keeps_some_runs_of_its_base_does_work_only_for_the_runs_it_
         return getattr(getattr(spec, "training_config", None), "n_batches", None) == 7
 
     def work(rows: int, copies: int = 0) -> Counter[str]:
-        project = kept_runs(rows, copies)
         counts = _compile_cold(
-            project, first_compile, Derivation(compose_step, key=lambda arguments: arguments["step"]), _STEP_COMPILES,
+            partial(kept_runs, rows, copies), first_compile, Derivation(compose_step, key=lambda arguments: arguments["step"]), _STEP_COMPILES,
             Derivation(StepTemplate.resolve, key=lambda arguments: arguments["self"].name),
             Derivation(lower_analyze), Derivation(encode_request, key=kept),
         )
         assert dict(counts["compose_step"].inputs) == dict(counts["_Compiler.compile_step"].inputs) == dict.fromkeys(
-            project.steps, 1,
+            kept_runs(rows, copies).steps, 1,
         )
         return Counter({
             "resolve": counts["StepTemplate.resolve"].inputs["kept"], "lower_analyze": counts["lower_analyze"].calls,
@@ -550,7 +550,7 @@ def test_an_update_axis_on_some_subjects_selects_once_per_update_whatever_their_
             "optional": True, "where": {"rule": "model=train_b"}, "checkpoint_rule": [{"at": 2}, {"at": 4}],
         }
         counts = _compile_cold(
-            Project.model_validate(definition), first_compile, _STEP_COMPILES,
+            partial(Project.model_validate, definition), first_compile, _STEP_COMPILES,
             Derivation("feedbax.planner.project_plan:_Compiler.select_input", key=lambda arguments: arguments["name"]),
         )
         return Counter({
@@ -568,12 +568,11 @@ def test_a_repeated_report_block_is_one_request_however_many_runs_it_draws(first
         return type(arguments.get("spec")).__name__ == "ReportRequestSpec"
 
     def work(rows: int) -> Counter[str]:
-        project = repeated_report(rows)
         counts = _compile_cold(
-            project, first_compile, _STEP_COMPILES, Derivation(encode_request, key=report),
+            partial(repeated_report, rows), first_compile, _STEP_COMPILES, Derivation(encode_request, key=report),
             Derivation("feedbax.planner.project_plan:_Compiler.select_input", key=lambda arguments: arguments["name"]),
         )
-        plan = compile_project(project, application_registries())
+        plan = compile_project(repeated_report(rows), application_registries())
         (run,) = (run for run in plan.runs if run.kind == "report")
         assert len(run.repeated["velocity_summary"]) == rows
         return Counter({
@@ -868,9 +867,79 @@ def test_the_identity_table_follows_the_models_alive_however_many_revisions_are_
     assert held[1][0] == held[0][0] and held[1][1] <= held[0][1]
 
 
+_DOCUMENT_VALUES = (
+    "LeafComponent", "ModelWire", "GraphInterior", "ModelDocument", "ComponentSpec", "WireSpec", "GraphSpec",
+    "ModelAddress", "OverridePatch", "TaskDocument", "Signal", "ObjectiveDocument", "Site", "CallValue", "LiteralValue",
+    "NameValue", "ValueType",
+)
+"""What the Models, Tasks and Objectives of a project's runs are made of, as authored, lowered and compiled."""
+
+
+def _new_models(compile_: Callable[[], object]) -> tuple[object, Counter[str]]:
+    """What ``compile_`` returns, and the models it made that are alive with it, by class."""
+    gc.collect()
+    before = gc.get_objects()
+    held = {id(value) for value in before}
+    result = compile_()
+    gc.collect()
+    return result, Counter(
+        type(value).__name__ for value in gc.get_objects() if id(value) not in held and isinstance(value, BaseModel)
+    )
+
+
+def test_a_compile_keeps_one_of_each_document_value_whatever_its_seeds_and_adds_what_differs_for_each_model(first_compile):
+    """Caught: each run holding its own copy of its Model, Task, Objective or edits, so that memory follows the runs."""
+    from tests.support.compile_projects import many_models
+    from tests.support.incremental_compile import Incremental
+
+    def kept(seeds: int, masses: int) -> Counter[str]:
+        first_compile()
+        compiler = Incremental()
+        _, made = _new_models(lambda: compiler(many_models(2, 2, seeds, masses), application_registries()))
+        return Counter({name: made[name] for name in _DOCUMENT_VALUES})
+
+    # Builds the application's registries, and what the process keeps of any compile.
+    kept(2, 2)
+    small = kept(2, 2)
+    assert all(small.values()), small
+    assert kept(4, 2) == small
+    # Each of the 2 Evaluates writes 2 more masses: an edit and a plant for each, with its label and named by its key, and
+    # the values that lead to them.
+    few, many = kept(2, 4), kept(2, 6)
+    assert many - few == few - small
+    grown = few - small
+    assert (grown["OverridePatch"], grown["LeafComponent"]) == (4, 8), grown
+    assert grown.keys() == {
+        "OverridePatch", "LeafComponent", "GraphInterior", "ModelDocument", "ComponentSpec", "GraphSpec",
+    }, grown
+
+
+def test_an_edit_to_one_step_adds_models_for_its_rows_only(first_compile):
+    """Caught: an edit making again the values of the steps it does not touch, so each edit adds a copy of the project."""
+    from tests.support.compile_projects import many_models
+    from tests.support.incremental_compile import Incremental
+
+    def added(steps: int, seeds: int, earlier: int) -> Counter[str]:
+        first_compile()
+        compiler = Incremental()
+        for number in range(earlier + 1):
+            project = many_models(steps, 1, seeds, 2)
+            project.steps["evaluate-0"].sweep.axes["mass"].values[0] = 3 + number / 64
+            compiler(project, application_registries())
+        edited = many_models(steps, 1, seeds, 2)
+        edited.steps["evaluate-0"].sweep.axes["mass"].values[0] = 5
+        return _new_models(lambda: compiler(edited, application_registries()))[1]
+
+    small = added(2, 1, 0)
+    assert small
+    assert added(4, 1, 0) == small
+    assert added(2, 1, 4) == small
+    assert added(2, 3, 0).total() > small.total()
+
+
 def test_equal_models_keyed_either_side_of_a_collection_share_a_number_and_a_different_one_does_not():
     """Caught: an entry outliving its model hands a new model that reuses its address the old model's number."""
-    from pydantic import BaseModel, ConfigDict
+    from pydantic import ConfigDict
 
     from feedbax.contracts.identity import content_key
 
@@ -1256,16 +1325,18 @@ _SHARED_DOCUMENT_WORK = (
 )
 
 
-def _compile_cold(project: Project, forget: Callable[[], None], *derivations: Target):
+def _compile_cold(project: Callable[[], Project], forget: Callable[[], None], *derivations: Target):
+    """The work of building ``project`` and compiling it, with no value of an earlier build or compile alive."""
     forget()
+    gc.collect()
     with counting(*derivations) as counts:
-        assert not compile_project(project, application_registries()).diagnostics
+        assert not compile_project(project(), application_registries()).diagnostics
     return counts
 
 
 def test_documents_every_row_shares_are_read_lowered_and_composed_once_whatever_the_rows(first_compile):
     """Caught: a Model, Task, Objective or Analysis that every row uses validated, lowered or composed again per row."""
-    small, large = (_compile_cold(shared_rows(rows), first_compile, *_SHARED_DOCUMENT_WORK) for rows in (2, 4))
+    small, large = (_compile_cold(partial(shared_rows, rows), first_compile, *_SHARED_DOCUMENT_WORK) for rows in (2, 4))
     assert {name: count.calls for name, count in large.derivations.items()} == {
         name: count.calls for name, count in small.derivations.items()
     }
@@ -1296,7 +1367,7 @@ def test_a_swept_evaluate_and_its_analysis_derive_each_distinct_input_once_whate
 
     def work(entries: int, seeds: int, masses: int) -> dict[str, tuple[int, int]]:
         counts = _compile_cold(
-            swept_evaluate(entries, seeds, masses), first_compile,
+            partial(swept_evaluate, entries, seeds, masses), first_compile,
             *(Derivation(name, distinct_arguments) for name in (*_EVALUATE_WORK, *_PRODUCER_VALUES)),
         )
         return {
@@ -1330,7 +1401,7 @@ def test_models_that_differ_in_one_member_share_their_other_members_their_task_a
     def work(entries: int, seeds: int, masses: int) -> dict[str, int]:
         _address_text.cache_clear()
         counts = _compile_cold(
-            swept_evaluate(entries, seeds, masses), first_compile,
+            partial(swept_evaluate, entries, seeds, masses), first_compile,
             "feedbax.contracts.stored_members:project_member", _address_text,
             *(f"feedbax.contracts.stored_model:{name}" for name in _LOWERED_MEMBERS),
             Derivation("feedbax.contracts.identity:_intern", key=lambda arguments: arguments["content"][0]),
@@ -1361,10 +1432,10 @@ def test_a_compile_walks_no_node_of_a_payload_that_passes_its_checks(first_compi
     walkers = tuple(
         f"feedbax.contracts.canonical_json:{name}" for name in ("_find_non_string_key", "refuse_unspellable_text")
     )
-    small = many_models(1, 1, 1, 1)
+    small = partial(many_models, 1, 1, 1, 1)
     sizes = {
-        "small": small, "seeds": many_models(1, 1, 2, 1), "Model values": many_models(1, 1, 1, 2),
-        "entries": many_models(1, 2, 1, 1), "rest": many_models(2, 1, 1, 1),
+        "small": small, "seeds": partial(many_models, 1, 1, 2, 1), "Model values": partial(many_models, 1, 1, 1, 2),
+        "entries": partial(many_models, 1, 2, 1, 1), "rest": partial(many_models, 2, 1, 1, 1),
     }
     walked = {
         name: sum(count.calls for count in _compile_cold(project, first_compile, *walkers).derivations.values())
@@ -1378,7 +1449,9 @@ def test_a_compile_deep_copies_nothing(first_compile):
     """Caught: a compile protecting a shared value by copying it, rather than never changing it."""
     # Builds the application's registries, which a compile does not repeat.
     compile_project(shared_rows(1), application_registries())
-    counts = _compile_cold(shared_rows(2), first_compile)
+    # Built outside the count: the fixture copies the definition it varies.
+    project = shared_rows(2)
+    counts = _compile_cold(lambda: project, first_compile)
     assert (counts.deepcopies, counts.deep_model_copies) == (0, 0)
 
 
@@ -1390,7 +1463,7 @@ def test_analyze_rows_of_one_producer_decode_its_request_and_offer_its_model_cho
     """Caught: an Analyze row decoding its producer's request, or listing its Model's signals and wires, again per row."""
     once, many = (
         Counter({name: count.calls for name, count in _compile_cold(
-            analyzed_model(rows), first_compile, *_PRODUCER_WORK,
+            partial(analyzed_model, rows), first_compile, *_PRODUCER_WORK,
         ).derivations.items()})
         for rows in (1, 4)
     )
@@ -1460,7 +1533,7 @@ def test_train_rows_that_share_their_trial_documents_encode_them_once(first_comp
     """Caught: a Train row encoding the trial documents an earlier row of the compile already encoded."""
     projected = Derivation(encode, key=lambda arguments: type(arguments["value"]))
     encoded = (
-        _compile_cold(shared_rows(rows), first_compile, projected)["encode"].inputs[TrialDocuments] for rows in (1, 3)
+        _compile_cold(partial(shared_rows, rows), first_compile, projected)["encode"].inputs[TrialDocuments] for rows in (1, 3)
     )
     assert tuple(encoded) == (1, 1)
 
@@ -1471,7 +1544,7 @@ _ENCODED_INPUTS = "feedbax.contracts.model_input:_encode_document_input"
 def test_analyze_rows_encode_an_input_document_once_and_a_recompile_encodes_none_it_did_not_change(first_compile):
     """Caught: an Analyze row encoding a document input that another row or an earlier compile already encoded."""
     once, many = (
-        _compile_cold(analyzed_model(rows), first_compile, _ENCODED_INPUTS)["_encode_document_input"].calls
+        _compile_cold(partial(analyzed_model, rows), first_compile, _ENCODED_INPUTS)["_encode_document_input"].calls
         for rows in (1, 4)
     )
     edited = analyzed_model(4)
@@ -3283,7 +3356,7 @@ def test_a_steps_guards_add_one_check_per_compile_and_no_document_work(first_com
     checks = Derivation(RegisteredTrainingMethod.guard_problems)
     plain, few, many = (
         _compile_cold(project, first_compile, *_SHARED_DOCUMENT_WORK, checks)
-        for project in (shared_rows(3), guarded(1), guarded(3))
+        for project in (partial(shared_rows, 3), partial(guarded, 1), partial(guarded, 3))
     )
     assert {name: count.calls for name, count in plain.derivations.items() if name in _SHARED_DOCUMENT_WORK} == {
         name: count.calls for name, count in many.derivations.items() if name in _SHARED_DOCUMENT_WORK

@@ -8,7 +8,7 @@ from math import isfinite
 import re
 from typing import Annotated, ClassVar, Literal, TypeGuard, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, field_validator, model_validator
+from pydantic import ConfigDict, Field, JsonValue, StringConstraints, field_validator, model_validator
 
 from feedbax.contracts.base import SharedModel
 from feedbax.checkpoint_coordinates import (
