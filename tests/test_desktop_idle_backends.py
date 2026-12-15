@@ -386,15 +386,14 @@ def test_a_service_start_removes_the_temporary_files_of_an_earlier_services_back
 
 
 class _Host:
-    """The home's Host, holding ``finished`` finished jobs of the backend's project, counting what it is asked."""
+    """The home's Host with no live job, counting what it is asked."""
 
-    def __init__(self, project: str, finished: int) -> None:
+    def __init__(self) -> None:
         self.asked = 0
-        self.jobs = [{"project": project, "state": "succeeded"} for _ in range(finished)]
 
-    def jobs_snapshot(self, **_) -> dict:
+    def live_projects(self) -> list[str]:
         self.asked += 1
-        return {"jobs": self.jobs}
+        return []
 
 
 @pytest.mark.real_process(
@@ -403,9 +402,8 @@ class _Host:
 )
 @pytest.mark.parametrize("periods", [3, 12])
 @pytest.mark.parametrize("others", [0, 4])
-@pytest.mark.parametrize("finished", [0, 50])
 def test_a_backend_in_use_costs_one_control_request_a_period_and_no_host_question(
-    tmp_path, studio_root, monkeypatch, periods, others, finished,
+    tmp_path, studio_root, monkeypatch, periods, others,
 ):
     """Caught: the Service asks a used backend more than once a period, asks the backends that scripted windows hold,
     or a backend asks the Host about jobs while a window uses it."""
@@ -433,7 +431,7 @@ def test_a_backend_in_use_costs_one_control_request_a_period_and_no_host_questio
         began = time.monotonic()
         ready = stubbed.ticket(service, used)
         (control,) = (path for path, transport in stubbed.transports.items() if transport.endpoint.origin == ready["origin"])
-        host = hosts[control] = _Host(used.project_id, finished)
+        host = hosts[control] = _Host()
         stubbed.transports[control].register_end_unused(lambda: working(host, None, (used,)))
         registered.add(stubbed.transports[control])
         clients = stubbed.clients[control]

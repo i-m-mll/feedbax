@@ -2472,6 +2472,10 @@ class Store:
             if view.attempt_ref(job) == current[request]
         }
 
+    def live_projects(self) -> list[str]:
+        """The projects with a job that may still run."""
+        return [project for (project,) in self.db.execute(f"SELECT DISTINCT project FROM jobs WHERE state IN {LIVE}")]
+
     def touched_requests(
         self, *, project: str, after: HostCursor, live_store_id: str | None = None,
     ) -> dict:
