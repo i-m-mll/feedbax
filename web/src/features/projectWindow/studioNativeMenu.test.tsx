@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ProjectWindow, ProjectWindowPalette } from './ProjectWindow';
+import { ProjectWindow, ProjectWindowPage } from './ProjectWindow';
 import { defaultProjectWindowState } from './projectWindowState';
 import { bindStudioCommand, type StudioCommand } from './studioCommands';
 import { studioName } from '@/components/activity/studioVocabulary';
@@ -14,7 +14,7 @@ function studio(
     bindStudioCommand('run', run), bindStudioCommand('stop', () => {}, { enabled: false }),
   ],
 ) {
-  return <ProjectWindowPalette><ProjectWindow state={defaultProjectWindowState} onStateChange={() => {}}
+  return <ProjectWindowPage><ProjectWindow state={defaultProjectWindowState} onStateChange={() => {}}
     projectName={projectName} views={{ available: withScene ? ['runs', 'scene'] : ['runs'], absent: {} }}
     renderView={() => ({ body: <input aria-label="Training field" /> })}
     map={<button>Map item</button>} mapDrawer={null} compactMap={<button>Compact item</button>}
@@ -22,7 +22,7 @@ function studio(
     commands={[
       ...commands,
       ...(rename ? [bindStudioCommand('rename', rename)] : []),
-    ]} /></ProjectWindowPalette>;
+    ]} /></ProjectWindowPage>;
 }
 
 function setup() {

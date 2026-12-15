@@ -57,7 +57,7 @@ it('opens once through an alias and binds the window to the returned project', a
   expect(new Set(bindJobs.mock.calls.flat())).toEqual(new Set(['opened-project']));
 });
 
-it('keeps a palette opened while the project loads open once the project window replaces the loading one', async () => {
+it('keeps Settings and a palette opened while the project loads open once the project window replaces the loading one', async () => {
   let release!: () => void;
   vi.mocked(openProjectFolder).mockReturnValue(new Promise((resolve) => {
     release = () => resolve(opened('Reaching', 'held-project'));
@@ -67,11 +67,13 @@ it('keeps a palette opened while the project loads open once the project window 
       <App projectId="held-project" />
     </QueryClientProvider>,
   );
+  fireEvent.click(screen.getByRole('button', { name: studioName('settings') }));
   fireEvent.keyDown(window, { key: 'k', code: 'KeyK', metaKey: true });
   expect(screen.getByRole('dialog', { name: studioName('commandPalette') })).toBeTruthy();
   release();
   expect(await screen.findByRole('heading', { name: 'Reaching', level: 1 })).toBeTruthy();
   expect(screen.getByRole('dialog', { name: studioName('commandPalette') })).toBeTruthy();
+  expect(screen.getByRole('region', { name: studioName('settings') })).toBeTruthy();
 });
 
 // Catches a title bar left as the window's ticket had it: a page that is loaded, or opens at last, asks for it once.

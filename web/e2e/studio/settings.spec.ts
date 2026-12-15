@@ -37,6 +37,8 @@ test("a setting changed in Settings is stored in the home's file", async ({ page
   await expect.poll(async () => (await request.get('/api/desktop/preferences/app')).json()).toEqual({ longRunThreshold: 5 });
   await page.reload();
   await page.getByRole('button', { name: studioName('settings'), exact: true }).click();
+  // Settings opened while the project loads stays open; a field edited before the loaded window is drawn would be drawn anew.
+  await expect(page.getByRole('heading', { level: 1 }).filter({ hasText: /\S/ })).toBeVisible();
   await expect(threshold).toHaveValue('5');
   const period = settings.getByRole('textbox', { name: studioName('planAfterUpdate'), exact: true });
   await expect(period).toHaveValue('7');
