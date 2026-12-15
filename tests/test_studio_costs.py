@@ -867,18 +867,39 @@ def test_the_identity_table_follows_the_models_alive_however_many_revisions_are_
     assert held[1] == held[0]
 
 
-def test_every_table_a_backend_keeps_by_content_is_as_large_after_twice_the_edits(tmp_path):
+def test_every_table_a_backend_keeps_by_content_is_as_large_after_twice_the_edits(tmp_path, monkeypatch):
     """Caught: an entry of an identity table, or of what a session's compiles share, outlives the value, request or step
-    it is about, so a backend's memory grows with each edit that makes a new request."""
+    it is about, so a backend's memory grows with each edit that makes a new request or reads another Train
+    from the Store."""
     from feedbax._recent import forget_every_recent
     from feedbax.contracts import identity
+    from feedbax.contracts.artifact_custody import ContentObjectRef
+    from feedbax.contracts.effective_success import Product, TerminalTrainSubject
+    from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
+    from feedbax.contracts.project_resolution import TerminalTrainSource
+    from feedbax.contracts.request_refs import ContentRef
     from tests.support.compile_projects import branching
+    from tests.support.populated_project import evaluate_step
 
     folders, project = _branching_folder(tmp_path)
     edited = branching()
+    planned = compile_project(edited, application_registries())
+    (train,) = (run for run in planned.runs if run.key.step == "train")
+    trained = decode_request(planned.requests[train.request_id], planned.documents.__getitem__).spec
+    digest = "a" * 64
+    subject = TerminalTrainSubject(receipt=ContentObjectRef((digest, 1)), model=Product(
+        name="model", content=ContentRef(sha256=digest, size=1, media_type=MODEL_TREE_MEDIA_TYPE, tree=True),
+    ))
+    monkeypatch.setattr(
+        "feedbax.project_folder.terminal_train_reader", lambda _store: lambda run: TerminalTrainSource(run, subject, trained),
+    )
+    del planned, train
     held = []
     for number in range(4 * _SAVED_PLAN_CACHE_SIZE):
         edited.steps["train"].base.inline["seed"] = 10 + number
+        edited.steps["stored"] = Project.model_validate({"documents": {}, "steps": {
+            "stored": evaluate_step("Stored", 0, {"run": f"train:{number:064x}"}),
+        }}).steps["stored"]
         save_project(tmp_path / project, edited)
         read = folders.read_plan(project, revision=folders.read(project).revision)
         # The thread that compiled holds the revision it compiled last until it ends, and a later step removes the
@@ -894,9 +915,12 @@ def test_every_table_a_backend_keeps_by_content_is_as_large_after_twice_the_edit
             held.append({
                 **{name: len(getattr(identity, name)) for name in ("_MODELS", "_SHARED", "_READS")},
                 **{name: len(getattr(shared, name)) for name in ("requests", "documents", "decoded_specs")},
-                "holders": len(shared.edges.holders), "asked": len(read.plan.requests),
+                **{f"edges.{name}": len(index) for name, index in vars(shared.edges).items()},
+                "asked": len(read.plan.requests),
             })
+            assert not [row for row in read.plan.rows if row.problems]
     assert held[1] == held[0]
+    assert held[0]["edges.terminals"] > 1
     assert held[0]["requests"] > held[0]["asked"]
     folders.close()
 
