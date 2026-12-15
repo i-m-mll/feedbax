@@ -7,7 +7,7 @@ import pytest
 
 from feedbax.contracts.effective_success import Product
 from feedbax.contracts.jobs import JobStatus
-from feedbax.jobs import JobConflict
+from feedbax.job_requests import JobConflict
 from feedbax.orchestration.venue_history import RESULT_CHANGED_HERE
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.receipt_content import success_content_objects

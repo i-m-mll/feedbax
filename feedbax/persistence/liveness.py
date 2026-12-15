@@ -31,8 +31,6 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import cached_property
-from hashlib import sha256
-import json
 import os
 from pathlib import Path
 import sqlite3
@@ -51,8 +49,8 @@ from feedbax.contracts.refusal import Refused
 from feedbax.contracts.request_refs import ContentRef
 from feedbax.contracts.side_run import SIDE_RUN_REFS, SideRunRecord
 from feedbax.contracts.store_closure import StoreClosureRef, read_store_closure_ref
+from feedbax.contracts.store_collection import COLLECTION_LIST_SCHEMA, CollectionList
 from feedbax.contracts.stored_regions import StoredRegionResolver
-from feedbax.feeds import Cursor
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, _read_store_document
 from feedbax.persistence.committed import ATTEMPT_REFS, CommittedResults
 from feedbax.persistence.store_refs import store_files
@@ -85,7 +83,7 @@ class Days:
             raise ValueError("a keep period is a nonnegative number of days or 'none'")
         return cls(value)
 
-    def json(self) -> int | str:
+    def json(self) -> int | Literal["none"]:
         return self.days or "none"
 
 
@@ -494,7 +492,8 @@ class PastResult:
     size: int
     """What removing it frees, less what another due result also holds; for one that is not due, what it holds alone."""
     read_by_waiting: bool = False
-    """It would be due, but a past result not yet due, or a past Train result, reads it."""
+    """It would be due, but a past result that stays reads it: one not yet due, a Train's, or one due that the reviewed
+    list does not name."""
     held_by: tuple[HoldingJob, ...] = ()
     """The jobs that may still run and hold it, when no other root does."""
 
@@ -527,8 +526,9 @@ class Removal:
 @dataclass(frozen=True)
 class CollectionPlan:
     store: str
+    stored_id: str | None
+    """The id the Store's ``store.json`` states, if it has one."""
     at: datetime
-    cursor: Cursor | None
     keep: Days
     due: tuple[PastResult, ...]
     """Past results the collection removes."""
@@ -549,6 +549,10 @@ class CollectionPlan:
     keep_removed: Days = DEFAULT_KEEP
     emptied: tuple[Removal, ...] = ()
     """Removals the trash has held for the Keep Removed period: the collection deletes their files."""
+    unlisted: tuple[PastResult, ...] = ()
+    """Past results that are due and stay, since the reviewed list does not name them."""
+    keep_stated: bool = False
+    """``keep`` was asked for in place of the project's period."""
 
     @property
     def removes(self) -> int:
@@ -564,17 +568,20 @@ class CollectionPlan:
         return sum(item.size for item in self.emptied)
 
     @property
+    def listed(self) -> CollectionList:
+        """The list an apply of this plan is held to."""
+        return CollectionList(
+            schema_version=COLLECTION_LIST_SCHEMA, store=self.stored_id, path=os.path.realpath(self.store),
+            keep=self.keep.json() if self.keep_stated else None,
+            attempts=tuple(sorted(item.attempt for item in self.due)),
+            objects=tuple(sorted(ref.sha256 for ref in self.unreferenced)),
+            leftovers=tuple(sorted(item.path for item in self.leftovers)),
+            removals=tuple(sorted(item.record for item in self.emptied)),
+        )
+
+    @property
     def id(self) -> str:
-        """Changes with anything the collection would do differently, and with the Store's journal."""
-        cursor = None if self.cursor is None else [self.cursor.instance, self.cursor.position]
-        identity = {
-            "store": self.store, "cursor": cursor, "keep": self.keep.days,
-            "due": sorted(item.attempt for item in self.due),
-            "unreferenced": sorted(ref.sha256 for ref in self.unreferenced),
-            "leftovers": sorted(item.path for item in self.leftovers),
-            "emptied": sorted(item.record for item in self.emptied),
-        }
-        return sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:16]
+        return self.listed.id
 
 
 @dataclass
@@ -699,6 +706,7 @@ def plan_collection(
     refusals: Sequence[Refusal] = (),
     bindings: Sequence[JobBinding] = (),
     keep: Days = DEFAULT_KEEP,
+    only: Collection[str] | None = None,
     trash: Sequence[Removal] = (),
     keep_removed: Days = DEFAULT_KEEP,
     now: datetime | None = None,
@@ -709,8 +717,9 @@ def plan_collection(
     ``stated`` is every request the saved project states, or None when that is not known (some step did not compile):
     then no result is past for being unstated, and every run ref is a root. ``documents`` and ``bindings`` are the
     roots the project's documents and the Host's jobs that may still run name; ``refusals`` (`removal_roots`) say why
-    no removal can be made, which blocks every past result and unreferenced object. ``trash`` is what the trash holds, emptied of each
-    removal older than ``keep_removed``. Records in ``summaries`` when each request with a result was first seen
+    no removal can be made, which blocks every past result and unreferenced object. ``only``, when given, is the
+    attempts whose results may be removed: any other due result stays, and what it reads with it. ``trash`` is what the
+    trash holds, emptied of each removal older than ``keep_removed``. Records in ``summaries`` when each request with a result was first seen
     unstated."""
     now = datetime.now(UTC) if now is None else now
     summaries = summaries if summaries is not None else ReceiptSummaries(None)
@@ -806,6 +815,12 @@ def plan_collection(
             waiting.append(replace(past, due_at=since + timedelta(days=keep.days)))
     for item in (*trains, *waiting):
         hold(f"result of attempt {item.attempt}", lambda item=item: holds.receipt(committed[item.attempt]))
+    excluded = [] if only is None else [item for item in candidates if item.attempt not in only]
+    unlisted = [item for item in excluded if committed[item.attempt].sha256 not in live and not refusals]
+    if only is not None:
+        candidates = [item for item in candidates if item.attempt in only]
+    for item in excluded:
+        hold(f"result of attempt {item.attempt}", lambda item=item: holds.receipt(committed[item.attempt]))
 
     listing = list_objects(store)
     gaps.extend(listing.gaps)
@@ -861,8 +876,9 @@ def plan_collection(
         if removal.removed_at is None or due(removal.removed_at, keep_removed, now)
     )
     return CollectionPlan(
-        str(store.root), now, summaries.cursor(key), keep, tuple(due_results), tuple(waiting), tuple(trains),
+        str(store.root), store.read_stored_id(), now, keep, tuple(due_results), tuple(waiting), tuple(trains),
         tuple(entries), tuple(unreferenced), tuple(young), tuple(leftovers), tuple(gaps), keep_removed, emptied,
+        tuple(unlisted),
     )
 
 

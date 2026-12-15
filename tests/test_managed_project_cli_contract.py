@@ -311,7 +311,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
     state = backend_at(projects, host=HostClient(host.root, interpreter=None))
 
     def call(args, expected_exit, response=None):
-        if PROJECT_COMMANDS.get(args[0]) is not None and PROJECT_COMMANDS[args[0]].backend:
+        if args[0] in PROJECT_COMMANDS:
             code, out, err = command(state, *args)
         else:
             code = main(args)

@@ -67,6 +67,7 @@ class Result:
     """
 
     returncode: int | None = None
+    collected: list[str] = field(default_factory=list)
     failed: set[str] = field(default_factory=set)
     did_not_finish: dict[str, str] = field(default_factory=dict)
     endings: list[Ending] = field(default_factory=list)
@@ -173,6 +174,8 @@ def run(
         with tempfile.TemporaryDirectory(prefix="watch-", dir=env.get("TMPDIR")) as directory:
             record, returncode, ending = _round(command, cwd, env, output, wanted, limits, Path(directory))
         result.failed |= record.failed
+        if attempt == 1:
+            result.collected = record.collected or []
         if ending is None:
             result.returncode = returncode
             break

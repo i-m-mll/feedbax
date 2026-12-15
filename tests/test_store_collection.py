@@ -15,6 +15,7 @@ import pytest
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionTarget, ContentTreeRef
 from feedbax.contracts.effective_success import CheckpointPublicationSource, Product, RequestObject
 from feedbax.contracts.store_closure import read_store_closure_ref
+from feedbax.contracts.store_collection import COLLECTION_PLANS
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
 from feedbax.contracts.job_bindings import JobBinding
 from feedbax.contracts.project import RootDocument
@@ -27,7 +28,9 @@ from feedbax.contracts.jobs import JobStatus
 import feedbax.project_folder
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.trash import InTrash
-from feedbax.persistence.collection import CollectionChanged, apply_collection, removals, restore
+from feedbax.persistence.collection import (
+    Applied, RetirementRefused, apply_collection, keep_plan, read_plan, removals, restore,
+)
 from feedbax.persistence.committed import CommittedResults, run_ref_name
 from feedbax.persistence.dataset import publish_dataset
 from feedbax.persistence.effective_success import SuccessView, store_request
@@ -40,13 +43,13 @@ from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifes
 from feedbax.contracts.manifest import canonical_manifest_path, load_manifest_bytes, training_run_manifest_id
 from feedbax.result_accounts import EvaluationDetail, ResultView
 from feedbax.persistence.liveness import (
-    CollectionPlan, Days, DocumentRoot, HoldingJob, list_objects, plan_collection, stated_requests,
+    CollectionPlan, Days, DocumentRoot, HoldingJob, Refusal, list_objects, plan_collection, stated_requests,
 )
 from feedbax.persistence.store_check import check_store
 from feedbax.persistence.store_refs import read_ref_file, ref_files
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
 from feedbax.persistence.receipt_closure import ReceiptClosure
-from feedbax.persistence import retirement
+from feedbax.persistence import collection, retirement
 from feedbax.persistence.retirement import (
     Released, RetirementPlan, Selection, apply_retirement, commit, plan_release, plan_retirement, select_attempts,
 )
@@ -440,7 +443,7 @@ def test_an_applied_collection_removes_what_it_planned_and_a_restore_puts_it_bac
     stated = {request: run for request, run in stated.items() if run is not None}
 
     applied = apply_collection(
-        store, plan.id, source="test", stated=written.stated, documents=(_loaded(written),), bindings=_queued(written),
+        store, keep_plan(store, plan), source="test", stated=written.stated, documents=(_loaded(written),), bindings=_queued(written),
         keep=Days(14), keep_removed=Days(14), now=written.day0 + timedelta(days=15), summaries=summaries,
     )
     assert applied.record is not None and applied.record.act == "collection"
@@ -500,18 +503,207 @@ def _drop(store: ImmutableArtifactBlobProvider, *, keep_removed: Days, before=la
     assert _attempts(plan.due) == {"dropped-1"}
     before()
     return apply_collection(
-        store, plan.id, source="test", stated={kept}, keep=Days(0), keep_removed=keep_removed, summaries=summaries,
+        store, keep_plan(store, plan), source="test", stated={kept}, keep=Days(0), keep_removed=keep_removed, summaries=summaries,
     )
 
 
-def test_a_result_published_between_plan_and_apply_stops_the_apply(tmp_path):
-    """Caught: an apply that removes what a plan computed before a write chose, though the write changed the Store."""
+def _reviewed(store: ImmutableArtifactBlobProvider, change, *, documents=lambda: (), refusals=()) -> tuple[CollectionPlan, Applied, set[str]]:
+    """Plan the collection of everything but the request "kept", make ``change``, and apply the plan as kept; with the
+    files the apply took that the plan did not name, or that were not removable then."""
+    kept = SuccessView(store).read_attempt("kept-1").receipt.request.id
+    summaries = ReceiptSummaries(None)
+    roots = {"stated": {kept}, "keep": Days(0), "keep_removed": Days(14), "summaries": summaries}
+    plan = plan_collection(store, **roots, trash=removals(store))
+    keep_plan(store, plan)
+    change()
+    now = plan_collection(store, **roots, documents=documents(), refusals=refusals, trash=removals(store))
+    applied = apply_collection(
+        store, read_plan(store, plan.id), source="test", **roots, documents=documents(), refusals=refusals,
+    )
+    record = applied.record.plan if applied.record is not None else RetirementPlan()
+    wrong = {item.attempt for item in record.attempts} - (_attempts(plan.due) & _attempts(now.due))
+    wrong |= {ref.sha256 for ref in record.unreferenced} - (
+        {ref.sha256 for ref in plan.unreferenced} & {ref.sha256 for ref in now.unreferenced}
+    )
+    wrong |= {item.path for item in record.leftovers} - {item.path for item in plan.leftovers}
+    return plan, applied, wrong
+
+
+def _unused(store: ImmutableArtifactBlobProvider, text: str, days: float) -> ContentObjectRef:
+    ref = store.store_object(text.encode())
+    _aged(store, ref.sha256, days)
+    return ref
+
+
+def test_an_apply_removes_the_reviewed_list_and_nothing_that_became_removable_since(tmp_path):
+    """Caught: an apply refused because more became removable or the Store was written to, or one that also takes what
+    nobody reviewed: an object that aged past the grace period, or a result that became past."""
     store = _small(tmp_path / "store")
+    old = [_unused(store, f"old {index}", 2) for index in range(3)]
+    young = _unused(store, "young", 0)
+
+    def change():
+        _aged(store, young.sha256, 2)
+        _result(store, "late", "late-1", 3.0)
+
+    plan, applied, wrong = _reviewed(store, change)
+    assert not wrong and applied.left == ()
+    assert {ref.sha256 for ref in applied.record.plan.unreferenced} == {ref.sha256 for ref in old}
+    assert _attempts(applied.record.plan.attempts) == {"dropped-1"}
+    assert young.sha256 in list_objects(store).objects and SuccessView(store).read_attempt("late-1")
+    assert (applied.unlisted.objects, applied.unlisted.results) == (1, 1)
+    assert check_store(store).findings == ()
+    assert applied.usable_until is None
+    with pytest.raises(ValueError, match="keeps no collection plan"):
+        read_plan(store, plan.id)
+    assert not any((store.root / COLLECTION_PLANS).iterdir())
+
+
+def test_an_apply_leaves_what_came_back_into_use_and_says_why(tmp_path):
+    """Caught: an apply that removes a listed object or result something uses again, stops over it, or leaves it without
+    saying so."""
+    store = _small(tmp_path / "store")
+    used, rewritten, gone, old = (_unused(store, name, 2) for name in ("used", "rewritten", "gone", "old"))
+    receipt = CommittedResults(store).attempt_ref("dropped-1")
+
+    def change():
+        store.object_path(gone).unlink()
+        _aged(store, rewritten.sha256, 0)
+
+    plan, applied, wrong = _reviewed(store, change, documents=lambda: (DocumentRoot("document:user", tuple(
+        ContentRetentionTarget(ref_kind="object", object=ref) for ref in (used, receipt)
+    )),))
+    assert not wrong
+    assert {item.name: item.why for item in applied.left} == {
+        "dropped-1": "in use", used.sha256: "in use", rewritten.sha256: "written again in the last day",
+        gone.sha256: "no longer in the Store",
+    }
+    assert [ref.sha256 for ref in applied.record.plan.unreferenced] == [old.sha256]
+    with pytest.raises(ValueError, match="keeps no collection plan"):
+        apply_collection(store, plan.listed, source="test", stated=None, keep=Days(0), keep_removed=Days(14))
+    assert SuccessView(store).read_attempt("dropped-1") and used.sha256 in list_objects(store).objects
+
+
+def test_a_listed_result_a_newer_past_result_reads_stays_whole(written, tmp_path):
+    """Caught: an apply that takes a listed result from under a past result nobody reviewed, or is refused over it."""
+    store = ImmutableArtifactBlobProvider(shutil.copytree(written.store.root, tmp_path / "store", symlinks=True))
+    copied = replace(written, store=store)
+    summaries = ReceiptSummaries(None)
+    due = _plan(copied, summaries, 0, keep=Days(0))
+    read = written.attempts["first-evaluate"]
+    assert {read, written.reader} <= _attempts(due.due)
+    listed = keep_plan(store, replace(
+        due, due=tuple(item for item in due.due if item.attempt == read), unreferenced=(),
+    ))
+    applied = apply_collection(
+        store, listed, source="test", stated=written.stated, documents=(_loaded(written),), bindings=_queued(written),
+        keep=Days(0), keep_removed=Days(14), now=written.day0, summaries=summaries,
+    )
+    assert applied.record is None
+    assert [(item.name, item.why) for item in applied.left] == [(read, "read by a result that stays")]
+    assert applied.usable_until is not None and read_plan(store, listed.id) == listed
+    assert check_store(store).findings == ()
+
+
+def test_a_blocked_apply_leaves_everything_and_says_what_blocks_it(tmp_path):
+    """Caught: what a removal is refused over reported as in use, or removed."""
+    store = _small(tmp_path / "store")
+    old = _unused(store, "old", 2)
+    _, applied, _ = _reviewed(store, lambda: None, refusals=(Refusal("project", "unreadable"),))
+    assert applied.record is None and {item.name for item in applied.left} == {"dropped-1", old.sha256}
+    assert all("project: unreadable" in item.why for item in applied.left)
+    assert applied.unlisted.results == 0
+
+
+def test_a_blocked_apply_keeps_its_plan_until_one_removes_something(written, inline_host, tmp_path):
+    """Caught: an approval spent by an apply that a broken document kept from removing anything, so that it has to be
+    asked for again; or one that still serves after an apply removed something."""
+    store = shutil.copytree(written.store.root, tmp_path / "store", symlinks=True)
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    save_project(folders.root / "p", written.project, store=str(store))
+    broken = folders.root / "p" / "documents" / "broken.json"
+    with backend(folders.root, host=inline_host) as state:
+        code, out, err = command(state, "store", "gc", "--keep", "none", "--json", folders.root / "p")
+        assert code == 0, err
+        plan = json.loads(out)["plan"]
+        apply = ("store", "gc", "--apply", plan, folders.root / "p")
+        broken.write_text(json.dumps(
+            {"label": "Broken", "schema": LOADED_MODEL_SCHEMA_ID, "base": {"document": "missing"}},
+        ))
+        code, out, err = command(state, *apply)
+        assert code == 0, err
+        assert out.startswith("Removed nothing") and f"Plan {plan} can still be applied until" in out, out
+        assert not (store / "trash").exists()
+        broken.unlink()
+        code, out, err = command(state, *apply)
+        assert code == 0, err
+        assert f"Plan {plan} is used up" in out and any((store / "trash").iterdir()), out
+        code, out, err = command(state, *apply)
+        assert code == 2 and "keeps no collection plan" in err, err
+
+
+def test_an_interrupted_removal_has_used_up_its_plan(tmp_path, monkeypatch):
+    """Caught: a plan that can be applied again after a crash in the middle of its removal."""
+    store = _small(tmp_path / "store")
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(retirement, "_remove_files", crash)
+    with pytest.raises(RuntimeError):
+        _reviewed(store, lambda: None)
+    assert retirement.unfinished_retirement(store) is not None
+    assert not any((store.root / COLLECTION_PLANS).iterdir())
+
+
+def test_a_refused_retirement_removes_nothing_and_keeps_the_plan(tmp_path, monkeypatch):
+    """Caught: a collection that removes the rest of its list, or spends the approval, when retiring a listed result is
+    refused."""
+    store = _small(tmp_path / "store")
+    _unused(store, "old", 2)
     before = list_objects(store).objects
-    with pytest.raises(CollectionChanged):
-        _drop(store, keep_removed=Days(14), before=lambda: _result(store, "late", "late-1", 3.0))
-    assert before <= list_objects(store).objects
-    assert not (store.root / "trash").exists() and SuccessView(store).read_attempt("dropped-1")
+    planned = collection.plan_retirement
+    monkeypatch.setattr(collection, "plan_retirement", lambda *args, **kwargs: replace(
+        planned(*args, **kwargs), refusals=(Refusal("ref", "cannot be walked"),),
+    ))
+    with pytest.raises(RetirementRefused):
+        _reviewed(store, lambda: None)
+    assert list_objects(store).objects == before and not (store.root / "trash").exists()
+    assert len(list((store.root / COLLECTION_PLANS).iterdir())) == 1
+
+
+def test_a_plan_is_applied_only_as_written_to_its_own_store_and_for_seven_days(tmp_path):
+    """Caught: an apply of a list edited after its review, of a plan made for the Store this one is a copy of, or of an
+    approval older than seven days; a file outside the folder read as a plan; or a plan read through a record that
+    writes to the Store."""
+    store = _small(tmp_path / "store")
+    plan = plan_collection(store, stated=set(), keep=Days(0))
+    keep_plan(ImmutableArtifactBlobProvider(store.root, recorded=True), plan)
+    assert not (store.root / COLLECTION_PLANS).exists()
+    keep_plan(store, plan)
+    path = store.root / COLLECTION_PLANS / f"{plan.id}.json"
+    assert read_plan(store, plan.id) == plan.listed
+
+    copy = ImmutableArtifactBlobProvider(shutil.copytree(store.root, tmp_path / "copy", symlinks=True))
+    with pytest.raises(ValueError, match="was made for the Store at"):
+        read_plan(copy, plan.id)
+    with pytest.raises(ValueError, match="not the id"):
+        read_plan(store, "../store")
+
+    written = path.read_bytes()
+    path.write_bytes(written.replace(b"kept-1", b"kept-2"))
+    with pytest.raises(ValueError, match="was changed"):
+        read_plan(store, plan.id)
+    path.write_bytes(written)
+    for days, kept in ((6.9, True), (7.1, False)):
+        moment = (datetime.now(UTC) - timedelta(days=days)).timestamp()
+        os.utime(path, (moment, moment))
+        if kept:
+            assert read_plan(store, plan.id)
+        else:
+            with pytest.raises(ValueError, match="keeps no collection plan"):
+                read_plan(store, plan.id)
+        assert path.exists() == kept
 
 
 def test_a_restore_leaves_a_ref_that_changed_after_the_removal(tmp_path):
@@ -547,11 +739,17 @@ def test_gc_applies_its_plan_and_empties_the_trash_from_the_command(written, inl
         assert code == 0, err
         plan = json.loads(out)
         assert plan["due"]
-        code, out, err = command(
-            state, "store", "gc", "--keep", "none", "--json", "--apply", plan["plan"], folders.root / "p",
-        )
+        code, out, err = command(state, "store", "gc", "--keep", "3", "--apply", plan["plan"], folders.root / "p")
+        assert code == 2 and "--keep none" in err, err
+        gone = plan["unreferenced"][0]["object"]
+        provider = ImmutableArtifactBlobProvider(store)
+        provider.object_path(ContentObjectRef((gone, plan["unreferenced"][0]["bytes"]))).unlink()
+        _unused(provider, "newer", 2)
+        code, out, err = command(state, "store", "gc", "--apply", plan["plan"], folders.root / "p")
         assert code == 0, err
-        collected = json.loads(out)["record"]
+        assert f"left\tobject\t{gone}\tno longer in the Store" in out.splitlines(), out
+        assert "Leaves 1 unreferenced objects that became removable after the plan was made" in out, out
+        ((collected, _),) = retirement.retirement_records(provider)
         code, out, err = command(
             state, "store", "retire", "--attempt", written.attempts["stopped-train"], "--json", folders.root / "p",
         )
@@ -649,7 +847,7 @@ def test_a_plan_frees_what_its_apply_removes_of_a_result_whose_outputs_were_rele
     plan = plan_collection(store, stated={kept}, keep=Days(0), summaries=summaries)
     assert _attempts(plan.due) == {"dropped-1"}
     applied = apply_collection(
-        store, plan.id, source="test", stated={kept}, keep=Days(0), keep_removed=Days(14), summaries=summaries,
+        store, keep_plan(store, plan), source="test", stated={kept}, keep=Days(0), keep_removed=Days(14), summaries=summaries,
     )
     assert _trashed(store, applied.record.id) == plan.removes
 

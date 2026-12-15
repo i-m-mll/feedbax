@@ -226,7 +226,8 @@ def test_warm_entrypoint_reports_checkpoint_stop_and_typed_error(local_host, tmp
 
 def test_studio_resume_retires_only_the_continued_attempt(local_host, monkeypatch, tmp_path):
     from feedbax.contracts.model_origin import ModelProductKey
-    from feedbax.jobs import JobConflict, JobService, ResumedRun
+    from feedbax.job_requests import JobConflict, ResumedRun
+    from feedbax.jobs import JobService
 
     class Resumed:
         """The launch of this worker's continuation, which reads none of a Train's inputs."""

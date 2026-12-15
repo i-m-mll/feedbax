@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from feedbax.contracts.refusal import Place, Refused, ValueMissing
 from feedbax.host import HostClient
-from feedbax.jobs import JobConflict
+from feedbax.job_requests import JobConflict
 from feedbax.web.app import create_app
 
 

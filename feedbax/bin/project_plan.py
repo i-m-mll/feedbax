@@ -352,6 +352,7 @@ def run_status(args: argparse.Namespace, output: CommandOutput, backend: Command
         targets = _targets(plan, args.addresses, variants, backend.state.project_folders.regions)
         problems = write_diagnostics(
             output, plan, variants, declaration=project_declaration_name(view.settled.configuration.project),
+            steps=view.steps,
         )
     except OSError as error:
         raise file_unavailable(error, args.project_dir) from error

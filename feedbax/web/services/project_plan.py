@@ -175,15 +175,14 @@ from feedbax.host.job_completion import read_stored_training_binding
 from feedbax.host.held_outputs import HELD_DIRECTORY, RELEASED
 from feedbax.contracts.train_guard import Guard
 from feedbax import phases
+from feedbax.job_requests import JobConflict, ResumedRun
 from feedbax.jobs import (
     EVALUATION_SUBJECT_REQUIRED,
     admission_steps,
     counted,
     AutomaticRuns,
     StepGuards,
-    ResumedRun,
     resumed_run,
-    JobConflict,
     job_missing,
     StoreReads,
     JobService,
