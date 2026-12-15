@@ -317,7 +317,8 @@ def test_a_named_model_the_trained_values_do_not_fit_is_the_evaluations_problem(
     assert {problem.document for problem in plan.diagnostics} == {"unrelated"}
 
 
-def test_only_the_rows_whose_swept_shape_does_not_fit_have_the_problem():
+def test_only_the_rows_whose_swept_shape_does_not_fit_have_the_problem_on_its_value():
+    """Caught: the Problem on the named Model, which fits, in place of the value that changes it."""
     data = _data()
     _reads(data, "check", "model", "model")
     data["steps"]["check"]["sweep"] = {"axes": {
@@ -325,7 +326,10 @@ def test_only_the_rows_whose_swept_shape_does_not_fit_have_the_problem():
     }}
     plan = _plan(data)
     assert len(_evaluated(plan)) == 1
-    assert list(_model_problems(plan).values()) == ["The values of Recurrent controller have other shapes here."]
+    (problem,) = plan.diagnostics
+    assert (problem.step, problem.authored_path, problem.detail) == (
+        "check", "/sweep/axes/hidden/values/1", "The values of Recurrent controller have other shapes here.",
+    )
 
 
 def test_a_synthesized_controller_fits_the_model_with_its_structure_and_keeps_the_ids_of_its_own_model():
