@@ -141,6 +141,22 @@ test('the Variables table names, types and values a new task\'s variables, and s
   expect(await shown()).toEqual(before);
   await expect(row('target').locator('[data-field-problem], [data-field-term]')).toHaveCount(0);
   await expect(row('radius').getByRole('combobox', { name: studioName('type'), exact: true })).toHaveText('Distance');
+
+  // Catches a function or the constant that completion does not offer or inserts as text that does not read, and an
+  // angle typed as deg that is refused or kept as a second unit.
+  await add('wave', 'Number', '0');
+  await value('wave').fill('');
+  await value('wave').pressSequentially('sin');
+  const offered = page.getByRole('listbox', { name: studioName('completions') }).getByRole('option');
+  await expect(offered).toContainText(['sin', 'sinh']);
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('360deg * 1 Hz * t + 90deg) * pi');
+  await expect(offered).toContainText(['pi']);
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => stored('wave')).toBe('sin(360° * 1 Hz * t + 90°) * pi');
+  await expect(value('wave')).toHaveValue('sin(360° * 1 Hz * t + 90°) * pi');
+  await expect(row('wave').locator('[data-field-problem], [data-field-term]')).toHaveCount(0);
 });
 
 // Catches a Task view that cannot be scrolled from most of its area: a wheel over a table that has nothing more to

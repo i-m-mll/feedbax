@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from feedbax.contracts.model_address import ModelAddress
+from feedbax.contracts.expression_text import parse_stored_expression
 from feedbax.contracts.expression_values import LENGTH, TIME, Level, ScopedValue, ValueBase, ValueType
 from feedbax.objectives.document import (
     ObjectiveDocument,
@@ -949,3 +950,48 @@ def test_until_signal_window_refuses_only_runtime_boundaries(functions):
     (problem,) = refused
     assert problem.path == ("signals", "gate", "window")
     assert "only known after Until" in problem.reason
+
+
+def test_formulas_per_step_read_t(functions):
+    """Caught: ``t`` is missing from a formula evaluated per step, or counts from the wrong start: the trial's in a
+    variable, the epoch's in a signal, the window's in a term."""
+    def stored(text):
+        return parse_stored_expression(text).value
+
+    def task(value):
+        return compile_task(TaskDocument(
+            id="wave",
+            variables=(Variable(id="wave", name="wave", type=REAL, value=stored(value)),),
+            signals=(Signal(id="cue", name="cue", type=REAL, cells=(
+                Cell(id="cue", first_epoch="hold", last_epoch="hold", value=stored(value)),
+            )),),
+            epochs=(
+                Epoch(id="lead", name="Lead", end=Length(length=stored("3 st"))),
+                Epoch(id="hold", name="Hold", end=Length(length=stored("5 st"))),
+            ),
+        ), functions, model=PORTLESS)
+
+    refused = task("sin(2 * pi * 2 Hz * t + 90°)")
+    assert {problem.path for problem in refused} == {
+        ("variables", "wave", "value", "args", 0, "args", 0),
+        ("signals", "cue", "cells", "cue", "value", "args", 0, "args", 0),
+    }
+    waves = task("sin(360° * 2 Hz * t + 90°)")
+    assert isinstance(waves, DocumentTask), waves
+    key = jr.key(0)
+    trial = waves.ahead(TaskParameters(), key, key)
+    k = np.arange(8)
+    np.testing.assert_allclose(trial.variables["wave"], np.cos(4 * np.pi * k * PERIOD), atol=1e-5)
+    np.testing.assert_allclose(trial.inputs["cue"][3:], np.cos(4 * np.pi * k[:5] * PERIOD), atol=1e-5)
+
+    terms = compile_objective(
+        ObjectiveDocument(id="terms", terms=tuple(
+            ObjectiveTerm(id=id, measure=stored("t / 1 s"), reduction=Reduction.SUM, window=window)
+            for id, window in (("trial", None), ("hold", Window(spans=(WindowEpoch(kind="epoch", epoch="hold"),))))
+        )),
+        (), functions, task=waves,
+    )
+    assert isinstance(terms, ObjectiveExecutor), terms
+    traces = terms.trial_terms({}, trial, key, key)
+    assert float(traces["trial"].reduced.value) == pytest.approx(sum(range(8)) * PERIOD)
+    assert float(traces["hold"].reduced.value) == pytest.approx(sum(range(5)) * PERIOD)
