@@ -1,12 +1,14 @@
-import { lazy, Suspense, useLayoutEffect } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect } from 'react';
 import { usePrefetchQuery, useQuery } from '@tanstack/react-query';
 import { openProjectFolder } from '@/api/projectFolders';
+import { answerKind } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import { StudioJobsProvider } from '@/hooks/useStudioJobs';
 import { StudioActivityPane } from '@/components/activity/StudioActivity';
 import { Button } from '@/components/ui/Button';
 import { lastSeenQuery } from '@/features/projectFolder/lastSeen';
 import { ProjectlessWindow, ProjectWindowPalette } from '@/features/projectWindow/ProjectWindow';
+import { representedDocumentMoved } from '@/features/projectWindow/studioTitleBar';
 import { StartPage } from '@/features/projectWindow/StartPage';
 import { StudioName } from '@/help/StudioName';
 
@@ -28,6 +30,10 @@ function ProjectEntry({ requestedId }: { requestedId: string }) {
     url.searchParams.set('project', id);
     window.history.replaceState(window.history.state, '', url);
   }, [id, requestedId]);
+  const readable = project.data ? true : answerKind(project.error) === 'refused' ? false : undefined;
+  useEffect(() => {
+    if (readable !== undefined) representedDocumentMoved();
+  }, [readable]);
 
   if (project.data) return (
     <StudioJobsProvider key={id} projectId={project.data.snapshot.project_id}>

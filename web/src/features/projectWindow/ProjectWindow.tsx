@@ -410,7 +410,7 @@ export function ProjectWindow({
   useWindowCommands(windowCommands);
   useStudioNativeMenu(windowCommands, paletteScope !== null);
   const bar = useRef<HTMLElement>(null);
-  useStudioTitleBar(bar, projectName);
+  useStudioTitleBar(bar);
   // Installed before the window is painted, so a key pressed on the drawn window always reaches it.
   useLayoutEffect(() => installShortcuts<StudioCommand>(window, {
     commands() {

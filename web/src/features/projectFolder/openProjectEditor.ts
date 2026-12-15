@@ -3,6 +3,8 @@ import {
   readProjectMembers, renameProjectFolder, replayProjectHistory,
   undoModel, writeProjectPresentation,
 } from '@/api/projectFolders';
+import { answerKind } from '@/api/request';
+import { representedDocumentMoved } from '@/features/projectWindow/studioTitleBar';
 import type { PresentationDocument, StudioProjectOpened } from '@/generated/studioContracts';
 import { watchProjectFolder } from '@/jobs/watchProjectFolder';
 import { ProjectEditController } from './projectEditController';
@@ -19,16 +21,45 @@ export async function newProjectEditor(name: string, signal?: AbortSignal) {
 export function bindProjectEditor(initial: StudioProjectOpened, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const { project_id: projectId } = initial.snapshot;
+  /** Whether the last read found the folder readable; undefined once the stream has told of a change not yet read. */
+  let readable: boolean | undefined = true;
+  const told = () => {
+    readable = undefined;
+    representedDocumentMoved();
+  };
+  const found = (now: boolean) => {
+    if (readable !== undefined && readable !== now) representedDocumentMoved();
+    readable = now;
+  };
   const editor = new ProjectEditController(initial, {
-    read: readProjectFolder, readMembers: readProjectMembers, readFiles: readProjectFiles, write: patchProjectFolder, rename: renameProjectFolder, create: createProjectFiles,
+    read: async (...request) => {
+      try {
+        const read = await readProjectFolder(...request);
+        found(true);
+        return read;
+      } catch (error) {
+        if (answerKind(error) === 'refused') found(false);
+        throw error;
+      }
+    },
+    readMembers: readProjectMembers, readFiles: readProjectFiles, write: patchProjectFolder, rename: renameProjectFolder, create: createProjectFiles,
     replay: replayProjectHistory, memberCommand: commandProjectMember, nameMember: nameProjectMember, editModel, undoModel,
   });
   let unwatch: () => void;
   try {
     unwatch = watchProjectFolder(projectId, initial.cursor, {
-      readAgain: () => editor.readAgain(),
-      documents: (change, frame) => editor.documentsChanged(change, frame),
-      projectReadAgain: () => editor.projectReadAgain(),
+      readAgain: () => {
+        told();
+        return editor.readAgain();
+      },
+      documents: (change, frame) => {
+        if (change.files.some(({ kind }) => kind === 'declaration')) representedDocumentMoved();
+        editor.documentsChanged(change, frame);
+      },
+      projectReadAgain: () => {
+        told();
+        editor.projectReadAgain();
+      },
       planStep: (event) => editor.planStep(event),
       planStepChecked: (event) => editor.planStepChecked(event),
       planCheckFailed: (event) => editor.planCheckFailed(event),

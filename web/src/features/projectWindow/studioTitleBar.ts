@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import { useEffect, type RefObject } from 'react';
 import { installTitleBarDrag, shellHost } from '@window-shell/browser/titlebar';
 import type { StudioWindowAction } from './studioNativeMenu';
 
@@ -10,15 +10,13 @@ export async function windowAction(action: StudioWindowAction) {
   }
 }
 
-/** Publishes the window title to the native host and gives the bar the shell's drag and zoom. */
-export function useStudioTitleBar(bar: RefObject<HTMLElement | null>, title: string) {
-  const publishingTitle = useRef(Promise.resolve());
+/** Has the native host ask the Service which declaration the window represents, for its title and title-bar file. */
+export function representedDocumentMoved() {
+  void windowAction({ kind: 'representedDocument' });
+}
 
-  useLayoutEffect(() => {
-    if (!window.__FEEDBAX_STUDIO_MENU__?.windowAction) return;
-    publishingTitle.current = publishingTitle.current.then(() => windowAction({ kind: 'title', title }));
-  }, [title]);
-
+/** Gives the bar the shell's drag and zoom. */
+export function useStudioTitleBar(bar: RefObject<HTMLElement | null>) {
   useEffect(() => {
     if (!bar.current || shellHost() !== 'native') return;
     return installTitleBarDrag(bar.current, {

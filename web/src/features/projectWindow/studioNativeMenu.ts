@@ -66,7 +66,7 @@ export function studioMenuPresentation(commands: readonly StudioCommand[], conte
 }
 
 type Snapshot = ReturnType<typeof studioMenuPresentation> & { scope: string };
-export type StudioWindowAction = { kind: 'drag' | 'zoom' | 'openProject' | 'closeProject' } | { kind: 'title'; title: string };
+export type StudioWindowAction = { kind: 'drag' | 'zoom' | 'openProject' | 'closeProject' | 'representedDocument' };
 interface NativeMenuHost {
   publish(snapshot: Snapshot | null): Promise<void>;
   windowAction?(action: StudioWindowAction): Promise<void>;

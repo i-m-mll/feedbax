@@ -553,7 +553,7 @@ pub fn publish_studio_menu(
 pub enum WindowAction {
     Drag {},
     Zoom {},
-    Title { title: String },
+    RepresentedDocument {},
     InterfaceNotes { outcome: MountOutcome },
     OpenProject {},
     CloseProject {},
@@ -592,11 +592,8 @@ fn apply_window_action(window: &WebviewWindow, action: WindowAction) -> Result<(
     }
     let run = || -> tauri::Result<()> {
         match action {
-            WindowAction::Title { title } if valid_project_title(&title) => {
-                crate::project_document::ProjectDocuments::refresh(window);
-            }
-            WindowAction::Title { .. } => {
-                return Err(std::io::Error::other("Invalid Studio project title").into());
+            WindowAction::RepresentedDocument {} => {
+                crate::project_document::ProjectDocuments::moved(window)
             }
             WindowAction::InterfaceNotes { outcome } => {
                 crate::interface_notes::reported(window.app_handle(), &outcome)
@@ -619,14 +616,6 @@ fn apply_window_action(window: &WebviewWindow, action: WindowAction) -> Result<(
         Ok(())
     };
     run().map_err(|error| error.to_string())
-}
-
-fn valid_project_title(title: &str) -> bool {
-    let mut bytes = title.bytes();
-    bytes
-        .next()
-        .is_some_and(|first| first.is_ascii_alphanumeric() || first == b'_')
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
 pub fn dispatch(app: &AppHandle, menu_id: &str) -> tauri::Result<()> {
@@ -780,14 +769,20 @@ mod tests {
 
     #[test]
     fn window_action_cannot_name_another_target() {
-        for kind in ["drag", "zoom", "openProject", "closeProject"] {
+        for kind in [
+            "drag",
+            "zoom",
+            "openProject",
+            "closeProject",
+            "representedDocument",
+        ] {
             assert!(
                 serde_json::from_value::<WindowAction>(serde_json::json!({"kind": kind})).is_ok()
             );
         }
         for action in [
             serde_json::json!({"kind":"drag","label":"another-window"}),
-            serde_json::json!({"kind":"title","title":"project","path":"/another/project"}),
+            serde_json::json!({"kind":"representedDocument","path":"/another/project"}),
             serde_json::json!({"kind":"close"}),
         ] {
             assert!(
@@ -795,9 +790,6 @@ mod tests {
                 "{action}"
             );
         }
-        assert!(valid_project_title("untitled-0123"));
-        assert!(!valid_project_title("invalid\nTitle"));
-        assert!(!valid_project_title("-title"));
     }
 
     #[test]
