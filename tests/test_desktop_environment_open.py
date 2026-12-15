@@ -582,9 +582,10 @@ def test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_thro
         (folder / "steps/again.json").write_text(json.dumps(analysis_step(f"{OPERATION}_again", "rollout")))
 
         def updated():
+            """Whether the plan has the new step; None when the backend's restart ends the read, which a window repeats."""
             try:
                 _, plan = window()
-            except (URLError, OSError):
+            except (EOFError, URLError, OSError):
                 return None
             return (
                 any(row["key"]["step"] == "again" for row in plan["rows"])
