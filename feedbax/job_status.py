@@ -103,10 +103,12 @@ def verified_training_receipt(
         if receipt.manifest_id != training_run_manifest_id(job_id):
             return None
         path = canonical_manifest_path("TrainingRunManifest", receipt.manifest_id, root=view.store.root)
-        return receipt, view.keep(
-            ("training manifest", job_id, receipt.manifest_sha256),
-            lambda: _read_training_metric_names(path, receipt, job_id),
-        )
+
+        def names() -> tuple[str, ...]:
+            view.store.record(str(path.relative_to(view.store.root)))
+            return _read_training_metric_names(path, receipt, job_id)
+
+        return receipt, view.keep(("training manifest", job_id, receipt.manifest_sha256), names)
     except (OSError, ValueError):
         return None
 

@@ -1,52 +1,20 @@
 """The Store's journal names every ref, object and damage record that a writer changes."""
 
-from hashlib import sha256
 import os
 from pathlib import Path
 from queue import Queue
 import threading
 
-import numpy as np
-
 from feedbax.persistence.liveness import Days
-from feedbax.contracts.effective_success import NotKeptProduct, Product
-from feedbax.contracts.request_identity import encode_request
-from feedbax.contracts.request_refs import ContentRef
-from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
-from feedbax.dataset import Dataset, Variable
 from feedbax.feeds import Changed, Cursor, ReadAgain
 from feedbax.persistence import artifact_custody, store_journal
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.dataset import encode_dataset, publish_dataset
-from feedbax.persistence.effective_success import PublishedSuccess, SuccessView, store_request
+from feedbax.persistence.dataset import publish_dataset
+from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.retirement import Released, Selection, apply_retirement, plan_release, plan_retirement, select_attempts
 from feedbax.persistence.store_damage import clear_damage, record_damage
-from scripts.proofs.effective_binding_witness import report_request
 from tests.support.hang import HANG_SECONDS
-
-
-def _dataset(gain: float) -> Dataset:
-    return Dataset.from_arrays({"gain": Variable(np.full((2, 3), gain), ("trial", "state"))})
-
-
-def _published(store: ImmutableArtifactBlobProvider, title: str, attempt: str, gain: float = 1.0) -> PublishedSuccess:
-    ref = publish_dataset(store, _dataset(gain))
-    product = Product(
-        name="output", content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}), descriptor={"descriptor_sha256": ref.descriptor_sha256},
-    )
-    request = store_request(store, encode_request(report_request(title), {}))
-    return SuccessView(store).publish(request, attempt=attempt, products={"output": (product,)})
-
-
-def _not_kept(store: ImmutableArtifactBlobProvider, title: str, attempt: str) -> PublishedSuccess:
-    encoded = encode_dataset(_dataset(3.0))
-    product = NotKeptProduct(
-        name="output", content=ContentRef(sha256=sha256(encoded.data).hexdigest(), size=len(encoded.data), media_type=DATASET_MEDIA_TYPE),
-        descriptor={"descriptor_sha256": encoded.descriptor_sha256},
-        descriptor_object=store.store_object(encoded.descriptor), kept=False,
-    )
-    request = store_request(store, encode_request(report_request(title), {}))
-    return SuccessView(store).publish(request, attempt=attempt, products={"output": (product,)})
+from tests.support.published_dataset import gain_dataset, not_kept_dataset, published_dataset
 
 
 def _files(store: ImmutableArtifactBlobProvider) -> dict[str, bytes]:
@@ -78,12 +46,12 @@ def _journaled(store: ImmutableArtifactBlobProvider, operation) -> None:
 
 def test_every_writer_names_what_it_changes_before_it_writes(tmp_path):
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
-    request = _published(store, "linearisation", "first").receipt.request.id
+    request = published_dataset(store, "linearisation", "first").receipt.request.id
 
-    _journaled(store, lambda: _published(store, "another", "other"))
-    _journaled(store, lambda: _published(store, "linearisation", "rerun", gain=2.0))
-    not_kept = _not_kept(store, "gain", "gain")
-    publish_dataset(store, _dataset(3.0))
+    _journaled(store, lambda: published_dataset(store, "another", "other"))
+    _journaled(store, lambda: published_dataset(store, "linearisation", "rerun", gain=2.0))
+    not_kept = not_kept_dataset(store, "gain", "gain")
+    publish_dataset(store, gain_dataset(3.0))
     _journaled(store, lambda: SuccessView(store).keep(not_kept.ref, {"output"}))
     damaged = store.store_object(b"damaged")
     _journaled(store, lambda: record_damage(store, damaged, ValueError("changed"), verifier="test"))
