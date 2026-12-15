@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from functools import cache, partial
 from pathlib import Path
 from typing import get_args
+from weakref import WeakValueDictionary
 
 from feedbax._secure_fs import directory_operation
 from feedbax.contracts.artifact_custody import ContentObjectRef
@@ -191,6 +192,30 @@ def _size(value) -> int:
 
 
 _timing: ContextVar[_Timing | None] = ContextVar("feedbax_host_timing", default=None)
+
+
+class _Listener(socket.socket):
+    """The Host's listening socket, which holds each connection from its accept until the Host has it. The event loop
+    accepts a connection in one turn and hands it over in a later one; a server closed between the two neither serves
+    nor closes it, and its client would wait on a Host that never heard of it."""
+
+    def __init__(self, address: Path) -> None:
+        super().__init__(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.accepted: WeakValueDictionary[int, socket.socket] = WeakValueDictionary()
+        """By descriptor, the connections accepted and not handed over."""
+        try:
+            self.bind(str(address))
+        except BaseException:
+            self.close()
+            raise
+
+    def accept(self) -> tuple[socket.socket, object]:
+        connection, address = super().accept()
+        self.accepted[connection.fileno()] = connection
+        return connection, address
+
+    def handed(self, writer: asyncio.StreamWriter) -> None:
+        self.accepted.pop(writer.get_extra_info("socket").fileno(), None)
 
 
 class Host:
@@ -1349,6 +1374,7 @@ class Host:
     def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         # Registered at the accept itself: a shutdown or an idle exit that begins before the handler first runs still
         # finds it.
+        self.listener.handed(writer)
         self.connections.add(writer)
         request = self.loop.create_task(self.serve(reader, writer))
         self.requests.add(request)
@@ -1428,7 +1454,8 @@ class Host:
     async def run(self) -> None:
         self.address.unlink(missing_ok=True)
         self._watch_owner()
-        server = await asyncio.start_unix_server(self._accept, str(self.address), limit=MAX_RPC_BYTES)
+        self.listener = _Listener(self.address)
+        server = await asyncio.start_unix_server(self._accept, sock=self.listener, limit=MAX_RPC_BYTES)
         try:
             async with server:
                 try:
@@ -1439,6 +1466,7 @@ class Host:
                     # serving them out: cancel the requests still waiting, such as event long polls, and
                     # abort every transport, since closing one waits until a client reads its buffered reply.
                     self.closing = True
+                    await self._stop_accepting(server)
                     for request in tuple(self.requests):
                         request.cancel()
                     for connection in tuple(self.connections):
@@ -1464,12 +1492,20 @@ class Host:
                     self.writer.shutdown()
                     self.lock.close()
 
+    async def _stop_accepting(self, server: asyncio.Server) -> None:
+        """Stop listening, once the Host has every connection accepted so far. One still waiting to be accepted is
+        closed unanswered."""
+        if server.is_serving():
+            self.loop.remove_reader(self.listener)
+            while self.listener.accepted:
+                await asyncio.sleep(0)
+            server.close()
+
     async def _answer_accepted(self, server: asyncio.Server) -> None:
         """End an idle Host's endpoint before its lock: remove the address, so that a client arriving now finds no
-        Host and starts one, stop listening, and answer every request already accepted. A connection still waiting to
-        be accepted is closed unanswered."""
+        Host and starts one, stop listening, and answer every request already accepted."""
         self.address.unlink(missing_ok=True)
-        server.close()
+        await self._stop_accepting(server)
         self.accepting = False
         for condition in (self.changed, self.logs_changed):
             async with condition:
