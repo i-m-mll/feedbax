@@ -1305,6 +1305,27 @@ def test_models_that_differ_in_one_member_share_their_other_members_their_task_a
     assert more_entries == small
 
 
+def test_a_compile_walks_no_node_of_a_payload_that_passes_its_checks(first_compile):
+    """Caught: reading a payload steps through its nodes in Python to check its keys and text, so each seed, Model value
+    or entry adds a walk of all the settings and Models its rows read; or other steps or an earlier compile do."""
+    from tests.support.compile_projects import many_models
+
+    walkers = tuple(
+        f"feedbax.contracts.canonical_json:{name}" for name in ("_find_non_string_key", "refuse_unspellable_text")
+    )
+    small = many_models(1, 1, 1, 1)
+    sizes = {
+        "small": small, "seeds": many_models(1, 1, 2, 1), "Model values": many_models(1, 1, 1, 2),
+        "entries": many_models(1, 2, 1, 1), "rest": many_models(2, 1, 1, 1),
+    }
+    walked = {
+        name: sum(count.calls for count in _compile_cold(project, first_compile, *walkers).derivations.values())
+        for name, project in sizes.items()
+    }
+    walked["history"] = sum(count.calls for count in _compile_cold(small, lambda: None, *walkers).derivations.values())
+    assert not any(walked.values()), walked
+
+
 def test_a_compile_deep_copies_nothing(first_compile):
     """Caught: a compile protecting a shared value by copying it, rather than never changing it."""
     # Builds the application's registries, which a compile does not repeat.
