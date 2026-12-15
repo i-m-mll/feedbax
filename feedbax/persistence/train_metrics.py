@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from math import fsum, isfinite
 from typing import Any, cast
@@ -229,9 +229,20 @@ def finite_final_metric(value: Any, replicas: int, name: str) -> float:
     raise ValueError(f"The Train result has no finite scalar {name!r} for each replica.")
 
 
+@dataclass(frozen=True)
+class FinalMetrics:
+    """The metrics of a Train's final update: called with a name, that metric's finite mean over the replicates."""
+
+    metrics: Mapping[str, Any]
+    replicates: int
+
+    def __call__(self, name: str) -> float:
+        return finite_final_metric(self.metrics.get(name), self.replicates, name)
+
+
 def read_final_train_metrics(
     store: ImmutableArtifactBlobProvider, success: Success, request: RequestId,
-) -> Callable[[str], float]:
+) -> FinalMetrics:
     """Read finite metric scalars from the exact Train request's committed final update."""
     last = last_checkpoint(success)
     if success.request.id != request or last is None:
@@ -242,8 +253,7 @@ def read_final_train_metrics(
     decoded = read_effective_request(success, store.get_object)
     if not isinstance(decoded.spec, DocumentTrainingRequestSpec):
         raise ValueError("Metric condition requires a document Train request.")
-    replicas = decoded.spec.training_config.replicates
-    return lambda name: finite_final_metric(metrics.get(name), replicas, name)
+    return FinalMetrics(metrics, decoded.spec.training_config.replicates)
 
 
 class MetricUnavailable(ValueError):

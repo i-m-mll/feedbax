@@ -99,6 +99,7 @@ from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.validity.admission import QUICK_RECEIPT_DURATION, validity_reason
 from feedbax.validity.kept import KeptValidity
 from feedbax.host_evidence import KeptHostEvidence
+from feedbax.kept_store_reads import KeptStoreReads
 from feedbax.job_requests import JobConflict, ResumedRun
 from feedbax.job_status import (
     host_absent, host_cursor, is_light_request, is_studio_job, job_phase, job_status, recorded_result, recorded_view,
@@ -459,9 +460,11 @@ class PlanJobReader:
 
     def __init__(
         self, host: HostClient, *, components: ComponentRegistry | None = None,
-        registries: ApplicationRegistryBundle | None = None,
+        registries: ApplicationRegistryBundle | None = None, kept_reads: KeptStoreReads | None = None,
     ) -> None:
+        """``kept_reads`` is where what is read of each Store is kept for a later process; without it none is."""
         self.host = host
+        self._kept_reads = kept_reads
         self._evaluation_components = components
         self._validity_registries = registries
         self._result_locks: dict[Path, Lock] = {}
@@ -493,7 +496,10 @@ class PlanJobReader:
         self, store: Path, project_root: Path | None = None, plan: ProjectPlan | None = None, *, exact: bool = False,
     ) -> StoreReads:
         """A view of ``store`` for one request; with ``plan``, the requests it holds are read from it."""
-        return StoreReads(ResultView(store, plan), (
+        view = ResultView(store, plan)
+        if project_root is not None and self._kept_reads is not None:
+            view.keep_in(self._kept_reads.of(view.store.root, project_root))
+        return StoreReads(view, (
             self._validity_observer(project_root)
             if project_root is not None and self._validity_registries is not None else None
         ), exact)
@@ -736,9 +742,10 @@ class JobService(PlanJobReader):
         automatic_run: AutomaticRun = DEFAULT_AUTOMATIC_RUN,
         quick_duration: timedelta = QUICK_RECEIPT_DURATION,
         runtime: WorkerRuntime | None = None,
+        kept_reads: KeptStoreReads | None = None,
     ) -> None:
         """``runtime`` is what workers run in; by default this process's own environment."""
-        super().__init__(host, components=registries.components, registries=registries)
+        super().__init__(host, components=registries.components, registries=registries, kept_reads=kept_reads)
         self._automatic_run = automatic_run
         self._quick_duration = quick_duration
         self.registries = registries

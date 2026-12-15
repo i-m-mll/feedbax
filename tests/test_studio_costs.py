@@ -3053,7 +3053,7 @@ def test_kept_work_is_not_used_once_a_store_object_it_read_reads_differently(kep
         lambda _read, _previous: readers.terminal_train("run"),
     )
     kept.keep(work, (at,), complete=True)
-    compiles.flush()
+    compiles.writer.flush()
     for stored, reused in (("before", True), ("after", False)):
         kept = KeptCompiles(tmp_path / "cache", lambda _root: "code").project("branching")
         kept.bind(kept_code / "branching", registries)
@@ -3218,9 +3218,9 @@ def test_a_step_that_cannot_be_kept_is_a_logged_error_and_loses_no_other_step(
 ):
     """Caught: a step whose work cannot be written is dropped without a word, and takes with it the steps written in
     the same batch."""
-    from feedbax.planner import kept_compile
+    from feedbax import keeping
 
-    reduce = kept_compile._Pickler.reducer_override
+    reduce = keeping._Pickler.reducer_override
 
     def refused_train(self, obj):
         if (scope := getattr(obj, "guard_scope", None)) is not None and scope[0].key == "array_metric_probe.recorded":
@@ -3230,7 +3230,7 @@ def test_a_step_that_cannot_be_kept_is_a_logged_error_and_loses_no_other_step(
     project = _recorded_project(1, 1)
     save_project(kept_code / "recorded", project)
     with monkeypatch.context() as patch:
-        patch.setattr(kept_compile._Pickler, "reducer_override", refused_train)
+        patch.setattr(keeping._Pickler, "reducer_override", refused_train)
         _kept_misses(kept_code, tmp_path / "cache", array_metric_bundle)
     refused = [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]
     assert len(refused) == 1 and "'recorded'" in refused[0], refused

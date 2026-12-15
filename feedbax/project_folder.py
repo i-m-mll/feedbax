@@ -1646,7 +1646,7 @@ class ProjectFolder:
         """By the path of a folder the file source follows, the state of the project folder it is in, and its family."""
         self._states_lock = Lock()
         self._following = ExitStack()
-        self._kept = KeptCompiles(compile_cache, CompileCode().key) if compile_cache is not None else None
+        self.compiles = KeptCompiles(compile_cache, CompileCode().key) if compile_cache is not None else None
         self.packages = packages
         self.registries = registries
         self.regions = StoredRegionRegistries(registries)
@@ -1657,7 +1657,7 @@ class ProjectFolder:
         self._plan_memos = lru_cache(maxsize=_PLAN_MEMOS)(
             lambda project_id: SavedPlanMemo(
                 self._steps_compiled, self._sessions,
-                self._kept.project(project_id) if self._kept is not None else None,
+                self.compiles.project(project_id) if self.compiles is not None else None,
                 self._states_advanced,
             ),
         )
@@ -1694,8 +1694,8 @@ class ProjectFolder:
         with self._plan_memos_lock:
             self._plan_memos.cache_clear()
         self._sessions.close()
-        if self._kept is not None:
-            self._kept.flush()
+        if self.compiles is not None:
+            self.compiles.writer.flush()
 
     def plan_memo(self, project_id: str) -> SavedPlanMemo:
         """The project's one memo, whose lock makes requests that arrive together share a compile."""
