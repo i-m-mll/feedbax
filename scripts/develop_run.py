@@ -6,15 +6,22 @@ another when a merge landed during it. Its state, lock, log, single checkout and
 deploy does not wait for it.
 
 One call of `develop_run` tests one commit, its run's commit. A commit whose tree already has a green memo is
-skipped. Otherwise both groups run whole in the job's private checkout, so no merge moves the tree under it.
+skipped, and so is one that differs from its nearest green first-parent ancestor only in files no Python test reads,
+as `scripts.affected_tests` answers for `make test`; it stands on that ancestor's result and gets a memo of its own.
+Otherwise every group runs whole in the job's private checkout, so no merge moves the tree under it. Each pytest runs
+under `scripts.pytest_watch`, which ends one that has stopped: a test that was running then did not finish, which is a
+failure like any other, and the tests that had not started still run.
 
 The run keeps findings: a finding is one cause, its tests, one issue, and the session that answers for it. A
-cause is a merge (tests that fail on it and pass on its first parent), unexplained (tests that first failed
-together and that no merge in the walk explains, or a test session that ended without results), or one flaky test
-(it failed in the whole run and passed alone). Each run drops the findings whose issues were closed, removes from
-merge and unexplained findings the tests that passed in a finished group, and closes the issues left with none.
-A failing test that an open finding knows is not rerun; each other one is rerun alone on the head, and bisected
-over the first parent of each first-parent commit back to the last green one when it fails again.
+cause is a merge, unexplained (tests that failed every time back to the end of the walk, or a test session that ended
+without results or did not exit), or an intermittent test. Each run drops the findings whose issues were closed,
+removes from merge and unexplained findings the tests that passed in a finished group, and closes the issues left
+with none. A failing test that an open finding knows is not rerun. Each other one is rerun without the rest of the
+suite, at the head and back over first parents, as `attribute` says: a merge is blamed only for a test that failed
+on it three times of three and passed on its first parent three times of three, the last failures after the passes,
+and a mixed result on either side makes the test intermittent. A timed test is rerun only while the machine is quiet.
+A test that an open issue names in its title is commented on there, and nothing is filed for it. Issues carry the
+load and the swap in use at the start and end of each run they rest on.
 
 A merge finding is sent to the session that answers for the merge's request. A session is started for a finding
 nobody answers for: no request, a message that reached no session or is still undelivered at a later run, or a
@@ -41,15 +48,15 @@ import tempfile
 import time
 from typing import Literal, Protocol
 
+import psutil
 from ruamel.yaml import YAML
 
-from scripts import post_merge
-from scripts.post_merge import Job, Run
-
+from scripts import post_merge, pytest_watch
+from scripts.affected_tests import python_gate
 from scripts.full_suite import (
     GROUPS,
-    NO_TESTS_COLLECTED,
     Group,
+    SuiteFingerprint,
     build_fingerprint,
     configure_native_threads,
     has_green_memo,
@@ -60,15 +67,18 @@ from scripts.full_suite import (
     write_green_memo,
     xdist_args,
 )
+from scripts.post_merge import Job, Run, Wake
 
-PLUGIN_DIR = Path(__file__).resolve().parent / "develop_run_plugin"
-PLUGIN = "develop_run_failures"
 WALK_LIMIT = 30
+REPEATS = 3
+"""Runs without the rest of the suite on each side of a merge before it is blamed. A test that fails with a fixed
+chance p on both sides fails three times and then passes three times with chance p³(1-p)³, at most 1 in 64."""
+QUIET_SECONDS = 30
+"""How often a run that waits to repeat a timed test reads the load again."""
 KEPT_RUNS = 30
 """Run folders kept, newest first: about two days of merges, enough to read the log of the run that filed a
 finding still open."""
 MERGE_SUBJECT = re.compile(r"^Merge (\S+): ")
-PYTEST_FINISHED = {0, 1, NO_TESTS_COLLECTED}
 STATE = Path.home() / ".cache" / "feedbax-develop-run"
 SERVE = ("/usr/bin/nice", "/bin/zsh", "-c", "exec uv run --offline python -m scripts.develop_run serve")
 """`serve` from the root checkout, niced so a concurrent deploy slows less. zsh reads the host's shell
@@ -76,10 +86,48 @@ environment, which admits each pytest run the develop run starts."""
 JOB = Job("Develop run", STATE, SERVE)
 
 
+STACKS_SHOWN = 10000
+"""Characters of a process that did not exit's stacks that one issue shows."""
+STOPPED_SHOWN = 3
+"""Tests that did not finish whose stacks one issue shows; the run's log has them all."""
+
+
 @dataclass(frozen=True, order=True)
 class Failure:
     group: Group
     nodeid: str
+
+    @property
+    def name(self) -> str:
+        """The test's function, or the file that failed to collect."""
+        return self.nodeid.partition("[")[0].rsplit("::")[-1]
+
+
+@dataclass(frozen=True)
+class Pressure:
+    """The machine's one-minute load average and swap in use."""
+
+    load: float
+    swap_gib: float
+
+    @classmethod
+    def now(cls) -> Pressure:
+        return cls(round(os.getloadavg()[0], 1), round(psutil.swap_memory().used / 2**30, 1))
+
+
+@dataclass(frozen=True)
+class PytestRun:
+    """What one pytest of a develop run did at `sha`: over the whole group when `tests` is None, else over `tests`."""
+
+    sha: str
+    group: Group
+    tests: list[str] | None
+    returncode: int | None
+    failed: list[str]
+    did_not_finish: dict[str, str]
+    endings: list[str]
+    start: Pressure
+    end: Pressure
 
 
 @dataclass(frozen=True)
@@ -141,6 +189,7 @@ class Ledger(Protocol):
     def origin(self, commit: Commit) -> Origin | None: ...
     def file_issue(self, title: str, body: str, priority: Priority, caused_by: Sequence[str]) -> str: ...
     def comment(self, issue: str, body: str) -> None: ...
+    def naming(self, test: str) -> str | None: ...
     def is_open(self, issue: str) -> bool: ...
     def close(self, issue: str, body: str) -> None: ...
     def tell(self, request: str, text: str) -> Told | Unanswered: ...
@@ -200,6 +249,14 @@ class MandibleLedger:
 
     def comment(self, issue: str, body: str) -> None:
         _mandible("issue", "comment", "add", issue, "--message", body)
+
+    def naming(self, test: str) -> str | None:
+        """An open issue whose title names `test`."""
+        found = json.loads(
+            _mandible("issue", "search", test, "--repo", self.project, "--status", "open", "--limit", "50", "--json")
+        )
+        named = re.compile(rf"(?<!\w){re.escape(test)}(?!\w)")
+        return next((issue["display_id"] for issue in found if named.search(issue["title"])), None)
 
     def is_open(self, issue: str) -> bool:
         return json.loads(_mandible("issue", "show", issue, "--json"))["status"] == "open"
@@ -268,23 +325,19 @@ def first_parent_history(repo: Path, head: str, limit: int) -> list[Commit]:
     return commits
 
 
-def green_trees(memo_dir: Path) -> set[str]:
-    """Trees with a green memo of a whole core run."""
-    trees = set()
-    for path in memo_dir.glob("*.json"):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        fingerprint = data.get("fingerprint", {})
-        if (
-            data.get("status") == "green"
-            and fingerprint.get("suite_profile") == "core"
-            and not fingerprint.get("pytest_args")
-            and "affected_selection" not in fingerprint
-        ):
-            trees.add(fingerprint["git_tree"])
-    return trees
+def green_index(history: Sequence[Commit], memo_dir: Path, fingerprint: SuiteFingerprint) -> int | None:
+    """The index of the nearest commit before `history`'s first whose whole run was green in this environment."""
+    return next(
+        (
+            index for index, commit in enumerate(history)
+            if index > 0 and has_green_memo(memo_dir, at_tree(fingerprint, commit.tree))
+        ),
+        None,
+    )
+
+
+def at_tree(fingerprint: SuiteFingerprint, tree: str) -> SuiteFingerprint:
+    return replace(fingerprint, payload={**fingerprint.payload, "git_tree": tree})
 
 
 @dataclass
@@ -295,56 +348,68 @@ class Checkout:
     path: Path
     prepare: Prepare
     log: Path
+    runs: list[PytestRun]
+    """Every pytest this run started, which its record and its issues show."""
+    prepared: tuple[str, Path] | None = None
 
     def at(self, sha: str) -> Path:
         """Check out `sha` with its own environment, and return that environment's interpreter."""
-        replace(self.run, commit=sha).checkout(self.path)
-        return self.prepare(self.path)
+        if self.prepared is None or self.prepared[0] != sha:
+            self.prepared = None
+            replace(self.run, commit=sha).checkout(self.path)
+            self.prepared = sha, self.prepare(self.path)
+        return self.prepared[1]
 
-    def pytest(self, python: Path, group: Group, roots: Sequence[str], wanted: Iterable[str] | None) -> tuple[int, set[str]]:
-        """Run `group` over `roots` (only the `wanted` node IDs, when given); its exit code and failed node IDs."""
+    def say(self, text: str) -> None:
+        print(text, flush=True)
+        with self.log.open("a", encoding="utf-8") as log:
+            log.write(f"\n{text}\n")
+
+    def pytest(self, sha: str, group: Group, roots: Sequence[str], wanted: set[str] | None) -> pytest_watch.Result:
+        """Run `group` at `sha` over `roots`, only the `wanted` node IDs when given."""
+        python = self.at(sha)
         configure_native_threads()
         root = lease_root()
         scratch = Path(tempfile.mkdtemp(prefix="pytest-", dir=root))
-        report = scratch / "failed.json"
-        env = {
-            **lease_environment(root, scratch),
-            "PYTHONPATH": os.pathsep.join(filter(None, [str(PLUGIN_DIR), os.environ.get("PYTHONPATH")])),
-            "FEEDBAX_DEVELOP_RUN_REPORT": str(report),
-        }
-        if wanted is not None:
-            wanted_path = scratch / "wanted.json"
-            wanted_path.write_text(json.dumps(sorted(wanted)), encoding="utf-8")
-            env["FEEDBAX_DEVELOP_RUN_WANTED"] = str(wanted_path)
         command = [
-            str(python),
-            *pytest_command(["--continue-on-collection-errors", "-p", PLUGIN], collection_roots=roots, group=group)[1:],
+            str(python), *pytest_command(["--continue-on-collection-errors"], collection_roots=roots, group=group)[1:],
         ]
+        start = Pressure.now()
         with self.log.open("a", encoding="utf-8") as log:
             log.write(f"\n$ {' '.join(command)}\n")
-            log.flush()
-            returncode = subprocess.run(command, cwd=self.path, env=env, stdout=log, stderr=subprocess.STDOUT, check=False).returncode
-        failed = set(json.loads(report.read_text(encoding="utf-8"))) if report.exists() else set()
-        return returncode, failed
+            result = pytest_watch.run(
+                command, cwd=self.path, env=lease_environment(root, scratch), output=log, wanted=wanted
+            )
+        self.runs.append(
+            PytestRun(
+                sha, group, None if wanted is None else sorted(wanted), result.returncode, sorted(result.failed),
+                result.did_not_finish, [ending.reason for ending in result.endings], start, Pressure.now(),
+            )
+        )
+        return result
 
     def failing(self, sha: str, failures: Iterable[Failure]) -> set[Failure]:
-        """Which of `failures` fail at `sha`. A test absent at `sha` does not fail there."""
-        python = self.at(sha)
+        """Which of `failures` fail at `sha`, run without the rest of the suite. A test absent at `sha` does not fail
+        there; one whose file does not collect does."""
+        self.at(sha)
         still = set()
         for group in GROUPS:
             wanted = {failure.nodeid for failure in failures if failure.group == group}
             roots = sorted({nodeid.split("::")[0] for nodeid in wanted if (self.path / nodeid.split("::")[0]).exists()})
             if not roots:
                 continue
-            returncode, failed = self.pytest(python, group, roots, wanted)
-            hit = wanted if returncode not in PYTEST_FINISHED else wanted & failed
-            still |= {Failure(group, nodeid) for nodeid in hit}
+            result = self.pytest(sha, group, roots, wanted)
+            failed = result.failed | result.did_not_finish.keys()
+            still |= {
+                Failure(group, nodeid) for nodeid in wanted
+                if not result.finished or nodeid in failed or nodeid.split("::")[0] in failed
+            }
         return still
 
 
 @dataclass(frozen=True)
 class Merge:
-    """Tests that fail on `commit` and pass on its first parent."""
+    """Tests that failed on `commit` and passed on its first parent every time."""
 
     commit: str
     subject: str
@@ -353,14 +418,15 @@ class Merge:
 
 @dataclass(frozen=True)
 class Unexplained:
-    """Tests that first failed together on `head` and that no merge in the walk explains."""
+    """Tests that first failed together on `head` and failed every time back to the end of the walk, or a test
+    session that ended without results or did not exit."""
 
     head: str
 
 
 @dataclass(frozen=True)
 class Flaky:
-    """One test that failed in the whole run and passed alone on the same commit."""
+    """Intermittent tests, or tests that an issue the develop run did not file already names. Passing closes neither."""
 
 
 Cause = Merge | Unexplained | Flaky
@@ -425,15 +491,23 @@ class RunRecord:
     outcome: str
     started_at: str
     wall_seconds: float = 0.0
+    stands_on: str | None = None
+    """The green ancestor whose result a skipped run takes."""
     last_green: str | None = None
-    group_exit_codes: dict[str, int] = field(default_factory=dict)
+    group_exit_codes: dict[str, int | None] = field(default_factory=dict)
     known: list[Failure] = field(default_factory=list)
-    not_reproduced: list[Failure] = field(default_factory=list)
+    intermittent: list[Failure] = field(default_factory=list)
     blamed: dict[str, list[Failure]] = field(default_factory=dict)
     unattributed: list[Failure] = field(default_factory=list)
+    unsettled: list[Failure] = field(default_factory=list)
+    """Timed tests left to the next run, which was requested while this one waited for the machine to be quiet."""
     filed: list[str] = field(default_factory=list)
+    commented: list[str] = field(default_factory=list)
     closed: list[str] = field(default_factory=list)
     sessions: dict[str, str] = field(default_factory=dict)
+    runs: list[PytestRun] = field(default_factory=list)
+    stuck_exits: dict[str, str] = field(default_factory=dict)
+    """By group whose tests all finished in a process that then did not exit, its stacks."""
 
 
 def _test_lines(failures: Iterable[Failure]) -> str:
@@ -442,6 +516,40 @@ def _test_lines(failures: Iterable[Failure]) -> str:
 
 def _ended(group: Group) -> Failure:
     return Failure(group, f"<{group} session ended without results>")
+
+
+def _did_not_exit(group: Group) -> Failure:
+    return Failure(group, f"<{group} session did not exit>")
+
+
+def _is_session(failure: Failure) -> bool:
+    return failure.nodeid.startswith("<")
+
+
+def _evidence(tests: Iterable[Failure], runs: Iterable[PytestRun]) -> str:
+    """Each run that ran one of `tests`: its commit, how many failed, and the machine's load and swap; then what each
+    test that did not finish was doing when it was last ended."""
+    tests = set(tests)
+    lines, stopped = [], {}
+    for run in runs:
+        ran = {
+            test.nodeid for test in tests
+            if test.group == run.group and (run.tests is None or test.nodeid in run.tests)
+        }
+        if not ran:
+            continue
+        failed = {nodeid for nodeid in ran if nodeid in run.failed or nodeid in run.did_not_finish or nodeid.startswith("<")}
+        stopped |= {nodeid: text for nodeid, text in run.did_not_finish.items() if nodeid in ran}
+        lines.append(
+            f"- `{run.sha[:9]}`, {'whole ' + run.group + ' group' if run.tests is None else 'without the rest of the suite'}: "
+            + (f"{len(failed)} of {len(ran)} failed" if len(ran) > 1 else "failed" if failed else "passed")
+            + f"; load {run.start.load} to {run.end.load}, swap {run.start.swap_gib} to {run.end.swap_gib} GiB"
+            + "".join(f"; ended: {reason}" for reason in run.endings)
+        )
+    shown = list(stopped.items())[:STOPPED_SHOWN]
+    return "\n\n".join(
+        ["Runs of these tests:\n\n" + "\n".join(lines), *(f"`{nodeid}` did not finish. {text}" for nodeid, text in shown)]
+    )
 
 
 def develop_run(
@@ -463,27 +571,41 @@ def develop_run(
     )
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     run_dir = new_run_folder(state_dir / "runs", f"{stamp}-{head_sha[:9]}")
-    checkout = Checkout(run, state_dir / "checkout", prepare, run_dir / "pytest.log")
     record = RunRecord(head=head_sha, outcome="green", started_at=stamp)
+    checkout = Checkout(run, state_dir / "checkout", prepare, run_dir / "pytest.log", record.runs)
     findings = Findings.load(state_dir / "findings.json")
     findings.open = [finding for finding in findings.open if ledger.is_open(finding.issue)]
     findings.save()
 
-    python = checkout.at(head_sha)
+    run.checkout(checkout.path)
     fingerprint = build_fingerprint(checkout.path, suite_profile="core", runner_args=xdist_args())
+    history = first_parent_history(repo, head_sha, WALK_LIMIT + 1)
+    green = green_index(history, memo_dir, fingerprint)
+    if green is not None:
+        record.last_green = history[green].sha
     failures: set[Failure] = set()
     finished: set[Group]
     if has_green_memo(memo_dir, fingerprint):
         record.outcome = "skipped"
         finished = set(GROUPS)
+    elif green is not None and _reads_nothing_new(checkout.path, history[green]):
+        record.outcome, record.stands_on = "skipped", history[green].sha
+        finished = set(GROUPS)
+        write_green_memo(memo_dir, fingerprint, [])
     else:
+        finished = set()
         for group in GROUPS:
-            returncode, failed = checkout.pytest(python, group, ["tests"], None)
-            record.group_exit_codes[group] = returncode
-            failures |= {Failure(group, nodeid) for nodeid in failed}
-            if returncode not in PYTEST_FINISHED and not failed:
-                failures.add(_ended(group))
-        finished = {group for group in GROUPS if record.group_exit_codes[group] in PYTEST_FINISHED}
+            result = checkout.pytest(head_sha, group, ["tests"], None)
+            record.group_exit_codes[group] = result.returncode
+            found = {Failure(group, nodeid) for nodeid in result.failed | result.did_not_finish.keys()}
+            if result.finished:
+                finished.add(group)
+            elif result.returncode is None or not found:
+                found.add(_ended(group))
+            if result.stuck_exit is not None:
+                found.add(_did_not_exit(group))
+                record.stuck_exits[group] = f"{result.stuck_exit.reason}:\n\n```\n{result.stuck_exit.stacks[:STACKS_SHOWN]}\n```"
+            failures |= found
         if failures:
             record.outcome = "red"
         elif fingerprint.memo_allowed:
@@ -493,11 +615,49 @@ def develop_run(
         _follow_up(findings, failures, head_sha, ledger, record)
         unknown = failures - findings.known()
         record.known = sorted(failures - unknown)
-        if unknown:
-            _attribute(record, repo, checkout, unknown, memo_dir, findings, ledger)
+        timed = {failure for failure in unknown if failure.group == "timed"}
+        if unknown - timed:
+            attribute(record, history, green, unknown - timed, checkout.failing, findings, ledger)
+        if timed:
+            try:
+                attribute(record, history, green, timed, when_quiet(run, checkout.failing, checkout.say), findings, ledger)
+            except LaterMerge:
+                record.unsettled = sorted(timed)
+                checkout.say("Left the timed failures to the run a later merge has requested.")
     record.wall_seconds = round(time.perf_counter() - started, 1)
     (run_dir / "record.json").write_text(json.dumps(asdict(record), indent=2) + "\n", encoding="utf-8")
     return record
+
+
+def _reads_nothing_new(checkout: Path, green: Commit) -> bool:
+    """Whether no Python test reads what changed from `green` to the commit at `checkout`."""
+    gate = python_gate(checkout, green.sha)
+    return gate["scope"] == "none" and not gate["changed"]
+
+
+Repeat = Callable[[str, set[Failure]], set[Failure]]
+"""Runs tests at a commit, without the rest of the suite; which of them failed."""
+
+
+class LaterMerge(Exception):
+    """A later merge requested a run while this one waited for the machine to be quiet."""
+
+
+def when_quiet(
+    run: Run, repeat: Repeat, say: Callable[[str], None], load: Callable[[], float] = lambda: os.getloadavg()[0]
+) -> Repeat:
+    """`repeat`, each time only once the one-minute load average is below half the machine's cores."""
+    limit = (os.cpu_count() or 1) / 2
+
+    def repeat_when_quiet(sha: str, tests: set[Failure]) -> set[Failure]:
+        if (now := load()) >= limit:
+            say(f"Waiting to repeat {len(tests)} timed tests until the load average, {now:.1f}, is below {limit:.1f}.")
+            while load() >= limit:
+                if run.wait(QUIET_SECONDS) is Wake.REQUEST:
+                    raise LaterMerge
+        return repeat(sha, tests)
+
+    return repeat_when_quiet
 
 
 def new_run_folder(runs: Path, name: str) -> Path:
@@ -532,7 +692,10 @@ def _follow_up(findings: Findings, failures: set[Failure], head: str, ledger: Le
         match finding.cause:
             case Flaky():
                 if set(finding.tests) & failures:
-                    ledger.comment(finding.issue, f"The develop run on {head} failed this test again in the whole run.")
+                    ledger.comment(
+                        finding.issue,
+                        f"The develop run on {head} failed this test again.\n\n{_evidence(finding.tests, record.runs)}",
+                    )
                     _start_session(finding, ledger, record)
             case _ if finding.session is not None or finding.delivered:
                 pass
@@ -579,71 +742,129 @@ def _file(findings: Findings, finding: Finding, record: RunRecord) -> None:
     record.filed.append(finding.issue)
 
 
-def _attribute(
+@dataclass
+class Verdicts:
+    blamed: dict[str, set[Failure]] = field(default_factory=dict)
+    """By commit, the tests that failed on it every time and passed on its first parent every time."""
+    intermittent: set[Failure] = field(default_factory=set)
+    unexplained: set[Failure] = field(default_factory=set)
+    """The tests that failed every time back to the end of the walk."""
+
+
+def settle(history: Sequence[Commit], green: int | None, failures: set[Failure], repeat: Repeat) -> Verdicts:
+    """Why each of `failures`, which failed in a whole run at `history`'s first commit, fails.
+
+    A test that fails at a commit is run on its first parent. One that fails there too moves the walk on to that
+    parent. One that passes is run there until it has passed `REPEATS` times, and then at the commit again until it
+    has failed there as often, so a load that drifts one way cannot look like the merge's doing. `green` is the index
+    of the last green commit: a test that fails there has passed there, and is intermittent.
+    """
+    verdicts = Verdicts()
+    failing = repeat(history[0].sha, failures)
+    verdicts.intermittent |= failures - failing
+    last = len(history) - 1 if green is None else green
+    for index in range(last):
+        if not failing:
+            break
+        commit, parent = history[index], history[index + 1]
+        still = repeat(parent.sha, failing)
+        passing = failing - still
+        for _ in range(REPEATS - 1):
+            if passing:
+                passing -= repeat(parent.sha, passing)
+        blamed = set(passing)
+        for _ in range(REPEATS - 1):
+            if blamed:
+                blamed &= repeat(commit.sha, blamed)
+        verdicts.intermittent |= failing - still - blamed
+        if blamed:
+            verdicts.blamed[commit.sha] = blamed
+        failing = still
+    if green is None:
+        verdicts.unexplained = failing
+    else:
+        verdicts.intermittent |= failing
+    return verdicts
+
+
+def attribute(
     record: RunRecord,
-    repo: Path,
-    checkout: Checkout,
+    history: Sequence[Commit],
+    green: int | None,
     failures: set[Failure],
-    memo_dir: Path,
+    repeat: Repeat,
     findings: Findings,
     ledger: Ledger,
 ) -> None:
-    """Rerun `failures`, which no open finding knows, alone on the head; file each that passes as flaky, bisect
-    the rest, and file or extend a finding for each cause."""
-    history = first_parent_history(repo, record.head, WALK_LIMIT + 1)
+    """Settle `failures`, which no open finding knows, and file or extend a finding for each cause."""
     head = history[0]
-    green = green_trees(memo_dir)
-    green_index = next((i for i, commit in enumerate(history) if i > 0 and commit.tree in green), None)
-    if green_index is not None:
-        record.last_green = history[green_index].sha
-    ended = {failure for failure in failures if failure.nodeid.startswith("<")}
-    confirmed = ended | checkout.failing(head.sha, failures - ended)
-    record.not_reproduced = sorted(failures - confirmed)
-    for test in record.not_reproduced:
+    sessions = {failure for failure in failures if _is_session(failure)}
+    verdicts = settle(history, green, failures - sessions, repeat) if failures - sessions else Verdicts()
+    for test in sorted(verdicts.intermittent):
+        record.intermittent.append(test)
+        if not _unnamed({test}, "fails intermittently: its runs had mixed results, and no merge is blamed", head, findings, ledger, record):
+            continue
         issue = ledger.file_issue(
-            f"`{test.nodeid}` fails in the whole develop run and passes alone",
-            f"The develop run on {head.sha} failed this test in the whole {test.group} group, and it passed when "
-            "rerun alone on the same commit. Whoever fixes the test closes this issue; each later failure is "
-            "commented here.",
+            f"`{test.nodeid}` fails intermittently in the develop run",
+            f"The develop run on {head.sha} failed this test, and its runs had mixed results on one commit, so no merge "
+            "is blamed. Whoever fixes the test closes this issue; each later failure is commented here.\n\n"
+            + _evidence([test], record.runs),
             "high",
             (),
         )
         _file(findings, Finding(Flaky(), issue, [test]), record)
-    pending = confirmed - ended
-    candidates = history[: green_index if green_index is not None else WALK_LIMIT]
-    for i, commit in enumerate(candidates):
-        if not pending:
-            break
-        if i + 1 == green_index or len(commit.parents) == 0:
-            still: set[Failure] = set()
-        elif i + 1 < len(history):
-            still = checkout.failing(history[i + 1].sha, pending)
+    for commit in history:
+        if tests := verdicts.blamed.get(commit.sha):
+            record.blamed[commit.sha] = sorted(tests)
+            said = f"failed {REPEATS} times of {REPEATS} on merge {commit.sha} and passed {REPEATS} of {REPEATS} on its first parent"
+            if unnamed := _unnamed(tests, said, head, findings, ledger, record):
+                _blame(commit, unnamed, head, findings, ledger, record)
+    record.unattributed = sorted({*record.unattributed, *verdicts.unexplained, *sessions})
+    oldest = history[-1].short
+    unexplained = _unnamed(verdicts.unexplained, f"fails on every first-parent commit back to {oldest}", head, findings, ledger, record)
+    if tests := sorted(unexplained | sessions):
+        named = tests[0].nodeid if len(tests) == 1 else None
+        if not unexplained:
+            title = f"The develop run's {tests[0].nodeid.strip('<>')}"
+        elif named is not None:
+            title = f"Develop fails `{named}`, which no merge since {oldest} explains"
         else:
-            break
-        if pending - still:
-            record.blamed[commit.sha] = sorted(pending - still)
-            _blame(commit, pending - still, head, findings, ledger, record)
-        pending = still
-    record.unattributed = sorted(pending | ended)
-    if record.unattributed:
-        oldest = candidates[-1].sha[:9] if candidates else head.short
-        named = record.unattributed[0].nodeid if len(record.unattributed) == 1 else None
-        title = (
-            f"Develop fails `{named}`, which no merge since {oldest} explains"
-            if named is not None and not named.startswith("<")
-            else f"Develop fails tests that no merge since {oldest} explains"
-        )
+            title = f"Develop fails tests that no merge since {oldest} explains"
+        stacks = "".join(f"\n\n{text}" for text in record.stuck_exits.values()) if sessions else ""
         issue = ledger.file_issue(
             title,
-            f"The develop run on {head.sha} found failures that still fail on every first-parent commit back to "
-            f"{oldest}, or a test session that ended without results.\n\n{_test_lines(record.unattributed)}",
+            f"The develop run on {head.sha} found tests that fail on every first-parent commit back to {oldest}, or a "
+            f"test session that ended without results or did not exit.\n\n{_test_lines(tests)}\n\n"
+            + _evidence(tests, record.runs) + stacks,
             "urgent",
             (),
         )
-        finding = Finding(Unexplained(head.sha), issue, list(record.unattributed))
+        finding = Finding(Unexplained(head.sha), issue, tests)
         _file(findings, finding, record)
         _start_session(finding, ledger, record)
         findings.save()
+
+
+def _unnamed(
+    tests: set[Failure], said: str, head: Commit, findings: Findings, ledger: Ledger, record: RunRecord
+) -> set[Failure]:
+    """The `tests` no open issue's title names. Each other one is commented on there, as what `said` says of it, and
+    later failures of it are too."""
+    unnamed = set()
+    for test in sorted(tests):
+        issue = ledger.naming(test.name)
+        if issue is None:
+            unnamed.add(test)
+            continue
+        ledger.comment(issue, f"The develop run on {head.sha}: `{test.nodeid}` {said}.\n\n{_evidence([test], record.runs)}")
+        record.commented.append(issue)
+        existing = next((finding for finding in findings.open if finding.issue == issue), None)
+        if existing is None:
+            findings.open.append(Finding(Flaky(), issue, [test]))
+        else:
+            existing.tests.append(test)
+        findings.save()
+    return unnamed
 
 
 def _blame(commit: Commit, tests: set[Failure], head: Commit, findings: Findings, ledger: Ledger, record: RunRecord) -> None:
@@ -652,14 +873,19 @@ def _blame(commit: Commit, tests: set[Failure], head: Commit, findings: Findings
     if existing is not None:
         existing.tests = sorted(set(existing.tests) | tests)
         findings.save()
-        ledger.comment(existing.issue, f"The develop run on {head.sha} attributes more failures to this merge:\n\n{_test_lines(tests)}")
+        ledger.comment(
+            existing.issue,
+            f"The develop run on {head.sha} attributes more failures to this merge:\n\n{_test_lines(tests)}\n\n"
+            + _evidence(tests, record.runs),
+        )
         return
     origin = ledger.origin(commit)
     delivered = ", ".join(f"[issue:{issue}]" for issue in origin.issues) if origin else None
     issue = ledger.file_issue(
         f"Merge {commit.short} (\"{commit.subject}\") breaks tests on develop",
-        f"The develop run on {head.sha} found tests that fail on merge {commit.sha} (\"{commit.subject}\") and "
-        f"pass on its first parent.\n\n{_test_lines(tests)}\n\n"
+        f"The develop run on {head.sha} found tests that failed {REPEATS} times of {REPEATS} on merge "
+        f"{commit.sha} (\"{commit.subject}\") and passed {REPEATS} times of {REPEATS} on its first parent.\n\n"
+        f"{_test_lines(tests)}\n\n{_evidence(tests, record.runs)}\n\n"
         + (f"The merge delivered {delivered}. " if delivered else "")
         + "The session that answers for the merge repairs or reverts it before other work.",
         "urgent",
