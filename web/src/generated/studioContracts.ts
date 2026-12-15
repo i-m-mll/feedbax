@@ -9171,7 +9171,7 @@ export const refusalTexts = {
   },
   "ticket_waiting": {
     "kind": "unavailable",
-    "template": "Studio was still {state} the project's backend after {seconds} s without a word.",
+    "template": "Studio was still {state} its backend after {seconds} s without a word.",
     "slots": {
       "state": "name",
       "seconds": "number"

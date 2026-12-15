@@ -1,4 +1,4 @@
-"""The one client connection to a project's backend: a held ticket from the Service, exchanged for a session."""
+"""The one client connection to a backend: a held ticket from the Service, exchanged for a session."""
 
 from __future__ import annotations
 
@@ -18,10 +18,11 @@ class SessionRefused(RuntimeError):
 
 @dataclass(frozen=True)
 class Window:
-    """A window's session: its project, a client on the backend that serves it, and the ticket connection that holds
-    the window open, so that a deploy does not restart Studio while the client uses it."""
+    """A window's session: its project (None for a window that opens none), a client on the backend that serves
+    it, and the ticket connection that holds the window open, so that a deploy does not restart Studio while the client
+    uses it."""
 
-    project: str
+    project: str | None
     client: httpx.Client
     held: ExitStack
 
@@ -38,9 +39,9 @@ class Window:
 def open_window(
     control: Path, request: dict, *, client: str, timeout: float, on_state: Callable[[str], None] | None = None,
 ) -> Window:
-    """Open the project ``request`` selects as Studio's native client opens a window: a ticket from the Service's
-    control socket ``control``, held for the life of the window and exchanged at the origin of the backend that serves
-    the project for the window's session cookie.
+    """Open the project ``request`` selects, or the home backend when it selects none, as Studio's native client opens
+    a window: a ticket from the Service's control socket ``control``, held for the life of the window and exchanged at
+    the backend's origin for the window's session cookie.
 
     Raises ``Refused`` with the Service's fault, ``OSError`` when the socket does not answer, and
     ``SessionRefused`` when the backend refuses the exchange.
@@ -59,4 +60,4 @@ def open_window(
     except BaseException:
         held.close()
         raise
-    return Window(ready["project"]["id"], session, held)
+    return Window(ready["project"]["id"] if "project" in ready else None, session, held)

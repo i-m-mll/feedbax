@@ -959,7 +959,7 @@ class StudioUnreachable(Refusal, code="studio_unreachable", text="Studio did not
 
 class TicketWaiting(
     Refusal, code="ticket_waiting", kind="unavailable",
-    text="Studio was still {state} the project's backend after {seconds} s without a word.",
+    text="Studio was still {state} its backend after {seconds} s without a word.",
 ):
     state: Name
     seconds: int
@@ -974,7 +974,7 @@ class ProtocolDiffers(
 
 
 class CommandFailed(Refusal, code="command_failed", text="{detail}", kind="unavailable"):
-    """The project's backend gave no exit code for the command."""
+    """Studio's backend gave no exit code for the command."""
 
     detail: ServerText
 

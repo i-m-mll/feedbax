@@ -39,8 +39,9 @@ class ProjectCommand:
     intermixed: bool = False
     """Selectors and options may alternate on the command line."""
     backend: bool = False
-    """The command runs in the project's backend: this module configures its parser, so that a client parses its
-    arguments without importing ``module``, and ``execute`` takes the backend's state."""
+    """The command runs in a backend: this module configures its parser, so that a client parses its arguments without
+    importing ``module``, and ``execute`` takes the backend's state. The parser's ``project_dir`` chooses the project
+    whose backend it is; a command that reads no project sets it to None, and runs in the home backend."""
 
 
 PROJECT_COMMANDS = {
@@ -101,7 +102,7 @@ def client_environment() -> dict[str, str]:
 
 @dataclass(frozen=True)
 class CommandBackend:
-    """What a command run in the project's backend reads: the backend's state, and the client's working directory
+    """What a command run in a backend reads: the backend's state, and the client's working directory
     and environment."""
 
     state: State
@@ -263,13 +264,13 @@ class CommandOutput:
         return 2
 
     def defect(self, ref: str) -> int:
-        """Write that the command failed in the project's backend, its traceback in Studio's log under ``ref``, and
+        """Write that the command failed in its backend, its traceback in Studio's log under ``ref``, and
         return 1."""
         import json
 
         print(
             json.dumps({"defect": ref}) if self.json
-            else f"feedbax {self.command}: the command failed in the project's backend; Studio's log has {ref}.",
+            else f"feedbax {self.command}: the command failed in Studio's backend; Studio's log has {ref}.",
             file=self.stderr,
         )
         return 1
@@ -362,11 +363,6 @@ def configure_help_parser(parser: argparse.ArgumentParser) -> None:
 
     def common(command: argparse.ArgumentParser) -> None:
         command.add_argument(
-            "--project-dir", type=Path, default=Path("."),
-            help="Project declaration file or directory whose backend's packages are read (default: search from "
-            "current directory).",
-        )
-        command.add_argument(
             "--json", action="store_true", default=argparse.SUPPRESS, help="Write the result as a JSON array.",
         )
         add_home_argument(command)
@@ -377,6 +373,11 @@ def configure_help_parser(parser: argparse.ArgumentParser) -> None:
     ):
         command = commands.add_parser(name, help=summary, description=summary)
         command.add_argument("--package", help="Only this root package's catalogue, such as feedbax or rlrmp3.")
+        command.add_argument(
+            "--project-dir", type=Path, default=Path("."),
+            help="Project declaration file or directory whose backend's packages are read (default: search from "
+            "current directory).",
+        )
         common(command)
     summary = (
         "Write the help edited in the addressed Studio into the catalogues of checkouts, and empty its pending edits. "
@@ -384,6 +385,7 @@ def configure_help_parser(parser: argparse.ArgumentParser) -> None:
     )
     apply = commands.add_parser("apply", help=summary, description=summary)
     apply.add_argument("checkouts", type=Path, nargs="+", help="The checkouts whose catalogues take the edits.")
+    apply.set_defaults(project_dir=None)
     common(apply)
 
 
@@ -695,7 +697,7 @@ def _parse(
 
 
 def invoke(name: str, argv: Sequence[str]) -> int:
-    """Run the command ``name`` from this process: in it, or as a client of the project's backend."""
+    """Run the command ``name`` from this process: in it, or as a client of the backend it runs in."""
     args = _parse(name, argv)
     if isinstance(args, int):
         return args
