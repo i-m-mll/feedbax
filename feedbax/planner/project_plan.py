@@ -6120,8 +6120,13 @@ class _Compiler:
             )
             variation = (*edits, *attached.edits)
             if attached.task is not None and attached.task != chosen_task:
-                value = attached.task.for_execution(step_seconds=source.step_seconds).model_dump(mode="json")
-                variation = (*variation, OverridePatch(path="task", op="replace", value=value))
+                evaluated_task = attached.task
+                variation = (*variation, self.share(
+                    ("task edit", content_key(evaluated_task), content_key(source.step_seconds)), read,
+                    lambda _: OverridePatch(path="task", op="replace", value=evaluated_task.for_execution(
+                        step_seconds=source.step_seconds,
+                    ).model_dump(mode="json")),
+                ))
             stored = [edit.model_dump(mode="json", exclude_unset=True) for edit in variation]
             return attached, labels, variation, stored
 

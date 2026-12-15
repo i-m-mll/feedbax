@@ -287,3 +287,24 @@ def derived_once[**P, T](method: Callable[Concatenate[Any, P], T]) -> Callable[C
         return cast(T, results[key])
 
     return derived
+
+
+def shared_by_content[**P, T](kept: Recent[tuple, Any]) -> Callable[[Callable[P, T]], Callable[P, T]]:
+    """Compute a function of one compiler value once per distinct content of it, and keep the results in ``kept``.
+
+    The function's other arguments compare by equality. Its result is shared, so it must be immutable.
+    """
+
+    def share(function: Callable[P, T]) -> Callable[P, T]:
+        @wraps(function)
+        def shared(*args: P.args, **kwargs: P.kwargs) -> T:
+            value, *context = args
+            key = (function, content_key(value), *context, *sorted(kwargs.items()))
+            if (result := kept.get(key)) is None:
+                result = function(*args, **kwargs)
+                kept.put(key, result)
+            return result
+
+        return shared
+
+    return share

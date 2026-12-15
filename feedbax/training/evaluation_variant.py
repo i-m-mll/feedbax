@@ -11,9 +11,10 @@ from pydantic import TypeAdapter, ValidationError
 from feedbax._frozen_json import FrozenObject
 from feedbax._recent import Recent
 from feedbax.contracts.base import validation_failures
-from feedbax.contracts.identity import content_key
+from feedbax.contracts.identity import content_key, shared_by_content
 from feedbax.contracts.expression_values import Problem
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
+from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.task_document import TaskSource, TaskDocument
 from feedbax.contracts.model_attachment import is_generated_attachment_node, is_trial_binding
 from feedbax.contracts.matrix_core import apply_override_patch_in_place
@@ -28,6 +29,9 @@ if TYPE_CHECKING:
 
 
 _MANAGED_TASK = TypeAdapter(TaskSource)
+_REPLACEMENTS: Recent[tuple, TaskSource] = Recent(256)
+"""The Tasks that edits put in place of a subject's, by the edit's content, so that the rows and Models one edit reaches
+share its Task."""
 
 
 @dataclass(frozen=True)
@@ -114,9 +118,14 @@ def _public_input_ports(ports):
     return [name for name in ports if not is_trial_binding(name)]
 
 
+@shared_by_content(_REPLACEMENTS)
+def _task_of(patch: OverridePatch) -> TaskSource:
+    return _MANAGED_TASK.validate_python(patch.value)
+
+
 def _replacement_task(patch, path):
     try:
-        return _MANAGED_TASK.validate_python(patch.value)
+        return _task_of(patch)
     except ValidationError as error:
         raise CannotRun(path, validation_failures(error)[0].message) from error
 
