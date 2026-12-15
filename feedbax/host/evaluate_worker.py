@@ -172,11 +172,11 @@ def resolve_rollout(
         port: signal for port, signal in input_bindings.items() if has_input(variant.graph, port)
     } | params.input_bindings
     paired = source_pair
-    if score_after_variation or source_driver is not None or variant.graph != source_graph or variant.task != task \
+    if score_after_variation or source_driver is not None or variant.graph != source_graph or variant.ports or variant.task != task \
             or varied_bindings != input_bindings:
         varied = prepare_model_task(
             initial, variant.task, objective=chosen, objective_use=objective_use,
-            input_bindings=varied_bindings, registry=registry, artifacts=model_assets, graph_override=variant.graph,
+            input_bindings=varied_bindings, registry=registry, artifacts=model_assets, graph_override=variant.evaluated,
         )
         if isinstance(varied, tuple):
             raise objective_refusal(varied[0]) or variant.task_refusal(varied[0])

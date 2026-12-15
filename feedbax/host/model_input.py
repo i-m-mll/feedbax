@@ -26,6 +26,7 @@ from feedbax.host.model_checkpoint import ModelCheckpointError, ModelRestoreTarg
 if TYPE_CHECKING:
     from feedbax.contracts.effective_success import BoundMember
     from feedbax.contracts.training import TrialDocuments
+    from feedbax.compiler.evaluated_model import EvaluatedGraph
     from feedbax.compiler.graph import ResolvedGraph
     from feedbax.component_registry import ComponentRegistry
     from feedbax.contracts.graph import GraphSpec
@@ -237,7 +238,7 @@ def prepare_model_task(
     objective: ObjectiveDocument | None = None,
     objective_use: ObjectiveUse = ObjectiveUse.TRAIN,
     input_bindings: Mapping[str, str | None] | None = None,
-    graph_override: GraphSpec | None = None,
+    graph_override: EvaluatedGraph | None = None,
     input_driver: InputDriver | None = None,
 ) -> PreparedModelTask | tuple[Problem, ...]:
     """Pair a source with task-derived prototypes and its optional objective.

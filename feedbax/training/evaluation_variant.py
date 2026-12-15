@@ -10,6 +10,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from feedbax._frozen_json import FrozenObject
 from feedbax._recent import Recent
+from feedbax.compiler.evaluated_model import EvaluatedGraph, read_ports
 from feedbax.contracts.base import validation_failures
 from feedbax.contracts.identity import content_key
 from feedbax.contracts.expression_values import Problem
@@ -17,6 +18,7 @@ from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
 from feedbax.contracts.task_document import TaskSource, TaskDocument
 from feedbax.contracts.model_attachment import is_trial_binding
 from feedbax.contracts.manifest import OverridePatch
+from feedbax.contracts.model_document import ModelPorts
 from feedbax.contracts.matrix_core import apply_override_patch_in_place
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.rollout import VariationEdits, authored_variation
@@ -41,6 +43,12 @@ class EvaluationVariant:
     task: TaskSource
     source_overrides: Mapping[str, float]
     edit_origins: Mapping[tuple[str, ...], str] = field(compare=False)
+    ports: Mapping[str, ModelPorts] = field(default_factory=dict)
+    """The port lists the variation states, by the dotted keys of the composites that hold them."""
+
+    @property
+    def evaluated(self) -> EvaluatedGraph:
+        return EvaluatedGraph(graph=self.graph, ports=dict(self.ports))
 
     def task_refusal(self, problem: Problem) -> CannotRun:
         """Locate a failed trial pairing at the responsible Task edit when identifiable."""
@@ -221,6 +229,7 @@ def _resolve_evaluation_variant(
 ) -> EvaluationVariant:
     payload = {"graph": _addressable_graph(graph)}
     overrides: dict[str, float] = {}
+    ports: dict[str, ModelPorts] = {}
     replacement = task
     edit_origins = {}
     for path, patch in authored_variation(patches):
@@ -231,6 +240,11 @@ def _resolve_evaluation_variant(
                 continue
             if parts[0] != "graph" or len(parts) < 2:
                 raise ValueError("expected an addressed model or task patch")
+            owner, rest = _owner_graph(parts)
+            if rest == ("ports",):
+                ports[".".join(owner)] = read_ports(patch.value)
+                edit_origins[parts] = path
+                continue
             patch = _wire_edit(payload, parts, patch)
             changed = _edited_component(graph, parts)
             if changed is not None and len(parts) > 2 and parts[-2] == "params":
@@ -279,4 +293,4 @@ def _resolve_evaluation_variant(
     present = {signal.id for signal in replacement.signals} if isinstance(replacement, TaskDocument) else set()
     if required - present:
         raise CannotRun("/params/variation", "A generated intervention input has no bound Task signal.")
-    return EvaluationVariant(variant, replacement, FrozenObject(overrides), FrozenObject(edit_origins))
+    return EvaluationVariant(variant, replacement, FrozenObject(overrides), FrozenObject(edit_origins), ports)

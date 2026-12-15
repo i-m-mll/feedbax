@@ -129,6 +129,10 @@ def model_value_schema(owner: type[ComponentOwner], type_id: str, value: ModelVa
     return f"{declarer}/{value.symbol}/v1"
 
 
+def model_array_dtype_fits(saved: str, destination: str) -> bool:
+    return saved == destination or (saved, destination) == ("float32", "float64")
+
+
 def is_finite_source_scalar(value: object) -> bool:
     limit = 3.4028234663852886e38
     return type(value) in (int, float) and -limit <= value <= limit

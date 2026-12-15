@@ -281,6 +281,29 @@ class _Lower:
     def period(self) -> float:
         return self.numeric_field(self.model.step_seconds, (), {"kind": "graph"}, ("step_seconds",))
 
+    def input_relay(self, port: SignalInput, path: tuple[str, ...], *, driven: bool) -> ComponentSpec:
+        """What stands for an input in its graph: a relay of what drives it, or its default."""
+        if driven:
+            return ComponentSpec(
+                type="feedbax.Input", params=self.with_model_precision("feedbax.Input", {}),
+                input_ports=["input"], output_ports=["output"],
+            )
+        assert port.default is not None
+        value = port.default.value
+        dtype = _constant_dtype(value)
+        if isinstance(value, list) and dtype is None:
+            raise self.problem(
+                path, "port", "A default requires a rectangular numeric array", end={"owner": "inputs", "port": port.id},
+            )
+        params = {"value": value}
+        if dtype is not None:
+            # Canonical JSON uses the same number for 0 and 0.0. The port declares the sample dtype.
+            params["dtype"] = _signal_dtype(port.type.base).name
+        return ComponentSpec(
+            type="feedbax.Constant", params=self.with_model_precision("feedbax.Constant", params),
+            input_ports=[], output_ports=["output"],
+        )
+
     def numeric_field[T](self, value: T | UnresolvedValue, scope, owner, path: tuple[str, ...]) -> T:
         if isinstance(value, UnresolvedValue) or isinstance(value, dict) and value.get("kind") == "unresolved":
             raise self.problem(scope, "field", "This Model field contains unresolved text", parent=owner, path=path)
@@ -813,21 +836,10 @@ class _Lower:
             external = port.id if path else port.name
             relay = model_input_relay(port.id)
             origin = {"kind": "port", "end": {"owner": "inputs", "port": port.id}}
-            if port.default is not None and external not in available:
-                value = port.default.value
-                dtype = _constant_dtype(value)
-                if isinstance(value, list) and dtype is None:
-                    raise self.problem(
-                        path, "port", "A default requires a rectangular numeric array",
-                        end={"owner": "inputs", "port": port.id},
-                    )
-                params = {"value": value}
-                if dtype is not None:
-                    # Canonical JSON uses the same number for 0 and 0.0. The port declares the sample dtype.
-                    params["dtype"] = _signal_dtype(port.type.base).name
-                add_generated(relay, "feedbax.Constant", params, origin=origin, inputs=())
-            else:
-                add_generated(relay, "feedbax.Input", {}, origin=origin)
+            driven = port.default is None or external in available
+            node = self.input_relay(port, path, driven=driven)
+            add_generated(relay, node.type, node.params, origin=origin, inputs=node.input_ports)
+            if driven:
                 input_bindings[external] = (relay, "input")
             source, _ = transform(
                 (relay, "output"), interior.attachments.sources.get(port.id, ()), relay,
@@ -1158,6 +1170,30 @@ def _scoped_ports(
             if isinstance(port, SignalInput) else value
         )
     return tuple(results)
+
+
+def drive_root_inputs(
+    graph: GraphSpec, model: ModelDocument, driven: frozenset[str], components: ComponentRegistry,
+) -> GraphSpec:
+    """``graph``, lowered from ``model``, with the Model's defaulted inputs driven where ``driven`` names them and at
+    their defaults elsewhere."""
+    lower = _Lower(model, components)
+    nodes, bindings = dict(graph.nodes), dict(graph.input_bindings)
+    for port in model.ports.inputs:
+        relay = model_input_relay(port.id)
+        if port.default is None or relay not in nodes or (port.name in driven) == (port.name in bindings):
+            continue
+        nodes[relay] = lower.input_relay(port, (), driven=port.name in driven)
+        if port.name in driven:
+            bindings[port.name] = (relay, "input")
+        else:
+            del bindings[port.name]
+    if bindings.keys() == graph.input_bindings.keys():
+        return graph
+    public = [port.name for port in model.ports.inputs]
+    order = [name for name in public if name in bindings]
+    order.extend(name for name in graph.input_ports if name in bindings and name not in public)
+    return graph.model_copy(update={"nodes": nodes, "input_ports": order, "input_bindings": bindings})
 
 
 type _ModelLowering = LoweredModelDocument | tuple[ModelGraphProblem, ...]

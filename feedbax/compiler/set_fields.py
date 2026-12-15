@@ -207,6 +207,10 @@ def _attachment_links(
     return resolve_effective_model(model, components, tuple(writes)), tuple(remaining)
 
 
+class MissingTaskVariable(ValueError):
+    """A Model's intervention reads a variable that its Task lacks."""
+
+
 type SetOrigins = dict[tuple[str, str], tuple[str, ...]]
 """Where a Task member the Sets in trials generate was authored: a ``("variables", id)`` or ``("links", field)`` of the
 lowered Task, to its path from the step's root."""
@@ -311,7 +315,7 @@ class _Union:
             reference = operand.variable
             variable = next((variable for variable in self.variables if variable.id == reference), None)
             if variable is None:
-                raise ValueError(f"Intervention {attachment.id!r} links to missing Task variable {reference!r}.")
+                raise MissingTaskVariable(f"An intervention reads Task variable {reference!r}, which the Task does not have.")
             id = scoped_set_member_id(*self.scope, context, attachment.id, key)
             self.signals.append(Signal(
                 id=id, name=id, type=variable.type,

@@ -26,6 +26,7 @@ from feedbax.contracts.project import Document
 from feedbax.contracts.project_sweep import TrialSetField
 from feedbax.contracts.task_document import TaskDocument
 from feedbax.contracts.stored_model import lower_model_attachment, lower_model_component, lower_model_field_value
+from feedbax.compiler.evaluated_model import port_edits
 from feedbax.compiler.model_edit import ModelEditDraft
 from feedbax.compiler.model_ports import ModelRegistryPorts
 
@@ -256,7 +257,7 @@ _KEYED_GRAPH_FIELDS = ("nodes", "wires", "output_bindings", "input_bindings", "s
 
 def _graph_edits(before: GraphSpec, after: GraphSpec, path: tuple[str, ...] = ("graph",)) -> Iterator[OverridePatch]:
     """The changes that turn ``before`` into ``after``, whatever differs: a keyed member is added, removed or changed on
-    its own, and every other name_ is replaced whole."""
+    its own, and every other field is replaced whole."""
     def edit(target: tuple[str, ...], previous: object, current: object) -> OverridePatch:
         address = ".".join((*path, *target))
         if current is None:
@@ -354,6 +355,7 @@ def lower_evaluate_attachments(
     )
     # A checkpoint keeps the runtime names it trained with. The authored IDs still identify these inputs.
     resolved = resolved.model_copy(update={"ports": resolved.ports.model_copy(update={"inputs": inputs})})
+    ports = tuple(port_edits(trained, resolved))
     if trained_task is not None:
         trained, _ = lower_trial_interventions(trained, trained_task, components)
     set_origins: SetOrigins = {}
@@ -372,5 +374,7 @@ def lower_evaluate_attachments(
     ) if source_graph is not None else frozenset()
     before = lower_model_document(complete_model_fields(trained, components), components, binding, supplied_inputs=supplied)
     after = lower_model_document(complete_model_fields(resolved, components), components, binding, supplied_inputs=supplied)
-    derived = tuple(sorted(_graph_edits(before.graph, after.graph), key=lambda edit: edit.path))
+    derived = tuple(sorted(
+        (*_graph_edits(before.graph, after.graph), *ports), key=lambda edit: edit.path,
+    ))
     return LoweredEvaluateAttachments(before, after, derived, resolved, evaluated_task, set_origins)

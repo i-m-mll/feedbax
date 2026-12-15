@@ -288,11 +288,21 @@ def _second_readout(interior):
     }
 
 
+def _other_revision(interior):
+    interior["components"]["cell"]["revision"] = 7
+
+
+def _other_dtype(interior):
+    interior["components"]["cell"]["fields"]["dtype"] = "float16"
+
+
 @pytest.mark.parametrize(("change", "detail"), [
     (_other_key, "No place for Recurrent controller."),
     (_other_type, "Motor command is another type of component here."),
     (_other_shape, "The values of Recurrent controller have other shapes here."),
     (_second_readout, "No values for Spare."),
+    (_other_revision, "Recurrent controller is another revision of its component here."),
+    (_other_dtype, "The values of Recurrent controller have another number type here."),
 ])
 def test_a_named_model_the_trained_values_do_not_fit_is_the_evaluations_problem(change, detail):
     """Caught: trained values placed by type, structure or label, or a learned component left at its initialization."""
