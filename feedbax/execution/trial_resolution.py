@@ -20,6 +20,7 @@ from feedbax.compiler.graph import (
     realize_graph,
     resolve_graph,
 )
+from feedbax.compiler.evaluated_model import evaluated_model
 from feedbax.compiler.model_document import (
     LoweredModelDocument, ModelCompilationProblem, ResolvedModelInterface, lower_model_document, model_input_prototypes,
     model_input_relay, _signal_dtype,
@@ -77,6 +78,7 @@ class PreparedTrialExecution:
     signal_scope: ModelMeasureScope
     retained_state: RetainedStateLayout
     rollout_outputs: tuple[RolloutModelOutput, ...]
+    model: ModelDocument
 
 
 @dataclass(frozen=True)
@@ -109,12 +111,14 @@ class ResolvedTrialExecution:
             return _graph_problems(error, self.model)
         return PreparedTrialExecution(
             executable, self.execution, self.objective, self.lowered, self.task_source, self.graph,
-            self.signal_scope, self.retained_state, self.rollout_outputs,
+            self.signal_scope, self.retained_state, self.rollout_outputs, self.model,
         )
 
 
 @dataclass(frozen=True)
 class TrialPair:
+    document: ModelDocument
+    """The Model the pair runs, with its root ports named by their keys where the pairing names them so."""
     model: ResolvedModelInterface
     task: TrialSource
     lowered: LoweredModelDocument
@@ -229,6 +233,7 @@ def pair_trial_source(
     if keyed_root_ports:
         input_labels = {port.id: port.name for port in model.ports.inputs}
         model = model.with_keyed_root_ports()
+    document = model if graph_override is None else evaluated_model(model, graph_override)
     if isinstance(task, PythonTaskSelection):
         resolved = resolve_python_task_instance(task, python_tasks)
         if isinstance(resolved, tuple):
@@ -257,6 +262,9 @@ def pair_trial_source(
                 signal for id, signal in signals.items() if not is_trial_binding(id) or id in graph_override.input_bindings
             )})
         signal_types = {signal.id: signal.type for signal in task.signals}
+    source = model
+    if graph_override is not None:
+        model = evaluated_model(model, graph_override)
     supplied_types = {}
     for port in model.ports.inputs:
         signal_id = selected_signal_id(port.id, signal_types, authored)
@@ -269,18 +277,9 @@ def pair_trial_source(
             return drive_problems
     supplied = frozenset(supplied_types) | {port for port, _ in driven_defaults}
     try:
-        lowered = lower_model_document(model, components, supplied_inputs=supplied)
+        lowered = lower_model_document(source, components, supplied_inputs=supplied)
         if graph_override is not None:
-            graph_override = _pair_root_defaults(graph_override, lowered.graph, model)
-
-            def public(bindings):
-                return {name: slot for name, slot in bindings.items() if not is_trial_binding(name)}
-
-            if public(graph_override.input_bindings) != public(lowered.graph.input_bindings):
-                return (Problem(
-                    code=ProblemCode.STRUCTURE, path=("model", "inputs"),
-                    reason="The selected Task's public input bindings differ from the source Model's.",
-                ),)
+            graph_override = _pair_root_defaults(graph_override, lowered.graph, source)
             generated = tuple(name for name in graph_override.input_ports if is_trial_binding(name))
             if missing := next((name for name in generated if name not in signal_types), None):
                 return (Problem(
@@ -339,7 +338,7 @@ def pair_trial_source(
         model_address=issue.address,
     ) for issue in interface.signals.problems)
     limits = _trial_step_problems(lowered, components, compiled.n_steps)
-    return TrialPair(interface, compiled, lowered, prototypes, bindings, (*links, *problems, *graph_problems, *limits), task, driven_defaults)
+    return TrialPair(document, interface, compiled, lowered, prototypes, bindings, (*links, *problems, *graph_problems, *limits), task, driven_defaults)
 
 
 PAIRS: Recent[tuple, TrialPair | tuple[Problem, ...]] = Recent(64)
@@ -465,7 +464,7 @@ def preview_trial_source(
         graph_override=graph_override, nominal=nominal,
     )
     if isinstance(paired, TrialPair):
-        scope = model_measure_scope(model, paired.model.signals)
+        scope = model_measure_scope(paired.document, paired.model.signals)
         document = paired.task_source if isinstance(paired.task_source, TaskDocument) else None
         return PreviewTrialSource(paired.task, scope.names, scope, document)
     if any(problem.path[:1] != ("model",) for problem in paired):
@@ -633,8 +632,7 @@ def resolve_trial_execution(
             return pairing
         if pairing.problems:
             return pairing.problems
-        if keyed_root_ports:
-            model = model.with_keyed_root_ports()
+        model = pairing.document
         if problems := _missing_required_inputs(
             pairing.lowered.graph, model, components,
             frozenset(port for port, _ in (*pairing.input_bindings, *pairing.driven_defaults)),

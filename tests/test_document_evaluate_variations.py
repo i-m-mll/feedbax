@@ -174,13 +174,6 @@ def test_saved_model_differences_evaluate_the_document_train_model(inline_host, 
         np.testing.assert_array_equal(control.data(carry), treated.data(carry))
 
     assert "curl" not in slot.graph.nodes
-    documents = decode_request(
-        plan.plan.requests[current[train]], plan.plan.documents.__getitem__,
-    ).spec.trial_documents
-    with pytest.raises(CannotRun, match="preserves retained learned values"):
-        edits = {name: OverridePatch.model_validate(edit) for name, edit in
-                 steps["learned"]["base"]["inline"]["params"]["variation"].items()}
-        resolve_evaluation_variant(slot.graph, documents.task_source, edits, components=registry.components)
     results = {}
     for run in (baseline, curl):
         result = jobs.read_evaluation_result(store=plan.store_path, job_id=jobs_by_run[run])
@@ -411,25 +404,6 @@ def test_saved_evaluate_refuses_undeclared_subject_owner(inline_host, tmp_path, 
     ]
 
 
-def test_a_model_document_that_changes_the_trained_clock_is_refused_at_its_field(tmp_path, authored):  # noqa: F811
-    raw = document_project(authored, evaluation=True)
-    step = f"{authored[1].step_seconds * 3} s"
-    raw["documents"]["slow-model"] = {
-        "label": "Slow model",
-        "schema": raw["documents"]["reach-model"]["schema"], "base": {"document": "reach-model"},
-        "differences": {"/step_seconds": {"value": step}},
-    }
-    raw["steps"]["baseline"]["base"]["inline"]["trial_documents"] = {"model": {"document": "slow-model"}}
-    folders = ProjectFolderService(tmp_path / "projects", application_registries())
-    save_project(folders.root / "slow-clock", Project.model_validate(raw))
-    (problem,) = folders.read_plan("slow-clock", revision=None).plan.diagnostics
-    assert problem.step == "baseline"
-    assert problem.path == "/step_seconds"
-    assert problem.model_address == ModelAddress.model_validate({
-        "composites": [], "element": {"kind": "field", "parent": {"kind": "graph"}, "path": ["step_seconds"]},
-    })
-
-
 def _curl_addition():
     return [
         {
@@ -463,6 +437,6 @@ def test_authored_variation_refuses_added_native_owner(authored):  # noqa: F811
     variation = {"native": OverridePatch(
         path="graph.nodes.physics", op="add", value={"type": "feedbax.AcausalSystem"},
     )}
-    with pytest.raises(CannotRun, match="no qualified declaration") as refused:
+    with pytest.raises(CannotRun, match="no qualified Evaluate realization") as refused:
         resolve_evaluation_variant(GraphSpec(), task, variation, components=new_application_registry_bundle().components)
     assert refused.value.path == "/params/variation/native"

@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
+
+from pydantic import BaseModel
 
 from feedbax.component_registry import ComponentRegistry
 from feedbax.component_registry.declarations import split_lowering_metadata
 from feedbax.compiler.model_document import (
     LoweredModelDocument, ModelCompilationProblem, complete_model_fields, lower_model_document,
 )
-from feedbax.contracts.graph import GraphSpec, StudioTaskBindingSpec
+from feedbax.contracts.graph import ComponentSpec, GraphSpec, StudioTaskBindingSpec
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.model_address import AttachmentElement, FieldElement, ModelAddress, WireElement
 from feedbax.contracts.model_attachment import (
@@ -248,63 +250,75 @@ def without_interventions(model: ModelDocument) -> ModelDocument:
     return model.model_copy(update={"interior": interior(model.interior)})
 
 
-def _graph_edits(before: GraphSpec, after: GraphSpec, path=("graph",)):
-    def public(graph: GraphSpec):
-        return tuple((name, graph.input_bindings.get(name)) for name in graph.input_ports if not is_trial_binding(name))
+_KEYED_GRAPH_FIELDS = ("nodes", "wires", "output_bindings", "input_bindings", "subgraphs")
+"""The fields of a graph whose members have keys; a graph lists its wires, and each has the key `authored_id`."""
 
-    projected = {"nodes", "wires", "output_bindings", "input_bindings", "input_ports", "subgraphs"}
-    if any(
-        getattr(before, field) != getattr(after, field) for field in type(before).model_fields.keys() - projected
-    ) or public(before) != public(after):
-        raise ValueError("This Model field changes the trained graph interface or clock")
-    if before.input_ports != after.input_ports:
-        yield OverridePatch(path=".".join((*path, "input_ports")), op="replace", value=after.input_ports)
-    for member in ("nodes", "wires", "output_bindings", "input_bindings"):
-        old = getattr(before, member)
-        new = getattr(after, member)
-        if member == "wires":
-            old = {wire.authored_id(): wire for wire in old}
-            new = {wire.authored_id(): wire for wire in new}
+
+def _graph_edits(before: GraphSpec, after: GraphSpec, path: tuple[str, ...] = ("graph",)) -> Iterator[OverridePatch]:
+    """The changes that turn ``before`` into ``after``, whatever differs: a keyed member is added, removed or changed on
+    its own, and every other name_ is replaced whole."""
+    def edit(target: tuple[str, ...], previous: object, current: object) -> OverridePatch:
+        address = ".".join((*path, *target))
+        if current is None:
+            return OverridePatch(path=address, op="remove")
+        value = (
+            current.model_dump(mode="json") if isinstance(current, BaseModel)
+            else list(current) if isinstance(current, tuple) else current
+        )
+        return OverridePatch(path=address, op="add" if previous is None else "replace", value=value)
+
+    def members(graph: GraphSpec, name_: str) -> Mapping[str, object] | None:
+        held = getattr(graph, name_)
+        return {wire.authored_id(): wire for wire in held} if name_ == "wires" else held
+
+    stored, wanted = (
+        graph.model_dump(mode="json", exclude=set(_KEYED_GRAPH_FIELDS)) for graph in (before, after)
+    )
+    if before.subgraphs is None or after.subgraphs is None:
+        # A graph without composites has no collection to add one to.
+        if before.subgraphs != after.subgraphs:
+            value = after.model_dump(mode="json", include={"subgraphs"})["subgraphs"]
+            yield OverridePatch(path=".".join((*path, "subgraphs")), op="replace", value=value)
+        keyed = _KEYED_GRAPH_FIELDS[:-1]
+    else:
+        keyed = _KEYED_GRAPH_FIELDS
+    for name_ in sorted(stored.keys() | wanted.keys()):
+        if name_ not in wanted:
+            yield OverridePatch(path=".".join((*path, name_)), op="remove")
+        elif name_ not in stored or stored[name_] != wanted[name_]:
+            yield OverridePatch(
+                path=".".join((*path, name_)), op="replace" if name_ in stored else "add", value=wanted[name_],
+            )
+    for name_ in keyed:
+        old, new = members(before, name_), members(after, name_)
+        assert old is not None and new is not None
         for name in sorted(old.keys() | new.keys()):
             previous, current = old.get(name), new.get(name)
             if previous == current:
                 continue
-            target = ".".join((*path, member, name))
-            if (
-                member == "nodes" and previous is not None and current is not None
-                and previous.type == "feedbax.Subgraph"
-                and previous.model_copy(update={"input_ports": current.input_ports}) == current
-            ):
-                yield OverridePatch(path=f"{target}.input_ports", op="replace", value=current.input_ports)
-                continue
-            if (
-                member == "nodes" and previous is not None and current is not None
-                and not is_generated_attachment_node(name, previous.type)
-                and previous.model_copy(update={"params": current.params}) == current
-                and previous.params.keys() <= current.params.keys()
-            ):
-                for parameter, value in sorted(current.params.items()):
-                    if parameter not in previous.params or previous.params[parameter] != value:
-                        yield OverridePatch(
-                            path=f"{target}.params.{parameter}", value=value,
-                            op="replace" if parameter in previous.params else "add",
-                        )
-                continue
-            if current is None:
-                yield OverridePatch(path=target, op="remove")
+            if isinstance(previous, GraphSpec) and isinstance(current, GraphSpec):
+                yield from _graph_edits(previous, current, (*path, name_, name))
+            elif isinstance(previous, ComponentSpec) and isinstance(current, ComponentSpec):
+                if (
+                    previous.type == "feedbax.Subgraph"
+                    and previous.model_copy(update={"input_ports": current.input_ports}) == current
+                ):
+                    yield edit((name_, name, "input_ports"), previous.input_ports, current.input_ports)
+                elif (
+                    not is_generated_attachment_node(name, previous.type)
+                    and previous.model_copy(update={"params": current.params}) == current
+                    and previous.params.keys() <= current.params.keys()
+                ):
+                    for parameter, value in sorted(current.params.items()):
+                        if parameter not in previous.params or previous.params[parameter] != value:
+                            yield OverridePatch(
+                                path=".".join((*path, name_, name, "params", parameter)), value=value,
+                                op="replace" if parameter in previous.params else "add",
+                            )
+                else:
+                    yield edit((name_, name), previous, current)
             else:
-                value = list(current) if isinstance(current, tuple) else current.model_dump(mode="json")
-                yield OverridePatch(path=target, op="add" if previous is None else "replace", value=value)
-    old_children, new_children = before.subgraphs or {}, after.subgraphs or {}
-    if old_children.keys() != new_children.keys():
-        raise ValueError("Evaluate must retain the trained composite owners")
-    for name, child in old_children.items():
-        new_child = new_children[name]
-        if child == new_child:
-            continue
-        if not isinstance(child, GraphSpec) or not isinstance(new_child, GraphSpec):
-            raise ValueError("Evaluate must retain the trained physical composites")
-        yield from _graph_edits(child, new_child, (*path, "subgraphs", name))
+                yield edit((name_, name), previous, current)
 
 
 if TYPE_CHECKING:
@@ -329,10 +343,7 @@ def lower_evaluate_attachments(
     sets: tuple[Mapping[str, TrialSetField], Callable[[str], Document | None]] | None = None,
     labels: TaskFieldLabels | None = None,
 ) -> LoweredEvaluateAttachments:
-    """Derive the scoped wire/port variation that turns ``trained`` into ``evaluated`` with ``differences``.
-
-    Raises ValueError when the change alters the trained graph's interface and no difference names it.
-    """
+    """Derive the scoped wire/port variation that turns ``trained`` into ``evaluated`` with ``differences``."""
     from feedbax.compiler.set_fields import lower_trial_interventions, lower_trial_sets
 
     resolved = resolve_effective_model(evaluated, components, differences, functions=functions)
@@ -361,10 +372,5 @@ def lower_evaluate_attachments(
     ) if source_graph is not None else frozenset()
     before = lower_model_document(complete_model_fields(trained, components), components, binding, supplied_inputs=supplied)
     after = lower_model_document(complete_model_fields(resolved, components), components, binding, supplied_inputs=supplied)
-    try:
-        derived = tuple(sorted(_graph_edits(before.graph, after.graph), key=lambda edit: edit.path))
-    except ValueError as error:
-        if not differences:
-            raise
-        raise ModelCompilationProblem(differences[-1].address, str(error)) from error
+    derived = tuple(sorted(_graph_edits(before.graph, after.graph), key=lambda edit: edit.path))
     return LoweredEvaluateAttachments(before, after, derived, resolved, evaluated_task, set_origins)

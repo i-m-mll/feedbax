@@ -8,14 +8,11 @@ from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project_sweep import model_field_path
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import compile_project
-from feedbax.contracts.project_resolution import ResolutionCode
 from feedbax.contracts.request_identity import decode_request
-from feedbax.contracts.rollout import authored_rollout_settings
-from feedbax.contracts.stored_model import StoredModelDocument
-from feedbax.compiler.model_document import complete_model_fields, lower_model_document
-from feedbax.training.evaluation_variant import resolve_evaluation_variant
 from feedbax.examples import load_shipped_projects
-from tests.support.evaluate_documents import MASS, TASK, _based, _data, _model, _reads, with_mass, with_push
+from tests.support.evaluate_documents import (
+    MASS, TASK, _based, _data, _evaluated, _model, _model_problems, _own, _plan, _reads, with_mass, with_push,
+)
 from tests.support.incremental_compile import Incremental
 from tests.support.saved_project import save_project
 from tests.support.application_registry import application_registries
@@ -31,61 +28,12 @@ FEWER_CONDITIONS = "evaluate:a1f4e0298f52f28c32f5b9917efb41ca2c687df8eefddb0267a
 UNPAIRED_TASK = "Model input 'target_pos' needs a Task signal."
 
 
-def _plan(data):
-    return compile_project(Project.model_validate(data), application_registries())
-
-
 def _ids(data):
     return {run.key.step: run.request_id for run in _plan(data).runs}
 
 
 def _unrelated(data, name, content):
     data["documents"][name] = {"label": "Unrelated", "schema": data["documents"]["model"]["schema"], "payload": content}
-
-
-def _lowered(model):
-    components = application_registries().components
-    return lower_model_document(complete_model_fields(model.with_keyed_root_ports(), components), components).graph
-
-
-def _content(graph):
-    """A lowered graph's content; the order its wires are listed in says nothing."""
-    return graph.model_dump(mode="json", exclude={"wires", "subgraphs"}) | {
-        "wires": {wire.authored_id(): wire.model_dump(mode="json") for wire in graph.wires},
-        "subgraphs": {name: _content(child) for name, child in (graph.subgraphs or {}).items()},
-    }
-
-
-def _evaluated(plan, step="check"):
-    """Each of the step's rows with the graph its request rolls out: its subject's, with the request's variation."""
-    graphs = {}
-    for run in plan.runs:
-        if run.key.step != step:
-            continue
-        assert not run.problems, run.problems
-        request = decode_request(plan.requests[run.request_id], plan.documents.__getitem__)
-        (subject,) = request.inputs["subject"]
-        producer = decode_request(plan.requests[subject.reference.request_id], plan.documents.__getitem__).spec
-        documents = producer.trial_documents.product_documents()
-        evaluated = resolve_evaluation_variant(
-            _lowered(documents.model), documents.task, authored_rollout_settings(request.spec.params).variation,
-            components=application_registries().components,
-        ).graph
-        graphs[run.key.row] = _content(evaluated)
-    return graphs
-
-
-def _own(content):
-    """The graph of a Model document's own content."""
-    return _content(_lowered(StoredModelDocument.model_validate(content).lower(application_registries().components)))
-
-
-def _model_problems(plan):
-    assert all(
-        (problem.code, problem.path) == (ResolutionCode.INVALID_PAYLOAD, "payload.trial_documents.model")
-        for problem in plan.diagnostics
-    ), plan.diagnostics
-    return {(problem.step, problem.row): problem.detail for problem in plan.diagnostics}
 
 
 @pytest.mark.parametrize("trial_set", [{"kind": "every_condition"}, {"kind": "conditions", "ids": ["reach"]}])

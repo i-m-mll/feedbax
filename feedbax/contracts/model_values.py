@@ -157,24 +157,26 @@ class ModelOwnerProblem:
 
 
 def model_owner_problem(
-    graph: GraphSpec, use: Literal["checkpoint", "evaluate"], components: ComponentRegistry,
+    graph: GraphSpec, use: Literal["checkpoint", "evaluate", "evaluated"], components: ComponentRegistry,
 ) -> ModelOwnerProblem | None:
-    """Check a resolved graph's declared support before realizing its owners."""
+    """Check a resolved graph's declared support before realizing its owners: to save its values, to evaluate them, or
+    to be the graph they are evaluated in, whose own components need no saved form."""
     return next(model_owner_problems(graph, use, components), None)
 
 
 def model_owner_problems(
-    graph: GraphSpec, use: Literal["checkpoint", "evaluate"], components: ComponentRegistry,
+    graph: GraphSpec, use: Literal["checkpoint", "evaluate", "evaluated"], components: ComponentRegistry,
 ) -> Iterator[ModelOwnerProblem]:
     from feedbax.contracts.model_occurrence import graph_leaf_occurrences
 
     for path, node, physical in graph_leaf_occurrences(graph):
         facts = component_model_facts(node, components)
-        if use == "evaluate":
+        if use != "checkpoint":
             if physical is not None or (facts is not None and facts.physical_checkpoint is not None):
                 reason = "native or physical owner has no qualified Evaluate realization"
             elif facts is not None and (
-                facts.is_fixed_configuration(node) or (facts.checkpointable and facts.states is not None)
+                facts.is_fixed_configuration(node)
+                or ((facts.checkpointable or use == "evaluated") and facts.states is not None)
             ):
                 continue
             else:

@@ -58,7 +58,7 @@ from feedbax.contracts.operation import DatasetPort, ModelSelector
 from feedbax.contracts.step_kinds import DEFINITION, STEP_KINDS, InputRole, Role
 from feedbax.contracts.studio_place import StudioTaskStart, authored_task_link_path, path_parts, task_start, variation_targets
 from feedbax.contracts.project import (
-    Differences, Document, DocumentReference, InlineBase, LoadedModelDocument, Payload, Project, RootDocument, SetDocumentValue, Step,
+    Differences, Document, DocumentReference, InlineBase, LoadedModelDocument, Payload, Project, RootDocument, Step,
     StepBase, StepKind,
     apply_differences, base_chain, diff, json_pointer_parts, member_name, step_keep,
     step_kept_outputs, step_lineage_reads, step_set_fields,
@@ -1043,12 +1043,16 @@ def _task_keyed_collection(path: tuple[str, ...]) -> bool:
 def _lower_evaluation_task_edits(
     raw: dict, source: TaskSource,
     stored_source: StoredTaskDocument | None, *, step_seconds: float | UnresolvedValue,
+    subject_step_seconds: float | UnresolvedValue,
     selected: StoredTaskDocument | PythonTaskSelection | None = None,
 ) -> tuple[dict, dict[tuple[str, ...], str], StoredTaskDocument | None]:
+    """The Task of an Evaluate's variation as one replacement of ``source``, the Task its subject's request states.
+
+    The request states ``source`` on the subject's clock; the replacement is laid out on the evaluated Model's."""
     settings = authored_rollout_settings(raw)
     edits = tuple(authored_variation(settings.variation))
     task_edits = tuple((origin, edit) for origin, edit in edits if edit.path.partition(".")[0] == "task")
-    if not task_edits and selected is None:
+    if not task_edits and selected is None and step_seconds == subject_step_seconds:
         return raw, {}, stored_source
     if selected is None and stored_source is None and isinstance(source, TaskDocument):
         for origin, edit in task_edits:
@@ -1061,7 +1065,7 @@ def _lower_evaluation_task_edits(
         authored = StoredTaskDocument.from_lowered(source, validation_trials={}) if isinstance(source, TaskDocument) else source
     resolved = resolve_authored_evaluation_task(authored, settings.variation)
     lowered = resolved.lower().for_execution(step_seconds=step_seconds) if isinstance(resolved, StoredTaskDocument) else resolved
-    base = source.for_execution(step_seconds=step_seconds) if isinstance(source, TaskDocument) else source
+    base = source.for_execution(step_seconds=subject_step_seconds) if isinstance(source, TaskDocument) else source
     if (
         selected is None and isinstance(base, TaskDocument) and isinstance(lowered, TaskDocument)
         and isinstance(resolved, StoredTaskDocument) and isinstance(authored, StoredTaskDocument)
@@ -2147,31 +2151,6 @@ def _component_label(model: ModelDocument, path: tuple[str, ...]) -> str:
     return " · ".join(names)
 
 
-def _refused_difference(
-    model: _EvaluationModel, trained: ModelDocument, components: ComponentRegistry, functions,
-    source_graph: GraphSpec | None,
-) -> ModelAddress | None:
-    """Address the first member of an Evaluate's Model that the trained model's graph cannot change to on its own."""
-    from feedbax.compiler.model_attachment import lower_evaluate_attachments
-
-    stored, named = (
-        StoredModelDocument.from_lowered(item, components).model_dump(mode="json", exclude_unset=True)
-        for item in (trained, model.model)
-    )
-    for at, difference in diff(stored, named, keyed_collection=_MODEL_COLLECTION).items():
-        if not isinstance(difference, SetDocumentValue):
-            continue
-        try:
-            evaluated = _model_with_stored_differences(trained, {at: difference}, components)
-            lower_evaluate_attachments(
-                trained.with_keyed_root_ports(), evaluated.with_keyed_root_ports(), None,
-                components, (), functions=functions, source_graph=source_graph,
-            )
-        except ValueError:
-            return ModelAddress.at_stored_path(json_pointer_parts(at))
-    return None
-
-
 def _model_difference_problem(
     key: RunKey, document: str | None, address: ModelAddress | None, detail: str, *, path: str | None = None,
 ) -> ProjectDiagnostic:
@@ -2451,7 +2430,7 @@ def _task_signal_labels(task: TaskSource, labels: TaskFieldLabels) -> dict[str, 
 
 
 def _evaluation_field_port(
-    pairing: TrialPair, model: ModelDocument, update_axis: UpdateAxis | None, *,
+    pairing: TrialPair, update_axis: UpdateAxis | None, *,
     components: ComponentRegistry, objective: ObjectiveDocument | None,
     compiled: ObjectiveExecutor | tuple[Problem, ...] | None, trials: tuple[str, ...], task: TaskSource,
     task_labels: TaskFieldLabels, variable_labels: Mapping[str, str],
@@ -2460,7 +2439,7 @@ def _evaluation_field_port(
 ) -> EvaluationFields:
     """Every field the Evaluate can record, with the bytes of each output for its ``copies`` Models (replicates
     times updates). It reads no rollout setting, so runs that differ in them share it. ``compiled`` is ``objective``
-    compiled in its trials. Its outputs are labelled from ``display``, the authored Model ``model`` is lowered from:
+    compiled in its trials. Its outputs are labelled from ``display``, the authored Model the pairing's is lowered from:
     a compiled Model names its members by their keys."""
     from dataclasses import replace as replaced
 
@@ -2472,6 +2451,7 @@ def _evaluation_field_port(
     from feedbax.execution.evaluation_fields import declare_evaluation_fields, rollout_places
     from feedbax.planner.model_state import state_name
 
+    model = pairing.document
     scope = model_measure_scope(model, pairing.model.signals)
     labels: dict[str, str] = {}
     units: dict[str, str | None] = {}
@@ -2491,7 +2471,8 @@ def _evaluation_field_port(
         model_states=pairing.model.retained_state_fields, model_outputs=pairing.model.rollout_outputs,
         signal_labels=_task_signal_labels(task, task_labels), intervention_labels=task_labels.interventions,
         variable_labels=variable_labels, objective_labels=labels, objective_units=units,
-        output_labels={port.id: port.name for port in model.ports.outputs}, value_labels=value_labels,
+        output_labels={port.id: port.name for port in (*model.ports.outputs, *display.ports.outputs)},
+        value_labels=value_labels,
         opaque_owners=pairing.model.retained_state.opaque_owners,
     )
     port = fields.port.with_replicate_axis(replicate, after=update_axis) if replicate is not None else fields.port
@@ -5394,9 +5375,12 @@ class _Compiler:
             return payload, model, False, {}, None
         authored = model_source.trial.task if model_source.trial is not None else None
         inherited = authored or documents_read.task_source
-        step_seconds = documents_read.model.step_seconds
+        subject_step = documents_read.model.step_seconds
         stored_task = model_source.stored_task
         try:
+            step_seconds = self.evaluated_step_seconds(
+                model.model if model is not None else model_source.model, _model_differences(payload)[1],
+            )
             if "task" in slots:
                 selected = read_payload(_AUTHORED_EVALUATION_TASK, slots["task"])
             else:
@@ -5412,13 +5396,16 @@ class _Compiler:
                     selected.lower().for_execution(step_seconds=step_seconds)
                     if isinstance(selected, StoredTaskDocument) else selected
                 )
-                base = inherited.for_execution(step_seconds=step_seconds) if isinstance(inherited, TaskDocument) else inherited
+                base = inherited.for_execution(step_seconds=subject_step) if isinstance(inherited, TaskDocument) else inherited
                 if chosen == base:
                     has_task_slot = False
                     stored_task = selected if isinstance(selected, StoredTaskDocument) else None
             lowered, task_origins, authored_task = _lower_evaluation_task_edits(
-                params, inherited, stored_task, step_seconds=step_seconds, selected=selected if has_task_slot else None,
+                params, inherited, stored_task, step_seconds=step_seconds, subject_step_seconds=subject_step,
+                selected=selected if has_task_slot else None,
             )
+            # A Task laid out again for the evaluated Model's clock stands where the Task slot's would.
+            has_task_slot = has_task_slot or not task_origins and lowered is not params and lowered != params
         except CannotRun as error:
             return replace(problem(error.path, error.reason), variation_target=variation_targets(payload.get("params"))(
                 path_parts(error.path)[-1],
@@ -5428,6 +5415,22 @@ class _Compiler:
         except ValueError as error:
             return problem(EVALUATION_TASK if has_task_slot else "payload.params.variation", diagnostic_detail(error))
         return payload | {"params": lowered}, model, has_task_slot, task_origins, authored_task
+
+    def evaluated_step_seconds(
+        self, model: ModelDocument, differences: tuple[ModelDifference, ...],
+    ) -> float | UnresolvedValue:
+        """The clock of ``model`` with a run's own field ``differences``."""
+        from feedbax.compiler.model_attachment import lower_model_difference_values, resolve_effective_model
+
+        clocked = tuple(
+            item for item in differences if isinstance(item, SetField) and isinstance(item.address.element, FieldElement)
+            and item.address.element.parent.kind == "graph" and item.address.element.path == ("step_seconds",)
+        )
+        components = self.registries.components
+        return resolve_effective_model(
+            model, components, lower_model_difference_values(model, components, clocked),
+            functions=self.registries.expression_functions,
+        ).step_seconds
 
     def _lower_evaluate_payload(
         self, key: RunKey, payload: Payload, model_source: _ModelSource | None,
@@ -5593,6 +5596,7 @@ class _Compiler:
                 if not isinstance(slots, dict) or slots.keys() != {"model"}:
                     raise ValueError("A Loaded Model rollout takes its Task from its Task input.")
                 effective_model = read_payload(StoredModelDocument, slots["model"]).lower(components)
+            step_seconds = self.evaluated_step_seconds(effective_model, differences)
             functions = self.registries.expression_functions
             tasks = self.registries.python_tasks
             path = "inputs.task"
@@ -5612,7 +5616,7 @@ class _Compiler:
             assert isinstance(task, (TaskDocument, PythonTaskSelection))
             sources: dict[str, DocumentInput] = {
                 "subject": source,
-                "task": task.with_paired_epoch_steps(model.step_seconds) if isinstance(task, TaskDocument) else task,
+                "task": task.with_paired_epoch_steps(step_seconds) if isinstance(task, TaskDocument) else task,
             }
             objective = None
             if (entry := resolved.input_documents.get("objective")) is not None:
@@ -5629,7 +5633,7 @@ class _Compiler:
                 read_payload(StoredTaskDocument, task_document.payload) if isinstance(task, TaskDocument) else None
             )
             raw, task_origins, authored_task = _lower_evaluation_task_edits(
-                raw, task, stored_task, step_seconds=model.step_seconds,
+                raw, task, stored_task, step_seconds=step_seconds, subject_step_seconds=step_seconds,
             )
             payload = payload | {"params": raw}
             settings = authored_rollout_settings(raw)
@@ -5693,7 +5697,7 @@ class _Compiler:
                         )
             if objective is not None and not isinstance(paired, tuple) and not paired.problems:
                 refusals += objective.problems(
-                    runtime_model, self.objective_in_trials(objective.lowered, runtime_model, paired, documents.get),
+                    paired.document, self.objective_in_trials(objective.lowered, paired, documents.get),
                 )
             cohort = paired.task if not isinstance(paired, tuple) and isinstance(paired.task, DocumentTask) else effective_task
             trials = resolve_trial_ids(raw["trial_set"], cohort, python_conditions=conditions)
@@ -5722,9 +5726,9 @@ class _Compiler:
                 labels = _task_variable_labels(paired.task.interface.variables, authored_task) | task_labels.variables
                 labels.update(axis_labels)
             evaluation = _evaluation_field_port(
-                paired, effective_model, None, components=components,
+                paired, None, components=components,
                 objective=objective.lowered if objective is not None else None,
-                compiled=self.objective_in_trials(objective.lowered, effective_model, paired, documents.get)
+                compiled=self.objective_in_trials(objective.lowered, paired, documents.get)
                 if objective is not None else None,
                 trials=trials, task=effective_task, task_labels=task_labels,
                 variable_labels=labels, replicate=replica_coordinate(replica_ids) if len(replica_ids) > 1 else None,
@@ -5882,6 +5886,7 @@ class _Compiler:
     ) -> Payload | ProjectDiagnostic | _EvaluatePayload:
         """Resolve the trials and fields of a rollout. ``display`` is the Model that labels its outputs, where the
         Evaluate names one."""
+        from feedbax.compiler.evaluated_model import has_input
         from feedbax.execution.trial_resolution import resolve_python_task
         from feedbax.tasks.document import DocumentTask
         from feedbax.contracts.rollout import CannotRun
@@ -5913,6 +5918,9 @@ class _Compiler:
                 model_source.evaluation_graph, documents.task_source, settings.variation,
                 components=self.registries.components,
             )
+            trained_bindings = {
+                port: signal for port, signal in documents.input_bindings.items() if has_input(variant.graph, port)
+            }
             if task_origins:
                 variant = _restore_evaluation_task_origins(variant, task_origins)
             refusals = ()
@@ -5920,7 +5928,7 @@ class _Compiler:
             functions = self.registries.expression_functions
             pairing = self.trial_pairs.pair(
                 documents.model, variant.task, self.registries.components, functions,
-                python_tasks=self.registries.python_tasks, input_bindings=documents.input_bindings | settings.input_bindings,
+                python_tasks=self.registries.python_tasks, input_bindings=trained_bindings | settings.input_bindings,
                 graph_override=variant.graph, task_labels=task_labels,
             )
             problems = pairing if isinstance(pairing, tuple) else pairing.problems
@@ -5945,7 +5953,7 @@ class _Compiler:
                         ResolutionCode.INVALID_PAYLOAD, problem.path, problem.refusal.text(), key.step,
                         row=key.row, variant=key.variant, model_address=problem.model_address,
                     ) for problem in objective.problems(
-                        documents.model, self.objective_in_trials(objective.lowered, documents.model, pairing, read),
+                        pairing.document, self.objective_in_trials(objective.lowered, pairing, read),
                     ))
             compiled_task = paired_task if paired_task is not None else self.evaluation_task(model_source)
             variables = compiled_task.interface.variables if compiled_task is not None else ()
@@ -5983,7 +5991,10 @@ class _Compiler:
                 runtime = source_documents.resolved_signal_bindings({
                     signal.id for signal in runtime_signals
                 })
-                overrides = {key: value for key, value in resolved.items() if key not in runtime or runtime[key] != value}
+                overrides = {
+                    key: value for key, value in resolved.items() if (key not in runtime or runtime[key] != value)
+                    and (key in settings.input_bindings or has_input(variant.graph, key))
+                }
                 if overrides:
                     params["input_bindings"] = overrides
                 else:
@@ -6025,15 +6036,15 @@ class _Compiler:
             if not isinstance(pairing, tuple) and not refusals:
                 scored = objective.lowered if objective is not None else source_documents.objective
                 compiled = self.objective_in_trials(
-                    scored, documents.model, pairing, read, inherited=objective is None,
+                    scored, pairing, read, inherited=objective is None,
                 ) if scored is not None else None
                 _, evaluation = self.share(
-                    ("evaluation port", id(pairing), content_key(documents.model), update_axis,
+                    ("evaluation port", id(pairing), update_axis,
                      content_key(scored), objective is None, content_key(trials), content_key(variant.task),
                      to_json(task_labels), content_key(labels), names_key, replicates, updates, model_source.stamp, content_key(display)),
                     read,
                     lambda _: (pairing, _evaluation_field_port(
-                        pairing, documents.model, update_axis,
+                        pairing, update_axis,
                         components=self.registries.components,
                         objective=scored, compiled=compiled, trials=trials, task=variant.task,
                         task_labels=task_labels, variable_labels=labels, replicate=replicate,
@@ -6120,7 +6131,7 @@ class _Compiler:
             )
             variation = (*edits, *attached.edits)
             if attached.task is not None and attached.task != chosen_task:
-                value = attached.task.for_execution(step_seconds=source.step_seconds).model_dump(mode="json")
+                value = attached.task.for_execution(step_seconds=attached.model.step_seconds).model_dump(mode="json")
                 variation = (*variation, OverridePatch(path="task", op="replace", value=value))
             stored = [edit.model_dump(mode="json", exclude_unset=True) for edit in variation]
             return attached, labels, variation, stored
@@ -6234,17 +6245,10 @@ class _Compiler:
                 differences=shaping,
             )):
                 return _model_difference_problem(key, document if model is None else model.document, None, detail, path=EVALUATION_MODEL)
-            try:
-                stripped, settings, attached = self.evaluate_model_variation(
-                    key, stripped, params, model_source.model, evaluated, differences, source_task, read,
-                    source_graph=model_source.evaluation_graph, task_labels=task_labels, fields=fields,
-                )
-            except ValueError as error:
-                if model is not None and not isinstance(error, (ModelCompilationProblem, SetFieldProblem)):
-                    address = _refused_difference(
-                        model, model_source.model, components, self.registries.expression_functions, model_source.evaluation_graph,
-                    )
-                raise
+            stripped, settings, attached = self.evaluate_model_variation(
+                key, stripped, params, model_source.model, evaluated, differences, source_task, read,
+                source_graph=model_source.evaluation_graph, task_labels=task_labels, fields=fields,
+            )
             if not attached.edits and settings is params:
                 return stripped, attached.set_origins, settings
             bindings = documents.input_bindings | params.input_bindings
@@ -7538,10 +7542,10 @@ class _Compiler:
         return compiled
 
     def objective_in_trials(
-        self, objective: ObjectiveDocument, model: ModelDocument, pairing: TrialPair,
+        self, objective: ObjectiveDocument, pairing: TrialPair,
         read: Callable[[str], Document | None], *, inherited: bool = False,
     ) -> ObjectiveExecutor | tuple[Problem, ...]:
-        """``objective`` compiled in the trials of ``pairing`` and the outputs of ``model``, once in a compile;
+        """``objective`` compiled in the trials of ``pairing`` and the outputs of its Model, once in a compile;
         ``inherited`` rebinds the Objective its subject was trained with."""
         from feedbax.compiler.model_signals import model_measure_scope
         from feedbax.execution.trial_resolution import compile_trial_objective
@@ -7550,9 +7554,9 @@ class _Compiler:
         use = ObjectiveUse.INHERITED if inherited else ObjectiveUse.TRAIN
         # The share keeps `pairing`, so its identity names it for the whole compile.
         _, compiled = self.share(
-            ("objective in trials", content_key(objective), content_key(model), id(pairing), use), read,
+            ("objective in trials", content_key(objective), id(pairing), use), read,
             lambda _: (pairing, compile_trial_objective(
-                objective, model_measure_scope(model, pairing.model.signals), pairing.task,
+                objective, model_measure_scope(pairing.document, pairing.model.signals), pairing.task,
                 self.registries.expression_functions, use=use,
             )),
         )

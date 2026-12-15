@@ -15,12 +15,15 @@ from feedbax.contracts.identity import content_key
 from feedbax.contracts.expression_values import Problem
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
 from feedbax.contracts.task_document import TaskSource, TaskDocument
-from feedbax.contracts.model_attachment import is_generated_attachment_node, is_trial_binding
+from feedbax.contracts.model_attachment import is_trial_binding
+from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.matrix_core import apply_override_patch_in_place
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.rollout import VariationEdits, authored_variation
 from feedbax.contracts.semantic_values import semantic_key
-from feedbax.contracts.model_values import component_model_facts, is_finite_source_scalar, model_owner_problem
+from feedbax.contracts.model_values import (
+    component_model_facts, is_finite_source_scalar, model_owner_problem, scalar_source_parameters,
+)
 from feedbax.contracts.rollout import CannotRun
 
 if TYPE_CHECKING:
@@ -81,22 +84,69 @@ def _edit_location(
     return next(iter(matches)) if len(matches) == 1 else None
 
 
-def _addressable_graph(graph: GraphSpec) -> tuple[dict, dict[tuple[str, ...], tuple[str, ...]]]:
-    payload = graph.model_dump(mode="json")
-    wire_ids = {}
-
+def _addressable_graph(graph: GraphSpec) -> dict:
+    """The payload of ``graph`` with each graph's wires under their ids."""
     def bind(current: GraphSpec, raw: dict, path: tuple[str, ...]) -> None:
         wires = {wire.authored_id(): value for wire, value in zip(current.wires, raw["wires"], strict=True)}
         if len(wires) != len(current.wires):
             raise CannotRun(pointer(("inputs", "subject", *path, "wires")), "wire addresses are ambiguous")
         raw["wires"] = wires
-        wire_ids[path] = tuple(wires)
         for name, child in (current.subgraphs or {}).items():
             if isinstance(child, GraphSpec):
                 bind(child, raw["subgraphs"][name], (*path, "subgraphs", name))
 
+    payload = graph.model_dump(mode="json")
     bind(graph, payload, ("graph",))
-    return payload, wire_ids
+    return payload
+
+
+def _list_wires(raw: dict, path: tuple[str, ...], wire_ids: dict[tuple[str, ...], tuple[str, ...]]) -> None:
+    """Return each graph's wires to a list, recording the ids they were under."""
+    if isinstance(wires := raw.get("wires"), dict):
+        wire_ids[path] = tuple(wires)
+        raw["wires"] = list(wires.values())
+    for name, child in (raw.get("subgraphs") or {}).items():
+        if isinstance(child, dict):
+            _list_wires(child, (*path, "subgraphs", name), wire_ids)
+
+
+def _wire_edit(payload: dict, parts: tuple[str, ...], patch: OverridePatch) -> OverridePatch:
+    """``patch`` with the id its address gives a wire, whose stored form may leave it out."""
+    owner, rest = _owner_graph(parts)
+    if rest[:1] != ("wires",) or len(rest) < 2 or patch.op == "remove" and len(rest) == 2:
+        return patch
+    if len(rest) == 2:
+        wire = WireSpec.model_validate(patch.value)
+        if wire.id not in (None, rest[1]):
+            raise ValueError("wire ID differs from the edited address")
+        return patch.model_copy(update={"value": wire.model_copy(update={"id": rest[1]}).model_dump(mode="json")})
+    raw = payload["graph"]
+    for name in owner:
+        raw = raw["subgraphs"][name]
+    raw["wires"][rest[1]]["id"] = rest[1]
+    return patch
+
+
+def _owner_graph(parts: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The composites an address under ``graph`` goes through, and the rest of it."""
+    scope = 1
+    while parts[scope:scope + 1] == ("subgraphs",) and len(parts) > scope + 2:
+        scope += 2
+    return parts[2:scope:2], parts[scope:]
+
+
+def _edited_component(graph: GraphSpec, parts: tuple[str, ...]) -> tuple[tuple[str, ...], ComponentSpec] | None:
+    """The component of ``graph`` that an edit's address is at or under, with its path."""
+    owner, rest = _owner_graph(parts)
+    if rest[:1] != ("nodes",) or len(rest) < 2:
+        return None
+    for name in owner:
+        child = (graph.subgraphs or {}).get(name)
+        if not isinstance(child, GraphSpec):
+            return None
+        graph = child
+    node = graph.nodes.get(rest[1])
+    return None if node is None else ((*owner, rest[1]), node)
 
 
 def validate_evaluation_source(graph: GraphSpec, components: ComponentRegistry) -> None:
@@ -108,10 +158,6 @@ def _holds_learned_values(name: str, node: ComponentSpec, components: ComponentR
     from feedbax.compiler.checkpoint_fit import learned_shapes, may_hold_learned_values
 
     return may_hold_learned_values(node, components) and bool(learned_shapes(name, node, components))
-
-
-def _public_input_ports(ports):
-    return [name for name in ports if not is_trial_binding(name)]
 
 
 def _replacement_task(patch, path):
@@ -161,7 +207,7 @@ def resolve_evaluation_variant(
     graph: GraphSpec, task: TaskSource, patches: VariationEdits,
     *, components: ComponentRegistry,
 ) -> EvaluationVariant:
-    """Apply the existing project patch grammar with a bounded compatibility policy, once for each distinct input."""
+    """``graph`` and ``task`` with a variation applied, once for each distinct input."""
     key = (components, content_key(graph), content_key(task), content_key(patches))
     if (variant := VARIANTS.get(key)) is None:
         variant = _resolve_evaluation_variant(graph, task, patches, components=components)
@@ -173,133 +219,62 @@ def _resolve_evaluation_variant(
     graph: GraphSpec, task: TaskSource, patches: VariationEdits,
     *, components: ComponentRegistry,
 ) -> EvaluationVariant:
-    graph_payload, wire_ids = _addressable_graph(graph)
-    payload = {"graph": graph_payload}
+    payload = {"graph": _addressable_graph(graph)}
     overrides: dict[str, float] = {}
     replacement = task
     edit_origins = {}
     for path, patch in authored_variation(patches):
-        parts = patch.path.split(".")
+        parts = tuple(patch.path.split("."))
         try:
             if parts[0] == "task":
                 replacement = _edit_task(replacement, patch, path, edit_origins)
                 continue
-            if parts[0] != "graph":
+            if parts[0] != "graph" or len(parts) < 2:
                 raise ValueError("expected an addressed model or task patch")
-            current, raw, owners = graph, payload["graph"], []
-            offset = 1
-            while parts[offset:offset + 1] == ["subgraphs"] and len(parts) > offset + 1:
-                name = parts[offset + 1]
-                child = (current.subgraphs or {}).get(name)
-                if not isinstance(child, GraphSpec):
-                    raise ValueError(f"unknown causal composite {name!r}")
-                current, raw = child, raw["subgraphs"][name]
-                owners.append(name)
-                offset += 2
-            match parts[offset:], patch.op:
-                case ["wires", wire_id], ("add" | "replace"):
-                    wire = WireSpec.model_validate(patch.value)
-                    if wire.id not in (None, wire_id):
-                        raise ValueError("wire ID differs from the edited address")
-                    wire = WireSpec.model_validate(wire.model_dump(mode="json") | {"id": wire_id})
-                    patch = patch.model_copy(update={"value": wire.model_dump(mode="json")})
-                case ["wires", _], "remove":
-                    pass
-                case ["wires", wire_id, field], "replace" if field != "id":
-                    if field not in WireSpec.model_fields:
-                        raise ValueError("unknown wire field")
-                    raw["wires"][wire_id]["id"] = wire_id
-                case ["output_bindings", name], "replace":
-                    if name not in current.output_bindings:
-                        raise ValueError("output patch must retain the declared port")
-                    if (
-                        not isinstance(patch.value, (list, tuple)) or len(patch.value) != 2
-                        or not all(isinstance(part, str) for part in patch.value)
-                    ):
-                        raise ValueError("output binding requires a node and port")
-                case ["input_ports"], "replace":
-                    if (
-                        not isinstance(patch.value, list) or not all(isinstance(name, str) for name in patch.value)
-                        or _public_input_ports(patch.value) != _public_input_ports(current.input_ports)
-                    ):
-                        raise ValueError("Only generated intervention inputs can change.")
-                case ["input_bindings", name], ("add" | "replace" | "remove") if is_trial_binding(name):
-                    if patch.op != "remove" and (
-                        not isinstance(patch.value, (list, tuple)) or len(patch.value) != 2
-                        or not all(isinstance(part, str) for part in patch.value)
-                        or not patch.value[0].startswith("_model_input_") or patch.value[1] != "input"
-                    ):
-                        raise ValueError("An intervention input requires its generated relay.")
-                case ["nodes", name], "add":
-                    if name in raw["nodes"]:
-                        raise ValueError("cannot replace a retained owner with an addition")
-                    component = ComponentSpec.model_validate(patch.value)
-                    owner = component_model_facts(component, components)
-                    if owner is None or owner.states is None:
-                        raise ValueError(f"added owner {component.type!r} has no qualified declaration")
-                case ["nodes", name], ("remove" | "replace"):
-                    node = current.nodes.get(name)
-                    if node is None:
-                        raise ValueError("The edit must name a component of the Model")
-                    if is_generated_attachment_node(name, node.type):
-                        if patch.op == "replace":
-                            target = ComponentSpec.model_validate(patch.value)
-                            if target.type != node.type or target.revision not in {None, node.revision}:
-                                raise ValueError("An attachment field edit must retain its component type and revision")
-                    elif _holds_learned_values(name, node, components):
-                        raise ValueError("The component holds learned values")
-                    elif patch.op == "replace":
-                        target = ComponentSpec.model_validate(patch.value)
-                        facts = component_model_facts(target, components)
-                        if facts is None or facts.states is None or not facts.checkpointable:
-                            raise ValueError(f"replacement component {target.type!r} has no qualified declaration")
-                        if _holds_learned_values(name, target, components):
-                            raise ValueError("The component needs learned values")
-                case ["nodes", name, "input_ports"], "replace":
-                    node = current.nodes.get(name)
-                    if (
-                        node is None or node.type != "feedbax.Subgraph" or not isinstance(patch.value, list)
-                        or not all(isinstance(port, str) for port in patch.value)
-                        or _public_input_ports(node.input_ports) != _public_input_ports(patch.value)
-                    ):
-                        raise ValueError("Only generated inputs of a retained composite can change.")
-                case ["nodes", name, "params", parameter], ("replace" | "add"):
-                    node = current.nodes.get(name)
-                    if node is None:
-                        raise ValueError("parameter patch must name a retained owner")
-                    owner = component_model_facts(node, components)
-                    if owner is None or owner.states is None or not owner.checkpointable:
-                        raise ValueError(f"retained owner {node.type!r} has no qualified declaration")
-                    declared = next((value for value in owner.values if value.symbol == parameter), None)
-                    if declared is not None:
-                        if declared.kind == "parameter":
-                            raise ValueError("M2 Evaluate preserves retained learned values")
-                        if not is_finite_source_scalar(patch.value):
-                            raise ValueError("expected a finite scalar for a declared source value")
-                        if patch.op == "add" and parameter in node.params:
-                            # Compilation materializes a default absent from the authored Model.
-                            patch = patch.model_copy(update={"op": "replace"})
-                        overrides[semantic_key("model", "value", (*owners, name), parameter)] = float(patch.value)
-                case _:
-                    raise ValueError("patch is outside the qualified task and graph variation profile")
+            patch = _wire_edit(payload, parts, patch)
+            changed = _edited_component(graph, parts)
+            if changed is not None and len(parts) > 2 and parts[-2] == "params":
+                owners, node = changed
+                if patch.op == "add" and parts[-1] in node.params:
+                    # Compilation materializes a default absent from the authored Model.
+                    patch = patch.model_copy(update={"op": "replace"})
+                facts = component_model_facts(node, components)
+                if facts is not None and any(
+                    value.kind == "source" and value.symbol == parts[-1] for value in facts.values
+                ):
+                    if is_finite_source_scalar(patch.value):
+                        overrides[semantic_key("model", "value", owners, parts[-1])] = float(patch.value)
+                    elif _holds_learned_values(owners[-1], node, components):
+                        raise ValueError("A value kept beside learned values must be one finite number.")
+            elif changed is not None and patch.op == "replace" and parts[-2:-1] == ("nodes",):
+                owners, node = changed
+                if _holds_learned_values(owners[-1], node, components):
+                    # The component keeps its learned values, so what it is configured with is stated beside them.
+                    target = ComponentSpec.model_validate(patch.value)
+                    before = scalar_source_parameters(node, components)
+                    overrides |= {
+                        semantic_key("model", "value", owners, symbol): value
+                        for symbol, value in scalar_source_parameters(target, components).items()
+                        if before.get(symbol) != value
+                    }
             apply_override_patch_in_place(payload, patch)
-            edit_origins[tuple(parts)] = path
+            edit_origins[parts] = path
         except (ValueError, KeyError, OverflowError) as error:
             raise CannotRun(path, str(error)) from error
 
+    wire_ids = {}
+    _list_wires(payload["graph"], ("graph",), wire_ids)
+
+    def refused(tokens: tuple[str, ...], reason: str) -> CannotRun:
+        return CannotRun(_edit_location(tokens, wire_ids, edit_origins) or "/inputs/subject" + pointer(tokens), reason)
+
     try:
-        for graph_path in wire_ids:
-            raw = payload
-            for part in graph_path:
-                raw = raw[part]
-            wire_ids[graph_path] = tuple(raw["wires"])
-            raw["wires"] = list(raw["wires"].values())
         variant = GraphSpec.model_validate(payload["graph"])
     except ValidationError as error:
         failure = validation_failures(error)[0]
-        tokens = ("graph", *map(str, failure.loc))
-        location = _edit_location(tokens, wire_ids, edit_origins) or "/inputs/subject" + pointer(tokens)
-        raise CannotRun(location, failure.message) from error
+        raise refused(("graph", *map(str, failure.loc)), failure.message) from error
+    if variant != graph and (problem := model_owner_problem(variant, "evaluated", components)):
+        raise refused(problem.path, problem.reason)
     required = {name for name in variant.input_bindings.keys() - graph.input_bindings.keys() if is_trial_binding(name)}
     present = {signal.id for signal in replacement.signals} if isinstance(replacement, TaskDocument) else set()
     if required - present:
