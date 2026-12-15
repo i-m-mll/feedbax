@@ -1,5 +1,3 @@
-import { shellHost } from '@window-shell/browser/titlebar';
-
 /** The app's settings as stored: each reader validates its own entry. */
 export type StoredSettings = Readonly<Record<string, unknown>>;
 
@@ -9,33 +7,24 @@ declare global {
   }
 }
 
-const storageKey = 'feedbax.settings';
 const endpoint = '/api/desktop/preferences/app';
 const changeEvent = 'feedbax-settings';
 
-/**
- * Where the app's settings are kept: the packaged app's settings file, whose origin changes with each service port, or
- * this browser's storage.
- */
+/** Where the home keeps the app's settings: one file, which its backends serve to every window and read themselves. */
 interface SettingsStore {
   readNow(): StoredSettings;
   read(): Promise<StoredSettings>;
   write(settings: StoredSettings): Promise<void>;
 }
 
-function parsed(text: string | null): StoredSettings {
-  const value: unknown = text === null ? null : JSON.parse(text);
+function parsed(text: string): StoredSettings {
+  const value: unknown = JSON.parse(text);
   return value && typeof value === 'object' && !Array.isArray(value) ? value as StoredSettings : {};
 }
 
-function settingsStore(view: Window): SettingsStore {
-  if (shellHost(view.document) !== 'native') {
-    return {
-      readNow: () => parsed(view.localStorage.getItem(storageKey)),
-      read: async () => parsed(view.localStorage.getItem(storageKey)),
-      write: async (settings) => view.localStorage.setItem(storageKey, JSON.stringify(settings)),
-    };
-  }
+/** The home's settings file, or null for a page that declares it belongs to no home (the gallery) and keeps its own. */
+function settingsStore(view: Window): SettingsStore | null {
+  if (view.document.documentElement.dataset.home === 'none') return null;
   return {
     // The boot script reads before the first paint, so it waits on the settings file.
     readNow: () => {
@@ -70,7 +59,7 @@ function replace(view: Window, settings: StoredSettings) {
 export function readSettings(view: Window): StoredSettings {
   if (!view.__FEEDBAX_SETTINGS__) {
     try {
-      view.__FEEDBAX_SETTINGS__ = settingsStore(view).readNow();
+      view.__FEEDBAX_SETTINGS__ = settingsStore(view)?.readNow() ?? {};
     } catch (error) {
       console.error('Studio settings could not be read; this window shows the defaults', error);
       view.__FEEDBAX_SETTINGS__ = {};
@@ -83,7 +72,7 @@ export function writeSetting(view: Window, name: string, value: unknown) {
   const settings = { ...readSettings(view), [name]: value };
   replace(view, settings);
   const store = settingsStore(view);
-  const written = (writes.get(view) ?? Promise.resolve()).then(() => store.write(settings))
+  const written = (writes.get(view) ?? Promise.resolve()).then(() => store?.write(settings))
     .catch((error: unknown) => console.error('Studio settings could not be saved', error));
   writes.set(view, written);
   return written;
@@ -95,17 +84,13 @@ export function subscribeSettings(view: Window, listener: () => void) {
   return () => view.removeEventListener(changeEvent, listener);
 }
 
-/**
- * Follows changes made in other windows: a browser's storage event, or, in the packaged app, a fresh read whenever the
- * window comes to the front.
- */
+/** Follows changes made in other windows, by a fresh read whenever this window comes to the front. */
 export function followOtherWindows(view: Window) {
   const store = settingsStore(view);
-  const reread = () => {
+  if (!store) return;
+  view.addEventListener('focus', () => {
     void store.read().then((settings) => {
       if (JSON.stringify(settings) !== JSON.stringify(view.__FEEDBAX_SETTINGS__)) replace(view, settings);
     }).catch((error: unknown) => console.error('Studio settings could not be read', error));
-  };
-  if (shellHost(view.document) === 'native') view.addEventListener('focus', reread);
-  else view.addEventListener('storage', (event) => { if (event.key === storageKey) reread(); });
+  });
 }

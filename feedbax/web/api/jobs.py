@@ -229,7 +229,8 @@ def run_saved_train(
             project_id, revision=body.revision, steps={(key.variant, key.step) for key in ran},
         )
         return admit_run_selection(
-            reviewed, ran, folders, _jobs(request), token=body.token, named=ran,
+            reviewed, ran, folders, _jobs(request), token=body.token,
+            long_run=request.app.state.long_run_threshold(), named=ran,
             confirmed={RunKey(key.variant, key.step, key.row) for key in body.confirmed},
             again=ran if body.again else (), until=body.until,
         )
@@ -391,15 +392,12 @@ def _collection[Result](
     operation: Callable[[StoreCollection, TextProject], Result],
 ) -> Result:
     """``operation`` on the project's Store as its files are now; what the Store refuses, as `feedbax store` words it."""
-    from feedbax.persistence.collection import CollectionChanged
     from feedbax.persistence.retirement import RetirementRefused
 
     def run() -> Result:
         text = request.app.state.project_folders.read_authored_snapshot(project_id, revision=None, exact=True)
         try:
             return operation(request.app.state.store_collection, text)
-        except CollectionChanged:
-            raise Refused(StoreRefused(detail="The Store changed since its plan was shown; nothing was removed")) from None
         except (RetirementRefused, ValueError) as refused:
             raise Refused(StoreRefused(detail=str(refused))) from None
 
@@ -430,8 +428,8 @@ def store_collection_plan(project_id: ProjectName, request: Request, response: R
 def store_collection_apply(
     project_id: ProjectName, body: StudioCollectionApply, request: Request, response: Response,
 ) -> StudioCollectionApplied:
-    """Remove Past Results: remove what the plan ``body.plan`` lists into the trash, and empty the removals it lists;
-    refused when the Store changed since that plan."""
+    """Remove Past Results: remove what the plan ``body.plan`` lists and is still removable into the trash, and empty
+    the removals it lists."""
     applied = _collection(response, request, project_id, lambda collection, text: collection.apply(text, body.plan))
     return StudioCollectionApplied(
         record=None if applied.record is None else applied.record.id, emptied=len(applied.emptied),
@@ -518,6 +516,7 @@ def saved_light_product(
     headers = {"Cache-Control": response.headers["cache-control"], "X-Content-Type-Options": "nosniff"}
     if product.content_security_policy is not None:
         headers["Content-Security-Policy"] = product.content_security_policy
+        headers["X-Frame-Options"] = "SAMEORIGIN"
     return Response(product.content, media_type=product.media_type, headers=headers)
 
 

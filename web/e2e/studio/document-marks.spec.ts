@@ -125,8 +125,10 @@ test('an edit in an Evaluate step\'s Model view makes a document for the evaluat
   await page.keyboard.press('Escape');
 });
 
-test('Detach of an evaluation\'s based Model is stored, marks the Evaluate\'s Model and leaves its Task readable', async ({ page, request }) => {
-  const { snapshot, saved } = await project(request, await documentMarksNarrowed());
+test('Detach of an evaluation\'s based Model leaves the Evaluate running it, with the request it had', async ({ page, request }) => {
+  const { snapshot, saved, requests } = await project(request, await documentMarksNarrowed());
+  const initial = await requests();
+  expect(initial.check).toBeDefined();
   const { primary, picker, menu } = modelView(page);
   const header = primary.locator('.studio-window-slot__header');
 
@@ -138,7 +140,8 @@ test('Detach of an evaluation\'s based Model is stored, marks the Evaluate\'s Mo
   await picker.click();
   await menu.getByRole('menuitem', { name: studioName('detach'), exact: true }).click();
   await expect.poll(async () => baseOf(await saved(), 'point-mass-2')).toBeUndefined();
-  await expect(header.getByRole('alert')).toHaveCount(1);
+  expect(await requests()).toEqual(initial);
+  await expect(header.getByRole('alert')).toHaveCount(0);
   await expect(primary.locator('.react-flow__node').filter({ hasText: 'Point mass' })).toBeVisible();
   await tab(page, 'task').click();
   await expect(primary.getByRole('table', { name: studioName('variables'), exact: true }).getByRole('rowheader')).not.toHaveCount(0);
@@ -185,7 +188,7 @@ test('a Train step put in an Evaluate step\'s Model view takes the edit, and no 
   await expect(picker).toHaveText('Point mass');
 });
 
-test('an Evaluate step pointed at a Model document unrelated to its subject\'s cannot run, for that document', async ({ page, request }) => {
+test('an Evaluate step pointed at a Model with no place for its subject\'s values cannot run, for that document', async ({ page, request }) => {
   const { snapshot, saved, runs } = await project(request, await documentMarksProject([check]));
   const { picker, menu } = modelView(page);
 
@@ -204,10 +207,10 @@ test('an Evaluate step pointed at a Model document unrelated to its subject\'s c
     .map(({ at }) => at?.part)).toEqual([expect.objectContaining({ document: key })]);
   expect((await runs()).window_map?.rows.find(({ key }) => key.step === 'check')?.status).toBe('cannot_run');
   await page.getByRole('button', { name: /^Problems \d+$/ }).click();
-  await expect(page.getByRole('listitem').filter({ hasText: 'Shares no document with Point mass.' })).toContainText(studioName('checkAccount'));
+  await expect(page.getByRole('listitem').filter({ hasText: 'No place for ' })).toContainText(studioName('checkAccount'));
   // The view's refused read is on the document's picker, not a failed view.
   const header = page.locator('[data-slot="primary"]').getByRole('tabpanel').locator('.studio-window-slot__header');
-  await expect(header.getByRole('alert')).toHaveText('Shares no document with Point mass.');
+  await expect(header.getByRole('alert')).toHaveText(/^No place for .+\.$/);
   await expect(page.locator('[data-slot="primary"]').getByRole('button', { name: studioName('retry'), exact: true })).toHaveCount(0);
 });
 

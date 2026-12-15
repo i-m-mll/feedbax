@@ -325,19 +325,17 @@ def _based_project():
     return raw
 
 
-def _detach_with_broken_reader(studio):
+def _detach_with_running_reader(studio):
     run = studio.run("check")
     edit = studio.member(kind="detach", member="heavy")
     reopened = studio.reopen(edit["members"], "document", "heavy")
     document = reopened["project"]["documents"]["heavy"]
     assert "base" not in document and document["payload"]["interior"]["components"]["plant"]["fields"]["mass"] == 3.0
     assert reopened["project"]["steps"]["check"]["base"]["inline"]["trial_documents"]["model"] == {"document": "heavy"}
-    assert any(
-        (placed(problem, "file"), placed(problem, "path")) == ("steps/check.json", "payload.trial_documents.model")
-        for problem in edit["problems"]
-    )
+    assert not edit["problems"] and not studio.plan_problems(reopened["revision"])
     view = studio.post("/model/evaluate-model", revision=reopened["revision"], run=run, scope={"kind": "step"})
-    assert any(placed(problem, "path") == "payload.trial_documents.model" for problem in view["problems"])
+    assert not view["problems"]
+    assert view["resolved_model"]["interior"]["components"]["plant"]["fields"]["mass"] == 3.0
 
 
 @pytest.mark.parametrize(("binding", "document"), [
@@ -373,7 +371,7 @@ def test_model_projection_refuses_a_wrong_trial_document_kind(tmp_path, binding,
     pytest.param(_checkpoint_project, _invalid_checkpoint, id="invalid-checkpoint"),
     pytest.param(_sweep_project, _missing_sweep_target, id="missing-sweep-target"),
     pytest.param(_set_project, _empty_required_set, id="empty-required-set"),
-    pytest.param(_based_project, _detach_with_broken_reader, id="detach-broken-reader"),
+    pytest.param(_based_project, _detach_with_running_reader, id="detach-running-reader"),
 ])
 def test_studio_edit_is_written_and_reopened_at_its_authored_place(tmp_path, monkeypatch, seed, witness):
     """Catch a command that refuses an editable value, reports only a preview Problem, or loses its place on reopen."""

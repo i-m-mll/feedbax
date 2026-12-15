@@ -3,7 +3,7 @@ both ask for it."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from feedbax.contracts.refusal import Refused, StoreRefused
@@ -47,23 +47,32 @@ class StoreCollection:
         }
 
     def plan(self, text: TextProject, keep: Days | None = None) -> CollectionPlan:
-        """The collection plan of ``text``'s Store."""
-        from feedbax.persistence.collection import removals
+        """The collection plan of ``text``'s Store, which the Store keeps for `apply`."""
+        from feedbax.persistence.collection import keep_plan, removals
         from feedbax.persistence.liveness import plan_collection
 
         roots = self._roots(text, keep)
-        return plan_collection(**roots, trash=removals(roots["store"]))
+        plan = replace(plan_collection(**roots, trash=removals(roots["store"])), keep_stated=keep is not None)
+        keep_plan(roots["store"], plan)
+        return plan
 
     def apply(self, text: TextProject, plan: str, keep: Days | None = None) -> Applied:
-        """Remove what the collection plan ``plan`` lists, into the trash, and empty the removals it lists. Raises
-        `CollectionChanged` when the plan is no longer ``plan`` and `RetirementRefused` when its retirement is
-        refused; nothing is removed then."""
-        from feedbax.persistence.collection import apply_collection
+        """Remove what the collection plan ``plan`` lists and is still removable, into the trash, and empty the removals it
+        lists, at the keep period the plan was made at. Raises `ValueError` when the Store keeps no such plan or
+        ``keep`` is another period, and `RetirementRefused` when its retirement is refused; nothing is removed then."""
+        from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+        from feedbax.persistence.collection import apply_collection, read_plan
+        from feedbax.persistence.liveness import Days
         from feedbax.project_environment import source_digest
         from feedbax.validity.source import source_catalog
 
-        roots = self._roots(text, keep)
-        return apply_collection(roots.pop("store"), plan, source=source_digest(source_catalog(None)), **roots)
+        listed = read_plan(ImmutableArtifactBlobProvider(text.store_path), plan)
+        stated = None if listed.keep is None else Days.read(listed.keep)
+        if keep is not None and keep != stated:
+            made = "the project's keep period" if stated is None else f"--keep {stated.json()}"
+            raise ValueError(f"Plan {plan} was made with {made}, not --keep {keep.json()}; nothing was removed")
+        roots = self._roots(text, stated)
+        return apply_collection(roots.pop("store"), listed, source=source_digest(source_catalog(None)), **roots)
 
     @staticmethod
     def empty(text: TextProject) -> tuple[Removal, ...]:

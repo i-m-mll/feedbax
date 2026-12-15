@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from dataclasses import replace
+from dataclasses import asdict, replace
 import json
 import os
 from pathlib import Path
@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from feedbax.bin.project_commands import CommandBackend, CommandOutput
+    from feedbax.persistence.collection import Applied
     from feedbax.persistence.retirement import Planned, RetirementRecord, Selection
     from feedbax.contracts.project_io import TextProject
     from feedbax.contracts.store_closure import StoreClosureRef
@@ -112,7 +113,13 @@ def _size(count: int) -> str:
     return f"{count / 1e9:.2f} GB" if count >= 1e8 else f"{count / 1e6:.2f} MB" if count >= 1e5 else f"{count} bytes"
 
 
-def _show_plan(planned: Planned, output: CommandOutput) -> None:
+_TRASH = (
+    "A removal stays in the trash for the project's Keep Removed period; `feedbax store gc --apply` of a plan "
+    "made after that deletes it, and `feedbax store gc --empty` deletes everything the trash holds at once."
+)
+
+
+def _show_plan(planned: Planned, output: CommandOutput, keep_removed) -> None:
     from feedbax.contracts.refusal import Place, RetirementRefused
     from feedbax.persistence.retirement import plan_listing
 
@@ -125,6 +132,10 @@ def _show_plan(planned: Planned, output: CommandOutput) -> None:
         return
     items = plan.attempts
     output.write(f"Plan {plan.id}")
+    output.write(
+        f"Moves what it removes to the trash, which frees nothing yet. {_TRASH}" if keep_removed.days
+        else "Deletes what it removes now."
+    )
     if (aside := plan.set_aside) is not None:
         output.write(
             f"Removes the {len(aside.requests)} results the conversion set aside: {len(plan.objects)} objects "
@@ -263,7 +274,6 @@ def _collect(text: TextProject, args: argparse.Namespace, output: CommandOutput,
     """Print the collection plan of the project's Store, apply the plan ``--apply`` names, or empty the trash;
     refused when the Host cannot say which jobs may still run."""
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-    from feedbax.persistence.collection import CollectionChanged
     from feedbax.persistence.liveness import Days
     from feedbax.persistence.retirement import RetirementRefused
 
@@ -278,21 +288,51 @@ def _collect(text: TextProject, args: argparse.Namespace, output: CommandOutput,
     if args.apply is not None:
         try:
             applied = collection.apply(text, args.apply, keep)
-        except CollectionChanged as changed:
-            _show_collection(changed.plan, output)
-            raise ValueError(f"The plan is now {changed.plan.id}, not {args.apply}; nothing was removed") from None
         except RetirementRefused as refused:
-            raise ValueError(f"Nothing was removed: {refused}") from None
-        if applied.record is not None:
-            _show_record(ImmutableArtifactBlobProvider(text.store_path), applied.record, output)
-        if applied.emptied:
-            output.write(
-                f"Emptied {len(applied.emptied)} removals ({_size(sum(item.size for item in applied.emptied))}) "
-                "from the trash"
-            )
+            raise ValueError(f"Nothing was removed, and plan {args.apply} can still be applied: {refused}") from None
+        _show_applied(ImmutableArtifactBlobProvider(text.store_path), args.apply, applied, output)
         return 0
     _show_collection(collection.plan(text, keep), output)
     return 0
+
+
+def _show_applied(store: ImmutableArtifactBlobProvider, plan: str, applied: Applied, output: CommandOutput) -> None:
+    """What the apply of ``plan`` removed, each thing on its list it left and why, what the list did not name, and
+    whether the plan can still be applied."""
+    unlisted = applied.unlisted
+    if output.json:
+        print(json.dumps({
+            **({"record": None} if applied.record is None else _record_json(store, applied.record, applied.record.id)),
+            "emptied": [{"record": item.record, "bytes": item.size} for item in applied.emptied],
+            "left": [
+                {"kind": item.kind, "name": item.name, "why": item.why, **({"request": item.request} if item.request else {})}
+                for item in applied.left
+            ],
+            "unlisted": asdict(unlisted),
+            "usable_until": None if applied.usable_until is None else applied.usable_until.isoformat(),
+        }, indent=2), file=output.stdout)
+        return
+    if applied.record is not None:
+        _show_record(store, applied.record, output)
+    elif not applied.emptied:
+        output.write("Removed nothing")
+    if applied.emptied:
+        output.write(
+            f"Emptied {len(applied.emptied)} removals ({_size(sum(item.size for item in applied.emptied))}) "
+            "from the trash"
+        )
+    for item in applied.left:
+        output.write(f"left\t{item.kind}\t{f'{item.request}\t' if item.request else ''}{item.name}\t{item.why}")
+    newer = ", ".join(f"{count} {name}" for count, name in (
+        (unlisted.results, "past results"), (unlisted.objects, "unreferenced objects"),
+        (unlisted.leftovers, "leftovers"), (unlisted.removals, "earlier removals"),
+    ) if count)
+    if newer:
+        output.write(f"Leaves {newer} that became removable after the plan was made; a new plan lists them")
+    output.write(
+        f"Plan {plan} is used up" if applied.usable_until is None
+        else f"Plan {plan} can still be applied until {applied.usable_until.isoformat(timespec='minutes')}"
+    )
 
 
 def _show_collection(plan, output: CommandOutput) -> None:
@@ -300,14 +340,20 @@ def _show_collection(plan, output: CommandOutput) -> None:
         print(json.dumps(_plan_json(plan), indent=2), file=output.stdout)
         return
     output.write(f"Plan {plan.id}")
-    output.write(
-        f"Removes {_size(plan.frees)}: {len(plan.due)} past results, {len(plan.unreferenced)} unreferenced objects, "
-        f"{len(plan.leftovers)} leftovers. Keeps past results {plan.keep.days} days."
+    what = (
+        f"{len(plan.due)} past results, {len(plan.unreferenced)} unreferenced objects, {len(plan.leftovers)} leftovers"
     )
     if plan.keep_removed.days:
         output.write(
-            f"The trash holds what is removed {plan.keep_removed.days} days; space is freed when it is emptied."
+            f"Moves {_size(plan.removes)} to the trash, which frees nothing yet: {what}. "
+            f"Keeps past results {plan.keep.days} days."
         )
+        output.write(
+            f"Frees {_size(plan.freed)} now, by deleting the {len(plan.emptied)} earlier removals the trash has held "
+            f"{plan.keep_removed.days} days. {_TRASH}"
+        )
+    else:
+        output.write(f"Deletes {_size(plan.removes)} now: {what}. Keeps past results {plan.keep.days} days.")
     for item in plan.due:
         output.write(f"due\t{item.request or item.attempt}\t{item.why} since {item.since.date()}\t{_size(item.size)}")
     for item in plan.waiting:
@@ -353,7 +399,8 @@ def _plan_json(plan) -> dict:
         }
 
     return {
-        "plan": plan.id, "at": plan.at.isoformat(), "keep": plan.keep.json(), "frees": plan.frees,
+        "plan": plan.id, "at": plan.at.isoformat(), "keep": plan.keep.json(),
+        "removes": plan.removes, "freed": plan.freed,
         "due": [past(item) for item in plan.due], "waiting": [past(item) for item in plan.waiting],
         "trains": [past(item) for item in plan.trains],
         "train_attempts": [{"attempt": entry.attempt, "request": entry.request, "bytes": entry.size} for entry in plan.train_entries],
@@ -376,7 +423,7 @@ def _decide(planned: Planned, args: argparse.Namespace, output: CommandOutput, k
 
     store = planned.store
     if args.apply is None:
-        _show_plan(planned, output)
+        _show_plan(planned, output, keep_removed)
         return 2 if planned.refusals else 0
     from feedbax.project_environment import source_digest
     from feedbax.validity.source import source_catalog
@@ -387,10 +434,10 @@ def _decide(planned: Planned, args: argparse.Namespace, output: CommandOutput, k
             keep_removed=keep_removed,
         )
     except PlanChanged as changed:
-        _show_plan(changed.planned, output)
+        _show_plan(changed.planned, output, keep_removed)
         raise ValueError(f"The plan is now {changed.planned.plan.id}, not {args.apply}; nothing was removed") from None
     except RetirementRefused as refused:
-        _show_plan(replace(planned, refusals=refused.refusals), output)
+        _show_plan(replace(planned, refusals=refused.refusals), output, keep_removed)
         return 2
     _show_record(store, record, output)
     return 0
@@ -425,18 +472,22 @@ def _not_kept(args: argparse.Namespace, output: CommandOutput, backend: CommandB
     )
 
 
+def _record_json(store: ImmutableArtifactBlobProvider, record: RetirementRecord, name: str) -> dict:
+    from feedbax.persistence.retirement import plan_listing
+
+    return {
+        "record": name, "retired_at": record.retired_at.isoformat(), "reason": record.why,
+        "source": record.source, "act": record.act, "selectors": list(record.selectors),
+        **plan_listing(store, record.plan, record.shared),
+    }
+
+
 def _show_record(
     store: ImmutableArtifactBlobProvider, record: RetirementRecord, output: CommandOutput, name: str | None = None,
 ) -> None:
-    from feedbax.persistence.retirement import plan_listing
-
     plan = record.plan
     if output.json:
-        print(json.dumps({
-            "record": name or record.id, "retired_at": record.retired_at.isoformat(), "reason": record.why,
-            "source": record.source, "act": record.act, "selectors": list(record.selectors),
-            **plan_listing(store, plan, record.shared),
-        }, indent=2), file=output.stdout)
+        print(json.dumps(_record_json(store, record, name or record.id), indent=2), file=output.stdout)
         return
     subjects = (
         f"{len(plan.set_aside.requests)} results set aside" if plan.set_aside is not None

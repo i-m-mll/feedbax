@@ -33,7 +33,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, 
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
-from tests.support.commands import command_on, local_command
+from tests.support.commands import command_on
 from tests.support.host import wait_until
 from tests.support.inline_host import deliveries_held, inline_host_at
 from tests.support.list_inputs import two_model_definition
@@ -631,8 +631,7 @@ def check(journey: Journey, reference: Reference) -> None:
     due = {item["attempt"] for item in plan["due"]}
     lost = [key for key, outputs in kept.items() if {each.attempt for each in outputs} <= due]
     assert not lost, ("3: listed kept and held only by results due", lost)
-    code, out, err = local_command("check", journey.folder, "--json")
-    report = json.loads(out)
+    code, report, err = journey.json("check")
     assert code == 0 and not report["findings"], ("4: check reports nothing", code, report, err)
     remade = {job["request"]: job["outcome"]["differs"] for job in journey.jobs() if "differs" in (job["outcome"] or {})}
     assert not remade, ("6: an output made again differs", remade)

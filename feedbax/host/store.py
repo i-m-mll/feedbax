@@ -2326,7 +2326,7 @@ class Store:
         With ``requests``, reads the jobs of those requests, of the requests whose jobs were given an asked
         address, and the producers their edges name, and nothing else of the project. ``requests`` in the answer
         names the requests whose jobs it holds in full. With ``standing_root`` as well, the jobs of a request are only
-        its live jobs, its last job and the job of its current receipt in that Store, with the attempts each of
+        its live jobs, its last job, its last attempt that ended and the job of its current receipt in that Store, with the attempts each of
         those continues; its other attempts are detail, read by job id. With ``launch_states``, a returned job carries its launch
         only in one of those states; what is derived from the launches is the same. With ``reading`` instead of
         ``requests``, reads the jobs of those requests and the jobs that may still run and read them
@@ -2399,7 +2399,7 @@ class Store:
             rows = self.jobs(**filters, requests=sorted(wanted))
         else:
             live = {row["id"] for row in self.jobs(**filters, requests=sorted(wanted), states=list(LIVE_STATES))}
-            standing = live | self._current_attempts(standing_root, wanted) | self._latest_attempts(wanted)
+            standing = live | self._current_attempts(standing_root, wanted) | self._latest_attempts(wanted) | self._ended_attempts(standing_root, wanted)
             ids = sorted(standing | self._lineages(standing))
             rows = self.jobs(**{**filters, "job_ids": ids}) if ids else []
         read = {row["id"] for row in rows}
@@ -2428,6 +2428,23 @@ class Store:
                FROM json_each(?) AS asked""",
             (dump(sorted(requests)),),
         ) if job is not None}
+
+    def _ended_attempts(self, root: str, requests: set[str]) -> set[str]:
+        """The last job of each of ``requests`` in the Store at ``root`` that ended by itself or was stopped, which says
+        how long its last attempt took; a later job may have been blocked or reused. Each is found from its newest job
+        in each such state, whatever the request's history."""
+        if (store_id := self._success_view(root).store.read_store_id()) is None:
+            return set()
+        return {job for (job,) in self.db.execute(
+            """SELECT jobs.id FROM json_each(?1) AS asked JOIN jobs ON jobs.seq=(
+                   SELECT max(seq) FROM (
+                       SELECT (SELECT max(seq) FROM jobs WHERE store_id=?2 AND request=asked.value AND state=ended.value)
+                              AS seq
+                       FROM json_each('["succeeded","failed","interrupted","stopped"]') AS ended
+                   )
+               )""",
+            (dump(sorted(requests)), store_id),
+        )}
 
     def _lineages(self, jobs: set[str]) -> set[str]:
         """The attempts each continued job continues, back to its first, which a Train's terminal receipt and its

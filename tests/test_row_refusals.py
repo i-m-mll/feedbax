@@ -3,12 +3,12 @@
 import json
 from copy import deepcopy
 
-from feedbax.cli import main
 from feedbax.contracts.project import Project
 from feedbax.contracts.refusal import Refusal, declared_refusals
 from feedbax.planner.project_plan import compile_project
 from feedbax.web.services.project_plan import row_problems
 from tests.support.application_registry import application_registries
+from tests.support.commands import command
 from tests.support.document_train_pair import authored_documents, document_project
 from tests.support.saved_project import save_project
 
@@ -26,7 +26,7 @@ def _project() -> dict:
     return raw
 
 
-def test_a_rows_problem_keeps_its_own_code_and_place_in_the_plan_and_on_the_command_line(tmp_path, capsys):
+def test_a_rows_problem_keeps_its_own_code_and_place_in_the_plan_and_on_the_command_line(tmp_path, backend_at):
     """Caught: every Problem of a row arrived as `cannot_run` with its sentence in `detail`, so a reader could not
     tell an expression that names nothing in scope from a document that is missing."""
     plan = compile_project(Project.model_validate(_project()), application_registries())
@@ -37,8 +37,7 @@ def test_a_rows_problem_keeps_its_own_code_and_place_in_the_plan_and_on_the_comm
     )
 
     save_project(tmp_path / "broken", Project.model_validate(_project()))
-    code = main(["plan", str(tmp_path / "broken"), "--json"])
-    err = capsys.readouterr().err
+    code, _, err = command(backend_at(tmp_path), "plan", tmp_path / "broken", "--json")
     assert code == 2, err
     lines = [json.loads(line) for line in err.splitlines()]
     printed = [declared_refusals()[line["code"]].model_validate(line) for line in lines]

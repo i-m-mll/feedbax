@@ -420,12 +420,6 @@ def based_on(documents: Mapping[str, Document], name: str) -> tuple[str, ...]:
     ))
 
 
-def nearest_shared_base(documents: Mapping[str, Document], left: str, right: str) -> str | None:
-    """The nearest document in both base chains, which may be either document itself."""
-    shared = set(base_chain(documents, right))
-    return next((name for name in base_chain(documents, left) if name in shared), None)
-
-
 class InlineBase(StrictModel):
     inline: Payload
 

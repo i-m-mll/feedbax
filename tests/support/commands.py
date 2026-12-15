@@ -18,15 +18,20 @@ if TYPE_CHECKING:
 
 
 @contextmanager
-def backend(projects: Path, *, host: HostClient | None = None) -> Iterator[State]:
-    """The state of a backend whose projects folder is ``projects``; without ``host``, a Host that never answers."""
+def backend(projects: Path, *, host: HostClient | None = None, settings: Path | None = None) -> Iterator[State]:
+    """The state of a backend whose projects folder is ``projects``; without ``host``, a Host that never answers. It
+    reads its home's settings from the file ``settings``, or has none."""
     from fastapi.testclient import TestClient
 
+    from feedbax.desktop.preferences import register_preferences
     from feedbax.host import HostClient
     from feedbax.web.app import create_app
 
     host = host if host is not None else HostClient(projects / ".absent-host", interpreter=None)
-    with TestClient(create_app(projects_dir=projects, automatic_run="off", host=host)) as client:
+    app = create_app(projects_dir=projects, automatic_run="off", host=host)
+    if settings is not None:
+        register_preferences(app, settings)
+    with TestClient(app) as client:
         yield client.app.state
 
 
@@ -56,19 +61,3 @@ def command_on(host: HostClient, projects: Path, *argv: str | Path, cwd: Path | 
 
     with backend(projects, host=HostClient(host.root, interpreter=None)) as state:
         return command(state, *argv, cwd=cwd)
-
-
-def local_command(*argv: str | Path) -> tuple[int, str, str]:
-    """The exit code, stdout and stderr of ``feedbax <argv>`` for a command a client runs in its own process."""
-    from feedbax.bin.project_commands import PROJECT_COMMANDS, CommandOutput, _module, _parse, answered
-
-    name, *rest = (str(each) for each in argv)
-    command = PROJECT_COMMANDS[name]
-    assert not command.backend, f"feedbax {name} runs in the project's backend; use `command`"
-    stdout, stderr = StringIO(), StringIO()
-    args = _parse(name, rest, stdout=stdout, stderr=stderr)
-    if isinstance(args, int):
-        return args, stdout.getvalue(), stderr.getvalue()
-    output = CommandOutput(name, json=args.json, stdout=stdout, stderr=stderr)
-    code = answered(output, lambda: getattr(_module(command), command.execute)(args, output))
-    return code, stdout.getvalue(), stderr.getvalue()

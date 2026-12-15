@@ -351,6 +351,14 @@ async function settleJobs(origin: string) {
     { message: 'Jobs a test left behind settle after a force stop' }).toEqual([]);
 }
 
+/** Replaces the app settings in the home's file, as a window's write does. */
+export async function storeSettings(origin: string, settings: Record<string, unknown>) {
+  const response = await fetch(`${origin}/api/desktop/preferences/app`, {
+    method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(settings),
+  });
+  if (response.status !== 204) throw new Error(`Storing settings failed with ${response.status}: ${await response.text()}`);
+}
+
 const snapshotRoute = /^\/api\/projects(?:\/[^/]+(?:\/(?:open|rename|files|history\/replay|members(?:\/command)?|model\/(?:edit|undo)|loaded-models\/import))?)?$/;
 const planRoute = /^\/api\/projects\/([^/]+)\/train-runs$/;
 
@@ -557,9 +565,16 @@ async function studioRequest(
   await request.dispose();
 }
 
-/** Each worker owns one Studio; tests in the worker share its home and job host, and each leaves the queue empty. */
-export const test = traced.extend<{ connectedContext: void; settledJobs: void; memberLabels: MemberLabels; serviceLog: void }, WorkerFixtures>({
+/**
+ * Each worker owns one Studio; tests in the worker share its home and job host. Each starts with no stored app settings
+ * and leaves the queue empty.
+ */
+export const test = traced.extend<{ connectedContext: void; defaultSettings: void; settledJobs: void; memberLabels: MemberLabels; serviceLog: void }, WorkerFixtures>({
   connectedContext: [connectedContext, { auto: true }],
+  defaultSettings: [async ({ studio }, use) => {
+    await storeSettings(studio.origin, {});
+    await use();
+  }, { auto: true }],
   request: studioRequest,
   // The worker's Studio log from this test's start on. The checks that run as a test ends depend on it, so it is read
   // after them and a failure of theirs attaches it too.

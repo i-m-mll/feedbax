@@ -15,9 +15,10 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
     from starlette.datastructures import State
 
+    from feedbax.application.composition import BootstrapState
     from feedbax.contracts.project import Project
     from feedbax.contracts.project_resolution import ProjectDiagnostic
-    from feedbax.project_folder import SettledProjectPlan
+    from feedbax.project_folder import CapturedPlan, SettledProjectPlan
     from feedbax.contracts.refusal import Refusal, Refused
     from feedbax.web.services.project_plan import ProjectPlanRead
 
@@ -31,48 +32,62 @@ EXIT_CODES = (
 
 @dataclass(frozen=True)
 class ProjectCommand:
+    """A command that runs in a backend: this module configures its parser, so that a client parses its arguments
+    without importing ``module``, whose ``execute`` takes the backend's state. The parser's ``project_dir`` chooses the
+    project whose backend it is; a command that reads no project sets it to None, and runs in the home backend."""
+
     module: str
     summary: str
-    configure: str = "configure_parser"
+    configure: str
     execute: str = "run"
     intermixed: bool = False
     """Selectors and options may alternate on the command line."""
-    backend: bool = False
-    """The command runs in the project's backend: this module configures its parser, so that a client parses its
-    arguments without importing ``module``, and ``execute`` takes the backend's state."""
 
 
 PROJECT_COMMANDS = {
-    "check": ProjectCommand("check", "Check and advise on authored project files, or verify the Store or one result closure."),
-    "plan": ProjectCommand("project_plan", "Compile an authored text project for review."),
+    "check": ProjectCommand(
+        "check", "Check and advise on authored project files, or verify the Store or one result closure.",
+        configure="configure_check_parser",
+    ),
+    "plan": ProjectCommand(
+        "project_plan", "Compile an authored text project for review.",
+        configure="configure_plan_parser", execute="run_plan",
+    ),
     "status": ProjectCommand(
         "project_plan", "Show saved project run and element states.",
-        configure="configure_status_parser", execute="run_status", backend=True,
+        configure="configure_status_parser", execute="run_status",
     ),
     "run": ProjectCommand(
         "run", "Submit saved project rows for local admission and print their dispositions.",
-        configure="configure_run_parser", execute="run_saved_project", intermixed=True, backend=True,
+        configure="configure_run_parser", execute="run_saved_project", intermixed=True,
     ),
     "resume": ProjectCommand(
         "resume", "Resume the latest attempt of saved Train rows and print the attempts it starts.",
-        configure="configure_resume_parser", execute="resume_saved_project", intermixed=True, backend=True,
+        configure="configure_resume_parser", execute="resume_saved_project", intermixed=True,
     ),
     "side-run": ProjectCommand(
         "side_run", "List, promote or dismiss the side runs of a project.",
-        configure="configure_side_run_parser", backend=True,
+        configure="configure_side_run_parser",
     ),
     "jobs": ProjectCommand(
         "jobs", "Dismiss a finished job, which lets go of the past results only it holds, or a failed machine opening.",
-        configure="configure_jobs_parser", backend=True,
+        configure="configure_jobs_parser",
     ),
     "result": ProjectCommand(
         "result", "Keep or stop keeping outputs, recompute Analyze and Evaluate results, list kept outputs marked not kept, or list the outputs of results.",
-        configure="configure_result_parser", backend=True,
+        configure="configure_result_parser",
     ),
-    "describe": ProjectCommand("describe", "Show authored schemas and registry declarations."),
+    "describe": ProjectCommand(
+        "describe", "Show authored schemas and registry declarations.",
+        configure="configure_describe_parser",
+    ),
+    "help": ProjectCommand(
+        "help", "List Studio help ids without help text or catalogue entries that name nothing, or apply help edited in Studio.",
+        configure="configure_help_parser",
+    ),
     "store": ProjectCommand(
         "store", "Inspect the project Store, retire results from it, or transfer a local receipt packet.",
-        configure="configure_store_parser", backend=True,
+        configure="configure_store_parser",
     ),
 }
 
@@ -87,7 +102,7 @@ def client_environment() -> dict[str, str]:
 
 @dataclass(frozen=True)
 class CommandBackend:
-    """What a command run in the project's backend reads: the backend's state, and the client's working directory
+    """What a command run in a backend reads: the backend's state, and the client's working directory
     and environment."""
 
     state: State
@@ -102,10 +117,35 @@ class CommandBackend:
         ``selectors`` name, as a step or by an element it holds, in every variant that has them (in ``variants`` only,
         when given) and the steps they read, or of every step when there are none. A selector that does not parse
         names no step. ``status`` hears what the read waits for."""
+        project = self.open_project(project_dir)
+        revision, steps = self._asked_steps(project, selectors, variants, status)
+        return self.state.project_plan.read(project, revision=revision, steps=steps, exact=True, status=status)
+
+    def compile_steps(
+        self, project_dir: Path, selectors: Sequence[str] = (), *, variants: Collection[str] | None = None,
+        status: Callable[[str], None] = lambda text: None,
+    ) -> SettledProjectPlan:
+        """The compiled plan of the project at or above ``project_dir``, of the steps `read_project` would read: no
+        saved result or job is read. The plan may hold other steps, already compiled."""
+        project = self.open_project(project_dir)
+        revision, steps = self._asked_steps(project, selectors, variants, status)
+        return self.state.project_folders.read_plan(project, revision=revision, steps=steps)
+
+    def captured_plan(
+        self, project_dir: Path, *, status: Callable[[str], None] = lambda text: None,
+    ) -> CapturedPlan:
+        """The plan of every step of the project at or above ``project_dir``, with the source of each value."""
+        project = self.open_project(project_dir)
+        status("Compiling every step with the sources of its values")
+        return self.state.project_folders.captured_plan(project)
+
+    def _asked_steps(
+        self, project: str, selectors: Sequence[str], variants: Collection[str] | None, status: Callable[[str], None],
+    ) -> tuple[str, set[tuple[str, str]] | None]:
+        """The saved revision, and the steps `read_project` reads of it: None for every step. ``status`` hears which."""
         from feedbax.jobs import counted, listed
         from feedbax.phases import mark
 
-        project = self.open_project(project_dir)
         before = self.state.project_folders.read_plan(project, revision=None, steps=())
         mark("open")
         authored_variants = {
@@ -114,7 +154,7 @@ class CommandBackend:
         }
         if not selectors and variants is None:
             status(f"Compiling every step ({len({name for authored in authored_variants.values() for name in authored.steps})})")
-            return self.state.project_plan.read(project, revision=before.revision, exact=True, status=status)
+            return before.revision, None
         steps = self._named_steps(authored_variants, selectors) if selectors else {
             (variant, name) for variant, authored in authored_variants.items() for name in authored.steps
         }
@@ -123,19 +163,7 @@ class CommandBackend:
             read = len({name for at in steps for _, name in before.plan.closure(at)} - set(asked))
             reads = f" and the {counted(read, 'step')} {'it reads' if len(asked) == 1 else 'they read'}" if read else ""
             status(f"Compiling {listed(asked)}{reads}")
-        return self.state.project_plan.read(
-            project, revision=before.revision, steps=steps, exact=True, status=status,
-        )
-
-    def compile_steps(self, project_dir: Path, selectors: Sequence[str]) -> SettledProjectPlan:
-        """The compiled plan of the project at or above ``project_dir``, of the steps ``selectors`` name and the steps
-        they read: no saved result or job is read."""
-        project = self.open_project(project_dir)
-        folders = self.state.project_folders
-        before = folders.read_plan(project, revision=None, steps=())
-        return folders.read_plan(
-            project, revision=before.revision, steps=self._named_steps(before.plan.variant_projects, selectors),
-        )
+        return before.revision, steps
 
     def _named_steps(self, authored_variants: Mapping[str, Project], selectors: Sequence[str]) -> set[tuple[str, str]]:
         """The steps ``selectors`` name, as a step or by an element it holds, in every variant that has them. A selector
@@ -176,6 +204,17 @@ def file_unavailable(error: OSError, path: str | Path) -> Refused:
     if isinstance(error, InTrash):
         return Refused(error.refusal())
     return Refused(ProjectFileUnavailable(at=Place(file=error.filename or str(path))))
+
+
+def loaded_application(backend: CommandBackend) -> BootstrapState:
+    """The packages this backend loaded, refused by name when one failed to import: a backend serves without such a
+    package, and a command that reads the declarations must not answer as if it were absent."""
+    from feedbax.contracts.refusal import PackagesUnloadable, Refused
+
+    state = backend.state.bootstrap_state
+    if state.failures:
+        raise Refused(PackagesUnloadable(detail=str(state.failures[0].bootstrap_error())))
+    return state
 
 
 def answered(output: CommandOutput, command: Callable[[], int]) -> int:
@@ -225,13 +264,13 @@ class CommandOutput:
         return 2
 
     def defect(self, ref: str) -> int:
-        """Write that the command failed in the project's backend, its traceback in Studio's log under ``ref``, and
+        """Write that the command failed in its backend, its traceback in Studio's log under ``ref``, and
         return 1."""
         import json
 
         print(
             json.dumps({"defect": ref}) if self.json
-            else f"feedbax {self.command}: the command failed in the project's backend; Studio's log has {ref}.",
+            else f"feedbax {self.command}: the command failed in Studio's backend; Studio's log has {ref}.",
             file=self.stderr,
         )
         return 1
@@ -288,9 +327,66 @@ def configure_selection(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def configure_plan_parser(parser: argparse.ArgumentParser) -> None:
+    configure_selection(parser)
+    review = parser.add_mutually_exclusive_group()
+    review.add_argument("--out", type=Path, metavar="FILE", help="Write a JSON review Plan.")
+    review.add_argument(
+        "--check",
+        type=Path,
+        metavar="FILE",
+        help="Compare a saved Plan. Request drift exits 1.",
+    )
+    add_home_argument(parser)
+
+
 def configure_status_parser(parser: argparse.ArgumentParser) -> None:
     configure_selection(parser)
     add_home_argument(parser)
+
+
+def configure_describe_parser(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "selector", nargs="?",
+        help="Family, step kind or registry. Qualify with family:, step: or registry: as needed.",
+    )
+    parser.add_argument(
+        "--project-dir", type=Path, default=Path("."),
+        help="Project declaration file or directory whose backend's packages are described (default: search from "
+        "current directory).",
+    )
+    add_home_argument(parser)
+
+
+def configure_help_parser(parser: argparse.ArgumentParser) -> None:
+    commands = parser.add_subparsers(dest="help_command", required=True)
+
+    def common(command: argparse.ArgumentParser) -> None:
+        command.add_argument(
+            "--json", action="store_true", default=argparse.SUPPRESS, help="Write the result as a JSON array.",
+        )
+        add_home_argument(command)
+
+    for name, summary in (
+        ("missing", "Print each declared help id with no help, one per line."),
+        ("stale", "Print each catalogue entry that names no loaded declaration, port or parameter; exit 1 if any."),
+    ):
+        command = commands.add_parser(name, help=summary, description=summary)
+        command.add_argument("--package", help="Only this root package's catalogue, such as feedbax or rlrmp3.")
+        command.add_argument(
+            "--project-dir", type=Path, default=Path("."),
+            help="Project declaration file or directory whose backend's packages are read (default: search from "
+            "current directory).",
+        )
+        common(command)
+    summary = (
+        "Write the help edited in the addressed Studio into the catalogues of checkouts, and empty its pending edits. "
+        "Only a Studio started for editing help (dev.sh) has any."
+    )
+    apply = commands.add_parser("apply", help=summary, description=summary)
+    apply.add_argument("checkouts", type=Path, nargs="+", help="The checkouts whose catalogues take the edits.")
+    apply.set_defaults(project_dir=None)
+    common(apply)
 
 
 def configure_run_parser(parser: argparse.ArgumentParser) -> None:
@@ -434,6 +530,31 @@ def add_until_argument(parser: argparse.ArgumentParser) -> None:
 _PROJECT_DIR_HELP = "Project declaration file or directory (default: search from current directory)."
 
 
+def configure_check_parser(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "project_dir", nargs="?", type=Path, default=Path("."),
+        help="Project declaration file or directory to search upward (default: current directory).",
+    )
+    add_home_argument(parser)
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument(
+        "--store", action="store_true",
+        help="Also verify every object in the Store, every closure its references reach, and every tensor.",
+    )
+    action.add_argument("--attempt", help="Verify only this committed result and its bound inputs.")
+    action.add_argument("--fix-declaration", action="store_true", help="Re-save the project declaration in canonical form.")
+    parser.description = (
+        "Check the project's files and advise on them, and report damage already recorded in its Store. "
+        "Store objects are read only with --store or --attempt."
+    )
+    parser.epilog = (
+        "Exit codes:\n"
+        "  0  Success. The requested scope checked.\n"
+        "  1  Damaged objects: recorded in the Store, or found by --store or --attempt.\n"
+        "  2  Invalid project, selection, or incomplete check scope."
+    )
+
+
 def configure_store_parser(parser: argparse.ArgumentParser) -> None:
     commands = parser.add_subparsers(dest="store_command", required=True)
 
@@ -454,15 +575,27 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
         "gc",
         help=(
             "Show the collection plan: past results due, those not yet due, unreferenced objects, crash leftovers and "
-            "the removals the trash has held for its period. What it removes goes to the trash; space is freed when "
-            "the trash is emptied."
+            "the removals the trash has held for its period. What a plan removes goes to the trash and frees nothing "
+            "until the trash is deleted: by --apply of a plan made once the project's Keep Removed period has passed, "
+            "or at once by --empty."
         ),
     )
     gc.add_argument(
         "--keep", metavar="DAYS", help="Keep past results this many days (or none) instead of the project's setting.",
     )
-    gc.add_argument("--apply", metavar="PLAN_ID", help="Remove what the plan with this id lists, and empty its removals.")
-    gc.add_argument("--empty", action="store_true", help="Delete everything the trash holds now.")
+    gc.add_argument(
+        "--apply", metavar="PLAN_ID",
+        help=(
+            "Move what the plan with this id lists and is still removable to the trash, which holds it for the "
+            "project's Keep Removed period (none deletes it at once), and delete the earlier removals it lists. "
+            "Nothing else is removed: what it lists and leaves is printed with why, and what became removable since "
+            "waits for a new plan. A plan can be applied for seven days, at the --keep it was made with, until an "
+            "apply removes something on it. Only deleting frees space."
+        ),
+    )
+    gc.add_argument(
+        "--empty", action="store_true", help="Delete everything the trash holds now, whatever its age, freeing its space.",
+    )
     json_argument(gc)
     project_argument(gc)
 
@@ -480,7 +613,8 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
         "retire",
         help=(
             "Remove chosen attempts and what only they reach from the Store, into the trash; without --apply, show "
-            "the plan. Space is freed when the trash is emptied."
+            "the plan. What it removes frees nothing until the trash is deleted: by gc --apply of a plan made once the "
+            "project's Keep Removed period has passed, or at once by gc --empty."
         ),
     )
     retire.add_argument("--attempt", action="append", default=[], metavar="ID", help="Retire this attempt.")
@@ -533,12 +667,7 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
 
 def _configure(parser: argparse.ArgumentParser, command: ProjectCommand) -> None:
     parser.add_argument("--json", action="store_true", help="Write the shared response contract as JSON.")
-    configure = globals()[command.configure] if command.backend else getattr(_module(command), command.configure)
-    configure(parser)
-
-
-def _module(command: ProjectCommand):
-    return import_module(f"feedbax.bin.{command.module}")
+    globals()[command.configure](parser)
 
 
 def register_engine_commands(subparsers) -> None:
@@ -576,17 +705,13 @@ def _parse(
 
 
 def invoke(name: str, argv: Sequence[str]) -> int:
-    """Run the command ``name`` from this process: in it, or as a client of the project's backend."""
+    """Run the command ``name`` from this process, as a client of the backend it runs in."""
     args = _parse(name, argv)
     if isinstance(args, int):
         return args
-    command = PROJECT_COMMANDS[name]
-    if command.backend:
-        from feedbax.bin.client import forward
+    from feedbax.bin.client import forward
 
-        return forward(name, argv, home=args.home, project=args.project_dir, json=args.json)
-    output = CommandOutput(name, json=args.json)
-    return answered(output, lambda: getattr(_module(command), command.execute)(args, output))
+    return forward(name, argv, home=args.home, project=args.project_dir, json=args.json)
 
 
 def run_project_command(
@@ -597,7 +722,7 @@ def run_project_command(
     ``environment`` holds the client's values of `CLIENT_VARIABLES`."""
     name = argv[0] if argv else ""
     command = PROJECT_COMMANDS.get(name)
-    if command is None or not command.backend:
+    if command is None:
         from feedbax.contracts.refusal import UnknownCommand
 
         output = CommandOutput(name, json=wants_json(argv), stdout=stdout, stderr=stderr)
@@ -612,9 +737,8 @@ def run_project_command(
 
     output = CommandOutput(name, json=args.json, stdout=stdout, stderr=stderr)
     with answering(), phases.logged(f"Command {shlex.join(argv)}", last="answer"):
-        return answered(
-            output, lambda: getattr(_module(command), command.execute)(args, output, CommandBackend(state, cwd, environment)),
-        )
+        execute = getattr(import_module(f"feedbax.bin.{command.module}"), command.execute)
+        return answered(output, lambda: execute(args, output, CommandBackend(state, cwd, environment)))
 
 
 def _usage_error(

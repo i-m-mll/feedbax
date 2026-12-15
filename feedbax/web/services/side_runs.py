@@ -6,8 +6,9 @@ Duplicate Run makes for the one row with the side run's changes on its copy.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 from feedbax.contracts.jobs import JobStatus, StudioJobSubmission, StudioSubmissionActor
@@ -25,7 +26,8 @@ from feedbax.contracts.step_kinds import STEP_KINDS
 from feedbax.contracts.store_closure import StoreClosureRef, read_store_closure_ref
 from feedbax.contracts.studio_project import StudioProjectPatchBatch
 from feedbax.host.plan_history import plan_run_key
-from feedbax.jobs import JobConflict, JobService, ResumedRun, SideRunAdmission, resumed_run
+from feedbax.job_requests import JobConflict, ResumedRun
+from feedbax.jobs import JobService, SideRunAdmission, resumed_run
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.project_plan import PlannedRun, ProjectPlan
 from feedbax.project_folder import PlanEdit, SettledProjectPlan
@@ -98,9 +100,12 @@ class _Launch:
 class SideRuns:
     """The side runs of the projects a backend serves."""
 
-    def __init__(self, folders: ProjectFolderService, jobs: JobService) -> None:
+    def __init__(
+        self, folders: ProjectFolderService, jobs: JobService, long_run_threshold: Callable[[], timedelta],
+    ) -> None:
         self.folders = folders
         self.jobs = jobs
+        self._long_run_threshold = long_run_threshold
 
     def launch(
         self, project_id: str, key: RunKey, patches: Mapping[str, PatchValue], *, note: str | None = None,
@@ -190,7 +195,8 @@ class SideRuns:
                 steps=settled.plan.closure((key.variant, key.step)),
             )
             submission = admit_run_selection(
-                read, (key,), self.folders, self.jobs, token=token, named=(key,), confirmed=confirmed,
+                read, (key,), self.folders, self.jobs, token=token, long_run=self._long_run_threshold(),
+                named=(key,), confirmed=confirmed,
                 again=(key,) if again else (),
                 actor=actor, until=until, side_run=(launch.edited, launch.admission),
             )

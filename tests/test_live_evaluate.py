@@ -17,7 +17,8 @@ from feedbax.contracts.jobs import StudioSavedEvaluationRead
 from feedbax.contracts.live_evaluate import LiveEvaluationObservation, ScoredEvaluationPoint
 from feedbax.contracts.project import Project
 from feedbax.contracts.refusal import JobMissing, Refused
-from feedbax.jobs import JobConflict, JobService, stream_events
+from feedbax.job_requests import JobConflict
+from feedbax.jobs import JobService, stream_events
 from feedbax.persistence.array_container import ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView

@@ -14,6 +14,8 @@ from feedbax.contracts.project import Project
 from feedbax.contracts.project_inputs import StepReference
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.table_document import TABLE_MEDIA_TYPE, StoredTableContent, TableContent
+from feedbax.desktop.control import Endpoint
+from feedbax.desktop.transport import DesktopTransport
 from feedbax.host.light_jobs import _verify_staged_product, validate_light_request
 from feedbax.host.light_worker import _compute, operation_application
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -110,6 +112,18 @@ def test_saved_table_keeps_the_exact_selected_values(tmp_path):
         assert row == (label, approx(mean), count)
 
 
+def _window_client(app) -> TestClient:
+    """A client that reads ``app`` as a Studio window does, through the transport that gives a page its headers."""
+    transport = DesktopTransport(app, Endpoint.create(8000))
+
+    async def served(scope, receive, send):
+        await transport({**scope, "server": tuple(scope["server"])}, receive, send)
+
+    return TestClient(
+        served, base_url=transport.endpoint.origin, cookies={transport.cookie: transport.session},
+    )
+
+
 def test_table_and_report_use_current_set_names_without_rerunning_table(inline_host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
@@ -201,6 +215,10 @@ def test_table_and_report_use_current_set_names_without_rerunning_table(inline_h
             report_url = report["result"]["products"]["report"]
             served = client.get(report_url).raise_for_status()
             assert "script-src 'none'" in served.headers["content-security-policy"]
+            window = _window_client(client.app)
+            assert [window.get(read_url).raise_for_status().headers.get_list("x-frame-options") for read_url in (
+                report_url, report_url.replace("report.html", "report.md"), table["result"]["products"]["table"], url,
+            )] == [["SAMEORIGIN"], ["DENY"], ["DENY"], ["DENY"]], "Studio draws the Report alone in a frame"
             html = served.text
             markdown = client.get(report_url.replace("report.html", "report.md")).raise_for_status().text
             table_html = _html_table(html)

@@ -12,6 +12,7 @@ import logging
 import re
 import secrets
 from collections.abc import Mapping
+from datetime import timedelta
 from types import NoneType, UnionType
 from typing import Annotated, Any, ClassVar, Literal, Self, Union, get_args, get_origin
 
@@ -711,8 +712,42 @@ class RevisionChanged(
     resource: Literal["project", "presentation"]
 
 
+class LongReason(BaseModel):
+    """Why a run starts only when named or confirmed."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    cause: Literal["train", "last_run", "other_run", "failed", "interrupted"]
+    """It is a Train, its last run or another run of its step was long, or its last attempt failed or was interrupted
+    after long."""
+    seconds: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    """How long that run or attempt took; None for a Train."""
+
+    def text(self) -> str:
+        took = timedelta(seconds=self.seconds or 0)
+        match self.cause:
+            case "train":
+                return "a Train"
+            case "last_run":
+                return f"its last run took {took}"
+            case "other_run":
+                return f"another run of its step took {took}"
+            case "failed":
+                return f"its last attempt failed after {took}"
+            case "interrupted":
+                return f"its last attempt was interrupted after {took}"
+
+
 class RunsUnconfirmed(Refusal, code="runs_unconfirmed", text="Confirm the long runs {runs} to start them."):
     runs: tuple[ModelProductKey, ...]
+    reasons: tuple[LongReason, ...]
+    """Why each of ``runs`` is long, in their order."""
+
+    def line(self) -> str:
+        """The refusal, with each run and its reason on a line of its own."""
+        return "\n".join((f"{self.at.key()}: Confirm the long runs to start them.", *(
+            f"  {_printed('run', run)}: {reason.text()}" for run, reason in zip(self.runs, self.reasons, strict=True)
+        )))
 
 
 class TrialViewUnavailable(
@@ -959,7 +994,7 @@ class StudioUnreachable(Refusal, code="studio_unreachable", text="Studio did not
 
 class TicketWaiting(
     Refusal, code="ticket_waiting", kind="unavailable",
-    text="Studio was still {state} the project's backend after {seconds} s without a word.",
+    text="Studio was still {state} its backend after {seconds} s without a word.",
 ):
     state: Name
     seconds: int
@@ -974,7 +1009,7 @@ class ProtocolDiffers(
 
 
 class CommandFailed(Refusal, code="command_failed", text="{detail}", kind="unavailable"):
-    """The project's backend gave no exit code for the command."""
+    """Studio's backend gave no exit code for the command."""
 
     detail: ServerText
 

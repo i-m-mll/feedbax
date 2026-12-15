@@ -71,21 +71,21 @@ test('authors a set across runs: Duplicate Run, Save Set, a set as a sweep, Inli
   await expect(marks('pair')).toHaveCount(2);
   await saved();
 
-  // The whole card gains a copy of each run, which is selected; an added component and its wire is stored on it.
+  // The whole card gains a copy of each run, which is selected; an added component and its wire is stored on it. The component
+  // holds no learned values: one that does has none in an evaluation, so its runs cannot run.
   await mapStep(page, 'pair').click();
   await fromMenu(marks('pair').first(), 'Duplicate Run');
   await expect(marks('pair')).toHaveCount(4);
   await saved();
   await tab(page, 'model').click();
   await expect(model.locator('.react-flow__node[data-id="plant"]')).toBeVisible();
-  await editModel(() => placeFromLibrary(page, 'GRU'), { axes: { run: ['run-2'] } });
-  const gru = model.locator('.react-flow__node').filter({ hasText: 'GRU' }).first();
-  await expect(gru).toHaveClass(/\bdraggable\b/);
-  const handle = (direction: 'input' | 'output') => gru.locator(`[data-handleid="${direction}:hidden"]`);
+  await editModel(() => placeFromLibrary(page, 'Gain'), { axes: { run: ['run-2'] } });
+  const added = model.locator('.react-flow__node').filter({ hasText: 'Gain' }).first();
+  await expect(added).toHaveClass(/\bdraggable\b/);
   await editModel(async () => {
-    await handle('output').hover();
+    await model.locator('.react-flow__node[data-id="plant"] [data-handleid="output:effector"]').hover();
     await page.mouse.down();
-    await handle('input').hover();
+    await added.locator('[data-handleid="input:input"]').hover();
     await page.mouse.up();
   }, { axes: { run: ['run-2'] } });
 

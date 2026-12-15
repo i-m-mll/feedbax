@@ -1063,6 +1063,9 @@ def _compatibility_shape(schema: ValueSchema) -> Optional[list[Any]]:
     return schema.shape
 
 
+_NUMERIC_KINDS = frozenset({"array", "scalar", "vector", "matrix", "tensor", "state"})
+
+
 def _dtypes_compatible(source: ValueSchema, target: ValueSchema) -> bool:
     source_dtype = _normalize_dtype(source.dtype)
     target_dtype = _normalize_dtype(target.dtype)
@@ -1071,6 +1074,11 @@ def _dtypes_compatible(source: ValueSchema, target: ValueSchema) -> bool:
     if source_dtype == target_dtype:
         return True
     if source_dtype == "any" or target_dtype == "any":
+        return True
+    # "array" states a number of any shape, so the ranks and shapes decide.
+    if "array" in (source_dtype, target_dtype) and all(
+        dtype in _NUMERIC_KINDS or _is_concrete_numeric_dtype(dtype) for dtype in (source_dtype, target_dtype)
+    ):
         return True
     if _is_concrete_numeric_dtype(source_dtype) and _semantic_numeric_compatible(
         source, target_dtype

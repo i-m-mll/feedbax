@@ -8,7 +8,7 @@ import { MenuGroup, MenuGroupLabel, MenuRadioGroup, MenuRadioItem } from '@/comp
 import { Select } from '@/components/ui/Select';
 import { StatusMark, type MachineMarkStatus } from '@/components/ui/StatusMark';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
-import type { ExecutionTargets, StudioMachineQuote, StudioRemoteSession, TargetOption } from '@/generated/studioContracts';
+import type { ExecutionTargets, LongReason, StudioMachineQuote, StudioRemoteSession, TargetOption } from '@/generated/studioContracts';
 import { useStudioJobs } from '@/hooks/useStudioJobs';
 import { StudioName, studioLabel, studioTip } from '@/help/StudioName';
 import { helpAttributes, type HelpId } from '@/help/studioHelp';
@@ -155,9 +155,15 @@ export function StudioMachineApproval({ quote, busy, error, onApprove, onCancel 
     action="approve" onConfirm={onApprove} onCancel={onCancel} />;
 }
 
-/** The long runs a Run would start upstream of its targets, on This Mac, with how long each took when it last ran. */
+const longReasonText = {
+  last_run: 'lastRunTook', other_run: 'otherRunTook', failed: 'lastAttemptFailed', interrupted: 'lastAttemptInterrupted',
+} as const satisfies Record<Exclude<LongReason['cause'], 'train'>, Parameters<typeof studioFormat>[0]>;
+
+/** The long runs a Run would start beside its targets, on This Mac, with why each is long. */
 export function StudioLongRunConfirmation({ runs, busy, error, onStart, onCancel }: {
-  runs: readonly { readonly id: string; readonly label: string; readonly lastSeconds?: number }[];
+  runs: readonly {
+    readonly id: string; readonly label: string; readonly lastSeconds?: number; readonly reason?: LongReason;
+  }[];
   busy: boolean;
   error?: string;
   onStart: () => void;
@@ -166,11 +172,12 @@ export function StudioLongRunConfirmation({ runs, busy, error, onStart, onCancel
   const values: [StudioNameId, ReactNode][] = [
     ['machine', <StudioName id="thisMac" />],
     ['runs', <ol className="list-decimal ps-5">
-      {runs.map(({ id, label, lastSeconds }) => <li key={id} data-run-id={id}>
+      {runs.map(({ id, label, lastSeconds, reason }) => <li key={id} data-run-id={id}>
         {label}
         <span className="ms-2 text-shell-muted">
-          {lastSeconds === undefined ? studioFormat('notRunBefore')
-            : studioFormat('lastRunTook', { duration: studioDuration(lastSeconds) })}
+          {reason && reason.cause !== 'train' ? studioFormat(longReasonText[reason.cause], { duration: studioDuration(reason.seconds ?? 0) })
+            : lastSeconds === undefined ? studioFormat('notRunBefore')
+              : studioFormat('lastRunTook', { duration: studioDuration(lastSeconds) })}
         </span>
       </li>)}
     </ol>],

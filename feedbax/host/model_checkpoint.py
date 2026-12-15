@@ -53,7 +53,7 @@ from feedbax.persistence.model_tree import (
     model_tree_asset_path,
     read_model_tree,
 )
-from feedbax.runtime.graph import Graph
+from feedbax.runtime.graph import ComponentBinding, Graph
 from feedbax.contracts.model_values import model_owner_problem, model_value_schema
 from feedbax.persistence.checkpoint_errors import CheckpointCustodyError
 
@@ -317,18 +317,21 @@ def _restore_model(
     retained = frozenset(source_leaves)
     overrides: Mapping[str, float] = {}
     if target is not None:
-        from feedbax.contracts.model_attachment import is_generated_attachment_node
-
         destination_leaves = dict(graph_leaf_specs(target.graph))
         removed = {
-            path for path in retained - destination_leaves.keys()
-            if is_generated_attachment_node(path[-1], source_leaves[path].type)
-            and not any(
-                value.kind == "parameter"
-                for value in template.get_node(".".join(path[:-1])).component_bindings[path[-1]].model_facts.values
+            path for path in retained
+            if destination_leaves.get(path) != source_leaves[path] and not any(
+                value.kind == "parameter" and semantic_key("model", "value", path, value.symbol) in tensors
+                for value in _binding(template, path).model_facts.values
             )
         }
         retained -= removed
+        unused = {
+            semantic_key("model", "value", path, value.symbol)
+            for path in removed for value in _binding(template, path).model_facts.values
+        }
+        tensors = {address: value for address, value in tensors.items() if address not in unused}
+        actual = {address: value for address, value in actual.items() if address not in unused}
         destination, destination_declarations = _describe(
             target.graph, target.template, retained=retained,
         )
@@ -337,7 +340,13 @@ def _restore_model(
             _value_schemas(destination_declarations), tensors, _value_schemas(actual),
         )
         expected = destination
-        template, overrides = target.template, target.source_overrides
+        template = target.template
+        # A changed component with no learned value runs with the configuration its destination states.
+        own = {
+            semantic_key("model", "value", path, value.symbol)
+            for path in removed & destination_leaves.keys() for value in _binding(template, path).model_facts.values
+        }
+        overrides = {address: value for address, value in target.source_overrides.items() if address not in own}
 
     applied = set()
 
@@ -381,6 +390,12 @@ def _restore_model(
     if unexpected := overrides.keys() - applied:
         raise ModelCheckpointError(min(unexpected), "override has no declared scalar source destination")
     return restored.prepare()
+
+
+def _binding(graph: Graph, path: tuple[str, ...]) -> ComponentBinding:
+    scope = graph.get_node(path[:-1])
+    assert isinstance(scope, Graph)
+    return scope.component_bindings[path[-1]]
 
 
 def _value_schemas(declarations: Mapping[str, object]) -> dict[str, object]:

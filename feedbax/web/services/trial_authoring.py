@@ -76,7 +76,7 @@ from feedbax.contracts.task_document import (TaskSource,
 )
 from feedbax.contracts.task_structure import RenameMember as RenameTaskMember
 from feedbax.contracts.model_document import ModelDocument
-from feedbax.contracts.stored_model import StoredModelDocument, authored_model_payload
+from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.contracts.time_units import TimeValue, length_steps
 from feedbax.contracts.objective_document import (
     ObjectiveDocument, StoredObjectiveDocument, StoredObjectiveTerm,
@@ -93,7 +93,7 @@ from feedbax.objectives.document import ObjectiveExecutor, ObjectiveUse, compile
 from feedbax.application.bundle import ApplicationRegistryBundle
 from feedbax.web.services.authored_scope import edited_authored_rows, preview_plan
 from feedbax.web.services.evaluate_sources import (
-    _document_changes, _read_changed_model, authored_pinned_model, evaluate_subject, evaluate_value_source,
+    authored_pinned_model, evaluate_subject, evaluate_value_source,
 )
 from feedbax.web.services.pinned_model_labels import pinned_model_labels
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -1111,16 +1111,7 @@ def _authored_evaluate_documents(plan, key, definition, bundle, regions: StoredR
         own, _ = trial_document_slots(definition.payload)
         model = documents.model
         if (content := own.get("model")) is not None:
-            producer = plan.row(upstream)
-            assert producer is not None
-            producer_model = producer.document_ids.get(EVALUATION_MODEL)
-            model_name = definition.document_ids.get("payload.trial_documents.model")
-            project = plan.variant_projects[key.variant]
-            changed = _document_changes(project, producer_model, model_name, regions, content)
-            if isinstance(changed, ProjectDiagnostic):
-                raise ProjectFolderInvalid(changed.detail)
-            _, differences = changed
-            model = _read_changed_model(authored_model_payload(model, bundle.components), differences, bundle.components)
+            model = StoredModelDocument.model_validate(content).lower(bundle.components)
         differences = MODEL_DIFFERENCE_BATCHES.validate_python(definition.payload.get(MODEL_ATTACHMENTS, {}))
         if differences:
             writes = tuple(item for batch in differences.values() for item in batch)

@@ -32,7 +32,7 @@ def _families() -> Mapping[type[BaseException], Callable[..., Refusal]]:
     from feedbax.contracts.project_io import ProjectReadError
     from feedbax.contracts.rollout import CannotRun
     from feedbax.contracts.run_rule import RuleRefusal
-    from feedbax.jobs import JobConflict
+    from feedbax.job_requests import JobConflict
     from feedbax.orchestration.session import SessionError
     from feedbax.project_location import ProjectFolderInvalid
 

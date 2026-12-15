@@ -15,7 +15,6 @@ from feedbax.contracts.model_checkpoint import model_replica_array_path
 from feedbax.contracts.project import Project
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.contracts.store_check import CheckResult
-from feedbax.cli import main as cli_main
 from feedbax.contracts.refusal import Refused
 from feedbax.jobs import JobService
 from feedbax.persistence.array_container import ArrayContainerError, ArrayContainerReader
@@ -26,6 +25,7 @@ from feedbax.persistence.store_sync import sync_store
 from feedbax.persistence.canonical_evaluate import states_refs
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.application_registry import application_registries, new_application_registry_bundle
+from tests.support.commands import command
 from tests.support.trial_replay import trial_rows
 from tests.support.saved_project import save_project
 from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until, run_rows
@@ -163,7 +163,7 @@ def test_accepted_saved_evaluate_recovers_committed_store_attempt(private_host, 
         assert dataset.data("checkpoint").tolist() == [4]
 
 
-def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host, tmp_path, monkeypatch, capsys):
+def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host, tmp_path, monkeypatch, backend_at):
     jobs, folders, plan, runs, train = _trained(inline_host, tmp_path, monkeypatch)
     project = PROJECT
     store = ImmutableArtifactBlobProvider(plan.store_path)
@@ -195,15 +195,13 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
     train_path = store.object_path(train_slot)
     train_raw = train_path.read_bytes()
     project_root = folders.root / project
-    check = ["check", str(project_root), "--json"]
+    state = backend_at(folders.root)
     before = SuccessView(store).attempt_refs()
 
     def checked(args, status):
-        capsys.readouterr()
-        assert cli_main([*check, *args]) == status
-        output = capsys.readouterr()
-        report = CheckResult.model_validate_json(output.out)
-        return report, [json.loads(line) for line in output.err.splitlines()]
+        code, out, err = command(state, "check", project_root, "--json", *args)
+        assert code == status
+        return CheckResult.model_validate_json(out), [json.loads(line) for line in err.splitlines()]
 
     # Every selection is checked again below, where its exact findings rule out one on intact evidence.
     report, diagnostics = checked(["--store"], 0)
@@ -325,7 +323,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
             assert [entry.address for entry in report.findings] == [states_binding.object_ref.object_id]
             assert [entry.path for entry in report.findings] == [str(path)] and diagnostics == []
         assert path.read_bytes() == altered and SuccessView(store).attempt_refs() == before
-        from feedbax.jobs import JobConflict
+        from feedbax.job_requests import JobConflict
         from feedbax.persistence.store_damage import read_damage
 
         reopened = ImmutableArtifactBlobProvider(plan.store_path)
@@ -366,7 +364,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
         assert copied.data("checkpoint").tolist() == [4]
 
 
-def test_a_store_check_derives_each_receipt_once_however_many_roots_reach_it(inline_host, tmp_path, monkeypatch, capsys):
+def test_a_store_check_derives_each_receipt_once_however_many_roots_reach_it(inline_host, tmp_path, monkeypatch, backend_at):
     from collections import Counter
 
     from feedbax.persistence import array_container, artifact_custody, receipt_closure, store_check
@@ -420,7 +418,6 @@ def test_a_store_check_derives_each_receipt_once_however_many_roots_reach_it(inl
         return _open(target, *args, **kwargs)
 
     monkeypatch.setattr(artifact_custody, "_open_blob_for_read", watched_open)
-    project_root = folders.root / PROJECT
-    assert cli_main(["check", str(project_root), "--json"]) == 0
-    assert CheckResult.model_validate_json(capsys.readouterr().out).findings == ()
+    code, out, _ = command(backend_at(folders.root), "check", folders.root / PROJECT, "--json")
+    assert code == 0 and CheckResult.model_validate_json(out).findings == ()
     assert not [target for target in opened if (store.root / "artifacts") in target.parents]

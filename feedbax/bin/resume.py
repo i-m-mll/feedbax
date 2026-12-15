@@ -12,7 +12,8 @@ def resume_saved_project(args: argparse.Namespace, output: CommandOutput, backen
     from feedbax.contracts.jobs import StudioSubmissionActor
     from feedbax.contracts.model_origin import ModelProductKey
     from feedbax.contracts.refusal import CannotResume, NoAttemptToResume, NotATrainRun, Place, Refused
-    from feedbax.jobs import JobConflict, attempt_to_resume, resumed_run
+    from feedbax.job_requests import JobConflict
+    from feedbax.jobs import attempt_to_resume, resumed_run
     from feedbax.web.services.project_plan import saved_step_guards
     from .project_plan import _address
     from .run import select_runs

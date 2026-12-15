@@ -24,7 +24,7 @@ from feedbax.jobs import DEFAULT_AUTOMATIC_RUN, AutomaticRun, JobService
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.planner.compile_session import answering
 from feedbax.application.composition import compose_application
-from feedbax.validity.admission import QUICK_RECEIPT_DURATION
+from feedbax.validity.admission import LONG_RUN_THRESHOLD, QUICK_RECEIPT_DURATION
 from feedbax.project_environment import PackageAvailability, running_environment
 from feedbax.project_location import ProjectFolderLocation
 
@@ -130,8 +130,12 @@ def create_app(
         app.state.project_plan = ProjectPlanService(
             app.state.project_folders, app.state.job_service, remote, app.state.job_activity,
         )
-        app.state.side_runs = SideRuns(app.state.project_folders, app.state.job_service)
-        app.state.result_keeping = ResultKeeping(app.state.project_folders, app.state.project_plan, app.state.job_service)
+        app.state.side_runs = SideRuns(
+            app.state.project_folders, app.state.job_service, app.state.long_run_threshold,
+        )
+        app.state.result_keeping = ResultKeeping(
+            app.state.project_folders, app.state.project_plan, app.state.job_service, app.state.long_run_threshold,
+        )
         app.state.store_collection = StoreCollection(app.state.project_folders, app.state.job_service)
         # The process that owns the remote runs advances them; a backend that reaches them through the Service asks.
         owner = remote_runs if isinstance(remote_runs, StudioRemoteRuns) else None
@@ -174,6 +178,8 @@ def create_app(
     app.add_middleware(_Answering)
     app.add_middleware(RefusalBoundary, refuse=family_refused)
     app.state.rules = rules
+    # Read at each submission. An app that serves a home's settings file reads it there (`register_preferences`).
+    app.state.long_run_threshold = lambda: LONG_RUN_THRESHOLD
 
     app.include_router(components.router, prefix="/api/components", tags=["components"])
     @app.get("/api/health")

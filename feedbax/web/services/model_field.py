@@ -346,28 +346,26 @@ def _kept_writes(
 
 
 def _reference_model(
-    project, restored: str | None, components: ComponentRegistry, regions: StoredRegionResolver,
+    project, restored: str, components: ComponentRegistry, regions: StoredRegionResolver,
 ) -> ModelDocument | None:
-    document = compose_document(project.documents.get, restored, regions=regions) if restored is not None else None
-    if document is None or isinstance(document, ProjectDiagnostic):
+    document = compose_document(project.documents.get, restored, regions=regions)
+    if isinstance(document, ProjectDiagnostic):
         return None
     return StoredModelDocument.model_validate(document.payload).lower(components)
 
 
 def _reset_text(
-    project, restored: str | None, owner: ModelAddress, address: ModelAddress, components: ComponentRegistry,
-    regions: StoredRegionResolver,
+    model: ModelDocument | None, owner: ModelAddress, address: ModelAddress, components: ComponentRegistry,
 ) -> str | Problem:
-    """The text of the field at ``address`` in ``restored``, the document a Reset gives the field its value from."""
-    model = _reference_model(project, restored, components, regions)
+    """The text of the field at ``address`` in ``model``, the Model a Reset gives the field its value from."""
     if model is None:
-        return Problem(code=ProblemCode.STRUCTURE, reason="This value is not changed from another document.")
+        return Problem(code=ProblemCode.STRUCTURE, reason="This value is not changed from another Model.")
     field = next((
         item for item in _fields(model, owner, components)
         if item.address == address
     ), None)
     if field is None:
-        return Problem(code=ProblemCode.STRUCTURE, reason=f"{restored} has no value here.")
+        return Problem(code=ProblemCode.STRUCTURE, reason="The Model this one changes has no value here.")
     numeric = field.numeric
     expression = field.expression or (numeric.value if isinstance(numeric.value, UnresolvedValue) else numeric.literal(numeric.value))
     return print_field(expression, numeric.site)
@@ -465,7 +463,10 @@ def model_fields(
     model = StoredModelDocument.model_validate(document.payload).lower(components)
     step = selected = plan = effective_model = None
     shown = project.documents.get(body.document)
-    changes, restored = (shown.differences, shown.base.document) if isinstance(shown, BasedDocument) else ({}, None)
+    changes, reference = (
+        (shown.differences, _reference_model(project, shown.base.document, components, regions))
+        if isinstance(shown, BasedDocument) and shown.differences else ({}, None)
+    )
     definitions = ()
     visible_axis_values = {}
     runs = None
@@ -482,7 +483,7 @@ def model_fields(
             folders, project_id, evaluate, selected=plan, model_document=body.document,
         )
         effective_model = reading.model
-        changes, restored = reading.differences, reading.shared
+        changes, reference = reading.changes, reading.subject
         candidate = project.steps[key.step]
         if (isinstance(evaluate.scope, StepRuns) and plan.variants[:1] == (key.variant,)
                 and isinstance(candidate.base, InlineBase) and not candidate.deltas):
@@ -548,10 +549,9 @@ def model_fields(
     } if effective_model is not None else {}
     authored_fields = {field.address.to_text(): field for field in _fields(model, body.owner, components, names)}
     visible_fields = effective_fields if evaluate or variant is not None else effective_fields | authored_fields
-    reference = _reference_model(project, restored, components, regions) if changes else None
     reference_fields = {
         field.address.to_text(): field for field in _fields(reference, body.owner, components, names)
-    } if reference is not None else {}
+    } if changes and reference is not None else {}
     period = (effective_model or model).step_seconds
     if isinstance(period, UnresolvedValue):
         period = None
@@ -635,7 +635,7 @@ def model_fields(
         scope = selection_scope(project, plan, key, tuple(body.rows), body.axes)
     edit = body.edit
     if isinstance(edit, FieldResetEdit):
-        reset = _reset_text(project, restored, body.owner, field.address, components, regions)
+        reset = _reset_text(reference, body.owner, field.address, components)
         if isinstance(reset, Problem):
             return ModelFieldResponse(problems=[reset])
         edit = FieldTextEdit(kind="text", text=reset)

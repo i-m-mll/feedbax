@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import replace
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from feedbax.bin.project_commands import CommandBackend, CommandOutput, configure_selection, file_unavailable
+from feedbax.bin.project_commands import CommandBackend, CommandOutput, file_unavailable
 
 from feedbax._atomic import write_bytes_atomic
 from feedbax.contracts.project_io import (
@@ -21,9 +21,7 @@ from feedbax.contracts.project_io import (
     STUDIO_WRITE_LOCK_FILENAME,
     ProjectReadError,
     TextProject,
-    TextProjectExternalInputs,
-    locate_text_project,
-    read_text_project_snapshot,
+    project_declaration_name,
 )
 from feedbax.planner.project_plan import (
     ElementChange,
@@ -31,7 +29,6 @@ from feedbax.planner.project_plan import (
     PlanRequests,
     ProjectPlan,
     RunKey,
-    compile_project,
     diff_plan_requests,
 )
 from feedbax.planner.plan_requests import (
@@ -40,30 +37,15 @@ from feedbax.planner.plan_requests import (
     run_key,
     select_plan_requests,
 )
-from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic
+from feedbax.contracts.project_resolution import ProjectDiagnostic
 from feedbax.contracts.project_sweep import DEFAULT_SWEEP_ROW
 from feedbax.contracts.result_address import (
     AddressProblem, ResultAddress, ResultTarget, parse_labels, project_holders, row_names, row_selector, selects,
 )
-from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.contracts.stored_regions import StoredRegionResolver
-from feedbax.persistence.project_subject import terminal_train_reader
 
 if TYPE_CHECKING:
     from feedbax.application.bundle import ApplicationRegistryBundle
-    from feedbax.project_location import ProjectFolderLocation
-
-
-def configure_parser(parser: argparse.ArgumentParser) -> None:
-    configure_selection(parser)
-    review = parser.add_mutually_exclusive_group()
-    review.add_argument("--out", type=Path, metavar="FILE", help="Write a JSON review Plan.")
-    review.add_argument(
-        "--check",
-        type=Path,
-        metavar="FILE",
-        help="Compare a saved Plan. Request drift exits 1.",
-    )
 
 
 def _address(key: RunKey | ElementKey, plan: ProjectPlan) -> str:
@@ -209,40 +191,6 @@ def _read_baseline(
         raise ProjectReadError(path, str(error)) from error
 
 
-def _read_plan(
-    project_dir: Path, registries: ApplicationRegistryBundle, *, capture_sources: bool = False,
-) -> tuple[ProjectFolderLocation, TextProject, ProjectPlan, set[Path], dict[str, bytes]]:
-    from feedbax.contracts.refusal import Refused
-    from feedbax.project_location import ProjectFolderInvalid, ProjectFolderLocation
-    from feedbax.project_model_assets import portable_model_reader
-
-    root, declaration = locate_text_project(project_dir)
-    try:
-        location = ProjectFolderLocation.selected(root)
-        text = read_text_project_snapshot(location.path, declaration=declaration)
-        if ProjectFolderLocation.selected(location.path) != location:
-            raise ProjectReadError(root, "project folder changed while it was being read")
-    except (ProjectFolderInvalid, Refused) as error:
-        raise ProjectReadError(root, str(error)) from error
-
-    external = TextProjectExternalInputs(text)
-    observed: dict[str, bytes] = {}
-
-    def read_pin(name: str) -> bytes:
-        observed[name] = data = external.read(name)
-        return data
-
-    read = read_pin if capture_sources else external.read
-    store = text.store_path
-    readers = BaseReaders(
-        external=read, figure_external=read, terminal_train=terminal_train_reader(store),
-        imported_model=portable_model_reader(text.root, store, registries.components),
-    )
-    return location, text, compile_project(
-        text.project, registries, readers=readers, capture_sources=capture_sources,
-    ), external.paths, observed
-
-
 def _variants(selected: list[str] | None) -> tuple[str, ...] | None:
     return tuple(sorted(set(selected))) if selected else None
 
@@ -267,75 +215,103 @@ def write_diagnostics(
     variants: tuple[str, ...] | None,
     *,
     declaration: str,
+    steps: Collection[tuple[str, str]] | None = None,
 ) -> list[ProjectDiagnostic]:
+    """Write, and return, the Problems of ``variants`` and of ``steps``, or of every step, and those of no step."""
     problems = [
         problem
         for problem in plan.diagnostics
-        if variants is None or problem.variant is None or problem.variant in variants
+        if (variants is None or problem.variant is None or problem.variant in variants)
+        and (steps is None or problem.step is None or any(
+            problem.step == step and problem.variant in (None, variant) for variant, step in steps
+        ))
     ]
     for problem in problems:
         output.diagnostic(problem, declaration=declaration)
     return problems
 
 
-def write_row_problems(output: CommandOutput, plan: ProjectPlan, variants: tuple[str, ...] | None) -> None:
+def write_row_problems(
+    output: CommandOutput, plan: ProjectPlan, variants: tuple[str, ...] | None,
+    steps: Collection[tuple[str, str]] | None = None,
+) -> None:
     """Write each Problem that keeps a planned row from running, as the window map lists it."""
     from feedbax.web.services.project_plan import row_problems
 
-    for problem in row_problems(plan, variants):
+    for problem in row_problems(plan, variants, steps):
         output.row_problem(problem)
 
 
-def _plan(args: argparse.Namespace, output: CommandOutput, registries: ApplicationRegistryBundle) -> int:
-    location, text, plan, external_paths, observed = _read_plan(
-        args.project_dir, registries, capture_sources=args.out is not None or args.check is not None,
-    )
-    current = PlanRequests.from_plan(plan)
-    if current.source_index is not None:
-        current = replace(current, source_index=replace(current.source_index, externals=observed))
-    known_variants = set(plan.variants)
+def run_plan(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
+    try:
+        return _plan(args, output, backend)
+    except OSError as error:
+        raise file_unavailable(error, args.project_dir) from error
+
+
+def _plan(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
+    folders = backend.state.project_folders
     variants = _variants(args.variant)
+    out, check = (backend.cwd / path if path is not None else None for path in (args.out, args.check))
+    captured = None
+    if out is not None or check is not None:
+        captured = backend.captured_plan(args.project_dir, status=output.status)
+        settled = captured.settled
+    else:
+        settled = backend.compile_steps(args.project_dir, args.addresses, variants=variants, status=output.status)
+    plan = settled.plan
+    current = PlanRequests.from_plan(plan)
+    if captured is not None and current.source_index is not None:
+        current = replace(current, source_index=replace(current.source_index, externals=captured.externals))
+    known_variants = set(plan.variants)
     before = None
-    if args.check is not None:
-        before, saved_variants = _read_baseline(args.check, registries)
+    if check is not None:
+        before, saved_variants = _read_baseline(check, folders.registries)
         if (
             saved_variants is not None
             and variants is not None
             and set(variants) - set(saved_variants)
         ):
-            raise ProjectReadError(args.check, "the saved Plan excludes a requested variant")
+            raise ProjectReadError(check, "the saved Plan excludes a requested variant")
         variants = variants if variants is not None else saved_variants
         known_variants.update(saved_variants or ())
         known_variants.update(run_key(key).variant for key in before.entries)
-    _validate_variants(text.root, variants, known_variants)
-    targets = _targets(plan, args.addresses, variants, StoredRegionRegistries(registries))
+    _validate_variants(settled.project_root, variants, known_variants)
+    targets = _targets(plan, args.addresses, variants, folders.regions)
+    steps = None if captured is not None or targets is None else frozenset(
+        at for variant, found in targets.items() for target in found for at in plan.closure((variant, target.card))
+    )
     scoped = select_plan_requests(current, variants)
-    problems = write_diagnostics(output, plan, variants, declaration=text.declaration)
-    write_row_problems(output, plan, variants)
+    problems = write_diagnostics(
+        output, plan, variants, declaration=project_declaration_name(settled.configuration.project), steps=steps,
+    )
+    write_row_problems(output, plan, variants, steps)
     changes: Mapping[RunKey | ElementKey, ElementChange] = {}
     if before is not None:
         before = select_plan_requests(before, variants)
         try:
             changes = diff_plan_requests(before, scoped)
         except ValueError as error:
-            raise ProjectReadError(args.check, str(error)) from error
+            raise ProjectReadError(check, str(error)) from error
     elif not output.json:
         for key, request in scoped.entries.items():
             if _addressed(key, targets, plan) is not None:
                 output.write(f"{_address(key, plan)} {request.request_id}")
 
-    if args.out is not None and not problems:
-        destination = _output_path(args.out, text, external_paths)
+    if out is not None and captured is not None and not problems:
+        destination = _output_path(
+            out, captured.text, {settled.project_root / name for name in captured.externals},
+        )
         write_bytes_atomic(destination, dump_plan_requests(current, variants))
 
     if output.json:
         from feedbax.contracts.jobs import StudioPlanReviewEntry
-        from feedbax.project_folder import SettledProjectPlan
         from feedbax.web.services.project_plan import ProjectPlanRead, plan_request_address
         from feedbax.web.services.value_sources import PlanSourceNames
 
-        view = ProjectPlanRead.without_history(SettledProjectPlan.from_text(location, text, plan))
-        result = view.response(include_window_map=True, variants=variants)
+        result = ProjectPlanRead.without_history(settled).response(
+            include_window_map=True, variants=variants, steps=steps,
+        )
         if before is not None:
             before_names = PlanSourceNames(before.source_index) if before.source_index is not None else None
             after_names = PlanSourceNames(plan)
@@ -358,22 +334,12 @@ def _plan(args: argparse.Namespace, output: CommandOutput, registries: Applicati
     return 2 if problems else int(any(change.state != "unchanged" for change in changes.values()))
 
 
-def run(args: argparse.Namespace, output: CommandOutput) -> int:
-    from feedbax.application.composition import load_application
-
-    try:
-        return _plan(args, output, load_application().bundle)
-    except OSError as error:
-        raise file_unavailable(error, args.project_dir) from error
-
-
 def _status_cell(text: str) -> str:
     return text.replace("\r", r"\r").replace("\n", r"\n").replace("\t", r"\t")
 
 
 def run_status(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
     from feedbax.contracts.jobs import JobStatus
-    from feedbax.contracts.project_io import project_declaration_name
     from feedbax.contracts.refusal import AddressNamesNothing, Place, Refused
     from feedbax.web.services.project_plan import TrainRowHistory
 
@@ -386,6 +352,7 @@ def run_status(args: argparse.Namespace, output: CommandOutput, backend: Command
         targets = _targets(plan, args.addresses, variants, backend.state.project_folders.regions)
         problems = write_diagnostics(
             output, plan, variants, declaration=project_declaration_name(view.settled.configuration.project),
+            steps=view.steps,
         )
     except OSError as error:
         raise file_unavailable(error, args.project_dir) from error

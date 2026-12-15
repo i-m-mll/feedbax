@@ -53,7 +53,8 @@ def desktop_app(*, remote_runs: RemoteRunsOwner | None = None) -> DesktopTranspo
     from feedbax.project_location import ProjectFolderLocation
     from feedbax.web.app import create_studio_app
 
-    from feedbax.desktop.remote_control import RemoteRunsClient, register_remote_runs_control
+    from feedbax.desktop.remote_client import RemoteRunsClient
+    from feedbax.desktop.remote_control import register_remote_runs_control
     from feedbax.desktop.remote_runs import load_remote_runs
 
     path = Path(os.environ[RECORD_VARIABLE])

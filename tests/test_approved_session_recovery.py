@@ -414,7 +414,8 @@ def runpod_surfaces(installed_runpod, monkeypatch):
     from fastapi import FastAPI
 
     from feedbax.__main__ import main as feedbax_main
-    from feedbax.desktop.remote_control import RemoteRunsClient, register_remote_runs_control
+    from feedbax.desktop.remote_client import RemoteRunsClient
+    from feedbax.desktop.remote_control import register_remote_runs_control
     from tests.support.desktop_service import desktop_service
 
     folders, _, release, _, _ = installed_runpod
