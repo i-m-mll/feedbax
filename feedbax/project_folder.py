@@ -535,6 +535,16 @@ class SettledProjectPlan:
 
 
 @dataclass(frozen=True)
+class CapturedPlan:
+    """A revision's plan of every step, compiled with the authored source of each value it holds."""
+
+    settled: SettledProjectPlan
+    text: TextProject
+    externals: Mapping[str, bytes]
+    """The bytes of each pinned file the compile read, by the name the project gives it."""
+
+
+@dataclass(frozen=True)
 class PlanEdit:
     """An edit of a saved project that is compiled and never written.
 
@@ -963,15 +973,11 @@ class _Settle:
         )
 
 
-def _saved_state(
+def _settling(
     text: TextProject, registries: ApplicationRegistryBundle, *, project_id: str, store: Path, readers: BaseReaders,
-    memo: SavedPlanMemo | None = None, packages: PackageAvailability | None = None, publish_models: bool = True,
-    steps: Collection[StepAt] | None = None,
-) -> tuple[_Settle, CompileState | None]:
-    """How to bind a plan to the revision, and the revision's compile state unless its readers read per run; the
-    state's Store reads of ``steps``, or of every step, are verified."""
-    files = readers.files or ProjectFiles(text.root, text.store_path, authority=text.root)
-    assert isinstance(files, ProjectFiles), "A saved project's compile follows its files through the file feed."
+    files: ProjectFiles, publish_models: bool,
+) -> _Settle:
+    """How to bind a plan to the revision, with ``readers`` and those of its Store."""
     readers = replace(
         readers, terminal_train=terminal_train_reader(store),
         imported_model=portable_model_reader(text.root, store, registries.components, publish=publish_models),
@@ -981,7 +987,23 @@ def _saved_state(
     key = (
         project_id, text.root, store, authority, readers.external is not None, readers.figure_external is not None,
     )
-    settle = _Settle(text, project_id, store, readers, key, authority)
+    return _Settle(text, project_id, store, readers, key, authority)
+
+
+def _saved_state(
+    text: TextProject, registries: ApplicationRegistryBundle, *, project_id: str, store: Path, readers: BaseReaders,
+    memo: SavedPlanMemo | None = None, packages: PackageAvailability | None = None, publish_models: bool = True,
+    steps: Collection[StepAt] | None = None,
+) -> tuple[_Settle, CompileState | None]:
+    """How to bind a plan to the revision, and the revision's compile state unless its readers read per run; the
+    state's Store reads of ``steps``, or of every step, are verified."""
+    files = readers.files or ProjectFiles(text.root, text.store_path, authority=text.root)
+    assert isinstance(files, ProjectFiles), "A saved project's compile follows its files through the file feed."
+    settle = _settling(
+        text, registries, project_id=project_id, store=store, readers=readers, files=files,
+        publish_models=publish_models,
+    )
+    readers = settle.readers
     if readers.run is not None:
         return settle, None
     memo = memo if memo is not None else SavedPlanMemo()
@@ -996,7 +1018,7 @@ def _saved_state(
                 work = kept.read()
         return open_compiler(text.project, readers, registries, work, shared=memo._shared, packages=problems)
 
-    return settle, memo.state((*key, text.revision), settle, files, open, steps)
+    return settle, memo.state((*settle.key, text.revision), settle, files, open, steps)
 
 
 def _may_read_figure_pin(project: Project, regions: StoredRegionResolver) -> bool:
@@ -2144,6 +2166,40 @@ class ProjectFolder:
             readers=self._base_readers(location, text), source_runs=source_runs, memo=self.plan_memo(project_id),
             steps=steps, packages=self.packages, publish_models=publish_models,
         )
+
+    def captured_plan(self, project_id: str) -> CapturedPlan:
+        """The saved plan of every step with the source of each value, for a review file. No compile is shared: one
+        that captures sources reuses no earlier work. Nothing is written to the Store."""
+        location = self.locations.named(project_id)
+        text = self._read_authored_snapshot(location, revision=None, declaration=None)
+        readers = self._base_readers(location, text)
+        externals: dict[str, bytes] = {}
+
+        def recorded(read: Callable[[str], bytes | None] | None) -> Callable[[str], bytes | None] | None:
+            if read is None:
+                return None
+
+            def reading(name: str) -> bytes | None:
+                if (data := read(name)) is not None:
+                    externals[name] = data
+                return data
+
+            return reading
+
+        files = readers.files
+        assert isinstance(files, ProjectFiles)
+        settle = _settling(
+            text, self.registries, project_id=location.project_id, store=text.store_path, files=files,
+            readers=replace(
+                readers, external=recorded(readers.external), figure_external=recorded(readers.figure_external),
+            ),
+            publish_models=False,
+        )
+        plan = compile_project(
+            text.project, self.registries, readers=settle.readers, capture_sources=True,
+            packages=package_problems(self.packages, text.root),
+        )
+        return CapturedPlan(settle(plan), text, externals)
 
     def _base_readers(self, location: ProjectFolderLocation, text: TextProject) -> BaseReaders:
         files = ProjectFiles(text.root, text.store_path, authority=self.root)

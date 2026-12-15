@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from feedbax.application.composition import BootstrapState
     from feedbax.contracts.project import Project
     from feedbax.contracts.project_resolution import ProjectDiagnostic
-    from feedbax.project_folder import SettledProjectPlan
+    from feedbax.project_folder import CapturedPlan, SettledProjectPlan
     from feedbax.contracts.refusal import Refusal, Refused
     from feedbax.web.services.project_plan import ProjectPlanRead
 
@@ -48,7 +48,10 @@ PROJECT_COMMANDS = {
         "check", "Check and advise on authored project files, or verify the Store or one result closure.",
         configure="configure_check_parser", backend=True,
     ),
-    "plan": ProjectCommand("project_plan", "Compile an authored text project for review."),
+    "plan": ProjectCommand(
+        "project_plan", "Compile an authored text project for review.",
+        configure="configure_plan_parser", execute="run_plan", backend=True,
+    ),
     "status": ProjectCommand(
         "project_plan", "Show saved project run and element states.",
         configure="configure_status_parser", execute="run_status", backend=True,
@@ -113,10 +116,35 @@ class CommandBackend:
         ``selectors`` name, as a step or by an element it holds, in every variant that has them (in ``variants`` only,
         when given) and the steps they read, or of every step when there are none. A selector that does not parse
         names no step. ``status`` hears what the read waits for."""
+        project = self.open_project(project_dir)
+        revision, steps = self._asked_steps(project, selectors, variants, status)
+        return self.state.project_plan.read(project, revision=revision, steps=steps, exact=True, status=status)
+
+    def compile_steps(
+        self, project_dir: Path, selectors: Sequence[str] = (), *, variants: Collection[str] | None = None,
+        status: Callable[[str], None] = lambda text: None,
+    ) -> SettledProjectPlan:
+        """The compiled plan of the project at or above ``project_dir``, of the steps `read_project` would read: no
+        saved result or job is read. The plan may hold other steps, already compiled."""
+        project = self.open_project(project_dir)
+        revision, steps = self._asked_steps(project, selectors, variants, status)
+        return self.state.project_folders.read_plan(project, revision=revision, steps=steps)
+
+    def captured_plan(
+        self, project_dir: Path, *, status: Callable[[str], None] = lambda text: None,
+    ) -> CapturedPlan:
+        """The plan of every step of the project at or above ``project_dir``, with the source of each value."""
+        project = self.open_project(project_dir)
+        status("Compiling every step with the sources of its values")
+        return self.state.project_folders.captured_plan(project)
+
+    def _asked_steps(
+        self, project: str, selectors: Sequence[str], variants: Collection[str] | None, status: Callable[[str], None],
+    ) -> tuple[str, set[tuple[str, str]] | None]:
+        """The saved revision, and the steps `read_project` reads of it: None for every step. ``status`` hears which."""
         from feedbax.jobs import counted, listed
         from feedbax.phases import mark
 
-        project = self.open_project(project_dir)
         before = self.state.project_folders.read_plan(project, revision=None, steps=())
         mark("open")
         authored_variants = {
@@ -125,7 +153,7 @@ class CommandBackend:
         }
         if not selectors and variants is None:
             status(f"Compiling every step ({len({name for authored in authored_variants.values() for name in authored.steps})})")
-            return self.state.project_plan.read(project, revision=before.revision, exact=True, status=status)
+            return before.revision, None
         steps = self._named_steps(authored_variants, selectors) if selectors else {
             (variant, name) for variant, authored in authored_variants.items() for name in authored.steps
         }
@@ -134,19 +162,7 @@ class CommandBackend:
             read = len({name for at in steps for _, name in before.plan.closure(at)} - set(asked))
             reads = f" and the {counted(read, 'step')} {'it reads' if len(asked) == 1 else 'they read'}" if read else ""
             status(f"Compiling {listed(asked)}{reads}")
-        return self.state.project_plan.read(
-            project, revision=before.revision, steps=steps, exact=True, status=status,
-        )
-
-    def compile_steps(self, project_dir: Path, selectors: Sequence[str]) -> SettledProjectPlan:
-        """The compiled plan of the project at or above ``project_dir``, of the steps ``selectors`` name and the steps
-        they read: no saved result or job is read."""
-        project = self.open_project(project_dir)
-        folders = self.state.project_folders
-        before = folders.read_plan(project, revision=None, steps=())
-        return folders.read_plan(
-            project, revision=before.revision, steps=self._named_steps(before.plan.variant_projects, selectors),
-        )
+        return before.revision, steps
 
     def _named_steps(self, authored_variants: Mapping[str, Project], selectors: Sequence[str]) -> set[tuple[str, str]]:
         """The steps ``selectors`` name, as a step or by an element it holds, in every variant that has them. A selector
@@ -308,6 +324,19 @@ def configure_selection(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--variant", action="append", help="Show this variant. Repeat to select more."
     )
+
+
+def configure_plan_parser(parser: argparse.ArgumentParser) -> None:
+    configure_selection(parser)
+    review = parser.add_mutually_exclusive_group()
+    review.add_argument("--out", type=Path, metavar="FILE", help="Write a JSON review Plan.")
+    review.add_argument(
+        "--check",
+        type=Path,
+        metavar="FILE",
+        help="Compare a saved Plan. Request drift exits 1.",
+    )
+    add_home_argument(parser)
 
 
 def configure_status_parser(parser: argparse.ArgumentParser) -> None:

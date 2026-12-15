@@ -1,8 +1,7 @@
 """Exercise native project tickets through the private and browser transports."""
 
 from base64 import b64encode
-from contextlib import ExitStack, chdir, redirect_stderr, redirect_stdout
-from io import StringIO
+from contextlib import ExitStack
 from pathlib import Path
 import subprocess
 import sys
@@ -11,7 +10,6 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from feedbax.cli import main
 from feedbax.contracts.base import sha256_bytes
 from feedbax.contracts.project_io import STUDIO_WRITE_LOCK_FILENAME, read_text_project_snapshot
 from feedbax.contracts.studio_project import StudioProjectRename
@@ -21,6 +19,7 @@ from feedbax.desktop.preferences import register_preferences
 from feedbax.jobs import PlanJobAttempts
 from feedbax.web.app import create_app
 from tests.support.checked_runs import whole_train_runs
+from tests.support.commands import command
 from tests.support.hang import HANG_SECONDS
 from tests.support.desktop_project_open import desktop_clients, ticket_result, write_train
 from tests.support.project_files import changing
@@ -119,12 +118,10 @@ def test_native_entry_opens_start_and_project_windows(tmp_path, monkeypatch, ser
     assert exchange(renewed_ticket["ticket"]).status_code == 422
 
 
-def _cli_request_id(root: Path) -> str:
-    out, err = StringIO(), StringIO()
-    with chdir(root), redirect_stdout(out), redirect_stderr(err):
-        code = main(["plan"])
-    assert code == 0, err.getvalue()
-    address, request_id = out.getvalue().split()
+def _cli_request_id(app, root: Path) -> str:
+    code, out, err = command(app.state, "plan", cwd=root)
+    assert code == 0, err
+    address, request_id = out.split()
     assert address == "train"
     return request_id
 
@@ -180,7 +177,7 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
     assert opened.status_code == 200, opened.text
     revision = opened.json()["snapshot"]["revision"]
     original_request = studio_request_id(project_id, revision)
-    assert original_request == _cli_request_id(repo)
+    assert original_request == _cli_request_id(app, repo)
     settled = app.state.project_folders.read_plan(project_id, revision=revision)
     assert settled.store_path == repo.resolve() / "local-results"
     assert not settled.store_path.exists()
@@ -202,7 +199,7 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
     assert read_text_project_snapshot(repo).revision == new_revision
     new_request = studio_request_id(project_id, new_revision)
     assert new_request != original_request
-    assert new_request == _cli_request_id(repo)
+    assert new_request == _cli_request_id(app, repo)
 
     assert select(repo)["project"] == selected["project"]
     alternate_case = repo.with_name(repo.name.swapcase())
@@ -237,7 +234,7 @@ def test_external_pin_authority(tmp_path, served):
     write_train(repo, pinned_base=Path("pinned-train.json"))
     project_id = folders.open_native_folder(repo)[0].snapshot.project_id
     run, = folders.read_plan(project_id, revision=None).plan.runs
-    assert run.request_id == _cli_request_id(repo)
+    assert run.request_id == _cli_request_id(app, repo)
 
     with changing(repo / "pinned-train.json"):
         (repo / "pinned-train.json").rename(tmp_path / "pinned-train.json")
@@ -484,7 +481,7 @@ def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path, 
     assert folder["project"] == issued["project"] and folder["folder"] == issued["folder"]
     url = f"/api/projects/{project_id}"
     snapshot = browser.get(f"{url}/open").json()["snapshot"]
-    request_id = _cli_request_id(repo)
+    request_id = _cli_request_id(app, repo)
     original_plan = app.state.project_folders.read_plan(project_id, revision=snapshot["revision"]).plan
     assert [run.request_id for run in original_plan.runs] == [request_id]
     raw = declaration.read_bytes()
@@ -500,7 +497,7 @@ def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path, 
     assert browser.post(f"{url}/rename", json=rename, headers=origin).status_code == 409
     refused_declaration = control.post("/_desktop/ticket", json=path_ticket)
     assert ticket_result(refused_declaration, state="refused")["fault"] == "project_invalid"
-    assert _cli_request_id(repo) == request_id
+    assert _cli_request_id(app, repo) == request_id
 
     other = repo / "other.feedbax"
     with changing(other):
@@ -516,7 +513,7 @@ def test_native_declaration_entry_and_rename_preserve_folder_and_plan(tmp_path, 
     reopened = browser.get(f"{url}/open").json()
     assert reopened["configuration"]["project"] == "other"
     assert reopened["snapshot"]["project_id"] == project_id
-    assert _cli_request_id(repo) == request_id
+    assert _cli_request_id(app, repo) == request_id
     assert app.state.project_folders.read_plan(project_id, revision=None).plan == original_plan
     reopened_ticket = ticket_result(control.post("/_desktop/ticket", json={"project_file": str(other)}))
     assert reopened_ticket["project"] == {
