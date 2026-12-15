@@ -20,6 +20,8 @@ from feedbax.orchestration import venue_history
 from feedbax.orchestration.session_jobs import SessionJobs
 from feedbax.orchestration.venue_history import VenueHistory
 from feedbax.web.api import jobs
+from feedbax.web.app import create_app
+from feedbax.web.services.remote_runs import StudioRemoteRuns
 from tests.support.hang import HANG_SECONDS
 
 SESSION = "6d1c2b8e-0000-4000-8000-000000000001"
@@ -151,6 +153,9 @@ class _Machines:
     def venue_log(self, job_id, *, start, limit, wait):
         return self.history.log(job_id, start, limit, wait)
 
+    def venue_run_events(self, job_id):
+        return StudioRemoteRuns.venue_run_events(cast(Any, SimpleNamespace(_history={None: self.history})), job_id)
+
 
 def test_a_machines_job_is_read_from_its_kept_log_and_a_waiting_read_returns_when_a_poll_keeps_more(
     tmp_path, monkeypatch,
@@ -180,6 +185,28 @@ def test_a_machines_job_is_read_from_its_kept_log_and_a_waiting_read_returns_whe
         tail = client.get(f"/api/jobs/{TRAIN}/log").json()
         assert tail["end"] == 16 + len(lines) and tail["text"].endswith("line 019999\n")
         assert tail["text"].startswith("line ") and len(tail["text"].encode()) == tail["end"] - tail["start"]
+
+
+def test_a_machines_run_keeps_its_events_by_its_id_once_the_machine_closed_and_an_unknown_run_is_refused(
+    tmp_path, inline_host,
+):
+    """Caught: the events of a run collected from a machine answered only while that machine is listed, mixed with
+    another run's, or empty for an id that names no run."""
+    session, host = _session(tmp_path)
+    for job, kind in ((TRAIN, "queued"), (EVALUATE, "queued"), (TRAIN, "assigned"), (TRAIN, "terminal")):
+        host.notice(job, kind)
+    session.poll()
+    app = create_app(projects_dir=tmp_path / "projects", host=inline_host)
+    with TestClient(app) as client:
+        app.state.remote_runs = _Machines(VenueHistory(session.history.driver))
+        events = client.get(f"/api/jobs/{TRAIN}/events")
+        assert events.status_code == 200, events.text
+        shown = events.json()["events"]
+        assert [(event["job_id"], event["kind"], event["venue"]["stream_id"]) for event in shown] == [
+            (TRAIN, kind, "stream") for kind in ("queued", "assigned", "terminal")
+        ]
+        unknown = client.get("/api/jobs/unknown/events")
+        assert (unknown.status_code, unknown.json()["refusals"]) == (422, [{"code": "job_missing", "job": "unknown"}])
 
 
 def test_log_events_mirrored_before_logs_were_kept_become_each_jobs_kept_log(tmp_path):
