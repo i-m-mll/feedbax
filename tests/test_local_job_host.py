@@ -40,6 +40,12 @@ def _exited(client: HostClient) -> bool:
     return not serving_at(client.root).running()
 
 
+def _wait_until_ended(client: HostClient, workers: list[int]) -> None:
+    """Wait for the Host to exit and for `workers` to end. A Host whose files are being removed answers no reads, so its
+    events are not followed meanwhile, as `wait_until` would."""
+    asyncio.run(wait_until_async(lambda: _exited(client) and all(_ended(pid) for pid in workers)))
+
+
 def _ended(pid: int) -> bool:
     # A worker of a Host in this process is a child of this process, and stays a zombie of it once ended.
     try:
@@ -793,8 +799,27 @@ def test_a_host_whose_root_is_removed_exits_with_its_workers(local_host, tmp_pat
         local_host.root.rename(tmp_path / "garbage")
     else:
         shutil.rmtree(local_host.root, ignore_errors=True)
-    assert wait_until(lambda: _exited(local_host) and all(_ended(pid) for pid in workers))
+    _wait_until_ended(local_host, workers)
     shutil.rmtree(tmp_path / "garbage", ignore_errors=True)
+
+
+@pytest.mark.parametrize("database", ["gone", "replaced"])
+def test_a_host_whose_database_is_removed_exits_with_its_workers(local_host, tmp_path, database):
+    """The Host makes a running job's missing delivery folder again, so a deletion of the root can find a folder it had
+    emptied filled, and leave the root without its database. Caught: the Host and its workers ran on there
+    ([issue:19c7ae7])."""
+    job, workers = _started_with_a_live_job(local_host, tmp_path)
+    root = local_host.root
+    if database == "gone":
+        delivery = root / "deliveries" / job.id
+        delivery.rename(tmp_path / "delivery")
+        assert wait_until(delivery.exists)
+        (root / "host.sqlite").unlink()
+    else:
+        shutil.copyfile(root / "host.sqlite", root / "copy")
+        (root / "copy").rename(root / "host.sqlite")
+    _wait_until_ended(local_host, workers)
+    assert root.exists()
 
 
 def test_a_host_whose_worker_folders_go_before_its_root_lasts_until_the_root_does(local_host, tmp_path):
@@ -814,7 +839,7 @@ def test_a_host_whose_worker_folders_go_before_its_root_lasts_until_the_root_doe
         assert wait_until(lambda: job_row(local_host, later.id, "succeeded"))
         assert job_row(local_host, job.id, "running")
         local_host.root.rename(tmp_path / "garbage")
-        assert wait_until(lambda: _exited(local_host) and _ended(busy))
+        _wait_until_ended(local_host, [busy])
     finally:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(busy, signal.SIGKILL)
