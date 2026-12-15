@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from functools import cached_property
 from graphlib import CycleError, TopologicalSorter
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from pydantic import BaseModel, JsonValue, ValidationError
+from pydantic_core import to_json
 
 from feedbax.analysis.operation_inputs import OperationParametersInvalid
 from feedbax.contracts.identity import read_payload
@@ -83,11 +83,11 @@ from feedbax.contracts.request_specs import (
     RequestSpec,
     SynthesisRequestSpec,
 )
-from feedbax.contracts.rollout import ROLLOUT_TYPE, STATES_SCHEMA, RolloutParameters
+from feedbax.contracts.rollout import ROLLOUT_TYPE, STATES_SCHEMA
 from feedbax.contracts.retained_state import STATE_FIELD, state_component_indices
 from feedbax.planner.trial_names import TrialValueNames
 from feedbax.contracts.table_document import TABLE_ROLE, TableBindingError, TableDocument, TablePort, validate_table_bindings
-from feedbax.plugins.declarations import UnknownDeclaration, missing_declaration
+from feedbax.plugins.declarations import ResolvedDeclaration, UnknownDeclaration, missing_declaration
 
 if TYPE_CHECKING:
     from feedbax.analysis.operations import OperationRegistry, RegisteredOperation
@@ -155,6 +155,15 @@ type _ModelAddressChoices = Callable[
     [str, PlannedInput | None, PlannedInput, RegisteredOperation, str, ModelSelector, InputDriver | None],
     tuple[tuple[JsonValue, str], ...],
 ]
+
+
+class SharedAnalysis(Protocol):
+    """Work that depends on the resolved Analysis alone, computed once for the rows that resolve to equal ones; ``key``
+    names the work within it."""
+
+    def __call__[T](self, key: tuple[str, ...], compute: Callable[[], T]) -> T: ...
+
+
 type ModelSelectorChoices = dict[str, dict[str, tuple[tuple[JsonValue, str], ...]]]
 
 
@@ -297,12 +306,16 @@ class DatasetStepSource:
     """The producing step as a figure names it."""
     items: FieldItems | None = None
     """Which of an Evaluate producer's outputs hold each field of its ``states``."""
+    condition: str | None = None
+    """What a rollout Evaluate producer's ``condition`` label holds."""
 
-    @cached_property
-    def rollout(self) -> RolloutParameters:
-        """The rollout parameters of an Evaluate producer, read once for every row and binding that reads it."""
-        assert isinstance(self.spec, EvaluationRequestSpec)
-        return read_payload(RolloutParameters, self.spec.params)
+
+def _operation_spec(
+    registered: ResolvedDeclaration[RegisteredOperation], element: OperationElement,
+) -> tuple[BaseModel, AnalysisRequestSpec]:
+    """An operation's settings, read by its declared model, and the request spec that states them."""
+    params = registered.value.parameter_model.model_validate(element.params)
+    return params, AnalysisRequestSpec(analysis_type=registered.key, params=params.model_dump(mode="json"))
 
 
 class _Lowerer:
@@ -323,9 +336,11 @@ class _Lowerer:
         model_address_choices: _ModelAddressChoices,
         objective_bound: bool,
         keep: bool,
+        shared: SharedAnalysis,
     ):
         self.key = key
         self.keep = keep
+        self.shared = shared
         self.document_ids = document_ids
         self.document_pointers = document_pointers
         self.read_document = read_document
@@ -344,6 +359,8 @@ class _Lowerer:
         self.model_address_choices = model_address_choices
         self.model_selector_choices: ModelSelectorChoices = {}
         self.elements: dict[str, list[PlannedElement]] = {}
+        self.dataset_inputs: dict[bytes, _DatasetInput] = {}
+        """Each dataset an element reads, by the source it names."""
         self.figures: dict[str, FigureDocument] = {}
         self.encoded: list[EncodedRequest] = []
         self.problems: list[ProjectDiagnostic] = []
@@ -429,7 +446,14 @@ class _Lowerer:
         source: DatasetSource,
         path: str,
     ) -> _DatasetInput:
-        """The bindings of a dataset input, its port, and the labelled entries the stacked dataset holds."""
+        """The bindings of a dataset input, its port, and the labelled entries the stacked dataset holds, derived once
+        for the elements that read it."""
+        key = to_json(source)
+        if (known := self.dataset_inputs.get(key)) is None:
+            known = self.dataset_inputs[key] = self._derived_input(source, path)
+        return known
+
+    def _derived_input(self, source: DatasetSource, path: str) -> _DatasetInput:
         if isinstance(source, OperationDataset):
             requests = None if source.unresolved else self.elements.get(source.element)
             if not requests:
@@ -662,12 +686,11 @@ class _Lowerer:
                         named[coord.value_id] = LabelName(coord.value_id, sweep_value_name(coord), kind="row")
                 if binding.producer is None or (evaluation := self.datasets.get(binding.producer)) is None:
                     continue
-                spec, name = evaluation.spec, evaluation.name
-                if isinstance(spec, EvaluationRequestSpec) and spec.evaluation_type == ROLLOUT_TYPE:
-                    params = evaluation.rollout
+                name = evaluation.name
+                if evaluation.condition is not None:
                     if name.label is None:
                         name = replace(evaluation.step, key=name.key, kind=name.kind)
-                    names.setdefault("condition", {}).setdefault(params.condition_id(), name)
+                    names.setdefault("condition", {}).setdefault(evaluation.condition, name)
                 names.setdefault(MEMBER, {}).setdefault(binding.member.key, name)
         return names
 
@@ -1053,7 +1076,7 @@ class _Lowerer:
                 if not isinstance(port, DatasetPort) and role in element.inputs
             }
             try:
-                params = registered.value.parameter_model.model_validate(element.params)
+                params, spec = self.shared(("operation", name), lambda: _operation_spec(registered, element))
             except ValidationError:
                 self._collect_model_choices(name, element, registered.value, inputs, None)
                 raise
@@ -1089,7 +1112,6 @@ class _Lowerer:
                 if (grouped := self._groups(role, port.takes, inputs[role], params, f"inputs.{role}")) is not None
             }
             names = self._names(inputs)
-            spec = AnalysisRequestSpec(analysis_type=registered.key, params=params.model_dump(mode="json"))
             keep = self.keep if element.keep is None else element.keep
 
             def omits(invocations: Iterable[Mapping[str, _DatasetInput]]) -> bool:
@@ -1203,9 +1225,9 @@ class _Lowerer:
                 validation_path = figure_path + ".settings"
                 settings = registration.settings_model.model_validate(reference.settings)
                 validation_path = figure_path
-                figure = registration.function(settings)
+                figure = self.shared(("figure", name), lambda: registration.function(settings))
             else:
-                figure = read_payload(StoredFigureDocument, element.figure).lower()
+                figure = self.shared(("figure", name), lambda: read_payload(StoredFigureDocument, element.figure).lower())
         except ValidationError as error:
             for failure in validation_failures(error):
                 location = failure.loc
@@ -1274,18 +1296,19 @@ def lower_analyze(
     task_trial_fields: _TaskTrialFields,
     model_state_field: _ModelStateField,
     model_address_choices: _ModelAddressChoices,
+    shared: SharedAnalysis,
 ) -> tuple[
     dict[ElementKey, PlannedElement], list[EncodedRequest], list[ProjectDiagnostic], dict[str, FigureDocument],
     dict[str, DatasetPort], dict[str, dict[str, DatasetPort]], bool, ModelSelectorChoices,
 ]:
     lower = _Lowerer(
         key, document_ids, document_pointers, read_document, step_inputs, datasets, upstream, operations, regions,
-        figure_templates, task_trial_fields, model_state_field, model_address_choices, objective_bound, keep,
+        figure_templates, task_trial_fields, model_state_field, model_address_choices, objective_bound, keep, shared,
     )
     lower.problems.extend(document_problems)
     try:
         # Each figure validates below so a bad figure leaves its siblings plannable.
-        document = AnalysisDocument[JsonValue].model_validate(payload)
+        document = shared(("document",), lambda: AnalysisDocument[JsonValue].model_validate(payload))
     except ValidationError as error:
         for failure in validation_failures(error):
             location = failure.loc

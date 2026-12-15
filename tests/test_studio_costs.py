@@ -1267,6 +1267,64 @@ def test_analyze_rows_of_one_producer_decode_its_request_and_offer_its_model_cho
     assert many == once
 
 
+_ANALYZE_ROW_WORK = (
+    "feedbax.contracts.identity:read_payload",
+    "feedbax.contracts.request_identity:_shared_item",
+    "feedbax.contracts.rollout:RolloutParameters.condition_id",
+    "feedbax.contracts.figure_document:StoredFigureDocument.lower",
+    "feedbax.planner.project_analyze:_operation_spec",
+)
+"""What an Analyze row reads of its producer's decoded request and of its own document."""
+
+
+def test_an_analyze_row_reads_nothing_again_that_its_producers_seed_does_not_change(first_compile):
+    """Caught: an Analyze row reading its document, or its producer's edits, again because the producer's seed differs.
+
+    Varies the rows asked, by their seeds; the rest of the project, by steps not asked; and history, by an earlier
+    compile in the process."""
+    from tests.support.compile_projects import many_models
+
+    def compile_step(project: Project, step: str) -> Counter[str]:
+        with counting(*_ANALYZE_ROW_WORK) as counts:
+            assert not compile_project(project, application_registries(), steps=[("default", step)]).diagnostics
+        return Counter({name: count.calls for name, count in counts.derivations.items()})
+
+    def work(seeds: int, steps: int = 1, earlier: int = 0) -> dict[str, int]:
+        project = many_models(steps, 1, seeds, 2)
+        calls = []
+        for step in ("velocity-0", "evaluate-0"):
+            first_compile()
+            for masses in range(3, 3 + earlier):
+                compile_project(many_models(1, 1, 1, masses), application_registries())
+            calls.append(compile_step(project, step))
+        analyzed, evaluated = calls
+        return {name: analyzed[name] - evaluated[name] for name in analyzed}
+
+    # Builds the application's registries, which a compile does not repeat.
+    compile_project(many_models(1, 1, 1, 1), application_registries())
+    small = work(1)
+    assert all(small.values()), small
+    assert work(4) == small
+    assert work(1, steps=3) == small
+    later = work(1, earlier=1)
+    assert all(later[name] <= small[name] for name in small), (small, later)
+
+
+def test_producers_decode_to_one_value_for_each_edit_they_share(first_compile):
+    """Caught: each decoded Evaluate request holding its own copy of the Task and Set edits its siblings also make."""
+    from tests.support.compile_projects import many_models
+
+    plan = compile_project(many_models(1, 1, 2, 2), application_registries())
+    first_compile()
+    specs = [decode_request(data, plan.documents.__getitem__).spec for request, data in plan.requests.items()
+             if request.startswith("evaluate:")]
+    variations = [spec.params["variation"] for spec in specs]
+    assert len(specs) == 4
+    assert len({id(variation) for variation in variations}) == 2
+    tasks = [edit for variation in variations for edit in variation if edit["path"] == "task"]
+    assert len(tasks) == 4 and len({id(edit) for edit in tasks}) == 1
+
+
 def test_train_rows_that_share_their_trial_documents_encode_them_once(first_compile):
     """Caught: a Train row encoding the trial documents an earlier row of the compile already encoded."""
     projected = Derivation(encode, key=lambda arguments: type(arguments["value"]))
