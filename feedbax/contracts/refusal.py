@@ -1114,10 +1114,6 @@ class MachineApprovalUnavailable(
     pass
 
 
-class ReplayStartAfterBoundary(Refusal, code="replay_start_after_boundary", text="Replay start follows its boundary."):
-    pass
-
-
 class PlanHasNoStep(Refusal, code="plan_has_no_step", text="The plan has no such step."):
     """``at.variant`` and ``at.step`` are the step asked for."""
 

@@ -151,6 +151,10 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
     def log(body: wire.Log):
         return answer(lambda: {"log": owner.venue_log(body.job_id, start=body.start, limit=body.limit, wait=body.wait)})
 
+    @app.post(ROUTE + "/run-events", include_in_schema=False)
+    def run_events(body: wire.Job):
+        return answer(lambda: wire.RunEvents(events=owner.venue_run_events(body.job_id)))
+
     @app.post(ROUTE + "/history", include_in_schema=False)
     def history(body: wire.History):
         return answer(lambda: owner.venue_history(

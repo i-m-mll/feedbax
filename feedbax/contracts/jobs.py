@@ -100,9 +100,17 @@ class StudioTrainCheckpointSource(StrictModel):
     completed_updates: int = Field(ge=0)
 
 
-class StudioSavedTrainAttempt(StrictModel):
+class StudioRunAttempt(StrictModel):
+    """What a run's commands read of one of its attempts."""
+
     job_id: str
     status: JobStatus
+    target: AttemptTarget = Field(default=LOCAL_TARGET, exclude_if=lambda value: value == LOCAL_TARGET)
+    """Where the attempt runs or ran; absent for this Mac."""
+    allowed_actions: list[JobAction] = Field(default_factory=list, exclude_if=lambda value: not value)
+
+
+class StudioSavedTrainAttempt(StudioRunAttempt):
     reason: str | None
     progress: JobProgress | None
     successful_receipt: JobReceipt | None
@@ -246,6 +254,8 @@ class StudioSavedEvaluationRow(StudioPlanEvaluationRow):
     checkpoint_attempt: StudioEvaluationCheckpointAttempt | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    attempt: StudioRunAttempt | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The run's latest attempt."""
 
 
 class StudioStepTrials(StrictModel):

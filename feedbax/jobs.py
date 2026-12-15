@@ -34,6 +34,7 @@ from feedbax.contracts.jobs import (
     JobError,
     JobOutcome,
     JobProgress,
+    JobAction,
     JobReceipt,
     JobStatus,
     StopMode,
@@ -355,6 +356,7 @@ class PlanJobAttempt:
     request_id: RequestId | None = None
     revision: str | None = None
     target: AttemptTarget = LOCAL_TARGET
+    allowed_actions: tuple[JobAction, ...] = ()
     guard: GuardViolation | None = None
     """The guard a failed Train attempt did not meet."""
     trash: ObjectInTrash | None = None
@@ -617,7 +619,7 @@ class PlanJobReader:
                 metric_names=metric_names if receipt is not None else (),
                 metric_problem=(job.get("progress") or {}).get("metric_problem"),
                 request_id=request_id, revision=job["data"].get("revision"),
-                target=attempt_target(job["data"].get("target")),
+                target=attempt_target(job["data"].get("target")), allowed_actions=_allowed_actions(job),
                 guard=_guard_violation(job),
                 differs=tuple((job.get("outcome") or {}).get("differs", ())) if succeeded else (),
                 trash=failure if isinstance(failure, ObjectInTrash) else None,
@@ -3167,6 +3169,15 @@ def can_resume_job(job: dict[str, Any]) -> bool:
     )
 
 
+def _allowed_actions(job: dict[str, Any]) -> tuple[JobAction, ...]:
+    """What can be done to ``job``, from its row alone."""
+    if job["state"] == "stopping":
+        return ("force",)
+    if job["state"] in _LIVE_STATES:
+        return ("checkpoint", "force") if job["request"].startswith("train:") else ("force",)
+    return ("resume",) if can_resume_job(job) else ()
+
+
 def _is_studio_submission(submission: dict[str, Any]) -> bool:
     record = submission["record"]
     return (
@@ -3499,7 +3510,9 @@ def _held_plan_attempt(view: ResultView, request: RequestId) -> PlanJobAttempt |
     except (OSError, ValueError) as error:
         status, reason = unread_status(unread(error, "The run's held checkpoint is unreadable."))
         return PlanJobAttempt(tip.sha256, status, None, None, reason, None, request_id=request, host_job=False)
-    return PlanJobAttempt(attempt, JobStatus.STOPPED, None, None, None, None, request_id=request, host_job=False)
+    return PlanJobAttempt(
+        attempt, JobStatus.STOPPED, None, None, None, None, request_id=request, host_job=False, allowed_actions=("resume",),
+    )
 
 
 def _retained_plan_attempt(
@@ -3686,13 +3699,6 @@ def _project_activity(
         outcome = None
     else:
         status, reason = job_status(job, result=result)
-    resumable = can_resume_job(job)
-    if state == "stopping":
-        actions = ["force"]
-    elif state in _LIVE_STATES:
-        actions = ["checkpoint", "force"] if job["request"].startswith("train:") else ["force"]
-    else:
-        actions = ["resume"] if resumable else []
     return StudioActivityJob(
         job_id=job["id"],
         project_id=job["project"],
@@ -3704,8 +3710,8 @@ def _project_activity(
         status=status,
         phase=job_phase(job),
         reason=reason,
-        can_resume=resumable,
-        allowed_actions=actions,
+        can_resume=can_resume_job(job),
+        allowed_actions=list(_allowed_actions(job)),
         seen=seen,
         earlier_definition=earlier_definition,
         actor=actor,

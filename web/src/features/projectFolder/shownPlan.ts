@@ -194,8 +194,8 @@ export function planWithKeptResults(structure: StudioPlanStructure, last: Studio
       evaluations: planned.evaluations?.map((row) => {
         const was = evaluations.get(keyId(row.key));
         if (!was || !kept(row.key)) return row;
-        const { status, reason, can_run, result, previous, checkpoint_attempt } = was;
-        return { ...row, status, reason, can_run, result, previous, checkpoint_attempt };
+        const { status, reason, can_run, result, previous, checkpoint_attempt, attempt } = was;
+        return { ...row, status, reason, can_run, result, previous, checkpoint_attempt, attempt };
       }),
       analysis_elements: planned.analysis_elements?.map((element) => {
         const was = elements.get(elementId(element));

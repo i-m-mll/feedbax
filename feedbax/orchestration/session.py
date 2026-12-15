@@ -285,10 +285,10 @@ class LiveSession(NamedTuple):
     """``approved``: an approved opening with no session record yet."""
 
 
-RECORDS_VERSION = 3
+RECORDS_VERSION = 4
 """The controller database's `user_version`: 1 once its mirrored `log` events are kept logs, 2 once each custody record
 says whether it has ended (`recorded_held`), 3 once an approved opening's failure and ended rows are on its delegation
-(`DELEGATION_SHOWN`)."""
+(`DELEGATION_SHOWN`), 4 once its events are indexed by job."""
 
 JOURNAL_INDEXES = f"""
     CREATE INDEX IF NOT EXISTS session_delegations_unsubmitted ON session_delegations(session)

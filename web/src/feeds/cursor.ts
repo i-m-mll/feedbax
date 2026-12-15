@@ -21,6 +21,7 @@ export const streamAfter = (cursor: StudioCursor) => `${cursor.instance}:${curso
 export const isAfter = (cursor: StudioCursor, held: StudioCursor) =>
   cursor.instance === held.instance && cursor.position > held.position;
 
-/** The earlier of two cursors of one process; of two processes, `next`, which a newer read gave. */
+/** The earlier of two cursors of one process, `held` itself when they are equal; of two processes, `next`, which a
+ * newer read gave. */
 export const earlier = (held: StudioCursor | null, next: StudioCursor) =>
-  held && isAfter(next, held) ? held : next;
+  held && held.instance === next.instance && held.position <= next.position ? held : next;
