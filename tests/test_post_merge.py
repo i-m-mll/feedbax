@@ -115,10 +115,10 @@ def test_more_moves_of_develop_than_hook_runs_is_filed_once(root, tmp_path):
     post_merge.serve(test_job, root, lambda run: None)
     now = time.time() + 7200
     base = run_git(root, "rev-parse", "HEAD")
-    merge(root, "recorded", now - 3600)
+    recorded = merge(root, "recorded", now - 3600)
     missing = merge(root, "missing", now - 1800)
-    merge(root, "recent", now - 10)
-    test_job.hooks.write_text(f'{{"time": {now - 3597}}}\n')
+    recent = merge(root, "recent", now - 10)
+    test_job.hooks.write_text(f'{{"time": {now - 3597}, "commit": "{recorded}"}}\n')
 
     for _ in range(2):
         post_merge.serve(test_job, root, lambda run: None, now=lambda: now)
@@ -127,9 +127,15 @@ def test_more_moves_of_develop_than_hook_runs_is_filed_once(root, tmp_path):
         f"develop moved 2 times in {base[:9]}..{missing[:9]}, and the post-merge hook recorded 1 runs for them.",
     )]
     with test_job.hooks.open("a") as hooks:
-        hooks.write(f'{{"time": {now + 5}}}\n')
+        hooks.write(f'{{"time": {now + 5}, "commit": "{recent}"}}\n')
     post_merge.serve(test_job, root, lambda run: None, now=lambda: now + post_merge.RECORD_GRACE_SECONDS)
     assert len(ledger.filed) == 1
+
+
+def test_moves_within_one_second_of_each_other_are_matched_to_their_own_hook_runs():
+    first, _, third, _ = moves = [post_merge.Movement(name, at) for name, at in zip("abcd", (100, 100, 101, 102))]
+    assert post_merge.missed(moves, ["a", "b", "c"], first, 103) == (None, third)
+    assert post_merge.missed(moves, ["a", "c"], first, 103) == (post_merge.Missed(first, third, 2, 1), third)
 
 
 def test_the_private_checkout_is_at_the_run_commit_and_the_root_is_untouched(root, tmp_path):
