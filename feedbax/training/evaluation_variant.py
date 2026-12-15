@@ -104,6 +104,12 @@ def validate_evaluation_source(graph: GraphSpec, components: ComponentRegistry) 
         raise CannotRun(pointer(("inputs", "subject", *problem.path)), problem.reason)
 
 
+def _holds_learned_values(name: str, node: ComponentSpec, components: ComponentRegistry) -> bool:
+    from feedbax.compiler.checkpoint_fit import learned_shapes, may_hold_learned_values
+
+    return may_hold_learned_values(node, components) and bool(learned_shapes(name, node, components))
+
+
 def _public_input_ports(ports):
     return [name for name in ports if not is_trial_binding(name)]
 
@@ -233,12 +239,22 @@ def _resolve_evaluation_variant(
                         raise ValueError(f"added owner {component.type!r} has no qualified declaration")
                 case ["nodes", name], ("remove" | "replace"):
                     node = current.nodes.get(name)
-                    if node is None or not is_generated_attachment_node(name, node.type):
-                        raise ValueError("Expected a generated Model attachment occurrence")
-                    if patch.op == "replace":
+                    if node is None:
+                        raise ValueError("The edit must name a component of the Model")
+                    if is_generated_attachment_node(name, node.type):
+                        if patch.op == "replace":
+                            target = ComponentSpec.model_validate(patch.value)
+                            if target.type != node.type or target.revision not in {None, node.revision}:
+                                raise ValueError("An attachment field edit must retain its component type and revision")
+                    elif _holds_learned_values(name, node, components):
+                        raise ValueError("The component holds learned values")
+                    elif patch.op == "replace":
                         target = ComponentSpec.model_validate(patch.value)
-                        if target.type != node.type or target.revision not in {None, node.revision}:
-                            raise ValueError("An attachment field edit must retain its component type and revision")
+                        facts = component_model_facts(target, components)
+                        if facts is None or facts.states is None or not facts.checkpointable:
+                            raise ValueError(f"replacement component {target.type!r} has no qualified declaration")
+                        if _holds_learned_values(name, target, components):
+                            raise ValueError("The component needs learned values")
                 case ["nodes", name, "input_ports"], "replace":
                     node = current.nodes.get(name)
                     if (

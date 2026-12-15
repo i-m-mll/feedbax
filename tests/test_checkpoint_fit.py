@@ -78,13 +78,13 @@ def test_a_build_that_raises_under_the_trace_is_the_reason(monkeypatch):
     original = builders.build_component
 
     def build(name, node_type, params, **context):
-        if params.get("hidden_size") == 6:
-            raise ValueError("no GRU of size 6")
+        if params.get("hidden_size") == 5:
+            raise ValueError("no GRU of size 5")
         return original(name, node_type, params, **context)
 
     monkeypatch.setattr(builders, "build_component", build)
-    problem = _problem(_variant(_data(), lambda components: _hidden(components, 6)))
-    assert (problem.model_address.element.id, problem.detail) == ("cell", "no GRU of size 6")
+    problem = _problem(_variant(_data(), lambda components: _hidden(components, 5)))
+    assert (problem.model_address.element.id, problem.detail) == ("cell", "no GRU of size 5")
 
 
 def test_a_plan_without_a_changed_learned_owner_makes_no_jax_call(monkeypatch):

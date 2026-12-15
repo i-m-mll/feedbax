@@ -37,7 +37,7 @@ from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.identity import content_digest, content_key, optional_digest, read_payload
 from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE, LOADED_MODEL_SCHEMA_ID, ImportedModelSource
 from feedbax.contracts.model_address import AttachmentElement, ComponentElement, FieldElement, ModelAddress
-from feedbax.contracts.model_attachment import MODEL_ATTACHMENTS, MODEL_DIFFERENCE_BATCHES, ModelDifference, SetField
+from feedbax.contracts.model_attachment import AttachmentDifference, MODEL_ATTACHMENTS, MODEL_DIFFERENCE_BATCHES, ModelDifference, SetField
 from feedbax.contracts.matrix_core import apply_stored_patch_in_place, apply_value_patch_in_place
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.model_document import ModelDocument
@@ -58,9 +58,9 @@ from feedbax.contracts.operation import DatasetPort, ModelSelector
 from feedbax.contracts.step_kinds import DEFINITION, STEP_KINDS, InputRole, Role
 from feedbax.contracts.studio_place import StudioTaskStart, authored_task_link_path, path_parts, task_start, variation_targets
 from feedbax.contracts.project import (
-    DifferenceNotApplied, Differences, Document, DocumentReference, InlineBase, LoadedModelDocument, Payload, Project, RootDocument, Step,
+    Differences, Document, DocumentReference, InlineBase, LoadedModelDocument, Payload, Project, RootDocument, SetDocumentValue, Step,
     StepBase, StepKind,
-    apply_differences, base_chain, diff, json_pointer_parts, member_name, nearest_shared_base, step_keep,
+    apply_differences, base_chain, diff, json_pointer_parts, member_name, step_keep,
     step_kept_outputs, step_lineage_reads, step_set_fields,
     step_text, value_at,
 )
@@ -599,8 +599,6 @@ class PlannedRow:
     document_uses: frozenset[str] = field(default=frozenset(), kw_only=True)
     # Documents an Evaluate row reads through its subject run rather than naming them.
     followed_documents: frozenset[str] = field(default=frozenset(), kw_only=True)
-    # The Model document an Evaluate row names, and its subject run's Model document.
-    evaluated_model: tuple[str, str] | None = field(default=None, kw_only=True)
     train: TrainFacts | None = field(default=None, kw_only=True)
     resolved: bool = field(default=True, kw_only=True)
     """Whether the row's definition resolves; one whose own patches or documents are refused has none."""
@@ -2022,10 +2020,10 @@ EVALUATION_TASK = "payload.trial_documents.task"
 
 @dataclass(frozen=True)
 class _EvaluationModel:
-    """The differences an Evaluate step's Model document applies to its subject run's model."""
+    """The Model document an Evaluate step names, which it runs with its subject's values."""
 
     document: str
-    differences: Differences
+    model: ModelDocument
 
 
 def _model_differences(payload: Payload) -> tuple[Payload, tuple[ModelDifference, ...]]:
@@ -2135,14 +2133,34 @@ def _producer_model_definition(
     return replace(definition, payload=payload, sources=MappingProxyType(sources))
 
 
+def _component_label(model: ModelDocument, path: tuple[str, ...]) -> str:
+    """The component at ``path`` of a lowered graph by its label, after those of the composites that hold it."""
+    names = []
+    interior = model.interior
+    for key in path:
+        if (component := interior.components.get(key)) is None:
+            break
+        names.append(component.name)
+        if component.kind != "composite":
+            break
+        interior = component.interior
+    return " · ".join(names)
+
+
 def _refused_difference(
     model: _EvaluationModel, trained: ModelDocument, components: ComponentRegistry, functions,
     source_graph: GraphSpec | None,
 ) -> ModelAddress | None:
-    """Address the first of an Evaluate Model document's differences that the trained model refuses on its own."""
+    """Address the first member of an Evaluate's Model that the trained model's graph cannot change to on its own."""
     from feedbax.compiler.model_attachment import lower_evaluate_attachments
 
-    for at, difference in model.differences.items():
+    stored, named = (
+        StoredModelDocument.from_lowered(item, components).model_dump(mode="json", exclude_unset=True)
+        for item in (trained, model.model)
+    )
+    for at, difference in diff(stored, named, keyed_collection=_MODEL_COLLECTION).items():
+        if not isinstance(difference, SetDocumentValue):
+            continue
         try:
             evaluated = _model_with_stored_differences(trained, {at: difference}, components)
             lower_evaluate_attachments(
@@ -5001,19 +5019,10 @@ class _Compiler:
             bound_members = to_json(tuple(
                 (role, binding.member.model_dump(mode="json")) for role, binding in sorted(bound_inputs.items())
             )) if document_inputs else member
-            model_lineage = ()
-            if kind == "evaluate" and (document := document_ids.get(EVALUATION_MODEL)) is not None:
-                authored = self.variants[key.variant].documents
-                names = (document, *(source.document for source in source_models if source and source.document))
-                model_lineage = tuple(base_chain(authored, name) for name in names)
-                if reader is not None:
-                    for chain in model_lineage:
-                        for name in chain:
-                            reader(name)
             lowering_stamp = (
                 _RowLoweringStamp(kind, sha256_bytes(to_json((
                     payload, tuple(sorted(document_ids.items())), tuple(sorted(document_pointers.items())),
-                    source_stamp, model_lineage, tuple(entry.model_dump(mode="json") for entry in row.task_additions),
+                    source_stamp, tuple(entry.model_dump(mode="json") for entry in row.task_additions),
                     objective.authored.model_dump(mode="json") if objective is not None else None,
                     printed_names,
                 ))), bound_members)
@@ -5346,8 +5355,7 @@ class _Compiler:
         """Lower an Evaluate step's own Model and Task documents against its subject run's.
 
         The Task slot becomes the task replacement ahead of the authored variation, or nothing when it is the
-        subject's task. The Model slot becomes the differences of its content from the nearest document it
-        shares with the subject run's Model document.
+        subject's task. The Model slot is the Model that runs.
         """
         slots = payload.get("trial_documents", {})
         payload = {name: value for name, value in payload.items() if name != "trial_documents"}
@@ -5369,24 +5377,15 @@ class _Compiler:
         model = None
         if "model" in slots:
             name = document_ids.get(EVALUATION_MODEL)
-            subject = model_source.document
-            documents = self.variants[key.variant].documents
-            if subject is not None:
-                for member in base_chain(documents, subject):
-                    read(member)
             content = slots["model"]
             if name is None or not isinstance(content, dict):
                 return problem(EVALUATION_MODEL, "Name a Model document.")
-            shared = nearest_shared_base(documents, subject, name) if subject is not None else None
-            if shared is None:
-                detail = f"Shares no document with {member_name(documents, subject)}." if subject else "Requires a subject Model document."
-                return replace(problem(EVALUATION_MODEL, detail), code=ResolutionCode.BAD_REFERENCE)
-            base = compose_document(read, shared, regions=self.regions)
-            if isinstance(base, ProjectDiagnostic):
-                return replace(base, step=key.step, row=key.row, variant=key.variant)
-            assert isinstance(base.payload, dict)
-            if differences := diff(base.payload, content, keyed_collection=_MODEL_COLLECTION):
-                model = _EvaluationModel(name, differences)
+            try:
+                named = read_payload(StoredModelDocument, content).lower(self.registries.components)
+            except ValueError as error:
+                return problem(EVALUATION_MODEL, diagnostic_detail(error))
+            if named != model_source.model:
+                model = _EvaluationModel(name, named)
         params = payload.get("params")
         has_task_slot = "task" in slots or bool(task_additions)
         if payload.get("evaluation_type") != ROLLOUT_TYPE or not isinstance(params, dict):
@@ -5452,7 +5451,7 @@ class _Compiler:
         result = self.lower_evaluate_trials(
             key, varied, reference, model_source, settings=settings, set_origins=set_origins,
             task_origins=task_origins, authored_task=authored_task, read=read, objective=objective, task_labels=task_labels,
-            fields=fields,
+            fields=fields, display=model.model if model is not None else None,
         )
         # Derived Model patches append to an ordered copy. Report a Task
         # refusal at the original named edit without changing request encoding.
@@ -5593,19 +5592,7 @@ class _Compiler:
                 payload = {name: value for name, value in payload.items() if name != "trial_documents"}
                 if not isinstance(slots, dict) or slots.keys() != {"model"}:
                     raise ValueError("A Loaded Model rollout takes its Task from its Task input.")
-                name = resolved.document_ids.get(EVALUATION_MODEL)
-                shared = (
-                    nearest_shared_base(documents, navigation.document, name)
-                    if name is not None and not navigation.unresolved and navigation.pointer is None else None
-                )
-                if shared is None or not isinstance(slots["model"], dict):
-                    raise ValueError("The Evaluate Model must share a document with the Loaded Model.")
-                base = compose_document(documents.get, shared, regions=self.regions)
-                if isinstance(base, ProjectDiagnostic):
-                    raise ValueError(base.detail)
-                assert isinstance(base.payload, dict)
-                changes = diff(base.payload, slots["model"])
-                effective_model = _model_with_stored_differences(model, changes, components)
+                effective_model = read_payload(StoredModelDocument, slots["model"]).lower(components)
             functions = self.registries.expression_functions
             tasks = self.registries.python_tasks
             path = "inputs.task"
@@ -5653,6 +5640,14 @@ class _Compiler:
                 task_labels=(task_labels := _task_field_labels(authored_task, row.set_variable_labels)),
             )
             source_graph = None if isinstance(paired, tuple) else paired.lowered.graph
+            shaping = tuple(item for item in differences if not isinstance(item, AttachmentDifference))
+            if (effective_model != model or shaping) and not isinstance(paired, tuple):
+                if detail := self.values_without_place(
+                    source_graph, model, effective_model, task, settings.input_bindings, documents.get,
+                    prototypes=paired.prototypes, differences=shaping,
+                ):
+                    path = EVALUATION_MODEL
+                    raise ValueError(detail)
             set_origins = {}
             if fields or differences or effective_model != model:
                 payload, settings, attached = self.evaluate_model_variation(
@@ -5883,7 +5878,10 @@ class _Compiler:
         *, settings: RolloutSettings | None = None, set_origins: SetOrigins | None = None,
         task_origins: Mapping[tuple[str, ...], str], authored_task: StoredTaskDocument | None, read: Callable[[str], Document | None],
         objective: _EvaluationObjective | None, task_labels: TaskFieldLabels, fields: Mapping[str, TrialSetField],
+        display: ModelDocument | None = None,
     ) -> Payload | ProjectDiagnostic | _EvaluatePayload:
+        """Resolve the trials and fields of a rollout. ``display`` is the Model that labels its outputs, where the
+        Evaluate names one."""
         from feedbax.execution.trial_resolution import resolve_python_task
         from feedbax.tasks.document import DocumentTask
         from feedbax.contracts.rollout import CannotRun
@@ -6032,14 +6030,14 @@ class _Compiler:
                 _, evaluation = self.share(
                     ("evaluation port", id(pairing), content_key(documents.model), update_axis,
                      content_key(scored), objective is None, content_key(trials), content_key(variant.task),
-                     to_json(task_labels), content_key(labels), names_key, replicates, updates, model_source.stamp),
+                     to_json(task_labels), content_key(labels), names_key, replicates, updates, model_source.stamp, content_key(display)),
                     read,
                     lambda _: (pairing, _evaluation_field_port(
                         pairing, documents.model, update_axis,
                         components=self.registries.components,
                         objective=scored, compiled=compiled, trials=trials, task=variant.task,
                         task_labels=task_labels, variable_labels=labels, replicate=replicate,
-                        copies=replicates * updates, value_labels=value_labels, display=model_source.model,
+                        copies=replicates * updates, value_labels=value_labels, display=display or model_source.model,
                     )),
                 )
             else:
@@ -6145,6 +6143,54 @@ class _Compiler:
             attached,
         )
 
+    def values_without_place(
+        self, graph: GraphSpec, subject: ModelDocument, named: ModelDocument, task: TaskSource,
+        bindings: Mapping[str, str | None], read: Callable[[str], Document | None],
+        prototypes: Mapping[tuple[str, str], object] | None = None, differences: tuple[ModelDifference, ...] = (),
+    ) -> str | None:
+        """Why the learned values of ``graph``, the subject run's, do not go into the Model ``named`` with the run's own
+        field ``differences``, or None.
+
+        ``prototypes`` are the inputs a graph not yet resolved is resolved for."""
+        from feedbax.application.task_signals import matched_task_inputs, model_task_signals
+        from feedbax.compiler.checkpoint_fit import learned_values_place
+        from feedbax.compiler.model_attachment import lower_model_difference_values, resolve_effective_model, without_interventions
+        from feedbax.compiler.model_document import complete_model_fields, lower_model_document, model_input_prototypes
+        from feedbax.compiler.resolution import resolve_graph_parameters
+
+        components = self.registries.components
+
+        def check(_read: Callable[[str], Document | None]) -> str | None:
+            evaluated = resolve_effective_model(
+                named, components, lower_model_difference_values(named, components, differences),
+                functions=self.registries.expression_functions,
+            ) if differences else named
+            # An intervention changes no shape, and its window lowers only with a Task.
+            model = complete_model_fields(without_interventions(evaluated.with_keyed_root_ports()), components)
+            lowered = lower_model_document(model, components)
+            bound = matched_task_inputs(model, model_task_signals(task, self.registries.python_tasks), bindings)
+            supplied = model_input_prototypes(lowered.graph, model, {port.name: signal.type for port, signal in bound})
+            place = resolve_graph_parameters(lowered.graph, supplied, components, allow_incomplete=True).graph
+            source = graph if prototypes is None else resolve_graph_parameters(
+                graph, prototypes, components, allow_incomplete=True,
+            ).graph
+            if (found := learned_values_place(source, place, components)) is None:
+                return None
+            label = _component_label(subject if found.held else evaluated, found.path)
+            if not found.held:
+                return f"No values for {label}."
+            return {
+                "absent": f"No place for {label}.",
+                "type": f"{label} is another type of component here.",
+                "values": f"The values of {label} have other shapes here.",
+            }[found.reason]
+
+        return self.share(
+            ("values place", content_key(graph), content_key(subject), content_key(named), content_key(task), to_json(bindings),
+             content_key(differences)),
+            read, check,
+        )
+
     def lower_evaluate_model(
         self, key: RunKey, payload: Payload, model_source: _ModelSource | None, reference: object,
         model: _EvaluationModel | None, read: Callable[[str], Document | None], *, task_labels: TaskFieldLabels,
@@ -6156,7 +6202,7 @@ class _Compiler:
         from feedbax.application.task_signals import matched_task_inputs, model_task_signals
         from feedbax.compiler.graph_schema import SchemaValidationIssue, validate_graph_connection_schema
         from feedbax.contracts.rollout import CannotRun
-        from feedbax.training.evaluation_variant import resolve_evaluation_variant
+        from feedbax.training.evaluation_variant import resolve_evaluation_task, resolve_evaluation_variant
 
         address = None
         document = model_source.document if model_source is not None else None
@@ -6177,18 +6223,17 @@ class _Compiler:
             if model_source is None:
                 raise ValueError("Attachment differences need a saved Model document")
             components = self.registries.components
-            evaluated = model_source.model
-            if model is not None:
-                try:
-                    evaluated = _model_with_stored_differences(model_source.model, model.differences, components)
-                except DifferenceNotApplied as error:
-                    return _model_difference_problem(
-                        key, model.document, None, str(error), path=f"{EVALUATION_MODEL}{error.path.replace('/', '.')}",
-                    )
-                except ValueError as error:
-                    return _model_difference_problem(key, model.document, None, diagnostic_detail(error), path=EVALUATION_MODEL)
+            evaluated = model_source.model if model is None else model.model
             params = authored_rollout_settings(payload.get("params"))
             source_task = documents.task_source
+            shaping = tuple(item for item in differences if not isinstance(item, AttachmentDifference))
+            fitted = (model is not None or shaping) and model_source.evaluation_graph is not None
+            if fitted and (detail := self.values_without_place(
+                model_source.evaluation_graph, model_source.model, evaluated,
+                resolve_evaluation_task(source_task, params.variation), documents.input_bindings | params.input_bindings, read,
+                differences=shaping,
+            )):
+                return _model_difference_problem(key, document if model is None else model.document, None, detail, path=EVALUATION_MODEL)
             try:
                 stripped, settings, attached = self.evaluate_model_variation(
                     key, stripped, params, model_source.model, evaluated, differences, source_task, read,
@@ -6766,7 +6811,6 @@ class _Compiler:
         if row.kind in HEAVY_READERS and (refused := self.not_kept_inputs(inputs, repeated)):
             lowered = replace(lowered, problems=(*lowered.problems, *refused))
         followed = lowered.followed_documents
-        evaluated = None
         if row.kind == "evaluate" and (subject := inputs.get("subject")) is not None and subject.producer is not None:
             own = lowered.document_ids
             producer = self.rows[subject.producer]
@@ -6774,8 +6818,6 @@ class _Compiler:
             if producer.kind == "synthesize":
                 upstream = {f"payload.trial_documents.{name}": document for name in ("model", "task")
                             if (document := upstream.get(f"payload.{name}")) is not None}
-            if (named := own.get(EVALUATION_MODEL)) is not None and (model := upstream.get(EVALUATION_MODEL)) is not None:
-                evaluated = named, model
             slots = {EVALUATION_MODEL: (EVALUATION_MODEL,), EVALUATION_TASK: (EVALUATION_TASK, "payload.trial_documents.python_task")}
             inherited = {
                 path: upstream[path] for slot, paths in slots.items() if slot not in own
@@ -6811,7 +6853,7 @@ class _Compiler:
             self.rows[key] = replace(
                 row, document_ids=lowered.document_ids, document_uses=lowered.document_uses,
                 set_fields=lowered.set_fields,
-                followed_documents=followed, evaluated_model=evaluated, train=lowered.train,
+                followed_documents=followed, train=lowered.train,
                 resolved=lowered.resolved, problems=lowered.problems,
                 trial_names=lowered.trial_names if lowered.trial_names is not None else (
                     lowered.train.trial_names if lowered.train is not None else None
@@ -6839,7 +6881,6 @@ class _Compiler:
             document_uses=lowered.document_uses,
             set_fields=lowered.set_fields,
             followed_documents=followed,
-            evaluated_model=evaluated,
             train=lowered.train,
             **self.kept_evaluation(key, lowered.evaluation),
             metric_names=lowered.metric_names,

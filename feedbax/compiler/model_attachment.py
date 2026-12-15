@@ -18,7 +18,7 @@ from feedbax.contracts.model_attachment import (
     AddModelAttachment, AddModelComponent, ChangeModelAttachment, ModelAttachmentDifference, ModelDifference,
     ModelWireDifference, SetField, is_generated_attachment_node, is_trial_binding,
 )
-from feedbax.contracts.model_document import ModelDocument, ModelWire
+from feedbax.contracts.model_document import InterventionAttachment, ModelDocument, ModelWire, PhysicalInterior
 from feedbax.contracts.model_edit import ModelEditState
 from feedbax.contracts.project import Document
 from feedbax.contracts.project_sweep import TrialSetField
@@ -216,6 +216,36 @@ def resolve_effective_model(
         return ModelDocument.model_validate(draft)
     except ValueError as error:
         raise ModelCompilationProblem(differences[-1].address, str(error)) from error
+
+
+def without_interventions(model: ModelDocument) -> ModelDocument:
+    """``model`` with no intervention on any wire or port."""
+    def ports(attachments):
+        if not attachments.sources:
+            return attachments
+        return attachments.model_copy(update={"sources": {
+            port: tuple(item for item in items if not isinstance(item, InterventionAttachment))
+            for port, items in attachments.sources.items()
+        }})
+
+    def interior(scope):
+        components = {}
+        for key, component in scope.components.items():
+            changes = {"attachments": ports(component.attachments)}
+            if component.kind == "composite" and not isinstance(component.interior, PhysicalInterior):
+                changes["interior"] = interior(component.interior)
+            components[key] = component.model_copy(update=changes)
+        return scope.model_copy(update={
+            "components": components, "attachments": ports(scope.attachments),
+            "wires": {
+                key: wire.model_copy(update={"attachments": tuple(
+                    item for item in wire.attachments if not isinstance(item, InterventionAttachment)
+                )})
+                for key, wire in scope.wires.items()
+            },
+        })
+
+    return model.model_copy(update={"interior": interior(model.interior)})
 
 
 def _graph_edits(before: GraphSpec, after: GraphSpec, path=("graph",)):

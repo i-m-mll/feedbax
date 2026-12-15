@@ -482,7 +482,6 @@ def model_fields(
             folders, project_id, evaluate, selected=plan, model_document=body.document,
         )
         effective_model = reading.model
-        changes, restored = reading.differences, reading.shared
         candidate = project.steps[key.step]
         if (isinstance(evaluate.scope, StepRuns) and plan.variants[:1] == (key.variant,)
                 and isinstance(candidate.base, InlineBase) and not candidate.deltas):
