@@ -34,6 +34,7 @@ from feedbax.contracts.project_storage import stored_keyed_collection, stored_pr
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.rollout import ROLLOUT_TYPE
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
+from feedbax.contracts.store_collection import COLLECTION_LIST_SCHEMA, CollectionList
 from feedbax.contracts.side_run import SIDE_RUN_SCHEMA, SideRunRecord
 from feedbax.contracts.studio_authoring import StudioAuthoringChange, StudioAuthoringSequence
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
@@ -977,6 +978,13 @@ _RECORD_FIXTURES = {
             },
         },
     }),
+    COLLECTION_LIST_SCHEMA: (
+        CollectionList.model_validate, lambda stored: json.loads(CollectionList.model_validate(stored).stored()), {
+            "schema_version": COLLECTION_LIST_SCHEMA, "store": "6d0e4a0e-8f0b-4c53-9d0e-0f6f0f2f8c11",
+            "path": "/projects/reach/results", "keep": "none", "attempts": ["c" * 32], "objects": [_SHA],
+            "leftovers": ["artifacts/sha256/aa/.partial.tmp"], "removals": ["d" * 64],
+        },
+    ),
     SIDE_RUN_SCHEMA: (_side_run, lambda stored: json.loads(SideRunRecord.model_validate(stored).stored()), {
         "schema_version": SIDE_RUN_SCHEMA, "step": "hold-adversary", "row": "window=random",
         "patches": {

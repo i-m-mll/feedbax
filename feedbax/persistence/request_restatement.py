@@ -64,6 +64,7 @@ from feedbax.contracts.base import sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v1_bytes, canonical_json_v2_bytes
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
 from feedbax.contracts.store_closure import StoreClosureRef
+from feedbax.contracts.store_collection import COLLECTION_PLANS
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.persistence.array_container import open_array_container, restated_container
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
@@ -107,10 +108,10 @@ REF_FAMILIES: dict[str, Family] = {
 }
 """Every family of refs the conversion knows, by the prefix of its refs' names, or a ref's whole name."""
 STORE_ENTRIES = frozenset((
-    "store.json", "artifacts", "refs", *_ATTEMPT_FILES, TRASH, "conversions", "index", "integrity", JOURNAL,
+    "store.json", "artifacts", "refs", *_ATTEMPT_FILES, TRASH, COLLECTION_PLANS, "conversions", "index", "integrity", JOURNAL,
 ))
 """Every entry of the Store's folder the conversion knows, apart from dot-files: the objects, the refs and the files of
-attempts, which it restates; the trash, which is history, and its own records, which it does not read; the manifest
+attempts, which it restates; the trash, which is history, the collection plans kept for review, and its own records, which it does not read; the manifest
 index, the damage record and the journal, which state no request id it changes."""
 
 type Json = Any

@@ -11,7 +11,6 @@ from feedbax.bin import project_commands
 
 
 _STANDALONE_COMMANDS = {
-    "matrix-harness": ("feedbax.analysis.harness", "Execute an evaluation matrix."),
     "runpod": ("feedbax.desktop.runpod_cli", "Connect, show or disconnect Studio's RunPod account."),
 }
 

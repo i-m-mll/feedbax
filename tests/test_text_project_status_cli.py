@@ -323,6 +323,24 @@ def test_status_displays_failed_element_with_valid_siblings(tmp_path, monkeypatc
     assert any(element.name == "profile" and element.status == "waiting" for element in mounted.analysis_elements)
 
 
+def test_a_status_of_named_steps_reports_only_them_and_the_steps_they_read(tmp_path, backend_at):
+    """Caught: a Problem of another step, compiled earlier in the backend, failing a status that does not name it."""
+    root = tmp_path / "reaching"
+    _, files = write_walkthrough(root)
+    _edit(root, files, "velocity-analysis", lambda document: document["operations"]["align"].update(operation="feedbax.unknown"))
+    state = backend_at(tmp_path)
+    code, _, err = command(state, "status", root)
+    assert code == 2 and "feedbax.unknown" in err
+    code, out, err = command(state, "status", root, "baseline")
+    assert code == 0 and "feedbax.unknown" not in err, err
+    assert list(_status_table(out)) == ["baseline"]
+    code, out, err = command(state, "status", root, "baseline", "--json")
+    assert code == 0 and not err, err
+    assert {step["step_id"] for step in json.loads(out)["window_map"]["steps"]} == {"train", "baseline"}
+    code, _, err = command(state, "status", root, "report")
+    assert code == 2 and "feedbax.unknown" in err
+
+
 def test_status_does_not_start_a_missing_host(tmp_path):
     root = tmp_path / "saved"
     _, files = write_walkthrough(root)
