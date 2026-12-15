@@ -3358,26 +3358,32 @@ def step_trials(
     plan: ProjectPlan, rows: Sequence[PlannedRow], jobs: PlanJobAttempts | None, tasks: PythonTaskRegistry,
 ) -> StudioStepTrials:
     conditions = _task_conditions(plan, tasks)
-    first, *others = [tuple(conditions(row) or ()) for row in rows] or [()]
+    # Runs of one Task state the same object, so each distinct list is read once, however many runs state it.
+    lists = {id(ids): ids for ids in (conditions(row) or () for row in rows)}
+    first, *others = lists.values() or [()]
+    first = tuple(first)
+    common = set(first).intersection(*others)
     parts = rows[0].trial_names if rows else None
-    stated = [
-        trial for trial in _named_trials(first, parts or numbered_trial_parts(first))
-        if all(trial.id in other for other in others)
-    ]
+    stated = [trial for trial in _named_trials(first, parts or numbered_trial_parts(first)) if trial.id in common]
     recorded: list[list[StudioTrialName]] = []
     indices: dict[tuple[tuple[str, str | None], ...], int] = {}
+    named: dict[tuple[tuple[str, ...], int | tuple[str, ...]], int] = {}
+    """The index of each list of trials already named, by its ids and what named them."""
     results = {}
     for run in rows:
         if jobs is None or not isinstance(run, PlannedRun) or run.kind != "evaluate":
             continue
-        names = run.trial_names or numbered_trial_parts(run.evaluation_trials)
         for shown in _evaluation_successes(run, jobs):
             if shown is None or not isinstance(detail := (attempt := shown.read()).evaluation_detail(), EvaluationDetail):
                 continue
-            trials = _named_trials(detail.trials, names)
-            index = indices.setdefault(tuple((trial.id, trial.name) for trial in trials), len(recorded))
-            if index == len(recorded):
-                recorded.append(trials)
+            source = detail.trials, id(run.trial_names) if run.trial_names else run.evaluation_trials
+            if (index := named.get(source)) is None:
+                trials = _named_trials(detail.trials, run.trial_names or numbered_trial_parts(run.evaluation_trials))
+                index = named[source] = indices.setdefault(
+                    tuple((trial.id, trial.name) for trial in trials), len(recorded),
+                )
+                if index == len(recorded):
+                    recorded.append(trials)
             results[attempt.job_id] = index
     return StudioStepTrials(conditions=stated, recorded=recorded, results=results)
 
