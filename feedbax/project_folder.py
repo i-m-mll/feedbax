@@ -517,17 +517,6 @@ class SettledProjectPlan:
     work of the project or of this process. A read that computes nothing in a step reports 0 for it. A preview edit
     reports the saved revision's."""
 
-    @classmethod
-    def from_text(
-        cls, location: ProjectFolderLocation, text: TextProject, plan: ProjectPlan, *,
-        readers: BaseReaders = BaseReaders(),
-        store: Path | None = None,
-    ) -> SettledProjectPlan:
-        return cls(
-            location.project_id, text.revision, text.configuration, text.store_path if store is None else store, plan, readers, text.root,
-            regroup_refused(text.project), text.project,
-        )
-
     @cached_property
     def semantic_root(self) -> str:
         """The semantic root of the saved project, which an admission records; computed when first asked for."""

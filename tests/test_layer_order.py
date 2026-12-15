@@ -9,12 +9,20 @@ an import that now satisfies the order must be removed from it.
 
 The Studio Service routes tickets and reads the Activity, so the modules it runs (``SERVICE``) load none of
 ``NOT_IN_SERVICE``, which bring the registries, the planner and JAX: no import the Service can execute reaches one.
+
+A ``feedbax`` command is a client of a backend, so what its process runs loads none of ``NOT_IN_CLIENT``: the modules
+that discover the project's packages, load the registries, plan, or prepare an environment.
 """
 
 from __future__ import annotations
 
 import ast
+from collections.abc import Collection, Iterable
 from pathlib import Path
+
+import pytest
+
+from feedbax.__main__ import _STANDALONE_COMMANDS
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -109,17 +117,37 @@ NOT_IN_SERVICE: tuple[str, ...] = ("feedbax.application", "feedbax.planner", "fe
 
 
 
+NOT_IN_CLIENT: tuple[str, ...] = (
+    "feedbax.application", "feedbax.plugins.bootstrap", "feedbax.planner", "feedbax.project_environment",
+)
+"""``feedbax.plugins.declarations`` is the metadata the contracts validate keys with, and loads no package."""
+
+BACKEND_DEFINITIONS: dict[str, frozenset[str]] = {
+    "feedbax.bin.project_commands": frozenset({"CommandBackend", "answered", "loaded_application", "run_project_command"}),
+}
+"""What a module on a client's path defines for the backend alone, which the command route calls; a client imports
+the module and never runs these."""
+
+CLIENT_EXCEPTIONS: dict[str, str] = {
+    "runpod": "its client of the remote-runs owner is in `desktop/remote_control.py` with the owner's routes, which import the planner",
+}
+"""The commands whose client still loads what it should not, with the reason. It may only shrink."""
+
+
 def _module(path: Path) -> str:
     parts = path.relative_to(ROOT).with_suffix("").parts
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
-def _imports(path: Path, *, typing: bool = True) -> list[str]:
-    """The modules ``path`` imports, at any scope; without ``typing``, not those only a type checker imports."""
+def _imports(path: Path, *, typing: bool = True, without: Collection[str] = ()) -> list[str]:
+    """The modules ``path`` imports, at any scope but in the definitions ``without`` names; without ``typing``, not
+    those only a type checker imports."""
     module = _module(path)
     package = module if path.name == "__init__.py" else module.rpartition(".")[0]
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    skipped = set() if typing else {
+    defined = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef | ast.FunctionDef)}
+    skipped = {id(inner) for name in without for inner in ast.walk(defined[name])}
+    skipped |= set() if typing else {
         id(inner) for node in ast.walk(tree)
         if isinstance(node, ast.If) and ast.unparse(node.test) in ("TYPE_CHECKING", "typing.TYPE_CHECKING")
         for statement in node.body for inner in ast.walk(statement)
@@ -194,19 +222,16 @@ def _within(module: str, prefixes: tuple[str, ...]) -> bool:
     return any(module == prefix or module.startswith(prefix + ".") for prefix in prefixes)
 
 
-def test_the_service_loads_no_registry_planner_or_project_folder() -> None:
-    """Each module a Service import can load, with the packages it runs, follows every import but those of
-    ``UPWARD``; none is in ``NOT_IN_SERVICE``."""
-    excepted = set(UPWARD)
-    reached: dict[str, str | None] = dict.fromkeys(SERVICE)
-    pending = list(SERVICE)
-    used = set()
+def _loading(roots: Iterable[str], forbidden: tuple[str, ...], *, excepted: Collection[tuple[str, str]] = ()) -> list[str]:
+    """How each module of ``forbidden`` that running ``roots`` can load is reached: by every import of each module
+    loaded, with the packages it runs, but those of ``excepted`` and of `BACKEND_DEFINITIONS`."""
+    reached: dict[str, str | None] = dict.fromkeys(roots)
+    pending = list(reached)
     while pending:
         module = pending.pop()
         source = _path(module).relative_to(ROOT).as_posix()
-        for target in _imports(_path(module), typing=False):
+        for target in _imports(_path(module), typing=False, without=BACKEND_DEFINITIONS.get(module, ())):
             if (source, target) in excepted:
-                used.add((source, target))
                 continue
             parts = target.split(".")
             for loaded in (".".join(parts[:end]) for end in range(2, len(parts) + 1)):
@@ -220,4 +245,31 @@ def test_the_service_loads_no_registry_planner_or_project_folder() -> None:
             links.append(parent)
         return " <- ".join(links)
 
-    assert [chain(module) for module in sorted(reached) if _within(module, NOT_IN_SERVICE)] == []
+    return [chain(module) for module in sorted(reached) if _within(module, forbidden)]
+
+
+def test_the_service_loads_no_registry_planner_or_project_folder() -> None:
+    assert _loading(SERVICE, NOT_IN_SERVICE, excepted=UPWARD) == []
+
+
+@pytest.mark.parametrize("command", ["project", *_STANDALONE_COMMANDS])
+def test_a_command_loads_no_project_package_registry_or_planner(command: str) -> None:
+    """Caught: a command that plans, loads a project's packages or prepares an environment in the caller's process.
+
+    Every command of ``PROJECT_COMMANDS`` is the one client, reached from the console's entry."""
+    roots = [_STANDALONE_COMMANDS[command][0]] if command in _STANDALONE_COMMANDS else ["feedbax.cli", "feedbax.__main__"]
+    loading = _loading(roots, NOT_IN_CLIENT)
+    if command in CLIENT_EXCEPTIONS:
+        assert loading, "this command now loads none; remove it from CLIENT_EXCEPTIONS"
+    else:
+        assert loading == []
+
+
+def test_only_the_service_prepares_an_environment() -> None:
+    """Caught: a command or a backend that syncs an environment another backend is running in."""
+    assert [
+        _module(path) for path in _sources() if any(
+            isinstance(node, ast.Call) and ast.unparse(node.func).rpartition(".")[2] == "project_environment"
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        )
+    ] == ["feedbax.desktop.backends"]
