@@ -12,7 +12,7 @@ import type { Studio } from './studio';
 import { studioName } from '../../../src/components/activity/studioVocabulary';
 
 export async function authorAndRecoverTrain(page: Page, request: APIRequestContext, info: TestInfo, studio: Studio) {
-  const totalUpdates = 6000;
+  const totalUpdates = 20000;
   const { home } = studio;
   // Softmax keeps the total force at one, regardless of training.
   const authored = await authorFirstTrain(page, request, totalUpdates, { activation: 'softmax' });

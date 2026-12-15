@@ -10,6 +10,7 @@ import time
 from uuid import UUID
 
 from feedbax.contracts.effective_success import attempt_predecessor
+from feedbax.contracts.jobs import StudioVenueStream
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.host import logs as host_logs
 from feedbax.host.protocol import Event, JsonObject
@@ -219,6 +220,19 @@ class VenueHistory:
                 events.append(strict_json_loads(content))
             return through, tuple(events)
 
+    def job_events(self, job: str) -> tuple[StudioVenueStream, tuple[Event, ...]] | None:
+        """Every kept event of a venue job, in order, and the Host stream they are of; None for a job no machine's
+        events are kept for."""
+        with self.driver.connection() as db:
+            rows = db.execute(
+                """SELECT session, stream, event FROM session_events JOIN session_observations USING (session)
+                   WHERE json_extract(event, '$.job_id')=? ORDER BY session_events.cursor""", (job,),
+            ).fetchall()
+        if not rows:
+            return None
+        session, stream, _ = rows[0]
+        return StudioVenueStream(session_id=UUID(session), stream_id=stream), tuple(strict_json_loads(row[2]) for row in rows)
+
     def record(
         self, session: str, observed: tuple[str, int, JobsSnapshot] | None, stream: str,
         cursor: int, snapshot: JobsSnapshot, events: Sequence[Event],
@@ -267,6 +281,10 @@ class VenueHistory:
             _recorded.notify_all()
 
 
+
+_JOB_EVENTS_INDEX = """CREATE INDEX IF NOT EXISTS session_events_job
+    ON session_events(json_extract(event, '$.job_id'), cursor)"""
+"""The index through which one job's events are read, whatever else its machine ran."""
 
 _TABLES = """
     CREATE TABLE IF NOT EXISTS session_observations(
@@ -342,6 +360,7 @@ def upgrade_records(db: sqlite3.Connection) -> None:
         )
     upgrade_journal(db)
     db.execute(HELD_INDEX)
+    db.execute(_JOB_EVENTS_INDEX)
     db.execute(f"PRAGMA user_version={RECORDS_VERSION}")
     db.commit()
 

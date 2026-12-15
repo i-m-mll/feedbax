@@ -7,9 +7,10 @@ import type {
   StudioSavedTrainResult, StudioSavedTrainRow, StudioTrainMetricHistory,
 } from '@/generated/studioContracts';
 import type { EvaluationRow } from '@/features/projectFolder/shownPlan';
-import { useStudioJobActions, useStudioRunEvents, useTrainMetricHistories } from '@/hooks/useStudioJobs';
+import { useMachinesShown, useStudioJobActions, useStudioRunEvents, useTrainMetricHistories } from '@/hooks/useStudioJobs';
 import { heldOutTracks, type ObjectiveStage } from './heldOutObjective';
 import { RegionSkeleton, StudioRegion, StudioRegionBoundary, studioRegionIssue } from './StudioRegion';
+import { jobAllowsCommand } from '@/features/projectWindow/studioCommands';
 import { MetricPlots, attemptChain, studioRunHistory, type MetricResultName, type MetricSeries, type MetricStage } from './StudioTrainMetrics';
 import { studioName, studioReason } from './studioVocabulary';
 
@@ -124,7 +125,10 @@ function TrainMetrics({ project, revision, evaluations, mapRows, rows, row, sele
     : selection.results.map((result) => resultLineage(result, row, rows)), [rows, row, selection]);
   const shownAttempts = useMemo(() => [...new Set(lineages.flatMap((lineage) => lineage?.flatMap((stage) =>
     attemptChain(stage.attempt, stage.row.attempts)) ?? []))], [lineages]);
-  const history = useStudioRunEvents(project, shownAttempts);
+  const history = useStudioRunEvents(shownAttempts);
+  // The stream carries a machine's events only while a window shows something on it: an attempt still live there.
+  useMachinesShown(selection.kind === 'attempt' && selection.attempt.target?.kind === 'session' &&
+    jobAllowsCommand(selection.attempt, 'forceStop'));
   const events = history.events;
   const completed = [...new Set(lineages.flatMap((lineage) => lineage?.flatMap(({ attempt }) =>
     attempt.successful_receipt ? [attempt.job_id] : []) ?? []))];

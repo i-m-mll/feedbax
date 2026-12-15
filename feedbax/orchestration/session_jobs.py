@@ -266,6 +266,8 @@ class ApprovedRowStatus:
     opening_step: OpeningStep | None
     job_id: str | None = None
     target: TargetId | None = None
+    continues: str | None = None
+    """The attempt its opening resumes, if it is a Resume."""
 
 
 @dataclass(frozen=True)

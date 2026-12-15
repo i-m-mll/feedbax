@@ -232,10 +232,12 @@ def test_saved_grouped_best_binds_and_freezes_each_group(inline_host, tmp_path, 
         assert len(sources) == 2 and all(not edge["satisfied"] for edge in row["edges"])
     release.touch()
     wait_until(lambda: job_row(inline_host, bound_gate.id, "running"))
-    waiting = service.read(project, revision=saved.revision).evaluations.standings
-    chosen = {key: standing.latest.bound().producer_job_id for key, standing in waiting.items()}
+    try:
+        waiting = service.read(project, revision=saved.revision).evaluations.standings
+        chosen = {key: standing.latest.bound().producer_job_id for key, standing in waiting.items()}
+    finally:
+        bound.touch()
     assert set(chosen.values()) == {ids[run.key] for run in trains}, chosen
-    bound.touch()
     for run in runs:
         row = ended(inline_host, ids[run.key])
         assert row["state"] == "succeeded", row["outcome"]

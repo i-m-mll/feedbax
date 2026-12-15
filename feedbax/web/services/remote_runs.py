@@ -31,7 +31,7 @@ from feedbax.contracts.execution_target import (
 from feedbax.contracts.request_refs import RequestId, RequestKind
 from feedbax.contracts.jobs import (
     JobStatus, RemoteMachine, RemoteOpening, RemoteOpeningRow, RemoteQuoteRequest, RemoteRunsState,
-    StopMode, StudioActivityJob, StudioJobEventHistory, StudioJobSnapshot, StudioJobStopItem,
+    StopMode, StudioActivityJob, StudioJobEvent, StudioJobEventHistory, StudioJobSnapshot, StudioJobStopItem,
     StudioMachineQuote, StudioMachineQuoteRow, StudioRemoteSession, StudioSavedMachineQuoteRequest, StudioVenueCursor,
     StudioSavedTrainKey, StudioSpending, StudioSpendingChange, StudioVenueStream,
     RunPodAccountCandidate, RunPodAccountOutcome, RunPodAccountProblem, RunPodConnectMethod, RunPodEmailCode,
@@ -233,6 +233,11 @@ class RemoteRunsOwner(Protocol):
         past `start`; None for a job no machine ran."""
         ...
 
+    def venue_run_events(self, job_id: str) -> list[StudioJobEvent] | None:
+        """A machine's job's events in order, as kept here whether or not its machine is open; None for a job no
+        machine ran."""
+        ...
+
     def live_sessions(self) -> tuple[UUID, ...]:
         """The sessions that keep Studio from being replaced: being approved, opening, open or closing."""
         ...
@@ -311,14 +316,18 @@ class RemoteRequestFacts:
     machine reports the row's job."""
 
     attempts: tuple[StudioActivityJob, ...] = ()
-    openings: tuple[tuple[RemoteOpeningRow, str, bool], ...] = ()
-    """Each row, in the order approved, with its opening's profile and whether a machine reports its job."""
+    openings: tuple[tuple[RemoteOpeningRow, str, str | None, bool], ...] = ()
+    """Each row, in the order approved, with its opening's profile, the attempt its opening resumes, and whether a
+    machine reports its job."""
 
     def lifecycle(self) -> tuple[object, ...]:
         """The part of the facts whose change has the scope of a lifecycle event; a change of the rest is progress."""
         return (
             tuple((job.job_id, job.status, job.reason, job.continues, job.target, job.outcome) for job in self.attempts),
-            tuple((row.key, row.status, row.reason, row.job_id, profile, observed) for row, profile, observed in self.openings),
+            tuple(
+                (row.key, row.status, row.reason, row.job_id, profile, continues, observed)
+                for row, profile, continues, observed in self.openings
+            ),
         )
 
 
@@ -361,7 +370,7 @@ def remote_facts(
         attempts.setdefault((item.project, str(item.store)), {})[str(item.attempt["id"])] = held_activity(
             item.attempt, item.store,
         )
-    grouped: dict[tuple[str, str], dict[RequestId, tuple[list[StudioActivityJob], list[tuple[RemoteOpeningRow, str, bool]]]]] = {}
+    grouped: dict[tuple[str, str], dict[RequestId, tuple[list[StudioActivityJob], list[tuple[RemoteOpeningRow, str, str | None, bool]]]]] = {}
     for at, jobs in attempts.items():
         for job in jobs.values():
             grouped.setdefault(at, {}).setdefault(job.request_id, ([], []))[0].append(job)
@@ -372,7 +381,7 @@ def remote_facts(
     for entry in (*failed, *shown):
         for row in entry.rows:
             grouped.setdefault((entry.project, entry.store), {}).setdefault(row.request_id, ([], []))[1].append(
-                (row, entry.profile, row.job_id in observed_ids),
+                (row, entry.profile, entry.continues, row.job_id in observed_ids),
             )
     return {
         at: {request: RemoteRequestFacts(tuple(jobs), tuple(rows)) for request, (jobs, rows) in requests.items()}
@@ -427,7 +436,7 @@ def remote_opening_rows(facts: RemoteFacts, reviewed: SettledProjectPlan) -> dic
     current = {run.key: run.request_id for run in reviewed.plan.runs}
     rows: dict[RunKey, ApprovedRowStatus] = {}
     for request, held in facts.get((reviewed.project_id, str(reviewed.store_path)), {}).items():
-        for row, profile, observed in held.openings:
+        for row, profile, continues, observed in held.openings:
             key = RunKey(row.key.variant, row.key.step, row.key.row)
             if current.get(key) != request:
                 continue
@@ -435,7 +444,7 @@ def remote_opening_rows(facts: RemoteFacts, reviewed: SettledProjectPlan) -> dic
                 rows.pop(key, None)
             else:
                 rows[key] = ApprovedRowStatus(
-                    key, request, row.status, row.reason, row.opening_step, row.job_id, profile,
+                    key, request, row.status, row.reason, row.opening_step, row.job_id, profile, continues,
                 )
     return rows
 
@@ -1295,6 +1304,13 @@ class StudioRemoteRuns:
                 return part
         return None
 
+    def venue_run_events(self, job_id: str) -> list[StudioJobEvent] | None:
+        for history in self._history.values():
+            if (kept := history.job_events(job_id)) is not None:
+                stream, events = kept
+                return JobService.venue_events(events, stream)
+        return None
+
     def _project_jobs(self, observation: _VenueObservation) -> tuple[StudioActivityJob, ...]:
         session = observation.record.launch.request.id
         return tuple(
@@ -1609,6 +1625,9 @@ class ProjectRemoteRuns:
 
     def venue_log(self, job_id: str, *, start: int | None, limit: int, wait: float) -> LogPart | None:
         return self.owner.venue_log(job_id, start=start, limit=limit, wait=wait)
+
+    def venue_run_events(self, job_id: str) -> list[StudioJobEvent] | None:
+        return self.owner.venue_run_events(job_id)
 
     def quote(self, view: ProjectPlanRead, body: StudioSavedMachineQuoteRequest, local: JobService) -> StudioMachineQuote:
         """Quote the selected rows on a machine, or with ``body.continues`` the Resume of one Train row's attempt."""

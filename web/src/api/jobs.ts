@@ -7,7 +7,6 @@ import {
   type ContractTypeMap,
   type RunPodMachine,
   type RunMemory,
-  type StudioJobEvent,
   type StudioMachineApproval,
   type StudioRunDetailsRead,
   type StudioSavedEvaluationRead,
@@ -25,7 +24,6 @@ import {
   type TrialRecord,
   TrialRecordSchema,
   type TrialRecords,
-  type StudioVenueStream,
   type TargetOption,
 } from '@/generated/studioContracts';
 
@@ -346,34 +344,6 @@ export function addRunPodMachine(machine: RunPodMachine) {
 /** One run's events, with the backend's cursor taken before they were read. */
 export function fetchStudioRunEvents(jobId: string, signal?: AbortSignal) {
   return readContract(`/api/jobs/${encodeURIComponent(jobId)}/events`, 'StudioRunEvents', { signal });
-}
-
-/** One project's events of a machine's Host stream after `after` and up to `through`. */
-export async function fetchVenueHistory(
-  projectId: string,
-  after: number,
-  through: number,
-  venue: StudioVenueStream,
-  signal?: AbortSignal,
-): Promise<StudioJobEvent[]> {
-  const events: StudioJobEvent[] = [];
-  while (after < through) {
-    const params = new URLSearchParams({
-      project: projectId,
-      after: String(after),
-      through: String(through),
-      venue: venue.session_id,
-      stream: venue.stream_id,
-    });
-    const path = `/api/events/history?${params}`;
-    const page = await readContract(path, 'StudioJobEventHistory', { signal });
-    if (page.cursor <= after || page.cursor > through) {
-      throw asApiRequestError(null, path);
-    }
-    events.push(...page.events);
-    after = page.cursor;
-  }
-  return events;
 }
 
 export async function stopStudioJobs(jobIds: string[], mode: 'checkpoint' | 'force') {
