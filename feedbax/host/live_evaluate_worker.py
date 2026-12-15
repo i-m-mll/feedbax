@@ -18,7 +18,7 @@ from feedbax.contracts.request_refs import ProductRef
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.dataset import publish_dataset
+from feedbax.persistence.dataset import encode_dataset, publish_encoded
 from feedbax.persistence.canonical_evaluate import (
     BoundEvaluationJobInput, decode_evaluation_request, decode_rollout_request, read_evaluation_objective,
 )
@@ -141,8 +141,9 @@ def live_evaluation_callback(
         dataset, total, member, objective = result
         if total is None or objective is None:
             raise ValueError("Live Evaluate requires objective-bearing results.")
+        encoded = encode_dataset(dataset)
         with store._exclusive_lock():
-            states = publish_dataset(store, dataset)
+            states = publish_encoded(store, encoded)
             evidence = snapshot_execution(store)
             if evidence is None:
                 raise ValueError("Live Evaluate completed outside managed execution.")

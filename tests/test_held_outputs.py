@@ -3,7 +3,6 @@
 from collections import Counter
 from hashlib import sha256
 import json
-import sys
 from pathlib import Path
 
 import pytest
@@ -307,25 +306,25 @@ def test_an_output_not_kept_is_hashed_only_as_often_as_writing_it(inline_host, t
     assert hashed[product.recorded.sha256] == writing
 
 
-def test_a_kept_analyze_output_is_encoded_without_the_stores_lock(inline_host, tmp_path, monkeypatch):
-    """Caught: an Analyze run that encodes its dataset inside the Store's lock, so every other writer of the Store
-    waits for the encoding."""
-    encoded_while_locked = []
+def test_no_worker_encodes_a_dataset_while_the_stores_lock_is_held(inline_host, tmp_path, monkeypatch):
+    """Caught: an Analyze or an Evaluate that encodes the datasets it keeps inside the Store's lock, so every other
+    writer of the Store waits for the encoding."""
+    import traceback
+
+    locked, encodings = [], []
     encode = dataset_module.encode_array_container
 
     def observed(*args, **kwargs):
-        frame = sys._getframe(1)
-        while frame is not None and frame.f_code.co_filename != light_worker.__file__:
-            frame = frame.f_back
-        if frame is not None:
-            encoded_while_locked.append(bool(getattr(artifact_custody._store_lock_state, "held", {})))
+        encodings.append(1)
+        if getattr(artifact_custody._store_lock_state, "held", {}):
+            locked.append("".join(traceback.format_stack(limit=8)))
         return encode(*args, **kwargs)
 
     monkeypatch.setattr(dataset_module, "encode_array_container", observed)
     with _session(tmp_path, inline_host, monkeypatch, "kept", producer_kept=True) as session:
         jobs = session.submit("kept")
         assert {job["state"] for job in jobs.values()} == {"succeeded"}
-    assert encoded_while_locked and not any(encoded_while_locked)
+    assert encodings and not locked, "\n=====\n".join(locked)
 
 
 def _reads(reader: dict, producer: dict) -> bool:
