@@ -21,7 +21,7 @@ from feedbax.contracts.jobs import (
     RemoteQuoteRequest, RemoteRunsState, RunPodAccount, RunPodAccountCandidate, RunPodAccountConnect,
     RunPodAccountOutcome, RunPodAccountProblem, RunPodConnectMethod, RunPodEmailCode, RunPodEmailCodeSent,
     RunPodKeyMethod, RunPodMachine, RunPodMachineAdded, RunPodMachineOffers, RunPodNoAccount, StopMode,
-    StudioActivityJob, StudioJobEventHistory, StudioJobStopItem, StudioMachineQuote, StudioSpendingChange,
+    StudioActivityJob, StudioJobEvent, StudioJobEventHistory, StudioJobStopItem, StudioMachineQuote, StudioSpendingChange,
     StudioVenueStream,
 )
 from feedbax.contracts.project_resolution import RunKey
@@ -70,6 +70,10 @@ class Resume(StrictModel):
 
 class Job(StrictModel):
     job_id: str
+
+
+class RunEvents(StrictModel):
+    events: list[StudioJobEvent] | None
 
 
 class Close(StrictModel):
@@ -288,6 +292,9 @@ class RemoteRunsClient:
 
     def venue_log(self, job_id: str, *, start: int | None, limit: int, wait: float) -> LogPart | None:
         return self._call("log", Log(job_id=job_id, start=start, limit=limit, wait=wait), timeout=wait + 30)["log"]
+
+    def venue_run_events(self, job_id: str) -> list[StudioJobEvent] | None:
+        return RunEvents.model_validate(self._call("run-events", Job(job_id=job_id))).events
 
     def live_sessions(self) -> tuple[UUID, ...]:
         return tuple(UUID(session) for session in self._call("live-sessions")["sessions"])

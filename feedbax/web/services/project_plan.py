@@ -104,6 +104,7 @@ from feedbax.contracts.jobs import (
     StudioSavedEvaluationRead,
     StudioSavedEvaluationReplayRequest,
     StudioSavedEvaluationResult,
+    StudioRunAttempt,
     StudioSavedEvaluationRow,
     StudioResultNotice,
     StudioRunDetails,
@@ -3000,11 +3001,23 @@ def read_settled_project_plan(
             by_request[observed.request_id] = (*local[:at], PlanJobAttempt(
                 observed.job_id, observed.status, observed.phase, observed.progress, observed.reason, None,
                 running_since_ms=observed.running_since_ms, continues=observed.continues, collection_progress=observed.collection_progress,
-                target=observed.target,
+                target=observed.target, allowed_actions=tuple(observed.allowed_actions),
                 guard=observed.outcome.error.guard if observed.outcome is not None and observed.outcome.error is not None else None,
                 trash=observed.trash,
             ), *local[at:])
         jobs = replace(jobs, by_request=MappingProxyType(by_request))
+    # As `remote_continued`: a Resume on a machine, approved or admitted there, takes the attempt it continues.
+    continued = {
+        *(job.continues for job in remote_attempts if not job.unpublished),
+        *(row.continues for row in (openings or {}).values() if row.status != JobStatus.FAILED),
+    } - {None}
+    if continued:
+        jobs = replace(jobs, by_request=MappingProxyType({
+            request: tuple(
+                replace(attempt, allowed_actions=tuple(action for action in attempt.allowed_actions if action != "resume"))
+                if attempt.job_id in continued else attempt for attempt in attempts
+            ) for request, attempts in jobs.by_request.items()
+        }))
     if checked is not None:
         jobs = checked.jobs.joined(jobs)
     history = {**(checked.history if checked is not None else {}), **_train_history(settled, jobs, view, runs)}
@@ -3455,6 +3468,7 @@ def _evaluation_row(standing: EvaluationStanding) -> StudioSavedEvaluationRow:
     return _with_results(
         StudioSavedEvaluationRow, standing.planned, status=standing.status, reason=standing.reason,
         can_run=standing.can_run, result=result, previous=prior, checkpoint_attempt=standing.checkpoint_attempt,
+        attempt=StudioRunAttempt.model_validate(standing.latest, from_attributes=True) if standing.latest is not None else None,
     )
 
 

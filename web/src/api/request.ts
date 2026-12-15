@@ -182,8 +182,3 @@ export function isServiceFailure(error: unknown): error is ApiRequestError {
 export function concernsProject(error: unknown): boolean {
   return isServiceFailure(error) || answerKind(error) === 'conflict';
 }
-
-/** The service refused the request with `code`. */
-export function isRefusedAs(error: unknown, code: Refusal['code']): error is ApiRequestError {
-  return error instanceof ApiRequestError && error.refusals.some((refusal) => refusal.code === code);
-}

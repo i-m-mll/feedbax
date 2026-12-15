@@ -175,7 +175,7 @@ export function SideRunInspector({ line, onChooseRun }: { line: SideRunLine; onC
 /** The result of a side run as Results shows a run's: its attempts the window follows, as one row of their own. */
 export function sideRunResult(line: SideRunLine): ReturnType<typeof focusedResult> {
   const attempts = line.attempts.map((job): StudioSavedTrainAttempt => ({
-    job_id: job.job_id, status: job.status, reason: job.reason ?? null, progress: job.progress ?? null,
+    job_id: job.job_id, status: job.status, target: job.target, allowed_actions: job.allowed_actions, reason: job.reason ?? null, progress: job.progress ?? null,
     successful_receipt: job.status === 'succeeded' ? job.outcome?.receipt ?? null : null,
     continues: job.continues ?? null, checkpoint_source: null, guard: job.outcome?.error?.guard ?? null,
   }));
@@ -222,7 +222,7 @@ export interface SideRunInputs {
   readonly perform: Perform;
   /** Asks about the long runs a refusal names, then calls `start` with the runs, by ID, confirmed before and now. */
   confirmLong(refusal: RunsUnconfirmed, confirmed: readonly string[], start: (confirmed: readonly string[]) => void): void;
-  stop(jobIds: string[], mode: 'checkpoint' | 'force'): void;
+  stop(attempts: readonly { job_id: string; run: string }[], mode: 'checkpoint' | 'force'): void;
   /** Resumes `job`, an attempt of `sideRun`, naming the row the side run was launched from. */
   resume(job: StudioActivityJob, sideRun: StudioSideRun): Promise<unknown>;
   refresh(): void;
@@ -368,8 +368,9 @@ export function useSideRuns(inputs: SideRunInputs) {
       ...(['stop', 'forceStop'] as const).flatMap((id) => {
         const allowed = !!job && jobAllowsCommand(job, id);
         if (!allowed && id === 'forceStop') return [];
-        return [bindStudioCommand(id, () => inputs.stop([job!.job_id], id === 'stop' ? 'checkpoint' : 'force'),
-          { enabled: allowed, instance })];
+        return [bindStudioCommand(id, () => inputs.stop(
+          [{ job_id: job!.job_id, run: job!.run_key }], id === 'stop' ? 'checkpoint' : 'force',
+        ), { enabled: allowed, instance })];
       }),
       ...job && jobAllowsCommand(job, 'resume') ? [bindStudioCommand('resume', () => {
         void perform(async () => { await inputs.resume(job, line.sideRun); }, refuse(line.sideRun.id));

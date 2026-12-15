@@ -249,6 +249,6 @@ export function commandInContext(command: StudioCommand, context: ReturnType<typ
 
 const jobAction = { stop: 'checkpoint', forceStop: 'force', resume: 'resume' } as const;
 
-export function jobAllowsCommand(job: { allowed_actions: readonly string[] }, command: keyof typeof jobAction) {
-  return job.allowed_actions.includes(jobAction[command]);
+export function jobAllowsCommand(job: { allowed_actions?: readonly string[] }, command: keyof typeof jobAction) {
+  return !!job.allowed_actions?.includes(jobAction[command]);
 }
