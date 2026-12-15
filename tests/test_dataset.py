@@ -59,7 +59,10 @@ def test_roundtrip_distinguishes_tensor_fields_from_inline_labels(bind_json):
 
     restored.data("time")[1, 0]["side"].clear()
     if isinstance(metadata, DatasetDescriptor):
-        metadata.coords.clear()
+        # A descriptor is shared, down to the JSON in its inline values.
+        for write in (metadata.coords.clear, metadata.coords["time"].inline_values[2]["side"].clear):
+            with pytest.raises(TypeError, match="is shared and cannot change"):
+                write()
     else:
         metadata["coords"]["time"]["inline_values"][2]["side"].clear()
     assert restored.data("time", (1, 0)).item() == {"side": ["left", "right"]}

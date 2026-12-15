@@ -124,7 +124,8 @@ def apply_document_edit(
         ensure_value_collection(root, parts, value, path=edit.path)
     elif isinstance(edit, OrderProjectValue):
         _keyed_collection_parts(edit.path, keyed_collection)
-        _order_collection(_difference_object(root, parts, edit.path), edit.order)
+        ordered = _ordered(_difference_object(root, parts, edit.path), edit.order)
+        apply_value_patch_in_place(root, parts, "replace", ordered, path=edit.path)
     else:
         apply_value_patch_in_place(root, parts, edit.op, value, path=edit.path)
 
@@ -322,11 +323,8 @@ def _keyed_collection_parts(path: str, keyed_collection: KeyedCollectionPath) ->
     return parts
 
 
-def _order_collection(collection: Payload, order: Sequence[str]) -> None:
-    ordered = {key: collection[key] for key in order if key in collection}
-    ordered.update(collection)
-    collection.clear()
-    collection.update(ordered)
+def _ordered(collection: Payload, order: Sequence[str]) -> Payload:
+    return {key: collection[key] for key in order if key in collection} | collection
 
 
 class SharedCopy:
@@ -381,7 +379,10 @@ def apply_differences(
         else:
             parent.pop(key, None)
     for path, difference in sorted(orders, key=lambda item: item[0].count("/")):
-        _order_collection(owned_object(_keyed_collection_parts(path, keyed_collection), path), difference.order)
+        collection = owned_object(_keyed_collection_parts(path, keyed_collection), path)
+        ordered = _ordered(collection, difference.order)
+        collection.clear()
+        collection.update(ordered)
     return result.root
 
 

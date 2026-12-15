@@ -23,6 +23,7 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.expression_values import SignalSpace
 from feedbax.contracts.base import SharedModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes, validate_canonical_json_v2
+from feedbax.contracts.identity import freeze_json
 from feedbax.contracts.refusal import Key, Name as RefusalName, Refusal, absent
 from feedbax.contracts.request_refs import ContentRef, ReferenceValue, Sha256
 
@@ -77,6 +78,11 @@ class FieldDescriptor(SharedModel):
         if isinstance(value, (tuple, list)):
             validate_canonical_json_v2(list(value))
         return value
+
+    @field_validator("inline_values")
+    @classmethod
+    def _share_inline_json(cls, values: tuple[JsonValue, ...] | None) -> tuple[JsonValue, ...] | None:
+        return None if values is None else tuple(map(freeze_json, values))
 
     @field_validator("dims")
     @classmethod
