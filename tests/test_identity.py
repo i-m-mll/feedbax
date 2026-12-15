@@ -1,11 +1,12 @@
-"""Content keys stay the same while identity lookups are dropped; a payload read again is not walked for its text,
-and a non-string key is refused on every read."""
+"""Content keys stay the same while identity lookups are dropped; a payload is checked when first read, and a refusal
+names its place."""
 
 import pytest
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, JsonValue
 
+from feedbax._frozen_json import freeze_json
 from feedbax.contracts import identity
-from feedbax.contracts.canonical_json import CanonicalJsonError
+from feedbax.contracts.canonical_json import CanonicalJsonError, CanonicalJsonErrorCode
 from feedbax.contracts.identity import content_key, read_payload
 from feedbax.planner.compile_counts import counting
 
@@ -25,22 +26,40 @@ def test_values_held_for_identity_lookup_overflowing_keep_every_content_its_key(
     assert content_key({"document": [1, 2]}) == before
 
 
-def test_a_payload_read_again_is_not_walked_for_its_text_and_unspellable_text_is_refused():
-    """Caught: every read of an already read payload walks it again, or a lone surrogate or non-string key is read."""
+def test_a_payload_read_again_is_not_checked_again():
+    """Caught: every read of an already read payload checks it again, or a read-only payload is not found by the
+    content of the plain one it equals."""
 
     class _Read(BaseModel):
         model_config = ConfigDict(frozen=True)
 
         names: dict[str, str]
 
-    payload = {"names": {"a": "b"}}
-    first = read_payload(_Read, payload)
-    with counting("feedbax.contracts.canonical_json:refuse_unspellable_text") as counts:
-        again = read_payload(_Read, {"names": {"a": "b"}})
-    assert again is first and counts["refuse_unspellable_text"].calls == 0
-    for unspellable in ({"names": {"a": "\ud800"}}, {"names": {1: "b"}}):
-        with pytest.raises(CanonicalJsonError):
-            read_payload(_Read, unspellable)
+    first = read_payload(_Read, {"names": {"a": "b"}})
+    with counting("feedbax.contracts.identity:_refuse_payload") as counts:
+        again = read_payload(_Read, {"names": {"".join(("a",)): "b"}})
+    assert again is first and counts["_refuse_payload"].calls == 0
+    assert read_payload(_Read, freeze_json({"names": {"a": "b"}})) is first
+
+
+@pytest.mark.parametrize("shared", (False, True), ids=("plain", "read-only"))
+@pytest.mark.parametrize(("item", "code", "path"), (
+    ({"b/c": {1: "x"}}, CanonicalJsonErrorCode.NON_STRING_KEY, "/names/1/b~1c"),
+    ({"b/c": "\ud800"}, CanonicalJsonErrorCode.LONE_SURROGATE, "/names/1/b~1c"),
+    ({"\ud800": "x"}, CanonicalJsonErrorCode.LONE_SURROGATE, "/names/1"),
+))
+def test_a_payload_first_read_is_refused_at_the_place_of_its_key_or_text(shared, item, code, path):
+    """Caught: a non-string key or a lone surrogate is read, or its refusal names another place."""
+
+    class _Read(BaseModel):
+        model_config = ConfigDict(frozen=True)
+
+        names: list[JsonValue]
+
+    payload = {"names": [{}, item]}
+    with pytest.raises(CanonicalJsonError) as refused:
+        read_payload(_Read, freeze_json(payload) if shared else payload)
+    assert (refused.value.code, refused.value.path) == (code, path)
 
 
 def test_a_non_string_key_is_refused_whether_or_not_its_spelling_was_read():
