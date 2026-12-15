@@ -175,8 +175,10 @@ class ElementHolders:
                 return AddressProblem(f"{element!r} is held by {', '.join(holders)}; qualify it by its card.")
 
     def resolve(self, address: ResultAddress, steps: Iterable[str]) -> ResultTarget | AddressProblem:
+        """A bare name is a step when one has it, also when that step holds an element of the same name (reached as
+        ``step/name``); it is refused when another card holds an element of that name."""
         if address.card is None and address.name in set(steps):
-            if self.holders(address.name):
+            if any(holder != address.name for holder in self.holders(address.name)):
                 return AddressProblem(f"{address.name!r} names a card and an element.")
             return ResultTarget(address.name, row=address.row, labels=address.labels)
         card = self.card_of(address.card, address.name)
