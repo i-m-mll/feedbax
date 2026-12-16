@@ -183,7 +183,7 @@ def test_loaded_analyze_reads_and_tracks_only_the_objective_its_operation_reques
     probe = registry.operations.resolve("test.objective_probe")
     with jax.enable_x64():
         for receipt in (loaded_receipt, trained_receipt):
-            result = run_operation(
+            (result,) = run_operation(
                 probe, _ProbeParameters(), receipt.inputs, {}, registry=registry, artifacts=store,
-            )
+            ).values()
             assert not result.data("has_objective").any()

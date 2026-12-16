@@ -168,7 +168,7 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
         result = _result(log)
         return publish_light_success(
             delivery.model_dump(mode="json"), "test-attempt", request.id,
-            delivered({"kind": "light", "model": None, "origins": origins}), result["products"],
+            delivered({"kind": "light", "model": None, "origins": origins}), result["requests"][request.id]["products"],
             provider=provider,
         )
 
@@ -191,12 +191,13 @@ def test_managed_worker_runs_the_installed_operation_and_the_host_commits_only_i
     assert worker.returncode == 0, worker.stderr
     result = _result(log)
     assert result["outcome"] == "succeeded"
+    (answered,) = result["requests"].values()
     with pytest.raises(ValueError):
-        publish(result["provider"] | {"version": "9.9.9"})
+        publish(answered["provider"] | {"version": "9.9.9"})
     with pytest.raises(ValueError):
         publish(None)
     assert SuccessView(store).attempt_ref("test-attempt") is None
-    publish(result["provider"])
+    publish(answered["provider"])
     receipt = SuccessView(store).read_attempt("test-attempt").receipt
     provider = receipt.provider
     assert provider is not None

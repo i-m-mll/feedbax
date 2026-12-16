@@ -94,10 +94,10 @@ def test_float32_archive_restores_exactly_in_an_x64_model_operation(float32_dela
         assert (imported.weights, imported.encoding) == (checkpoint.tree, checkpoint.encoding)
         content, reference = encode_document_input(imported)
         store.store_object(reference, expected=document_input_object(content))
-        result = run_operation(
+        (result,) = run_operation(
             registry.operations.resolve("test.readout"), _ReadoutSettings(),
             {"model": (BoundMember(key="model", content=content),)}, {}, registry=registry, artifacts=store,
-        )
+        ).values()
         expected = np.stack([first.nodes["readout"].layer.weight, second.nodes["readout"].layer.weight])
         assert expected.dtype == np.float32
         assert result.data("kernel").dtype == np.float64

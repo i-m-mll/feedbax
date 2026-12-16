@@ -42,10 +42,11 @@ def registry():
 
 def _execute(registry, tmp_path, dataset, *, dimension, selection):
     operation = registry.operations.resolve("feedbax.select")
-    return run_operation(
+    (selected,) = run_operation(
         operation, SelectParameters(dimension=dimension, selection=selection), {}, {"dataset": dataset},
         registry=registry, artifacts=ImmutableArtifactBlobProvider(tmp_path),
-    )
+    ).values()
+    return selected
 
 
 @pytest.mark.parametrize(("selection", "expected"), [
