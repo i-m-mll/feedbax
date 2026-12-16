@@ -5070,9 +5070,19 @@ _OF_NO_MASS = (
     "feedbax.planner.trial_names:trial_name_parts",
     "feedbax.compiler.graph_schema:validate_graph_connection_schema",
     "feedbax.execution.trial_resolution:_compile_paired_task",
+    "feedbax.execution.evaluation_fields:FieldItems.read",
 )
-"""What an Evaluate's rows derive together, through `_Compiler.share` or as their pairs' Task: from each swept mass, and
-from nothing that states one."""
+"""What the rows of an Evaluate, and of an Analyze of each of its runs, derive together, through `_Compiler.share` or as
+their pairs' Task: from each swept mass, and from nothing that states one."""
+_OF_A_RUN = {
+    "feedbax.contracts.member_stack:shared_dataset_port": 2,
+    "feedbax.contracts.operation:require_dataset_port": 2,
+    "feedbax.planner.project_analyze:_stack_port": 3,
+    "feedbax.planner.project_analyze:_fitted_outputs": 2,
+    "feedbax.planner.project_analyze:_indexed_output": 2,
+}
+"""What an Analyze of one run derives from a port that names the run: for each of its two operations, and once more to
+name it in the run's own port."""
 
 
 def _swept_folder(root: Path, steps: int, seeds: int, masses: int) -> ProjectFolder:
@@ -5098,7 +5108,7 @@ def _shared_after(root: Path, *, steps=1, seeds=2, masses=3, values=1, revisions
     folders = _swept_folder(root, steps, seeds, masses)
     folders.read_plan("edited", revision=folders.read("edited").revision)
     for number in range(revisions + 1):
-        with counting(*(Derivation(target, key=distinct_arguments) for target in (*_OF_A_MASS, *_OF_NO_MASS))) as counts:
+        with counting(*(Derivation(target, key=distinct_arguments) for target in (*_OF_A_MASS, *_OF_NO_MASS, *_OF_A_RUN))) as counts:
             _edit_masses(root, values, number)
             folders.read_plan("edited", revision=folders.read("edited").revision)
     folders.close()
@@ -5116,9 +5126,49 @@ def test_an_edit_of_a_swept_number_derives_again_only_what_its_number_is_in(tmp_
         derived = _shared_after(tmp_path / name, **sizes)
         assert all(calls == 1 for inputs in derived.values() for calls in inputs.values()), (name, derived)
         counts[name] = {name: len(inputs) for name, inputs in derived.items()}
-    expected = {target.rsplit(":")[-1]: int(target in _OF_A_MASS) for target in (*_OF_A_MASS, *_OF_NO_MASS)}
-    assert counts.pop("two") == {name: 2 * count for name, count in expected.items()}
-    assert counts == dict.fromkeys(counts, expected)
+
+    def expected(values: int, seeds: int) -> dict[str, int]:
+        derivations = dict.fromkeys(_OF_NO_MASS, 0) | dict.fromkeys(_OF_A_MASS, values) | {
+            target: count * values * seeds for target, count in _OF_A_RUN.items()
+        }
+        return {target.rsplit(":")[-1]: count for target, count in derivations.items()}
+
+    assert counts.pop("two") == expected(2, 2)
+    assert counts.pop("rows") == expected(1, 4)
+    assert counts == dict.fromkeys(counts, expected(1, 2))
+
+
+def test_an_edit_of_one_run_does_not_join_again_the_ports_of_the_runs_it_is_stacked_with(tmp_path):
+    """Caught: an Analyze of every run derives its ports again from each run's, though the number edited changes only
+    the coordinate that the stack adds."""
+    from tests.support.compile_projects import swept_evaluate
+
+    made = {}
+    for name, sizes, revisions in (("one", (1, 2, 2), 0), ("runs", (2, 3, 4), 0), ("history", (1, 2, 2), 3)):
+        project = swept_evaluate(*sizes).model_dump(mode="json", by_alias=True, exclude_unset=True)
+        project["steps"]["evaluate-0"] = project["steps"].pop("evaluate")
+        project["steps"]["velocity"]["inputs"]["states"]["step"] = "evaluate-0"
+        root = tmp_path / name
+        save_project(root / "edited", Project.model_validate(project))
+        folders = ProjectFolder(root, application_registries())
+        folders.read_plan("edited", revision=folders.read("edited").revision)
+        for number in range(revisions + 1):
+            with counting(
+                Derivation("feedbax.contracts.member_stack:shared_dataset_port", key=lambda given: len(given["ports"])),
+                *(Derivation(target) for target in _OF_A_RUN if "project_analyze" in target),
+            ) as counts:
+                _edit_masses(root, 1, number)
+                plan = folders.read_plan("edited", revision=folders.read("edited").revision).plan
+            assert not plan.diagnostics
+        folders.close()
+        made[name] = {target: count.calls for target, count in counts.derivations.items()}
+        assert set(counts["shared_dataset_port"].inputs) == {1}, name
+    assert made["runs"] == made["history"] == made["one"]
+
+
+def _last_compiler(folders: ProjectFolder, project_id: str):
+    (*_, state) = folders.plan_memo(project_id).states.values()
+    return state.state.compiler
 
 
 def _shared_held(memo: SavedPlanMemo) -> int:
@@ -5213,6 +5263,9 @@ def test_a_plan_after_an_edit_of_a_step_is_that_of_a_compile_from_nothing(tmp_pa
 @pytest.mark.parametrize(("fixture", "sizes", "kinds"), [
     ("many_models", (1, 1, 1, 2), {"attachments", "task edits", "trial names", "trial value labels", "values place"}),
     ("analyzed_model", (1,), {"trial", "address", "analysis"}),
+    ("swept_evaluate", (2, 1, 2), {
+        "stacked ports", "stack port", "required port", "operation ports", "indexed output",
+    }),
 ])
 def test_rows_and_what_they_share_after_edits_of_documents_are_those_of_a_compile_from_nothing(
     tmp_path, fixture, sizes, kinds,
@@ -5228,31 +5281,34 @@ def test_rows_and_what_they_share_after_edits_of_documents_are_those_of_a_compil
 
     def saved(reader: ProjectFolder) -> tuple[ProjectPlan, dict]:
         read = reader.read_plan("edited", revision=reader.read("edited").revision)
-        (*_, state) = reader.plan_memo(read.project_id).states.values()
-        return read.plan, dict(state.state.compiler.work.shared)
+        return read.plan, dict(_last_compiler(reader, read.project_id).work.shared)
 
     saved(folders)
     plant = ("interior", "components", "plant")
     for document, path, value in (
-        ("point-mass", (*plant, "label"), "Hand"),
-        ("point-mass", ("ports", "outputs", "effector", "label"), "Hand state"),
-        ("point-mass", ("step_seconds",), "0.02 s"),
-        ("simple-reaches-task", ("variables", "start", "label"), "from"),
-        ("simple-reaches-task", ("signals", "goal", "label"), "aim"),
-        ("simple-reaches-task", ("epochs", "move", "label"), "reach"),
-        ("simple-reaches-task", ("validation_trials", "trial-1", "label"), "Near"),
-        ("simple-reaches-task", ("variables", "start", "value"), "[U(-0.4, 0.6), U(-0.3, 0.45)]"),
-        ("simple-reaches-objective", ("terms", "nn_output", "weight"), 2e-05),
-        ("shots", ("entries", "shot-1", "label"), "Second"),
-        ("shots", ("entries", "shot-1", "differences", "/interior/wires/target/attachments", "value", "shot",
+        ("documents/point-mass", (*plant, "label"), "Hand"),
+        ("documents/point-mass", ("ports", "outputs", "effector", "label"), "Hand state"),
+        ("documents/point-mass", ("step_seconds",), "0.02 s"),
+        ("documents/simple-reaches-task", ("variables", "start", "label"), "from"),
+        ("documents/simple-reaches-task", ("signals", "goal", "label"), "aim"),
+        ("documents/simple-reaches-task", ("epochs", "move", "label"), "reach"),
+        ("documents/simple-reaches-task", ("validation_trials", "trial-1", "label"), "Near"),
+        ("documents/simple-reaches-task", ("variables", "start", "value"), "[U(-0.4, 0.6), U(-0.3, 0.45)]"),
+        ("documents/simple-reaches-objective", ("terms", "nn_output", "weight"), 2e-05),
+        ("documents/shots", ("entries", "shot-1", "label"), "Second"),
+        ("documents/shots", ("entries", "shot-1", "differences", "/interior/wires/target/attachments", "value", "shot",
                    "operands", "factor", "value"), 30),
-        ("velocity-analysis", ("operations", "align", "label"), "Align reaches"),
+        ("documents/velocity-analysis", ("operations", "align", "label"), "Align reaches"),
+        ("documents/bank", ("entries", "pulse-0", "label"), "Second pulse"),
+        ("steps/evaluate", ("label",), "Evaluate again"),
+        ("steps/evaluate", ("sweep", "axes", "mass", "label"), "Hand mass"),
+        ("steps/evaluate", ("sweep", "axes", "mass", "values"), [1.75, 1.25]),
     ):
-        file = tmp_path / "edited" / "documents" / f"{document}.json"
+        file = tmp_path / "edited" / f"{document}.json"
         if not file.exists():
             continue
         content = json.loads(file.read_text())
-        holder = content["payload"]
+        holder = content.get("payload", content)
         for part in path[:-1]:
             holder = holder[part]
         assert holder.get(path[-1]) != value
