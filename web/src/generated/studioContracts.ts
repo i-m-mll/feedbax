@@ -803,6 +803,7 @@ export type DatasetInputPort = {
   "replicates"?: "map" | "all";
   "family"?: boolean;
   "selectors"?: Record<string, DatasetSelector>;
+  "every_variable"?: Array<SelectorSetting>;
 };
 
 export type DatasetOutputPort = {
@@ -11578,6 +11579,7 @@ export const DatasetInputPortSchema: z.ZodType<DatasetInputPort> = z.lazy(() =>
     "replicates": z.union([z.literal("map"), z.literal("all")]).optional(),
     "family": z.boolean().optional(),
     "selectors": z.record(SelectorSettingSchema, DatasetSelectorSchema).optional(),
+    "every_variable": z.array(SelectorSettingSchema).optional(),
   }).strict()
 );
 
