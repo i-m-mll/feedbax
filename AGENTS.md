@@ -54,7 +54,7 @@ A Store is known outside itself by its id and its path together, and a Host's re
 
 ## Tests
 
-Tests are grouped by what they exercise. An in-process test has no mark. A test that starts a real Host, job worker, Studio server or other fresh process has `real_process`, with one sentence saying what must really happen. A test that compares a measured time with a budget has `timed`; these run one at a time after the other groups, and each budget states its measured floor. A test of the built wheel or an installed dependency has `distribution`. The Studio browser tests are in `web/`.
+Tests are grouped by what they exercise. An in-process test has no mark. A test that starts a real Host, job worker, Studio server or other fresh process has `real_process`, with one sentence saying what must really happen. A test that compares a measured cost with a budget has `timed`. It judges the instructions its processes retire, which another program's load does not change; it prints its wall time and does not judge it. These run one at a time after the other groups, and each budget states its measured floor and spread. A test of the built wheel or an installed dependency has `distribution`. The Studio browser tests are in `web/`.
 
 - While editing, run the tests you are working against: `make test T=<files or tests>`.
 - `make test` runs the in-process tests and the real-process and timed tests your branch changed. Run it once before a merge request.
