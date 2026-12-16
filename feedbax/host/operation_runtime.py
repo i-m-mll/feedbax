@@ -20,6 +20,7 @@ from feedbax.host.memory import Refused, Stopped
 from feedbax.mapped_call import Admission, Ran, prepare, stack_calls
 from feedbax.analysis.operation_inputs import (
     OperationParametersInvalid,
+    candidate_variables,
     dataset_port,
     require_task_source,
     sample_operation_task,
@@ -188,9 +189,13 @@ def run_operation(
         for name, value in inputs.items():
             if isinstance(value, Dataset):
                 port = operation.value.port(name, parameters)
-                selected = (getattr(parameters, setting) for setting in port.selected_variables
-                            if port.schema_ids == "any" or setting in operation.value.variable_refusals)
+                selected = candidate_variables(port, parameters, value.descriptor.variables, [
+                    setting for setting in port.selected_variables
+                    if port.schema_ids == "any" or setting in operation.value.variable_refusals
+                ])
                 coordinates = selected_coordinates(port, choices, operation.value.setting_paths) if choices else ()
+                if output.fields == "resolved" and output.carries == name:
+                    coordinates = tuple(value.descriptor.coords)
                 ports[name] = dataset_port(value, selected=selected, selected_coordinates=coordinates)
         fitted = operation.value.resolve_output(ports, parameters, output_role)
         if isinstance(fitted, tuple):
