@@ -606,7 +606,7 @@ def _swept_document(plan, key, definition, role) -> str | None:
     if (own := _whole_document(definition, _evaluation_task_path(definition))) is not None:
         return own
     upstream = evaluate_subject(definition)
-    producer = next((row for row in plan.rows if upstream and row.key == upstream[0]), None)
+    producer = plan.row(upstream[0]) if upstream else None
     if producer is None:
         return None
     slot = "payload.task" if producer.kind == "synthesize" else "payload.trial_documents.task"
@@ -920,8 +920,8 @@ def _evaluate_documents(plan, key, definition, bundle, regions: StoredRegionReso
         graph = resolve_evaluation_variant(source_graph, task, graph_edits, components=bundle.components).evaluated if (
             graph_edits
         ) else EvaluatedGraph(graph=source_graph)
-        run = next((row for row in plan.runs if row.key == key), None)
-        if run is not None:
+        run = plan.row(key)
+        if isinstance(run, PlannedRun):
             effective = decode_request(plan.requests[run.request_id], plan.documents.__getitem__)
             if isinstance(effective.spec, EvaluationRequestSpec):
                 settings = RolloutParameters.model_validate(effective.spec.params)
@@ -1328,8 +1328,8 @@ def _pairing_documents(plan, key, bundle, regions: StoredRegionResolver, definit
         raise ProjectFolderInvalid("The selected run has no authored trial pairing.")
     documents = _authored_producer_documents(kind, definition, bundle, first=first, objective=objective)
     if kind == "train" and not first and isinstance(documents, TrialDocuments):
-        run = next((item for item in plan.runs if item.key == key), None)
-        task = run.train.task if run is not None and run.train is not None else None
+        run = plan.row(key)
+        task = run.train.task if isinstance(run, PlannedRun) and run.train is not None else None
         if isinstance(task, TaskDocument) and task != documents.task_source and (encoded := plan.requests.get(run.request_id)):
             spec = decode_request(encoded, plan.documents.__getitem__).spec
             if isinstance(spec, DocumentTrainingRequestSpec):
@@ -2191,13 +2191,20 @@ def document_choice(
     """
     key = RunKey(body.run.variant, body.run.step, body.run.row)
     snapshot = folders.read(project_id, revision=body.revision)
-    settled = folders.read_plan(project_id, revision=snapshot.revision, source_runs=(key,))
+    settled = folders.read_plan(
+        project_id, revision=snapshot.revision, source_runs=(key,), steps={(key.variant, key.step)},
+    )
     plan = settled.plan
     step = plan.steps.get((key.variant, key.step))
     if step is None or not STEP_KINDS[step.kind].trial_documents:
         raise ProjectFolderInvalid("The selected run has no authored trial pairing.")
     project = snapshot.project
     regions = folders.regions
+
+    def users(name: str) -> frozenset[str]:
+        variant_plan = folders.read_variant_plan(project_id, revision=snapshot.revision, variant=key.variant).plan
+        return variant_plan.document_users(key.variant, name)
+
     scope = body.scope or StudioTrialStepScope(kind="step")
     whole = isinstance(scope, StudioTrialStepScope)
     variant = None if key.variant == plan.variants[0] else key.variant
@@ -2230,7 +2237,7 @@ def document_choice(
             )
         stored = scoped_file(
             project, key.step, target, writes, chosen={key.step},
-            users=lambda name: plan.document_users(key.variant, name), view=view, regions=regions,
+            users=users, view=view, regions=regions,
         ) if writes else StoredEdit([])
     except (ValueError, TypeError, KeyError) as error:
         raise ProjectFolderInvalid(diagnostic_detail(error)) from error
@@ -2244,7 +2251,11 @@ def trial_authoring(
     key = RunKey(body.run.variant, body.run.step, body.run.row)
     regions = folders.regions
     snapshot = folders.read(project_id, revision=body.revision)
-    settled = folders.read_plan(project_id, revision=snapshot.revision, source_runs=(key,))
+    # An edit compares the whole plan with its candidates to find the runs it reaches.
+    settled = folders.read_plan(
+        project_id, revision=snapshot.revision, source_runs=(key,),
+        steps=None if body.change is not None else {(key.variant, key.step)},
+    )
     plan = settled.plan
     step = plan.steps.get((key.variant, key.step))
     if step is None or not STEP_KINDS[step.kind].trial_documents:
@@ -2329,7 +2340,7 @@ def trial_authoring(
     task_field_sources = {}
     reset_model = documents.model
     if step.kind == "evaluate" and (upstream := evaluate_subject(definition)):
-        producer = next((row for row in plan.rows if row.key == upstream[0]), None)
+        producer = plan.row(upstream[0])
         if producer is not None:
             upstream_prefix = "payload." if producer.kind == "synthesize" else "payload.trial_documents."
             model_document = producer.document_ids.get(f"{upstream_prefix}model")
@@ -2357,7 +2368,7 @@ def trial_authoring(
                     task_source = source
                 else:
                     task_field_sources[target[-1]] = source
-    row = next((item for item in plan.rows if item.key == key), None)
+    row = plan.row(key)
     output_paths = {_output_address(port.id).to_text(): (port.name,)
                     for port in documents.model.ports.outputs} | projected.output_paths
     authored_signals = (

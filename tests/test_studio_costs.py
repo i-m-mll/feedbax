@@ -6064,3 +6064,74 @@ def test_asking_whether_runs_are_long_reads_each_other_run_of_their_step_once(tm
     }.items():
         counts, made = reads(name, **sizes)
         assert counts == Counter(made) and len(made) == sizes["classes"] - 2, (name, counts)
+
+
+def _trial_service_reads(root: Path, steps: int, monkeypatch) -> list[tuple[str, Counter, Counter]]:
+    """Each read of the trial services on the swept project of ``steps`` steps, with the steps the revision's compile
+    session compiled for it on its first call and on a second: a Train's and an Evaluate's trial authoring, a document
+    choice, an Evaluate's Model and the Model a selection of Train runs edits. Each reads its own group's steps."""
+    from feedbax.planner.compile_session import CompileSession
+    from feedbax.web.services.trial_scope import row_model
+    from tests.support.populated_project import swept_project
+
+    save_project(root / NAME, swept_project(steps, 3))
+    probe = ProjectFolder(root, application_registries())
+    evaluates = {
+        group: probe.read_plan(NAME, revision=probe.read(NAME).revision, steps={("default", f"evaluate-{group}")})
+        .plan.parts["default", f"evaluate-{group}"].rows[0].key.row
+        for group in (1, 2)
+    }
+    probe.close()
+    session = CompileSession.__init__
+    monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
+    by_step = Derivation("feedbax.planner.compile_session:CompileSession._step", key=lambda arguments: arguments["at"][1])
+
+    def run(step: str, row: str) -> dict:
+        return {"variant": "default", "step": step, "row": row}
+
+    with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
+        revision = client.get(URL).json()["revision"]
+        folders = client.app.state.project_folders
+
+        def post(path: str, body: dict) -> Callable[[], object]:
+            def call() -> object:
+                reply = client.post(f"{URL}/{path}", json={"revision": revision} | body)
+                assert reply.status_code == 200, reply.text
+                return reply.json()
+            return call
+
+        reads = {
+            "train trials": post("authoring/trials", {"run": run("train-0", "rate=r1")}),
+            "evaluate trials": post("authoring/trials", {"run": run("evaluate-1", evaluates[1])}),
+            "evaluate model": post("model/evaluate-model", {
+                "run": run("evaluate-2", evaluates[2]), "scope": {"kind": "rows", "rows": [evaluates[2]]},
+            }),
+            "document choice": post("authoring/documents/choose", {
+                "run": run("train-3", "rate=v1"), "role": "task", "document": "simple-reaches-task",
+            }),
+            "row model": lambda: row_model(folders, NAME, folders.read(NAME, revision=revision).project, SimpleNamespace(
+                revision=revision, step="train-4", rows=["rate=r1"], axes=None, document="point-mass",
+            )),
+        }
+        counted = []
+        for name, read in reads.items():
+            with counting(by_step) as cold:
+                read()
+            with counting(by_step) as warm:
+                read()
+            counted.append((name, cold["CompileSession._step"].inputs, warm["CompileSession._step"].inputs))
+    return counted
+
+
+@pytest.mark.parametrize("steps", (110, 330))
+def test_a_trial_service_read_compiles_the_steps_it_returns_once_and_nothing_when_warm(steps, tmp_path, monkeypatch):
+    """Caught: a trial authoring read, a document choice, an Evaluate's Model or a selection's Model waits for the
+    project's other steps, or compiles again a step it already read."""
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
+    returned = {
+        "train trials": {"train-0"}, "evaluate trials": {"train-1", "evaluate-1"},
+        "evaluate model": {"train-2", "evaluate-2"}, "document choice": {"train-3"}, "row model": {"train-4"},
+    }
+    for name, cold, warm in _trial_service_reads(tmp_path, steps, monkeypatch):
+        assert cold.keys() <= returned[name] and set(cold.values()) <= {1}, (name, cold)
+        assert not warm, (name, warm)

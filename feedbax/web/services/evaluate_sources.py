@@ -75,9 +75,11 @@ def read_evaluate_model(
     if step is None or step.kind != "evaluate":
         raise ProjectFolderInvalid("Choose an Evaluate step.")
     if selected is None:
-        selected = folders.read_plan(
-            project_id, revision=body.revision, source_runs=(key,), steps={(key.variant, key.step)},
-        ).plan
+        # Listed runs are editable only when the step has runs in their variant alone.
+        steps = {
+            at for at in folders.plan_progress(project_id, revision=body.revision).order if at[1] == key.step
+        } if isinstance(body.scope, ListedRuns) else {(key.variant, key.step)}
+        selected = folders.read_plan(project_id, revision=body.revision, source_runs=(key,), steps=steps).plan
     components = folders.registries.components
     functions = folders.registries.expression_functions
     regions = folders.regions
@@ -128,7 +130,7 @@ def read_evaluate_model(
             project_id, revision=body.revision, source_runs=(producer,), steps={(producer.variant, producer.step)},
         ).plan
         train = train_plan.selected_definitions.get(producer)
-        row = next((row for row in selected.rows if row.key == key), None)
+        row = selected.row(key)
         if train is not None and row is not None:
             document = train.document_ids.get(EVALUATION_MODEL)
             read = row.document_ids.get(EVALUATION_MODEL)
