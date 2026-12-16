@@ -903,8 +903,8 @@ class ImmutableArtifactBlobProvider:
     """Explicit local provider for suffixless immutable artifact blobs.
 
     A Store opened ``recorded`` was reached through a record that names its path (a Host job, a recorded root), not
-    asked for by its own project or by a job admitted for it. Such an open changes nothing in it: it is not converted,
-    not given an id, and its reads record no damage. One below the code's format is refused (`StoreFormatError`).
+    asked for by its own project or by a job admitted for it. Such an open changes nothing in it: it is not given an id,
+    and its reads record no damage. A Store not in the code's format is refused (`StoreFormatError`).
     """
 
     root: Path
@@ -932,14 +932,6 @@ class ImmutableArtifactBlobProvider:
 
             open_store(self)
             _opened.add(self.root)
-
-    @classmethod
-    def unconverted(cls, root: Path) -> ImmutableArtifactBlobProvider:
-        """The Store at ``root`` in whatever format it is, for the plan of its conversion, which changes nothing."""
-        store = object.__new__(cls)
-        object.__setattr__(store, "root", _canonicalize_trusted_system_aliases(_validate_explicit_root(root)))
-        object.__setattr__(store, "recorded", True)
-        return store
 
     def _exclusive_lock(self, *, create: bool = True) -> AbstractContextManager[None]:
         """Return the one store lock shared by refs and removals."""

@@ -1,7 +1,7 @@
 """The Host's rows from before a conversion of a Store's request ids.
 
-A conversion of a Store's format may change the rule for request ids (`feedbax.persistence.request_restatement`); its
-record lists each request it restated, with its old and new id, and each it left, and states when it was written. A row
+An earlier release converted a Store's request ids and left a record (`feedbax.persistence.conversion_record`), which
+lists each request it restated, with its old and new id, and states when it was written. A row
 of that Store is from before the conversion when it was submitted before the record was written and its request is not
 listed as unchanged (its old id equal to its new): nothing reads its request, which the current code may not decode, or
 the checkpoint refs it names, which the conversion may have moved. Its reads in `job_reads` are deleted, so it holds
@@ -17,9 +17,9 @@ converted Store, and none of the scheduler's reads of a queued job's request, me
 the Host last settled for each Store is kept, so settling a Store again whose record is unchanged reads one ref. Settling
 is idempotent, so emptying what the Host kept settles each converted Store again.
 
-Only a call that names a Store is its own project asking, and only it converts the Store. A Store reached through a job
-row is opened ``recorded`` and never converted (`settle_reached`): one below the code's format was written by an
-earlier release, which alone could have admitted its unfinished rows, so they end as admitted by it.
+A Store reached through a job row is opened ``recorded`` (`settle_reached`): one below the code's format, which this
+release refuses, was written by an earlier release, which alone could have admitted its unfinished rows, so they end as
+admitted by it.
 """
 
 import json
@@ -37,10 +37,10 @@ UNFINISHED = ("queued", "assigned", "blocked", "interrupted")
 
 def recorded_conversion(root: str | Path, *, recorded: bool = False) -> tuple[str, str] | None:
     """The key of the Store at ``root`` and the value of its conversion's record ref, as the Host keeps it; nothing for
-    a Store never converted. The Store is opened for its own project, which converts one below the code's format,
-    unless ``recorded``."""
+    a Store never converted. The Store is opened for its own project unless
+    ``recorded``."""
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-    from feedbax.persistence.request_restatement import RECORD_REF
+    from feedbax.persistence.conversion_record import RECORD_REF
 
     store = ImmutableArtifactBlobProvider(root, recorded=recorded)
     key = store.read_store_id()
@@ -60,7 +60,7 @@ def settle_conversion(db: sqlite3.Connection, root: str | Path, *, recorded: boo
     finished; the number ended. A Store not converted, or whose record the Host has settled, changes nothing, and
     gives None."""
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-    from feedbax.persistence.request_restatement import read_conversion
+    from feedbax.persistence.conversion_record import read_conversion
 
     found = recorded_conversion(root, recorded=recorded)
     if found is None:
@@ -69,9 +69,9 @@ def settle_conversion(db: sqlite3.Connection, root: str | Path, *, recorded: boo
     if db.execute("SELECT 1 FROM conversions WHERE store_id=? AND record=?", (key, record)).fetchone() is not None:
         return None
     conversion = read_conversion(ImmutableArtifactBlobProvider(root, recorded=recorded))
-    assert conversion.at is not None
+    assert conversion is not None
     at_ms = int(conversion.at.timestamp() * 1000)
-    unchanged = sorted(old for old, new in conversion.ids.items() if old == new)
+    unchanged = sorted(conversion.unchanged)
     with db:
         db.execute("BEGIN IMMEDIATE")
         db.execute(

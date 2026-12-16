@@ -13,7 +13,7 @@ from feedbax.host.protocol import Edge, Job, Launch
 from feedbax.host.records import AdmissionItem
 from feedbax.host.store import Store
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.request_restatement import Conversion, _record
+from tests.support.conversion_record import write_conversion
 from tests.support.host import vm_steps
 from tests.support.open_requests import launch as naming
 
@@ -247,7 +247,7 @@ def _settling_cost(directory, *, queued: int, launch_bytes: int, stores: int = 1
             root = directory / f"results-{index}"
             root.mkdir()
             provider = ImmutableArtifactBlobProvider(root)
-            _record(provider, Conversion())
+            write_conversion(provider)
             _queue(store, str(root), provider.store_id, *(f"{index}-{n}" for n in range(queued)), launch_bytes=launch_bytes)
         named = conversions.QueuedStores(store.db)
 
@@ -303,7 +303,7 @@ def test_a_store_converted_while_jobs_are_queued_is_settled_before_the_next_pass
             store.db.execute("UPDATE jobs SET state='queued' WHERE id='first'")
         with store.db:
             store.db.execute("UPDATE jobs SET submitted_at_ms=1")
-        _record(provider, Conversion())
+        write_conversion(provider)
         for path in named.roots():
             conversions.settle_reached(store.db, path)
         assert _states(store, "first", "second") == ["failed", "running"]

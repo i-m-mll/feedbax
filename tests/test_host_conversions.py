@@ -10,14 +10,13 @@ import sqlite3
 
 import pytest
 
-from feedbax.contracts.store_closure import StoreClosureRef
 from feedbax.contracts.effective_success import RequestObject
 from feedbax.host import conversions, daemon, ladder, protocol
 from tests.support.inline_host import inline_host_at
 from feedbax.host.bindings import bindings
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.request_restatement import SET_ASIDE_REF, Conversion, _record, read_conversion
-from feedbax.persistence.retirement import plan_set_aside
+from feedbax.persistence.conversion_record import read_conversion
+from tests.support.conversion_record import write_conversion
 from feedbax.host.store import Store
 
 NAMES_NO_STORE = {
@@ -72,12 +71,13 @@ def _request(name: str) -> str:
 
 def _converted(root, *, unchanged: str) -> tuple[ImmutableArtifactBlobProvider, datetime]:
     """A Store whose conversion restated ``unchanged`` under its own id, restated another under a new one, and set
-    aside one object; and when its record was written."""
+    aside one result and made one retirement before it; and when its record was written."""
     root.mkdir()
     store = ImmutableArtifactBlobProvider(root)
-    aside = store.store_object(b"set aside")
-    store.compare_and_swap_ref(SET_ASIDE_REF, expected=None, replacement=StoreClosureRef(roots=(aside,)).model_dump(mode="json"))
-    _record(store, Conversion(ids={unchanged: unchanged, _request("restated"): _request("new")}, held=(aside,)))
+    write_conversion(
+        store, ids={unchanged: unchanged, _request("restated"): _request("new")},
+        left={_request("left"): "its producer cannot be resolved"}, retired=frozenset({"0" * 64}),
+    )
     return store, read_conversion(store).at
 
 
@@ -158,21 +158,6 @@ def test_step_18_settles_a_store_settled_by_request_lists_again(tmp_path):
         assert db.execute("SELECT count(*) FROM conversions").fetchone()[0] == 0
         conversions.settle_conversion(db, store.root)
         assert _marked(db) == {"stopped": (True, 0)}
-
-
-def test_retiring_what_a_conversion_set_aside_is_refused_only_by_a_later_job(host, tmp_path):
-    """Caught: a stopped job from before the conversion, whose request cannot be walked in the converted Store,
-    refuses the retirement of what it set aside; or one submitted after it no longer does."""
-    store, at = _converted(tmp_path / "results", unchanged=_request("unchanged"))
-    key = store.read_store_id()
-    _job(host, store, "earlier", "stopped", at - timedelta(days=1), _request("earlier"))
-    conversions.settle_conversion(host, store.root)
-    assert not [refusal for refusal in plan_set_aside(store, bindings=bindings(host, key)).refusals
-                if refusal.subject.startswith("job:")]
-    _job(host, store, "later", "stopped", at + timedelta(seconds=1), _request("later"))
-    refused = [refusal for refusal in plan_set_aside(store, bindings=bindings(host, key)).refusals
-               if refusal.subject.startswith("job:")]
-    assert [(refusal.subject, refusal.detail.startswith("cannot be walked")) for refusal in refused] == [("job:later", True)]
 
 
 def test_a_store_with_no_unfinished_job_is_settled_before_the_first_call_that_names_it_by_key(tmp_path):

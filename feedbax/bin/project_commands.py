@@ -634,10 +634,6 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
         "--not-kept", nargs="?", const="", metavar="ADDRESS",
         help="Release each kept output now marked not kept, or those of ADDRESS.",
     )
-    retire.add_argument(
-        "--set-aside", action="store_true",
-        help="Retire every result the Store's conversion of request ids set aside.",
-    )
     retire.add_argument("--apply", metavar="PLAN_ID", help="Remove what the plan with this id lists.")
     retire.add_argument("--reason", help="Why the results are retired; required with --apply.")
     json_argument(retire)
@@ -647,10 +643,6 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
     retired.add_argument("record", nargs="?", metavar="ID", help="A retirement record id or its prefix.")
     json_argument(retired)
     project_argument(retired, option=True)
-
-    converted = commands.add_parser("converted", help="Show what the Store's conversion of request ids restated and set aside.")
-    json_argument(converted)
-    project_argument(converted)
 
     export = commands.add_parser("export", help="Export an exact committed receipt to a same-volume packet.")
     export.add_argument("attempt", metavar="ATTEMPT", help="Committed receipt attempt ID.")

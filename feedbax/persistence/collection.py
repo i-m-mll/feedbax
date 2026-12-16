@@ -23,7 +23,6 @@ from pydantic import ValidationError
 from feedbax._atomic import write_bytes_atomic
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.job_bindings import JobBinding
-from feedbax.contracts.refusal import Refused, RetiredBeforeConversion
 from feedbax.contracts.store_collection import COLLECTION_PLANS, CollectionList
 from feedbax.persistence import trash
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
@@ -33,7 +32,6 @@ from feedbax.persistence.liveness import (
 )
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
-from feedbax.persistence.request_restatement import read_conversion
 from feedbax.persistence.retirement import (
     RetirementPlan, RetirementRecord, RetirementRefused, Selection, StoreFile, commit, forget_removed,
     plan_retirement, retirement_record,
@@ -327,8 +325,6 @@ def restore(store: ImmutableArtifactBlobProvider, record: str | None) -> Restore
             (name,) = names
         found = retirement_record(store, name)
         assert found is not None
-        if name in read_conversion(store).retired:
-            raise Refused(RetiredBeforeConversion(record=name))
         if not trash.folder(store.root, name).is_dir():
             raise ValueError(f"The trash no longer holds removal {name}")
         files = sorted(trash.files(store.root, name))

@@ -396,7 +396,7 @@ def _uses_managed_store(launch: dict) -> bool:
 
 def _managed_store_id(launch: dict, *, admitting: bool = False) -> str | None:
     """The key of the Store a managed launch writes to. A job being admitted opens its Store for itself, which may
-    convert it and give it an id; any other read reaches it through the job's record, which changes nothing in it."""
+    give it an id; any other read reaches it through the job's record, which changes nothing in it."""
     if not _uses_managed_store(launch):
         return None
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
