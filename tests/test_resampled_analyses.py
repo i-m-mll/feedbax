@@ -3,7 +3,6 @@ levels part of `spread.axis_split`, `costs.relative_change` and `responses.held_
 copied below from rlrmp3, which is not imported."""
 
 import hashlib
-import time
 import warnings
 from collections.abc import Mapping
 
@@ -11,7 +10,6 @@ import numpy as np
 import pytest
 
 from feedbax.analysis.operation_inputs import dataset_port
-from feedbax.builtins import resampling_operations
 from feedbax.builtins.resampling_operations import FITTING_COUNTS, HELD_OUT_COUNTS, RESAMPLE_COUNTS
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
 from feedbax.contracts.effective_success import BoundMember
@@ -23,6 +21,7 @@ from feedbax.host import light_worker, memory
 from feedbax.host.light_worker import JobStep, Made, run_job
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import dataset_member, open_stored_dataset, publish_dataset
+from tests.support.spent import Spending
 
 DRAWS, SEED, CONFIDENCE = 2000, 0, 0.95
 
@@ -569,10 +568,10 @@ def test_axis_splits_scale_wired_after_the_resample_is_refused_at_plan():
 
 
 @pytest.mark.timed("the composition and rlrmp3's arithmetic each really compute 20,000 resamples")
-def test_time_at_twenty_thousand_resamples(tmp_path, monkeypatch):
+def test_time_at_twenty_thousand_resamples(tmp_path):
     """Caught: a composition that gathers replicates per draw, forms the pair products per draw, or computes
-    statistics nothing reads, any of which costs many times rlrmp3's function. Measured floor, warm, on a loaded
-    machine: the whole job 0.11 s, a tenth of it in percentiles, against 0.16 s for the arithmetic."""
+    statistics nothing reads, any of which costs many times rlrmp3's function. Measured floor, warm, in three runs:
+    the whole job 1.54 to 1.55 G instructions, against 4.38 to 4.39 G for the arithmetic."""
     draws = 20_000
     cells, arrays = _cells()
     single = Dataset.from_arrays(
@@ -582,24 +581,13 @@ def test_time_at_twenty_thousand_resamples(tmp_path, monkeypatch):
                 for name in cells.descriptor.coords}, schema_id="tests.cells",
     )
     counts = _rlrmp3_counts(R, draws, SEED)
-    start = time.perf_counter()
+    spending = Spending()
     _axis_split(arrays["reference"][0], arrays["networks"][0], arrays["later"][0], counts)
-    function = time.perf_counter() - start
-    spent = [0.0]
-    bounds = resampling_operations._bounds
-
-    def timed(*args, **kwargs):
-        start = time.perf_counter()
-        try:
-            return bounds(*args, **kwargs)
-        finally:
-            spent[0] += time.perf_counter() - start
-
+    function = spending.stop()
     _run(tmp_path / "warm", axis_split_graph(draws=200), {"cells": single}, _AXIS_KEPT)
-    monkeypatch.setattr(resampling_operations, "_bounds", timed)
-    start = time.perf_counter()
+    spending = Spending()
     _run(tmp_path, axis_split_graph(draws=draws), {"cells": single}, _AXIS_KEPT)
-    composed = time.perf_counter() - start
-    print(f"\naxis_split levels part, {draws} resamples, {R} replicates x {C} coordinates: composition {composed:.3f} s "
-          f"({spent[0] / composed:.0%} in percentiles), rlrmp3's arithmetic {function:.3f} s")
-    assert composed < 2 * function
+    composed = spending.stop()
+    print(f"\naxis_split levels part, {draws} resamples, {R} replicates x {C} coordinates: composition {composed}, "
+          f"rlrmp3's arithmetic {function}")
+    assert composed.instructions < 2 * function.instructions
