@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from graphlib import CycleError, TopologicalSorter
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Protocol
@@ -12,7 +13,7 @@ from pydantic import BaseModel, JsonValue, ValidationError
 from pydantic_core import to_json
 
 from feedbax.analysis.operation_inputs import OperationParametersInvalid
-from feedbax.contracts.identity import read_payload
+from feedbax.contracts.identity import content_key, read_payload
 from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.analysis_document import (
     AnalysisDocument,
@@ -167,11 +168,10 @@ type _ModelAddressChoices = Callable[
 ]
 
 
-class SharedAnalysis(Protocol):
-    """Work that depends on the resolved Analysis alone, computed once for the rows that resolve to equal ones; ``key``
-    names the work within it."""
+class SharedWork(Protocol):
+    """`_Compiler.share` for work that reads no document and depends on nothing that ``key`` does not name."""
 
-    def __call__[T](self, key: tuple[str, ...], compute: Callable[[], T]) -> T: ...
+    def __call__[T](self, key: Hashable, compute: Callable[[], T]) -> T: ...
 
 
 type ModelSelectorChoices = dict[str, dict[str, tuple[tuple[JsonValue, str], ...]]]
@@ -212,11 +212,11 @@ def _alone(inputs: tuple[PlannedInput, ...]) -> bool:
 
 
 def _without_stated_labels(
-    ports: Sequence[DatasetPort], fields: Mapping[str, FieldDescriptor],
+    ports: Sequence[DatasetPort], labels: Collection[str],
 ) -> Sequence[DatasetPort]:
-    """The ports without the coordinates a stack that adds ``fields`` takes from its labels."""
+    """The ports without the coordinates a stack that adds the coordinates ``labels`` takes from its labels."""
     distinct = {id(port): port for port in ports}
-    stated = stated_labels(fields.keys(), [MemberFields(port.variables, port.coordinates) for port in distinct.values()])
+    stated = stated_labels(labels, [MemberFields(port.variables, port.coordinates) for port in distinct.values()])
     if not stated:
         return ports
     without = {
@@ -228,14 +228,28 @@ def _without_stated_labels(
     return [without[id(port)] for port in ports]
 
 
-def _with_stack(port: DatasetPort, fields: Mapping[str, FieldDescriptor]) -> DatasetPort:
-    return port.model_copy(update={
+def _stack_port(
+    port: DatasetPort, fields: Mapping[str, FieldDescriptor], names: Mapping[str, Mapping[str, str]],
+) -> DatasetPort:
+    """``port`` with the coordinates a stack adds and the names it prints for their members."""
+    stacked = port.model_copy(update={
         "coordinates": dict(fields) | port.coordinates,
         "singleton_dimensions": tuple(
             dimension for dimension in port.singleton_dimensions
             if all(dimension not in field.dims for field in fields.values())
         ),
     })
+    return with_coordinate_value_labels(stacked, {
+        coordinate: {**port.value_labels.get(coordinate, {}), **printed} for coordinate, printed in names.items()
+    })
+
+
+def _unstacked_port(port: DatasetPort, dimensions: Collection[str], labels: Collection[str]) -> DatasetPort:
+    """``port`` of one entry of the stack that has ``dimensions`` and adds the coordinates ``labels``."""
+    port = port._without_dimensions(set(dimensions))
+    return with_coordinate_value_labels(port.model_copy(update={"coordinates": {
+        name: field for name, field in port.coordinates.items() if name not in labels
+    }}), {})
 
 
 def _function_of(label: str, whole: set[str], bindings: tuple[PlannedInput, ...]) -> bool:
@@ -328,6 +342,90 @@ def _operation_spec(
     return params, AnalysisRequestSpec(analysis_type=registered.key, params=params.model_dump(mode="json"))
 
 
+def _fitted_outputs(
+    registered: RegisteredOperation, params: BaseModel, schemas: Mapping[str, DatasetPort],
+    stacks: Mapping[str, tuple[str, ...]], replica: FieldDescriptor | None,
+) -> tuple[dict[str, DatasetOutputPort], FieldDescriptor | None]:
+    """An operation's outputs for input ports ``schemas``, with what each carries of its input, and the coordinate of
+    the replicates it is mapped over. ``stacks`` holds the dimensions a resolver sees the entries of a role along, and
+    ``replica`` the Model's own replicates."""
+    definition = registered.definition
+    fitted_inputs = {}
+    for role, actual in schemas.items():
+        expected = definition.inputs[role]
+        assert isinstance(expected, DatasetPort)
+        fitted = operation_input_port(actual, expected)
+        if axes := stacks.get(role):
+            fitted = fitted.model_copy(update={"variables": {
+                name: field.model_copy(update={"dims": (*tuple(dim for dim in axes if dim not in field.dims), *field.dims)})
+                for name, field in fitted.variables.items()
+            }})
+        fitted_inputs[role] = fitted
+        if expected.uses_replicate_axis or REPLICATE_DIM not in actual.dimensions:
+            continue
+        coordinate = actual.coordinates.get(REPLICATE_DIM)
+        if coordinate is None or coordinate.dims != (REPLICATE_DIM,):
+            raise _ElementIssue(f"inputs.{role}", "Replicated data requires a one-dimensional replicate coordinate.")
+        if replica is None:
+            replica = coordinate
+        elif replica.inline_values is not None and coordinate.inline_values is not None and (
+            set(replica.inline_values) != set(coordinate.inline_values)
+        ):
+            raise _ElementIssue(f"inputs.{role}", "Replicate IDs differ from the other operation inputs.")
+
+    outputs = {}
+    for role, port in definition.outputs.items():
+        fitted = registered.resolve_output(fitted_inputs, params)
+        if isinstance(fitted, tuple):
+            raise OperationParametersInvalid(fitted)
+        if (source := schemas.get(port.carries)) is not None:
+            if registered.output_resolver is None:
+                inherited = carried_coordinates(source.coordinates, fitted.dimensions)
+                fitted = fitted.model_copy(update={
+                    "coordinates": inherited | fitted.coordinates,
+                    "singleton_dimensions": tuple(dict.fromkeys((
+                        *fitted.singleton_dimensions,
+                        *(dim for dim in source.singleton_dimensions if dim in fitted.dimensions),
+                    ))),
+                })
+            fitted = with_coordinate_value_labels(fitted, source.value_labels)
+        outputs[role] = fitted
+    return outputs, replica
+
+
+def _indexed_output(
+    output: DatasetPort, member_dimension: str | None,
+    trials: tuple[Mapping[str, FieldDescriptor], Mapping[str, Mapping[str, str]]] | None,
+    state: tuple[FieldDescriptor, Mapping[str, str]] | None, replica: FieldDescriptor | None, by_update: bool,
+) -> DatasetPort:
+    """``output`` with the coordinates and names of the Task's ``trials`` along ``member_dimension``, of the Model's
+    ``state``, of its replicates and, ``by_update``, of the updates it is read at."""
+    if trials is not None:
+        fields, names = trials
+        coordinates = carried_coordinates(fields, output.dimensions) | output.coordinates
+        if member_dimension is not None and (members := fields.get(member_dimension)) is not None:
+            coordinates[member_dimension] = coordinates[member_dimension].model_copy(
+                update={"inline_values": members.inline_values},
+            )
+        output = with_coordinate_value_labels(output.model_copy(update={"coordinates": coordinates}), names)
+    if state is not None:
+        coordinate, labels = state
+        output = with_coordinate_value_labels(
+            output.model_copy(update={"coordinates": output.coordinates | {STATE_FIELD: coordinate}}),
+            {STATE_FIELD: labels},
+        )
+    output = output.with_replicate_axis(replica) if replica is not None else output
+    if by_update:
+        output = output.model_copy(update={
+            "variables": {
+                name: field.model_copy(update={"dims": (UPDATE, *field.dims), "inline_values": None})
+                for name, field in output.variables.items()
+            },
+            "coordinates": {UPDATE: UPDATE_COORDINATE, **output.coordinates},
+        })
+    return output
+
+
 class _Lowerer:
     def __init__(
         self,
@@ -346,11 +444,14 @@ class _Lowerer:
         model_address_choices: _ModelAddressChoices,
         objective_bound: bool,
         keep: bool,
-        shared: SharedAnalysis,
+        share: SharedWork,
+        analysis: Hashable,
     ):
         self.key = key
         self.keep = keep
-        self.shared = shared
+        self.share = share
+        self.analysis = analysis
+        """A key of the resolved Analysis."""
         self.document_ids = document_ids
         self.document_pointers = document_pointers
         self.read_document = read_document
@@ -374,6 +475,10 @@ class _Lowerer:
         self.figures: dict[str, FigureDocument] = {}
         self.encoded: list[EncodedRequest] = []
         self.problems: list[ProjectDiagnostic] = []
+
+    def of_analysis[T](self, part: tuple[str, ...], compute: Callable[[], T]) -> T:
+        """Work that depends on the resolved Analysis alone; ``part`` names it within that."""
+        return self.share(("analysis", self.analysis, *part), compute)
 
     @property
     def planned(self) -> dict[ElementKey, PlannedElement]:
@@ -517,6 +622,8 @@ class _Lowerer:
             reader is not None
         ) else [*source.port.variables, *source.port.coordinates]
         bindings = []
+        opened: dict[int, tuple[FieldItems, tuple[str, ...], frozenset[str]]] = {}
+        """What the reader opens of each distinct value of its producers' items, and the fields it leaves unopened."""
         carried: dict[str, str] = {}
         hidden: dict[str, str] = {}
         for binding in source.bindings:
@@ -528,9 +635,14 @@ class _Lowerer:
             if producer is None or producer.items is None:
                 bindings.append(binding)
                 continue
-            items = producer.items.read(names)
-            hidden |= {name: source.labels.get(name, name) for name in producer.items.unopened(items)}
-            bindings.append(replace(binding, items=items))
+            held = producer.items
+            if (read := opened.get(id(held))) is None:
+                read = opened[id(held)] = self.share(
+                    ("opened items", id(held), tuple(names)),
+                    lambda: (held, items := held.read(names), held.unopened(items)),
+                )
+                hidden |= {name: source.labels.get(name, name) for name in read[2]}
+            bindings.append(replace(binding, items=read[1]))
         port = source.port
         if hidden:
             port = port.model_copy(update={
@@ -564,24 +676,24 @@ class _Lowerer:
             raise _ElementIssue(path, "Selected datasets must use the same dataset schema.")
         entries = self._entries(inputs, path)
         fields = _fields(entries, path)
-        port, omitted = shared_dataset_port(ports if _alone(inputs) else _without_stated_labels(ports, fields))
-        port = self._stack_port(port, inputs, fields)
-        labels = {
-            name: field.label
-            for name, field in (*omitted.items(), *port.variables.items(), *port.coordinates.items()) if field.label
-        }
-        return _DatasetInput(inputs, port, entries, omitted, labels)
-
-    def _stack_port(
-        self, port: DatasetPort, inputs: tuple[PlannedInput, ...], fields: Mapping[str, FieldDescriptor],
-    ) -> DatasetPort:
-        port = _with_stack(port, fields)
+        labels = () if _alone(inputs) else tuple(fields)
+        common, omitted = self.share(
+            ("stacked ports", tuple(map(content_key, ports)), labels),
+            lambda: shared_dataset_port(_without_stated_labels(ports, labels)),
+        )
         names = self._names({"input": inputs})
-        labels = {
-            coordinate: {**port.value_labels.get(coordinate, {}), **printed_names(names.get(coordinate, {}))}
+        printed = {
+            coordinate: printed_names(names.get(coordinate, {}))
             for coordinate, field in fields.items() if field.stack_kind in ("member", "axis")
         }
-        return with_coordinate_value_labels(port, labels)
+        port = self.share(
+            ("stack port", content_key(common), content_key(fields), content_key(printed)),
+            lambda: _stack_port(common, fields, printed),
+        )
+        return _DatasetInput(inputs, port, entries, omitted, {
+            name: field.label
+            for name, field in (*omitted.items(), *port.variables.items(), *port.coordinates.items()) if field.label
+        })
 
     def _entries(self, inputs: tuple[PlannedInput, ...], path: str) -> _Entries:
         """The labelled entries of a stack of bindings, as ``stack_dataset_members`` lays them out at run time.
@@ -646,12 +758,12 @@ class _Lowerer:
                     path, f"Operation {binding.producer_element!r} has no dataset product {reference.role!r}."
                 )
             if flatten and producer.entries:
-                inner = stack_layout(producer.entries)
-                labels = inner.fields()
-                output = output._without_dimensions(set(inner.dimensions))
-                output = with_coordinate_value_labels(output.model_copy(update={"coordinates": {
-                    name: field for name, field in output.coordinates.items() if name not in labels
-                }}), {})
+                layout = stack_layout(producer.entries)
+                stacked, dimensions, labels = output, tuple(layout.dimensions), tuple(layout.fields())
+                output = self.share(
+                    ("unstacked port", content_key(stacked), dimensions, labels),
+                    partial(_unstacked_port, stacked, dimensions, labels),
+                )
             ports.append(output)
         return self._stacked_input(inputs, ports, path)
 
@@ -878,92 +990,49 @@ class _Lowerer:
         definition = registered.definition
         model_role = next((role for role, port in definition.inputs.items() if isinstance(port, ModelPort)), None)
         model = inputs[model_role][0] if model_role is not None else None
-        replica = replica_coordinate(model.model_replicas) if model is not None else None
-        fitted_inputs = {}
-        for role, actual in schemas.items():
-            expected = definition.inputs[role]
-            assert isinstance(expected, DatasetPort)
-            fitted = operation_input_port(actual, expected)
-            if registered.output_resolver is not None and entries[role]:
-                axes = tuple(stack_layout(entries[role]).dimensions)
-                fitted = fitted.model_copy(update={"variables": {
-                    name: field.model_copy(update={"dims": (*tuple(dim for dim in axes if dim not in field.dims), *field.dims)})
-                    for name, field in fitted.variables.items()
-                }})
-            fitted_inputs[role] = fitted
-            if expected.uses_replicate_axis or REPLICATE_DIM not in actual.dimensions:
-                continue
-            coordinate = actual.coordinates.get(REPLICATE_DIM)
-            if coordinate is None or coordinate.dims != (REPLICATE_DIM,):
-                raise _ElementIssue(f"inputs.{role}", "Replicated data requires a one-dimensional replicate coordinate.")
-            if replica is None:
-                replica = coordinate
-            elif replica.inline_values is not None and coordinate.inline_values is not None and (
-                set(replica.inline_values) != set(coordinate.inline_values)
-            ):
-                raise _ElementIssue(f"inputs.{role}", "Replicate IDs differ from the other operation inputs.")
-
+        replicas = replica_coordinate(model.model_replicas) if model is not None else None
+        stacks = {
+            role: tuple(stack_layout(held).dimensions) for role, held in entries.items() if held
+        } if registered.output_resolver is not None else {}
+        fitted, replica = self.share(
+            ("operation ports", definition.key, content_key(params), content_key(schemas), content_key(stacks),
+             content_key(replicas)),
+            lambda: _fitted_outputs(registered, params, schemas, stacks, replicas),
+        )
+        by_update = model is not None and isinstance(model.member.reference, ProductRef) and isinstance(
+            model.member.reference.select, UpdateSeriesMember,
+        )
         outputs = {}
         for role, port in definition.outputs.items():
-            fitted = registered.resolve_output(fitted_inputs, params)
-            if isinstance(fitted, tuple):
-                raise OperationParametersInvalid(fitted)
-            if (source := schemas.get(port.carries)) is not None:
-                if registered.output_resolver is None:
-                    inherited = carried_coordinates(source.coordinates, fitted.dimensions)
-                    fitted = fitted.model_copy(update={
-                        "coordinates": inherited | fitted.coordinates,
-                        "singleton_dimensions": tuple(dict.fromkeys((
-                            *fitted.singleton_dimensions,
-                            *(dim for dim in source.singleton_dimensions if dim in fitted.dimensions),
-                        ))),
-                    })
-                fitted = with_coordinate_value_labels(fitted, source.value_labels)
+            trials = state = None
             if port.member_dimension is not None:
                 assert port.carries is not None and model is not None
                 task_source = sources[port.carries]
                 assert isinstance(task_source, StepInput)
                 try:
-                    fields, names = self.task_trial_fields(
+                    trials = self.task_trial_fields(
                         task_source.input, inputs[port.carries][0], model, port.member_dimension,
                         registered.input_driver(params),
                     )
                 except (KeyError, ValueError) as error:
                     raise _ElementIssue(f"inputs.{port.carries}", str(error)) from error
-                inherited = carried_coordinates(fields, fitted.dimensions)
-                coordinates = inherited | fitted.coordinates
-                if (members := fields.get(port.member_dimension)) is not None:
-                    dimension = coordinates[port.member_dimension]
-                    coordinates[port.member_dimension] = dimension.model_copy(update={"inline_values": members.inline_values})
-                fitted = with_coordinate_value_labels(fitted.model_copy(update={"coordinates": coordinates}), names)
             if port.model_state_dimension is not None:
                 assert model_role is not None and model is not None and registered.prepared_task is not None
                 model_source = sources[model_role]
                 assert isinstance(model_source, StepInput)
                 task_role, _ = registered.prepared_task
                 try:
-                    coordinate, labels = self.model_state_field(
+                    state = self.model_state_field(
                         model_source.input, inputs[task_role][0], model, port.model_state_dimension,
                         registered.input_driver(params),
                     )
                 except (KeyError, ValueError) as error:
                     raise _ElementIssue(f"inputs.{model_role}", str(error)) from error
-                fitted = with_coordinate_value_labels(
-                    fitted.model_copy(update={"coordinates": fitted.coordinates | {STATE_FIELD: coordinate}}),
-                    {STATE_FIELD: labels},
-                )
-            fitted = fitted.with_replicate_axis(replica) if replica is not None else fitted
-            if model is not None and isinstance(model.member.reference, ProductRef) and isinstance(
-                model.member.reference.select, UpdateSeriesMember,
-            ):
-                fitted = fitted.model_copy(update={
-                    "variables": {
-                        name: field.model_copy(update={"dims": (UPDATE, *field.dims), "inline_values": None})
-                        for name, field in fitted.variables.items()
-                    },
-                    "coordinates": {UPDATE: UPDATE_COORDINATE, **fitted.coordinates},
-                })
-            outputs[role] = fitted
+            outputs[role] = self.share(
+                ("indexed output", content_key(fitted[role]), port.member_dimension, content_key(trials),
+                 content_key(state), content_key(replica), by_update),
+                partial(_indexed_output, fitted[role], port.member_dimension, trials, state, replica, by_update),
+            )
         return outputs
 
     def _operation_datasets(
@@ -1005,7 +1074,10 @@ class _Lowerer:
             entries[role] = source.entries
             operation_output = any(binding.producer_element is not None for binding in source.bindings)
             try:
-                fitted = require_dataset_port(source.port, expected, fields=operation_output)
+                fitted = self.share(
+                    ("required port", content_key(source.port), definition.key, role, operation_output),
+                    partial(require_dataset_port, source.port, expected, fields=operation_output),
+                )
                 if expected.schema_ids != "any":
                     for parameter, requirement in expected.for_dimensions(fitted.dimensions).selected_variables.items():
                         if parameter not in registered.variable_refusals:
@@ -1094,7 +1166,7 @@ class _Lowerer:
                 if not isinstance(port, DatasetPort) and role in element.inputs
             }
             try:
-                params, spec = self.shared(("operation", name), lambda: _operation_spec(registered, element))
+                params, spec = self.of_analysis(("operation", name), lambda: _operation_spec(registered, element))
             except ValidationError:
                 self._collect_model_choices(name, element, registered.value, inputs, None)
                 raise
@@ -1251,9 +1323,9 @@ class _Lowerer:
                 validation_path = figure_path + ".settings"
                 settings = registration.settings_model.model_validate(reference.settings)
                 validation_path = figure_path
-                figure = self.shared(("figure", name), lambda: registration.function(settings))
+                figure = self.of_analysis(("figure", name), lambda: registration.function(settings))
             else:
-                figure = self.shared(("figure", name), lambda: read_payload(StoredFigureDocument, element.figure).lower())
+                figure = self.of_analysis(("figure", name), lambda: read_payload(StoredFigureDocument, element.figure).lower())
         except ValidationError as error:
             for failure in validation_failures(error):
                 location = failure.loc
@@ -1322,19 +1394,20 @@ def lower_analyze(
     task_trial_fields: _TaskTrialFields,
     model_state_field: _ModelStateField,
     model_address_choices: _ModelAddressChoices,
-    shared: SharedAnalysis,
+    share: SharedWork,
 ) -> tuple[
     dict[ElementKey, PlannedElement], list[EncodedRequest], list[ProjectDiagnostic], dict[str, FigureDocument],
     dict[str, DatasetPort], dict[str, dict[str, DatasetPort]], bool, ModelSelectorChoices,
 ]:
     lower = _Lowerer(
         key, document_ids, document_pointers, read_document, step_inputs, datasets, upstream, operations, regions,
-        figure_templates, task_trial_fields, model_state_field, model_address_choices, objective_bound, keep, shared,
+        figure_templates, task_trial_fields, model_state_field, model_address_choices, objective_bound, keep, share,
+        content_key(payload),
     )
     lower.problems.extend(document_problems)
     try:
         # Each figure validates below so a bad figure leaves its siblings plannable.
-        document = shared(("document",), lambda: AnalysisDocument[JsonValue].model_validate(payload))
+        document = lower.of_analysis(("document",), lambda: AnalysisDocument[JsonValue].model_validate(payload))
     except ValidationError as error:
         for failure in validation_failures(error):
             location = failure.loc

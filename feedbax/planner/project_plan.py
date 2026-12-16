@@ -8337,10 +8337,8 @@ class _Compiler:
             predicate = operation.signal_predicates.get(setting) if selector != "model_wires" else None
             return shared("address", role, (paired_with, selector, predicate), compute)
 
-        analysis = content_key(resolved.payload)
-
-        def shared_analysis[T](part: tuple[str, ...], compute: Callable[[], T]) -> T:
-            return self.share(("analysis", analysis, *part), read_document, lambda _: compute())
+        def share[T](key: Hashable, compute: Callable[[], T]) -> T:
+            return self.share(key, lambda _: None, lambda _: compute())
 
         datasets = {
             source.producer: self.analyze_source(source.producer, reference.request_id)
@@ -8371,7 +8369,7 @@ class _Compiler:
             task_trial_fields=trial_fields,
             model_state_field=state_field,
             model_address_choices=address_choices,
-            shared=shared_analysis,
+            share=share,
         )
         original = self.rows[key]
         run = PlannedAnalyzeRun(
