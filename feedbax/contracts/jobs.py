@@ -142,10 +142,13 @@ class StudioEvaluationPendingCheckpoint(StrictModel):
     recovery_update: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
 
 
+CheckpointScore = Literal["scored", "failed"]
+
+
 class StudioEvaluationPointProgress(StudioTrainCheckpointSource):
     publication_cursor: int = Field(gt=0)
     transaction_root_sha256: str = Field(pattern=_DigestPattern)
-    status: Literal["scored", "failed"]
+    status: CheckpointScore
 
 
 class StudioEvaluationCheckpointAttempt(StrictModel):
@@ -968,6 +971,15 @@ RunPodRoute = Literal["account", "balance"]
 """A RunPod route the connection check reads: ``GET /v2/account`` and ``GET /v2/billing/balance``."""
 
 
+RunPodProblemCode = Literal[
+    "rejected", "refused", "unreachable", "unexpected", "expired", "keychain", "machines_open",
+    "email_rejected", "sign_in_refused", "wrong_code", "code_locked", "code_expired",
+]
+GpuStock = Literal["unreported", "none", "low", "medium", "high"]
+PowerState = Literal["starting", "on", "off"]
+RemoteSessionState = Literal["queued", "opening", "open", "closing", "unreachable", "off"]
+
+
 class RunPodAccountFacts(StrictModel):
     """The RunPod account a key belongs to, as RunPod reported it."""
 
@@ -989,10 +1001,7 @@ class RunPodAccountProblem(StrictModel):
     ``code_expired``: the attempt ended; send a new code.
     """
 
-    problem: Literal[
-        "rejected", "refused", "unreachable", "unexpected", "expired", "keychain", "machines_open",
-        "email_rejected", "sign_in_refused", "wrong_code", "code_locked", "code_expired",
-    ]
+    problem: RunPodProblemCode
     route: RunPodRoute | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
@@ -1066,7 +1075,7 @@ class RunPodMachineOffer(StrictModel):
     name: str = Field(min_length=1)
     memory_gb: int = Field(gt=0)
     hourly_microusd: int = Field(gt=0)
-    stock: Literal["unreported", "none", "low", "medium", "high"]
+    stock: GpuStock
     """``unreported`` when RunPod gave no stock for the GPU type; ``none`` when it reported none free."""
 
 
@@ -1179,7 +1188,7 @@ class StudioRemoteSession(StrictModel):
     id: UUID
     name: str
     profile: str = Field(min_length=1)
-    state: Literal["queued", "opening", "open", "closing", "unreachable", "off"]
+    state: RemoteSessionState
     hourly_microusd: int = Field(ge=0)
     estimated_cost_microusd: int = Field(ge=0)
     closes_at_ms: int = Field(gt=0)
@@ -1192,7 +1201,7 @@ class StudioRemoteSession(StrictModel):
     opening_failure: str | None = Field(default=None, exclude_if=lambda value: value is None)
     billed_cost_microusd: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     provider_observed_at_ms: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
-    power_state: Literal["starting", "on", "off"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    power_state: PowerState | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class StudioVenueStream(StrictModel):
