@@ -16,16 +16,13 @@ from feedbax.contracts.operation import DatasetInputPort, DatasetPort
 from feedbax.host.operation_runtime import run_operation
 from feedbax.plugins.declarations import DistributionSource
 from feedbax.builtins.summary_operations import SummaryParameters, summarize
-from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor, counted
-from feedbax.contracts.effective_success import BoundMember
-from feedbax.contracts.request_identity import DecodedRequest
-from feedbax.contracts.request_refs import ALONE_KEY, InputMember, ProductRef
-from feedbax.contracts.request_specs import AnalysisRequestSpec
+from feedbax.contracts.dataset import DatasetDescriptor, counted
+from feedbax.contracts.request_refs import ProductRef
 from feedbax.dataset import Dataset, Variable
 from feedbax.host import light_worker, memory
 from feedbax.host.light_worker import JobStep, Made, run_job
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.dataset import dataset_member, open_stored_dataset, publish_dataset
+from tests.support.light_job import STATES, analysis_request, made_output, no_scratch, published_member
 
 UNITS, DRAWS = 6, 25
 
@@ -115,38 +112,6 @@ def test_a_counts_coordinate_states_its_draws_and_is_never_a_variable():
         Dataset.from_arrays({"counts": Variable(_counts(), ("resample", "replicate"), dtype="int", counts="replicate")})
 
 
-def _publish(store: ImmutableArtifactBlobProvider, dataset: Dataset) -> BoundMember:
-    stored = publish_dataset(store, dataset)
-    return BoundMember(
-        key=ALONE_KEY, content=stored.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
-        descriptor={"descriptor_sha256": stored.descriptor_sha256},
-    )
-
-
-def _request(request: str, key: str, source: ProductRef, settings: dict) -> DecodedRequest:
-    model = light_worker.operation_application().operations.resolve(key).value.parameter_model
-    return DecodedRequest("analyze", AnalysisRequestSpec(
-        analysis_type=key, params=model.model_validate(settings).model_dump(mode="json"),
-    ), {"dataset": (InputMember(reference=source),)}, request)
-
-
-_STATES = ProductRef(request_id=f"evaluate:{'0' * 64}", role="states")
-
-
-def _no_scratch():
-    raise AssertionError("Every output of this job is kept.")
-
-
-def _output(store: ImmutableArtifactBlobProvider, outcome) -> tuple[DatasetDescriptor, dict[str, np.ndarray]]:
-    """The descriptor and arrays of the one output an outcome made, read back from the Store."""
-    assert isinstance(outcome, Made), outcome
-    (product,) = outcome.products[next(iter(outcome.products))]
-    member = BoundMember(key=ALONE_KEY, content=product.content, descriptor=product.descriptor)
-    with open_stored_dataset(store, dataset_member(member)) as dataset:
-        descriptor = dataset.descriptor
-        return descriptor, {name: np.asarray(dataset.data(name)) for name in (*descriptor.variables, *descriptor.coords)}
-
-
 def test_a_reduction_that_does_not_accept_counts_runs_once_per_draw_on_the_members_gathered(tmp_path):
     """Caught: a reduction that cannot weight given the data as observed for every draw, draws stacked out of order,
     or a Plan that does not know the draws it returns."""
@@ -154,11 +119,11 @@ def test_a_reduction_that_does_not_accept_counts_runs_once_per_draw_on_the_membe
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
     peak = light_worker.operation_application().operations.resolve("feedbax.peak")
     settings = {"variable": "speed", "over": "replicate"}
-    request = _request(f"analyze:{'1' * 64}", "feedbax.peak", _STATES, settings)
+    request = analysis_request(f"analyze:{'1' * 64}", "feedbax.peak", STATES, settings)
     data = _data(values, counts)
-    step = JobStep(request, peak, {"dataset": (_publish(store, data),)}, {"peak": True})
-    outcome = run_job(store, [step], "drawn", scratch=_no_scratch)[request.id]
-    descriptor, result = _output(store, outcome)
+    step = JobStep(request, peak, {"dataset": (published_member(store, data),)}, {"peak": True})
+    outcome = run_job(store, [step], "drawn", scratch=no_scratch)[request.id]
+    descriptor, result = made_output(store, outcome)
     planned = peak.value.resolve_output({"dataset": dataset_port(data, selected_coordinates=("replicate",))}, peak.value.parameter_model.model_validate(settings))
     assert descriptor.variables["peak"].dims == planned.variables["peak"].dims == ("resample", "trial", "cell")
     ids = np.asarray([f"r{index}" for index in range(UNITS)])
@@ -185,13 +150,13 @@ def test_a_job_with_counts_is_cut_across_the_statistics_dimensions(tmp_path, mon
     summarize_operation = light_worker.operation_application().operations.resolve("feedbax.summarize")
     first, second = (f"analyze:{digit * 64}" for digit in "12")
     steps = [
-        JobStep(_request(second, "feedbax.summarize", ProductRef(request_id=first, role="summary"), {
+        JobStep(analysis_request(second, "feedbax.summarize", ProductRef(request_id=first, role="summary"), {
             "variable": "mean", "over": ["trial"], "ddof": 0,
         }), summarize_operation, {}, {"summary": True}),
-        JobStep(_request(first, "feedbax.summarize", _STATES, {"variable": "speed", "over": ["replicate"], "ddof": 1}),
-                summarize_operation, {"dataset": (_publish(store, _data(values, counts)),)}, {"summary": None}),
+        JobStep(analysis_request(first, "feedbax.summarize", STATES, {"variable": "speed", "over": ["replicate"], "ddof": 1}),
+                summarize_operation, {"dataset": (published_member(store, _data(values, counts)),)}, {"summary": None}),
     ]
-    _, whole = _output(store, run_job(store, steps, "whole", scratch=_no_scratch)[second])
+    _, whole = made_output(store, run_job(store, steps, "whole", scratch=no_scratch)[second])
     cut_along = []
     take = light_worker._take
 
@@ -201,7 +166,7 @@ def test_a_job_with_counts_is_cut_across_the_statistics_dimensions(tmp_path, mon
 
     monkeypatch.setattr(light_worker, "_take", taking)
     monkeypatch.setattr(memory, "claim", lambda need, least, **_: memory.Grant(least))
-    descriptor, cut = _output(store, run_job(store, steps, "cut", scratch=_no_scratch)[second])
+    descriptor, cut = made_output(store, run_job(store, steps, "cut", scratch=no_scratch)[second])
     assert set(cut_along) == {"cell"} and len(cut_along) == values.shape[2]
     assert descriptor.variables["mean"].dims == ("resample", "cell")
     np.testing.assert_allclose(cut["mean"], whole["mean"], rtol=1e-12)
@@ -245,10 +210,10 @@ def test_a_job_whose_output_alone_exceeds_memory_is_refused_with_its_size(tmp_pa
     which output and how large."""
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
     operation = light_worker.operation_application().operations.resolve("feedbax.summarize")
-    request = _request(f"analyze:{'1' * 64}", "feedbax.summarize", _STATES, {"over": ["replicate"], "ddof": 1})
-    step = JobStep(request, operation, {"dataset": (_publish(store, _data(_values(), _counts())),)}, {"summary": True})
+    request = analysis_request(f"analyze:{'1' * 64}", "feedbax.summarize", STATES, {"over": ["replicate"], "ddof": 1})
+    step = JobStep(request, operation, {"dataset": (published_member(store, _data(_values(), _counts())),)}, {"summary": True})
     monkeypatch.setattr(memory, "claim", lambda need, least, **_: memory.Refused(needed=least, budget=1000))
-    (outcome,) = run_job(store, [step], "refused", scratch=_no_scratch).values()
+    (outcome,) = run_job(store, [step], "refused", scratch=no_scratch).values()
     assert not isinstance(outcome, Made) and outcome.error["message"].startswith("Its output needs ")
 
 
@@ -269,13 +234,13 @@ def test_a_summary_with_counts_makes_only_the_statistics_its_readers_read(tmp_pa
     for kept in (None, True):
         made.clear()
         steps = [
-            JobStep(_request(second, "feedbax.summarize", ProductRef(request_id=first, role="summary"), {
+            JobStep(analysis_request(second, "feedbax.summarize", ProductRef(request_id=first, role="summary"), {
                 "variable": "mean", "over": ["trial"], "ddof": 0,
             }), operation, {}, {"summary": True}),
-            JobStep(_request(first, "feedbax.summarize", _STATES, {
+            JobStep(analysis_request(first, "feedbax.summarize", STATES, {
                 "variable": "speed", "over": ["replicate"], "ddof": 1,
-            }), operation, {"dataset": (_publish(store, _data(values, counts)),)}, {"summary": kept}),
+            }), operation, {"dataset": (published_member(store, _data(values, counts)),)}, {"summary": kept}),
         ]
-        outcomes = run_job(store, steps, "kept" if kept else "read", scratch=_no_scratch)
+        outcomes = run_job(store, steps, "kept" if kept else "read", scratch=no_scratch)
         assert all(isinstance(outcome, Made) for outcome in outcomes.values())
         assert made == ([{"mean"}] if kept is None else [set(summary_operations._NEEDS)])

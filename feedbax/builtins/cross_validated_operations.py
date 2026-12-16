@@ -240,7 +240,11 @@ def _product_port(
     order = (*draws, *(name for dim in crossed for name in (dim, f"{dim}{_TWIN}")), *mapped)
     sizes = {dim: size for dim, size in source.element_sizes.items() if dim in order} | {
         f"{dim}{_TWIN}": size for dim in crossed if (size := source.element_sizes.get(dim)) is not None
-    } | ({VARIABLE_DIM: len(names), f"{VARIABLE_DIM}{_TWIN}": len(names)} if several else {})
+    } | ({VARIABLE_DIM: len(names), f"{VARIABLE_DIM}{_TWIN}": len(names)} if several else {}) | {
+        dim: size for dim in (unit, over) if (size := source.element_sizes.get(dim)) is not None
+    }
+    gram = (*crossed, unit, *(f"{dim}{_TWIN}" for dim in crossed), unit, *mapped)
+    working = (gram,) if scale is None else (gram, (unit, unit, over, *mapped))
     return DatasetPort(
         schema_ids=(PRODUCT_SCHEMA,),
         variables={"product": FieldDescriptor(
@@ -249,11 +253,12 @@ def _product_port(
         coordinates=coordinates | _twins(coordinates, _crossed(crossed)),
         singleton_dimensions=tuple(dim for dim in source.singleton_dimensions if dim in mapped),
         element_sizes=sizes,
+        working=working,
     )
 
 
 _BLOCK = 2 ** 22
-"""The most elements of a draw's partial contraction formed at once."""
+"""The most elements of the draws' pair weights, or of their products, formed at once."""
 
 
 def cross_validated_products(
@@ -264,18 +269,19 @@ def cross_validated_products(
     unit drawn twice is still one unit, so its products with itself are left out. Each pair of units' products are
     formed once; a draw only reweighs them."""
     if scale is None:
-        gram = np.einsum("kicm,ljcm->kiljm", vectors, vectors, optimize=True)
+        gram = np.einsum("kicm,ljcm->ijklm", vectors, vectors, optimize=True)
     else:
-        gram = np.einsum("kicm,ljcm,ijcm->kiljm", vectors, vectors, 1 / scale, optimize=True)
+        gram = np.einsum("kicm,ljcm,ijcm->ijklm", vectors, vectors, 1 / scale, optimize=True)
     units = vectors.shape[1]
-    gram[:, np.arange(units), :, np.arange(units)] = 0.0
+    gram[np.arange(units), np.arange(units)] = 0.0
+    flat = gram.reshape((units * units, -1))
     counts = counts.astype(np.float64)
     pairs = np.square(counts.sum(axis=1)) - np.square(counts).sum(axis=1)
-    block = max(1, _BLOCK // max(1, gram.size // units))
+    block = max(1, _BLOCK // max(flat.shape))
     found = np.concatenate([
-        np.einsum("di,kiljm,dj->dklm", counts[start:start + block], gram, counts[start:start + block], optimize=True)
-        for start in range(0, len(counts), block)
-    ])
+        (chosen[:, :, None] * chosen[:, None, :]).reshape((len(chosen), -1)) @ flat
+        for chosen in (counts[start:start + block] for start in range(0, len(counts), block))
+    ]).reshape((len(counts), *gram.shape[2:]))
     return _divide(found, np.broadcast_to(pairs.reshape(-1, 1, 1, 1), found.shape))
 
 
