@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from scripts import named_tests
+from scripts import changed_names
 from tests.support.git_fixtures import commit_files, git_repository
 
-LIMIT = named_tests.LIMIT
+LIMIT = changed_names.LIMIT
 PRODUCTION = '''CONSTANT = 1
 
 
@@ -104,7 +104,7 @@ def test_a_left_out_test_is_kept_when_it_names_a_changed_symbol_that_few_name(tm
     })
     (tmp_path / "feedbax" / "mod.py").write_text(BRANCH, encoding="utf-8")
 
-    kept = named_tests.added(tmp_path, base, None, left_out())
+    kept = changed_names.added(tmp_path, base, None, left_out())
 
     assert kept == {
         "tests/test_costly.py::test_by_string": "run_operation",
@@ -132,10 +132,10 @@ class Outer:
     def inner(self):
         return 1
 '''
-    assert named_tests.symbols_at(source, [1]) == set()
-    assert named_tests.symbols_at(source, [4]) == {"NAME"}
-    assert named_tests.symbols_at(source, [10]) == {"Outer"}
-    assert named_tests.symbols_at(source, [12]) == {"inner"}
+    assert changed_names.symbols_at(source, [1]) == set()
+    assert changed_names.symbols_at(source, [4]) == {"NAME"}
+    assert changed_names.symbols_at(source, [10]) == {"Outer"}
+    assert changed_names.symbols_at(source, [12]) == {"inner"}
 
 
 @pytest.mark.count
@@ -143,13 +143,13 @@ def test_what_is_read_follows_the_change_and_the_left_out_tests(tmp_path: Path, 
     """Caught: the selection reading a file of a quick test, an unchanged production file, or one per earlier commit,
     so that its cost grows with the suite or the history rather than with what the branch changed."""
     reads: list[tuple[str | None, str]] = []
-    read = named_tests.Revision.read
+    read = changed_names.Revision.read
 
-    def counted(self: named_tests.Revision, path: str) -> str | None:
+    def counted(self: changed_names.Revision, path: str) -> str | None:
         reads.append((self.commit, path))
         return read(self, path)
 
-    monkeypatch.setattr(named_tests.Revision, "read", counted)
+    monkeypatch.setattr(changed_names.Revision, "read", counted)
 
     def files_read(root: Path, *, quick: int, unchanged: int, history: int) -> set[str]:
         files = {
@@ -163,7 +163,7 @@ def test_what_is_read_follows_the_change_and_the_left_out_tests(tmp_path: Path, 
         base = commit_files(root, {"README": "base"})
         head = commit_files(root, {"feedbax/mod.py": BRANCH})
         reads.clear()
-        assert named_tests.added(root, base, head, left_out())
+        assert changed_names.added(root, base, head, left_out())
         return {path for _, path in reads}
 
     small = files_read(tmp_path / "small", quick=1, unchanged=1, history=1)

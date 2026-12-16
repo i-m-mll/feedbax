@@ -11,7 +11,7 @@ A symbol that at most `LIMIT` left-out tests name keeps all of them; one that mo
 
 What is read grows with what the branch changed and with the files of the left-out tests and the `tests` modules they
 reach, never with the quick tests, the unchanged production files or the history:
-`tests/test_named_tests.py::test_what_is_read_follows_the_change_and_the_left_out_tests` holds that.
+`tests/test_changed_names.py::test_what_is_read_follows_the_change_and_the_left_out_tests` holds that.
 """
 
 from __future__ import annotations
@@ -366,7 +366,7 @@ def left_out(record: dict[str, Any], keep: Sequence[str], root: Path, base: str,
     out = test_costs.left_out(record, keep)
     kept = added(root, base, head, out)
     seconds = sum(record["tests"][test] for test in kept)
-    print(f"Named tests: keeping {len(kept)} left-out tests that name what changed, {seconds:.1f} processor seconds.")
+    print(f"Changed names: keeping {len(kept)} left-out tests that name what changed, {seconds:.1f} processor seconds.")
     for test, symbol in sorted(kept.items()):
         print(f"  {test} names {symbol}")
     return [test for test in out if test not in kept]
