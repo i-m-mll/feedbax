@@ -83,6 +83,8 @@ test('with the middle section folded, either border beside it resizes the two op
   await page.getByRole('menuitem', { name: 'Delayed reaches', exact: true }).click();
   await page.keyboard.press('Escape');
   const stack = page.locator('[data-studio-focus-region="drawer"] [data-section-stack]');
+  // The drawer keeps the lists of the Task it replaces, which has no catch variable, until the new one is read.
+  await expect(stack.getByRole('treeitem', { name: 'catch', exact: true })).toBeVisible();
   await expect.poll(() => stack.locator(':scope > section[data-section-key]').count()).toBeGreaterThanOrEqual(3);
   const [top, middle, bottom] = await stack.locator(':scope > section[data-section-key]')
     .evaluateAll((sections) => sections.slice(0, 3).map((node) => (node as HTMLElement).dataset.sectionKey!));
