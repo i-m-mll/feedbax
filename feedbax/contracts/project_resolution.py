@@ -10,7 +10,7 @@ from functools import cached_property, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
-from pydantic import JsonValue, ValidationError
+from pydantic import JsonValue, TypeAdapter, ValidationError
 from pydantic_core import to_json, to_jsonable_python
 
 from feedbax._recent import Recent
@@ -32,7 +32,9 @@ from feedbax.contracts.project_storage import (
     apply_document_differences, declared_basis, document_difference_basis, stored_document_model, stored_expression_site,
     stored_keyed_collection, stored_step_expression_site, stored_step_keyed_collection,
 )
+from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.project import (
+    Differences,
     DifferenceNotApplied,
     BasedDocument,
     Document,
@@ -656,6 +658,8 @@ def _slot_use(path: str) -> str:
     return _slot_name(path.rsplit(".", 1)[-1])
 
 
+_DIFFERENCES: TypeAdapter[Differences] = TypeAdapter(Differences)
+
 _COMPOSED: Recent[tuple, tuple[JsonValue, tuple[str, ...]]] = Recent(1024)
 """Composed payloads of based documents, and the chains they were composed from, by `_Documents.composition_key`."""
 
@@ -711,6 +715,8 @@ class _Documents:
         self.composed: dict[str, JsonValue] = {}
         self.chains: dict[str, tuple[str, ...]] = {}
         self.shapes: dict[str, Any] = {}
+        self.analyses: dict[str, JsonValue] = {}
+        """Each Analysis document placed as an element, with its own composites composed, by name."""
 
     def display_name(self, name: str) -> str:
         document = self.read_document(name)
@@ -774,6 +780,70 @@ class _Documents:
         self.chains[name] = (name, *self.chains[base_name])
         _COMPOSED.put(key, (payload, self.chains[name]))
         return payload
+
+    def composed_elements(self, payload: Any, path: str, active: tuple[str, ...] = ()) -> Any:
+        """An Analysis payload with each composite element's base read, its ``differences`` applied and its own
+        composites composed, written as ``{"base": {"inline": ...}}`` with no differences, so that one path addresses a
+        member inside whether the composite was inline or named a document. A placed document's views are not drawn,
+        and are left out. ``payload`` is returned itself when it holds nothing to compose."""
+        operations = payload.get("operations") if isinstance(payload, dict) else None
+        if not isinstance(operations, dict):
+            return payload
+        composed: dict[str, Any] = {}
+        for key, element in operations.items():
+            if not isinstance(element, dict) or "base" not in element:
+                continue
+            at = f"{path}.operations.{key}"
+            base = _pack(element["base"], at + ".base", self.step)
+            if isinstance(base, DocumentReference):
+                content = self.placed_analysis(base, at + ".base", active)
+            elif isinstance(base, dict) and isinstance(inline := base.get("inline"), dict):
+                content = self.composed_elements(inline, at + ".base.inline", active)
+            else:
+                continue
+            if differences := element.get("differences"):
+                try:
+                    typed = _DIFFERENCES.validate_python(differences)
+                    content = apply_document_differences(ANALYSIS_SCHEMA, content, typed, registries=self.regions)
+                except ValidationError as error:
+                    raise _Problem(
+                        ResolutionCode.INVALID_DELTA, at + ".differences", diagnostic_detail(error), step=self.step,
+                    ) from error
+                except DifferenceNotApplied as error:
+                    raise _Problem(
+                        ResolutionCode.INVALID_DELTA, f"{at}.differences.{error.path}", str(error), step=self.step,
+                    ) from error
+                content = self.composed_elements(content, at + ".base.inline", active)
+            if isinstance(content, dict) and "views" in content:
+                content = {member: value for member, value in content.items() if member != "views"}
+            if isinstance(base, dict) and content is base["inline"] and "differences" not in element:
+                continue
+            composed[key] = {
+                member: value for member, value in element.items() if member != "differences"
+            } | {"base": {"inline": content}}
+        return payload | {"operations": operations | composed} if composed else payload
+
+    def placed_analysis(self, reference: DocumentReference, path: str, active: tuple[str, ...]) -> Any:
+        """The Analysis document ``reference`` names, as an element placed at ``path`` reads it."""
+        name = reference.document
+        if name in active:
+            chain = " -> ".join(self.display_name(item) for item in (*active, name))
+            raise _Problem(ResolutionCode.DOCUMENT_CYCLE, path, chain, step=self.step, document=name)
+        if not reference.pointer and (known := self.analyses.get(name)) is not None:
+            self.used.add(name)
+            return known
+        content = self.select(reference, path, "Analysis")
+        document = self.read_document(name)
+        assert document is not None
+        if document.schema_id != ANALYSIS_SCHEMA or not isinstance(content, dict):
+            raise _Problem(
+                ResolutionCode.INVALID_DOCUMENT, path, f"{document.label} is not an Analysis.", step=self.step,
+                document=name,
+            )
+        content = self.composed_elements(content, path + ".inline", (*active, name))
+        if not reference.pointer:
+            self.analyses[name] = content
+        return content
 
     def composition_key(self, name: str, document: BasedDocument) -> tuple:
         """What a based document's composed payload is a function of: each document of its chain, by content."""
@@ -1221,13 +1291,12 @@ class _Resolver:
             root_document = None
             root_pointer = ()
             document_uses = frozenset()
+            documents = self.documents(name)
             if isinstance(base, DocumentReference):
-                documents = self.documents(name)
                 payload, reference = documents.base(base)
                 origins = documents.source(reference, payload) if self.track_sources else None
                 root_document = reference.document
                 root_pointer = json_pointer_parts(reference.pointer)
-                document_uses = frozenset(documents.used)
             else:
                 payload = self.read_base(name, base)
                 origins = self.base_origins(name, base, payload) if self.track_sources else None
@@ -1238,6 +1307,9 @@ class _Resolver:
                     "step base must select an object",
                     step=name,
                 )
+            if step.kind == "analyze":
+                payload = documents.composed_elements(payload, "payload")
+            document_uses = frozenset(documents.used)
             parent = _StepState(
                 step.kind,
                 payload
@@ -1683,14 +1755,16 @@ class _Resolver:
             documents = self.row_documents(name, state, partial_figures=partial_figures)
         document_ids = {"payload": state.root_document} if state.root_document is not None else {}
         document_pointers: dict[str, str] = {}
+        # A delta or a row may have placed a composite since the base was composed.
+        authored = documents.composed_elements(state.payload, "payload") if state.kind == "analyze" else state.payload
         if (
-            trial_resolution is not None and isinstance(state.payload, dict)
+            trial_resolution is not None and isinstance(authored, dict)
             and not state.row_document_patches and state.origins is None and not partial_figures
         ):
-            payload = trial_resolution.inline(documents, state.payload, document_ids, document_pointers)
+            payload = trial_resolution.inline(documents, authored, document_ids, document_pointers)
         else:
             payload = documents.inline(
-                state.payload, "payload", document_ids=document_ids, document_pointers=document_pointers,
+                authored, "payload", document_ids=document_ids, document_pointers=document_pointers,
             )
         input_documents = {}
         input_problems = []

@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures/studio';
-import { analysisDocumentSchemaId, type StudioAnalyzeValuesRequest, type StudioProjectDocument } from '../../src/generated/studioContracts';
+import { analysisDocumentSchemaId, type OperationElement, type StudioAnalyzeValuesRequest, type StudioProjectDocument } from '../../src/generated/studioContracts';
 import { studioAccessibleName, studioName } from '../../src/components/activity/studioVocabulary';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { popupListbox, reveal } from './fixtures/controls';
@@ -50,6 +50,6 @@ test('a picker of a long list waits for its choices and keeps what was typed to 
   expect((await saved).ok()).toBe(true);
   await expect(held).toHaveText([/Reach 98$/, /Reach 99$/, /Reach 57$/]);
   const { snapshot } = await (await request.get(path + '/open')).json() as StudioProjectDocument;
-  expect(payloadOf(snapshot, 'analysis', analysisDocumentSchemaId).operations!.select.params!.selection)
+  expect((payloadOf(snapshot, 'analysis', analysisDocumentSchemaId).operations!.select as OperationElement).params!.selection)
     .toEqual({ kind: 'values', coordinate: 'trial', values: ['reach-98', 'reach-99', 'reach-57'] });
 });
