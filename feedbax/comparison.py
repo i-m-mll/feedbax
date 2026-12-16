@@ -2,29 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
-from functools import cache
-from math import sqrt
-from typing import NamedTuple
 
 import numpy as np
 
 from feedbax.contracts.comparison import (
-    BOUNDS_K, Comparison, DimensionMatch, DroppedDimension, FieldComparison,
+    Comparison, DimensionMatch, DroppedDimension, FieldComparison,
 )
 from feedbax.dataset import Dataset
 
 type Scalar = str | int | bool
-
-type Bounds = tuple[tuple[str, ...], int]
-"""The names, after the map, of a lower and an upper bound or of one spread, and the number of draws that made them."""
-
-
-def bounds_limit(draws: int) -> float:
-    """The largest difference, in widths of the interval (or in values, of a spread), that two outputs made from
-    ``draws`` draws each agree at: `BOUNDS_K` over the square root of ``draws``."""
-    return BOUNDS_K / sqrt(draws)
 
 
 @dataclass
@@ -136,23 +124,12 @@ def _numeric(array: np.ndarray) -> bool:
     return array.dtype.kind in "fc"
 
 
-@dataclass(frozen=True)
-class _Scaling:
-    """What a bound's difference is divided by in each cell, and what it must not exceed."""
-
-    cells: np.ndarray
-    """The width of the interval, or the value of the spread, of each cell, as the two outputs' mean."""
-    limit: float
-    described: str
-
-
-def _compared(
-    name: str, label: str, first: np.ndarray, second: np.ndarray, alignment: _Alignment, dims: tuple[str, ...],
-    tolerance: float, scaling: _Scaling | None = None,
-) -> FieldComparison:
+def _compared(name: str, label: str, first: np.ndarray, second: np.ndarray, alignment: _Alignment, dims: tuple[str, ...],
+              tolerance: float) -> FieldComparison:
+    numeric = _numeric(first) or _numeric(second)
     if (first.dtype.kind in "bfciu") != (second.dtype.kind in "bfciu"):
         return FieldComparison(name=name, label=label, passed=False, problems=["one output holds numbers and the other text"])
-    if _numeric(first) or _numeric(second):
+    if numeric:
         complex_ = "c" in (first.dtype.kind, second.dtype.kind)
         first, second = (array.astype(np.complex128 if complex_ else np.float64) for array in (first, second))
         unfinite = ~np.isfinite(first), ~np.isfinite(second)
@@ -164,22 +141,19 @@ def _compared(
         with np.errstate(invalid="ignore"):
             distance = np.where(finite, np.abs(first - second), -1.0)
         problems = [f"{int(differing.sum())} cells are NaN or infinite in one output and not in the same way in the other"] if differing.any() else []
-        magnitude = float(max(np.abs(first[finite]).max(), np.abs(second[finite]).max())) if finite.any() else 0.0
-        if scaling is not None:
-            return _bounded(name, label, distance, finite, magnitude, problems, alignment, dims, tolerance, scaling)
-        described = "the largest value of either output"
         if not finite.any():
             return FieldComparison(
                 name=name, label=label, kind="numeric", cells=first.size, max_absolute=0.0, scale=0.0, relative=0.0,
-                tolerance=tolerance, scaled_by=described, problems=problems, passed=not problems,
+                problems=problems, passed=not problems,
             )
         at = np.unravel_index(int(np.argmax(distance)), distance.shape)
         largest = float(distance[at])
-        relative = 0.0 if largest == 0 else largest / magnitude
+        scale = float(max(np.abs(first[finite]).max(), np.abs(second[finite]).max()))
+        relative = 0.0 if largest == 0 else largest / scale
         return FieldComparison(
-            name=name, label=label, kind="numeric", cells=first.size, max_absolute=largest, scale=magnitude,
-            relative=relative, tolerance=tolerance, scaled_by=described, **_cell(at, dims, alignment),
-            problems=problems, passed=not problems and relative <= tolerance,
+            name=name, label=label, kind="numeric", cells=first.size, max_absolute=largest, scale=scale,
+            relative=relative, **_cell(at, dims, alignment), problems=problems,
+            passed=not problems and relative <= tolerance,
         )
     equal = np.asarray(first == second, dtype=bool)
     problems = [f"{int((~equal).sum())} cells differ"] if not equal.all() else []
@@ -187,35 +161,6 @@ def _compared(
     return FieldComparison(
         name=name, label=label, kind="exact", cells=first.size, problems=problems,
         **(_cell(at, dims, alignment) if at is not None else {}), passed=not problems,
-    )
-
-
-def _bounded(
-    name: str, label: str, distance: np.ndarray, finite: np.ndarray, magnitude: float, problems: list[str],
-    alignment: _Alignment, dims: tuple[str, ...], tolerance: float, scaling: _Scaling,
-) -> FieldComparison:
-    """A bound or spread compared: its difference in each cell over that cell's width or value, against the limit.
-    A cell of zero width must agree at the ordinary tolerance."""
-    measurable = finite & np.isfinite(scaling.cells) & (scaling.cells > 0)
-    zero = finite & (scaling.cells == 0)
-    if zero.any() and magnitude > 0 and (unmeasured := float(distance[zero].max())) / magnitude > tolerance:
-        problems = [*problems, (
-            f"{int(zero.sum())} cells have no width and differ by {unmeasured / magnitude:.3e} of the largest value, "
-            f"beyond {tolerance:g}"
-        )]
-    shared = dict(
-        name=name, label=label, kind="numeric", cells=distance.size, tolerance=scaling.limit, scaled_by=scaling.described,
-    )
-    if not measurable.any():
-        return FieldComparison(**shared, max_absolute=0.0, relative=0.0, problems=problems, passed=not problems)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        ratio = np.where(measurable, distance / scaling.cells, -1.0)
-    at = np.unravel_index(int(np.argmax(ratio)), ratio.shape)
-    largest = float(ratio[at])
-    return FieldComparison(
-        **shared, max_absolute=float(np.where(measurable, distance, -1.0).max()), scale=float(scaling.cells[at]),
-        relative=largest, **_cell(at, dims, alignment), problems=problems,
-        passed=not problems and largest <= scaling.limit,
     )
 
 
@@ -229,16 +174,9 @@ def _cell(at: tuple[int, ...], dims: tuple[str, ...], alignment: _Alignment) -> 
     }
 
 
-class _Aligned(NamedTuple):
-    first: np.ndarray
-    second: np.ndarray
-    dims: tuple[str, ...]
-    label: str
-
-
 def compare(
     first: Dataset, second: Dataset, *, rename: Mapping[str, str] = {}, ignore: Collection[str] = (),
-    tolerance: float, bounds: Sequence[Bounds] = (),
+    tolerance: float,
 ) -> Comparison:
     """``first`` and ``second`` compared. ``rename`` gives each name in ``first`` (dimension, variable or coordinate)
     the name it has in ``second``; ``ignore`` names fields to leave out, by either output's name or the shared one.
@@ -247,12 +185,7 @@ def compare(
     outputs have along it, or by position where those do not identify each member once. A dimension of size one that
     only one output has is dropped; any other dimension only one has fails. A field only one output has fails. A field
     compares numerically (relative to the largest absolute value on either side, over cells finite on both) when
-    either side is floating point, and exactly otherwise.
-
-    ``bounds`` name fields made from draws, by their names after the map, with the number of draws: a lower and an
-    upper bound, whose difference in each cell is taken over the cell's width, or one spread, whose difference is taken
-    over its own value. Such a field passes when the largest of these is at most `bounds_limit` of the draws; a cell of
-    zero width must agree at ``tolerance``."""
+    either side is floating point, and exactly otherwise."""
     problems: list[str] = []
     descriptor = first.descriptor
     for name in rename:
@@ -278,29 +211,19 @@ def compare(
 
     found = (sides[0].shared(), sides[1].shared())
     skipped = set(ignore)
-    drawn: dict[str, Bounds] = {}
-    for names, draws in bounds:
-        for name in names:
-            if name not in found[0] and name not in found[1]:
-                problems.append(f"the bounds name {name!r}, which neither output has")
-            elif name in drawn:
-                problems.append(f"{name!r} is named by two bounds")
-            else:
-                drawn[name] = (names, draws)
-
-    def labelled(name: str) -> str:
-        labels = [side.label(sources[name]) for side, sources in zip(sides, found, strict=True) if name in sources]
-        return next((text for text in reversed(labels) if text), name)
-
-    @cache
-    def aligned(name: str) -> _Aligned | FieldComparison:
+    results: list[FieldComparison] = []
+    for name in dict.fromkeys((*found[0], *found[1])):
         sources = [side.get(name) for side in found]
-        label = labelled(name)
+        labels = [side.label(source) for side, source in zip(sides, sources, strict=True) if source is not None]
+        label = next((text for text in reversed(labels) if text), name)
+        if skipped & {name, *(source for source in sources if source is not None)}:
+            continue
         if None in sources:
             where = "first" if sources[1] is None else "second"
-            return FieldComparison(
+            results.append(FieldComparison(
                 name=name, label=label, passed=False, problems=[f"only the {where} output has it; ignore it, or map it"],
-            )
+            ))
+            continue
         arrays, dims = [], []
         for index, (side, source) in enumerate(zip(sides, sources, strict=True)):
             array = np.asarray(side.dataset.data(source))
@@ -311,51 +234,19 @@ def compare(
             arrays.append(array)
             dims.append(tuple(dim for dim in names if dim not in gone[index]))
         if set(dims[0]) != set(dims[1]):
-            return FieldComparison(
+            results.append(FieldComparison(
                 name=name, label=label, passed=False,
                 problems=[f"it runs along {list(dims[0])} in the first output and {list(dims[1])} in the second"],
-            )
+            ))
+            continue
         if blocked := [alignment.blocked[dim] for dim in dims[0] if dim in alignment.blocked]:
-            return FieldComparison(name=name, label=label, passed=False, problems=blocked)
+            results.append(FieldComparison(name=name, label=label, passed=False, problems=blocked))
+            continue
         arrays[1] = np.transpose(arrays[1], [dims[1].index(dim) for dim in dims[0]])
         for axis, dim in enumerate(dims[0]):
             arrays[0] = np.take(arrays[0], alignment.first[dim], axis=axis)
             arrays[1] = np.take(arrays[1], alignment.second[dim], axis=axis)
-        return _Aligned(arrays[0], arrays[1], dims[0], label)
-
-    def scaling(name: str, own: _Aligned) -> _Scaling | FieldComparison:
-        names, draws = drawn[name]
-        limit = bounds_limit(draws)
-        if len(names) == 1:
-            value = (np.abs(own.first.astype(np.float64)) + np.abs(own.second.astype(np.float64))) / 2
-            return _Scaling(value, limit, "its own value")
-        lower, upper = aligned(names[0]), aligned(names[1])
-        if isinstance(lower, FieldComparison) or isinstance(upper, FieldComparison):
-            return FieldComparison(
-                name=name, label=own.label, passed=False,
-                problems=[f"{labelled(next(each for each in names if each != name))}, its other bound, could not be compared"],
-            )
-        if lower.dims != upper.dims:
-            return FieldComparison(
-                name=name, label=own.label, passed=False,
-                problems=[f"{lower.label} and {upper.label} run along different dimensions"],
-            )
-        width = ((upper.first - lower.first) + (upper.second - lower.second)).astype(np.float64) / 2
-        return _Scaling(np.abs(width), limit, f"the width of {lower.label} to {upper.label}")
-
-    results: list[FieldComparison] = []
-    for name in dict.fromkeys((*found[0], *found[1])):
-        if skipped & {name, *(source for side in found if (source := side.get(name)) is not None)}:
-            continue
-        own = aligned(name)
-        if isinstance(own, FieldComparison):
-            results.append(own)
-            continue
-        scaled = scaling(name, own) if name in drawn else None
-        if isinstance(scaled, FieldComparison):
-            results.append(scaled)
-            continue
-        results.append(_compared(name, own.label, own.first, own.second, alignment, own.dims, tolerance, scaled))
+        results.append(_compared(name, label, arrays[0], arrays[1], alignment, dims[0], tolerance))
     return Comparison(
         tolerance=tolerance, passed=not problems and all(item.passed for item in results), dimensions=matches,
         dropped=dropped, fields=results, problems=problems,

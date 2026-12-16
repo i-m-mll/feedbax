@@ -12,7 +12,6 @@ import pytest
 
 from feedbax.analysis.operation_inputs import dataset_port
 from feedbax.builtins import resampling_operations
-from feedbax.comparison import bounds_limit
 from feedbax.builtins.resampling_operations import FITTING_COUNTS, HELD_OUT_COUNTS, RESAMPLE_COUNTS
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
 from feedbax.contracts.effective_success import BoundMember
@@ -450,21 +449,7 @@ def _compared(found: Mapping[str, Mapping[str, np.ndarray]], expected: Mapping[s
             np.testing.assert_allclose(found[name][part], array, rtol=0, atol=1e-12, err_msg=f"{name} {part}")
 
 
-def _within_draws(found: Mapping[str, np.ndarray], expected: Mapping[str, np.ndarray], draws: int) -> None:
-    """The observed value equal, and each bound within `bounds_limit` of the intervals' mean width. A cell whose
-    width is rounding error, such as a vector's cosine with itself, agrees at the tolerance of an equal value."""
-    np.testing.assert_allclose(found["value"], expected["value"], rtol=0, atol=1e-12)
-    width = ((found["upper"] - found["lower"]) + (expected["upper"] - expected["lower"])) / 2
-    zero = width <= 1e-12 * np.nanmax(np.abs(expected["value"]))
-    measured = np.isfinite(width) & ~zero
-    for part in ("lower", "upper"):
-        np.testing.assert_array_equal(np.isnan(found[part]), np.isnan(expected[part]))
-        np.testing.assert_allclose(found[part][zero], expected[part][zero], rtol=0, atol=1e-12)
-        difference = np.abs(found[part] - expected[part])[measured]
-        assert np.all(difference <= bounds_limit(draws) * width[measured]), part
-
-
-# ---------------------------------------------------------------- 1 and 2: the arithmetic
+# ---------------------------------------------------------------- the arithmetic
 
 
 def test_axis_split_given_rlrmp3s_counts_equals_its_arithmetic(tmp_path):
@@ -504,17 +489,22 @@ def test_held_out_accuracy_equals_its_arithmetic_holding_out_each_trial_once_by_
     np.testing.assert_array_equal(held + fitting, 1)
 
 
-@pytest.mark.parametrize("seed", [1, 2])
-def test_with_resamples_own_draw_the_values_are_equal_and_the_bounds_agree_within_the_draws(tmp_path, seed):
-    """Caught: an observed value that depends on the draw, or bounds farther from rlrmp3's than Monte Carlo error."""
-    cells, arrays = _cells()
-    results = _run(tmp_path / "axis", axis_split_graph(seed=seed), {"cells": cells}, _AXIS_KEPT)
-    found, expected = _axis_results(results), _axis_expected(arrays, _rlrmp3_counts(R, DRAWS, SEED))
-    for name in expected:
-        _within_draws(found[name], expected[name], DRAWS)
+@pytest.mark.parametrize("analysis", ["axis_split", "relative_change"])
+def test_a_resample_of_the_functions_seed_and_count_equals_its_arithmetic(tmp_path, analysis):
+    """Caught: Resample drawing other than rlrmp3's `resampled_replicates` does for the same seed and count, so that a
+    converted bootstrap no longer gives the function's bounds. `held_out_accuracy` draws nothing; its test above
+    already hands in no counts."""
+    seed = 3
+    counts = _rlrmp3_counts(R, DRAWS, seed)
+    if analysis == "axis_split":
+        cells, arrays = _cells()
+        results = _run(tmp_path, axis_split_graph(seed=seed), {"cells": cells}, _AXIS_KEPT)
+        _compared(_axis_results(results), _axis_expected(arrays, counts))
+        return
     costs, arrays = _costs()
-    results = _run(tmp_path / "costs", relative_change_graph(seed=seed), {"costs": costs}, {"change_interval"})
-    _within_draws(results["change_interval"], _relative_change(arrays["base"], arrays["other"], _rlrmp3_counts(R, DRAWS, SEED)), DRAWS)
+    results = _run(tmp_path, relative_change_graph(seed=seed), {"costs": costs}, {"change_interval"})
+    found = {part: results["change_interval"][part] for part in ("value", "lower", "upper")}
+    _compared({"change": found}, {"change": _relative_change(arrays["base"], arrays["other"], counts)})
 
 
 # ---------------------------------------------------------------- 4 and 5: one job, and what is not resampled

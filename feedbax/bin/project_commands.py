@@ -542,18 +542,8 @@ def _renaming(text: str) -> tuple[str, str]:
     return old, new
 
 
-def _bounds(text: str) -> tuple[tuple[str, ...], int]:
-    names, separator, draws = text.rpartition("=")
-    parts = tuple(names.split(","))
-    if not separator or not draws.isdecimal() or int(draws) < 1 or len(parts) > 2 or not all(parts):
-        raise argparse.ArgumentTypeError(f"{text!r} is not of the form LOWER,UPPER=DRAWS or NAME=DRAWS")
-    return parts, int(draws)
-
-
 def configure_compare_parser(parser: argparse.ArgumentParser) -> None:
-    from math import sqrt
-
-    from feedbax.contracts.comparison import BOUNDS_K, DEFAULT_TOLERANCE
+    from feedbax.contracts.comparison import DEFAULT_TOLERANCE
 
     parser.add_argument(
         "outputs", nargs=2, metavar="[card/]element[@row][:label=value,...]#role/name",
@@ -566,17 +556,6 @@ def configure_compare_parser(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--ignore", action="append", default=[], metavar="NAME",
         help="Leave out a variable or coordinate, by its name in either output.",
-    )
-    parser.add_argument(
-        "--bounds", action="append", default=[], type=_bounds, metavar="LOWER,UPPER=DRAWS",
-        help="Two variables that are the lower and upper bound of an interval made from DRAWS draws (the smaller of "
-        "the two outputs' numbers), by their names after --map; or, as NAME=DRAWS, one spread made from draws, such as "
-        "an interval's standard error. Repeat for more. Each bound's difference is taken over the interval's width in "
-        f"that cell (a spread's, over its own value) and may be at most {BOUNDS_K:g} / sqrt(DRAWS) of it, "
-        f"{100 * BOUNDS_K / sqrt(20000):.1f}%% at 20,000 draws; a cell of no width must agree at --tolerance. This does "
-        "not catch an error in the bounds under about 4%% of the width, such as a confidence of 0.95 read as 0.94: for "
-        "bounds that must agree exactly, give both outputs the same counts. Every other variable, the observed value "
-        "included, is compared at --tolerance.",
     )
     parser.add_argument(
         "--tolerance", type=float, default=DEFAULT_TOLERANCE,

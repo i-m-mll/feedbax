@@ -2,7 +2,6 @@
 
 import json
 
-from feedbax.comparison import bounds_limit
 from feedbax.contracts.comparison import Comparison
 from feedbax.contracts.jobs import StudioJobSubmission
 from feedbax.contracts.project import Project
@@ -48,12 +47,6 @@ def test_an_output_compared_with_itself_agrees_and_different_outputs_fail_with_t
     agreed = Comparison.model_validate_json(out)
     assert agreed.passed and agreed.fields and all(item.passed for item in agreed.fields)
     assert {item.name: item.relative for item in agreed.fields}[FIELD] == 0.0
-
-    code, out, err = compare(f"rollout#states/{FIELD}", f"rollout#states/{FIELD}", "--bounds", f"{FIELD}=100", "--json")
-    assert code == 0, err
-    (spread,) = [item for item in Comparison.model_validate_json(out).fields if item.name == FIELD]
-    assert spread.scaled_by == "its own value" and spread.tolerance == bounds_limit(100)
-    assert compare(f"rollout#states/{FIELD}", f"rollout#states/{FIELD}", "--bounds", "no-draws", "--json")[0] == 2
 
     code, out, _ = compare(f"rollout#states/{FIELD}", "rollout#states/summary", "--json")
     assert code == 1
