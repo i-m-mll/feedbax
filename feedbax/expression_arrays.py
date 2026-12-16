@@ -14,7 +14,7 @@ from feedbax.contracts.expression_values import (
 from feedbax.expression_builtins import CallContext
 
 
-_DTYPES = {ValueBase.REAL: float, ValueBase.INTEGER: int, ValueBase.BOOLEAN: bool}
+_DTYPES = {ValueBase.REAL: float, ValueBase.INTEGER: int, ValueBase.BOOLEAN: bool, ValueBase.TEXT: str}
 
 
 class ArrayFormula(Protocol):
