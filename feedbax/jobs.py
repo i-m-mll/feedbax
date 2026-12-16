@@ -2756,6 +2756,18 @@ def _edge_reads(candidates: Iterable[AdmissionItem | _Candidate]) -> dict[str, l
     return reads
 
 
+def _edge_items(candidate: _Candidate) -> dict[RequestId, tuple[str, ...] | None]:
+    """The items ``candidate`` reads on its edges, by producer request: the union of what its reads name, or None
+    when one of them names no items."""
+    named: dict[RequestId, tuple[str, ...] | None] = {}
+    for want, item in zip(candidate.wants, candidate.bound, strict=True):
+        if isinstance(item, InputEdge):
+            producer, items = want.read.producer, want.read.named
+            before = named.get(producer, ())
+            named[producer] = None if items is None or before is None else tuple(sorted({*before, *items}))
+    return named
+
+
 def _lacks(reading: ResultReading, reads: Sequence[Read]) -> bool:
     """Whether ``reading`` does not keep an item one of ``reads`` names: held, or neither kept nor held, which only the
     Host settles. The admission's one question for the items its readers name of a result."""
@@ -3078,8 +3090,9 @@ class _Candidate:
         job = self.build(self)
         assert job.id == self.id
         launch = replace(job.launch, project_root=str(self.project_root)) if self.project_root is not None else job.launch
+        named = _edge_items(self)
         edges = tuple(
-            Edge(row.parent, authenticated_completion=row.completion, request=row.producer)
+            Edge(row.parent, authenticated_completion=row.completion, request=row.producer, items=named.get(row.producer))
             for row in encode(self.kind, self.inputs).edges
         )
         return replace(job, launch=launch, edges=edges, data=job.data | self.data)

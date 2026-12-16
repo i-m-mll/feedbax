@@ -3,8 +3,10 @@ release, the order of ready jobs and the readers of a request read it, and a job
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -134,3 +136,47 @@ def test_a_failed_reader_of_an_exclusion_alone_holds_what_the_exclusion_names(tm
     assert held.job == "reader"
     assert EXCLUDED.cause.train in held.receipts
     assert EXCLUDED.request.object.sha256 in {item.object.sha256 for item in held.requests}
+
+
+PRODUCER_REQUEST = "analyze:" + "a" * 64
+
+
+@pytest.mark.parametrize(
+    ("reads", "released"),
+    [((("kept",),), False), ((("loose",),), True), ((("kept",), None), True), ((), False)],
+    ids=["one reader of the kept output", "one reader of the released output", "a reader of all", "no reader"],
+)
+def test_a_reservation_is_released_by_what_its_readers_read(tmp_path, monkeypatch, reads, released):
+    """Caught: a reserved producer of two outputs runs again for an output it no longer has that no reader reads
+    ([issue:ac1bcff]), or is reused although a reader reads that output or does not say which it reads."""
+    from feedbax.host import deferred_reuse
+
+    store = Store(tmp_path / "host.sqlite")
+    operation = {"request": {"id": PRODUCER_REQUEST, "object": ["a" * 64, 3], "documents": []}}
+    producer = {"warm_entrypoint": LIGHT_ENTRYPOINT, "payload": {
+        "manifest_root": str(tmp_path / "results"), "operations": [operation | {"produces": {"kept": True, "loose": False}}],
+    }}
+    insert = "INSERT INTO job_rows(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)"
+    with store.db:
+        job_rows(store.db).execute(insert, ("producer", "p", "store", PRODUCER_REQUEST, json.dumps(producer), "light", "{}", "queued"))
+        for n, items in enumerate(reads):
+            request = "analyze:" + f"{n + 1:064x}"
+            launch = {"warm_entrypoint": LIGHT_ENTRYPOINT, "payload": {"manifest_root": str(tmp_path / "results"), "operations": [
+                {"request": {"id": request, "object": ["b" * 64, 3], "documents": []}, "produces": {"out": True}},
+            ]}}
+            job_rows(store.db).execute(insert, (f"reader-{n}", "p", "store", request, json.dumps(launch), "light", "{}", "queued"))
+            store.db.execute(
+                "INSERT INTO edges(job, parent, request, publication, satisfied) VALUES (?, 'producer', ?, '', 0)",
+                (f"reader-{n}", PRODUCER_REQUEST),
+            )
+            edge = {"job_id": "producer", "request": PRODUCER_REQUEST, "items": items}
+            record_reads(store.db, f"reader-{n}", request, launch, [edge])
+
+    @dataclass(frozen=True)
+    class Item:
+        product: SimpleNamespace
+        state: str
+
+    reading = SimpleNamespace(items=lambda: iter([Item(SimpleNamespace(name="kept"), "kept"), Item(SimpleNamespace(name="loose"), "not_kept")]))
+    monkeypatch.setattr(deferred_reuse, "read_result", lambda *args: reading)
+    assert store.deferred._released(store.get("producer"), SimpleNamespace(ref=None), None) is released

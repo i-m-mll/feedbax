@@ -227,6 +227,7 @@ CREATE TABLE job_reads (
     job TEXT NOT NULL REFERENCES jobs(id),
     request TEXT NOT NULL,
     store_id TEXT,
+    items TEXT,
     PRIMARY KEY (job, request)
 ) WITHOUT ROWID;
 CREATE INDEX job_reads_by_request ON job_reads(request, job);
@@ -1646,7 +1647,7 @@ class Store:
                 self._bind_best(job_id, binding)
                 self.append(self.get(job_id), "dependency_bound", binding)
             for job in inserted:
-                record_reads(self.db, job["id"], sole_request(job), job["launch"])
+                record_reads(self.db, job["id"], sole_request(job), job["launch"], job["edges"])
                 forget_superseded(self.db, job["store_id"], sole_request(job))
             for job in inserted:
                 self._block_if_dependency_ended(job["id"])

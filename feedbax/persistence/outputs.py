@@ -66,6 +66,17 @@ class Read:
     role: Name
     items: Items
 
+    @property
+    def named(self) -> tuple[Name, ...] | None:
+        """The items the read names, by name: its names, or the one item of an output that has one; None when only
+        the result says which items it reads."""
+        if isinstance(self.items, Names):
+            return self.items.names
+        output = declared_output(self.producer, self.role)
+        if isinstance(self.items, Last) and output is not None and output.items == "one":
+            return (output.item or self.role,)
+        return None
+
 
 @dataclass(frozen=True)
 class InStore:
