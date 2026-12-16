@@ -989,7 +989,8 @@ def model_document_store(folders, project_id: str, project: Project, body, befor
         return head.then(
             _document_stores(project, body.document, edits, None, lambda name: (), set(), regions=regions).files,
         )
-    plan = folders.read_plan(project_id, revision=body.revision).plan
+    variant = body.variant or folders.plan_progress(project_id, revision=body.revision).prepared.plan.variants[0]
+    plan = folders.read_variant_plan(project_id, revision=body.revision, variant=variant).plan
     return head + evaluation_document_write(
         project, plan, body.document, edits, {body.step, *body.chosen_steps}, "model", body.variant, regions=regions,
     )
@@ -1259,12 +1260,14 @@ class RowModel:
 
 def row_model(folders, project_id: str, project: Project, body) -> RowModel:
     """The Model a Model edit for ``body.rows`` of ``body.step`` is applied to: the first row's copy of the document."""
-    plan = folders.read_plan(project_id, revision=body.revision).plan
-    key = RunKey(plan.variants[0], body.step, body.rows[0])
-    scope = selection_scope(project, plan, key, tuple(body.rows), body.axes or None)
-    selected = folders.read_plan(project_id, revision=body.revision, source_runs=(key,)).plan
+    variant = folders.plan_progress(project_id, revision=body.revision).prepared.plan.variants[0]
+    key = RunKey(variant, body.step, body.rows[0])
+    selected = folders.read_plan(
+        project_id, revision=body.revision, source_runs=(key,), steps={(variant, body.step)},
+    ).plan
+    scope = selection_scope(project, selected, key, tuple(body.rows), body.axes or None)
     definition = selected.selected_definitions.get(key)
-    row = next((row for row in selected.rows if row.key == key), None)
+    row = selected.row(key)
     from feedbax.project_model_selection import selected_model
 
     content = selected_model(definition, body.document) if definition is not None else None
