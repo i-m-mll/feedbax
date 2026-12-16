@@ -352,8 +352,7 @@ def _fitted_outputs(
     definition = registered.definition
     fitted_inputs = {}
     for role, actual in schemas.items():
-        expected = definition.inputs[role]
-        assert isinstance(expected, DatasetPort)
+        expected = registered.port(role, params)
         fitted = operation_input_port(actual, expected)
         if axes := stacks.get(role):
             fitted = fitted.model_copy(update={"variables": {
@@ -374,12 +373,13 @@ def _fitted_outputs(
             raise _ElementIssue(f"inputs.{role}", "Replicate IDs differ from the other operation inputs.")
 
     outputs = {}
+    resolved = registered.resolve_outputs(fitted_inputs, params)
+    if isinstance(resolved, tuple):
+        raise OperationParametersInvalid(resolved)
     for role, port in definition.outputs.items():
-        fitted = registered.resolve_output(fitted_inputs, params)
-        if isinstance(fitted, tuple):
-            raise OperationParametersInvalid(fitted)
+        fitted = resolved[role]
         if (source := schemas.get(port.carries)) is not None:
-            if registered.output_resolver is None:
+            if role not in registered.resolvers:
                 inherited = carried_coordinates(source.coordinates, fitted.dimensions)
                 fitted = fitted.model_copy(update={
                     "coordinates": inherited | fitted.coordinates,
@@ -993,7 +993,7 @@ class _Lowerer:
         replicas = replica_coordinate(model.model_replicas) if model is not None else None
         stacks = {
             role: tuple(stack_layout(held).dimensions) for role, held in entries.items() if held
-        } if registered.output_resolver is not None else {}
+        } if registered.resolvers else {}
         fitted, replica = self.share(
             ("operation ports", definition.key, content_key(params), content_key(schemas), content_key(stacks),
              content_key(replicas)),
@@ -1068,8 +1068,7 @@ class _Lowerer:
         entries = {}
         for role, source in datasets.items():
             path = f"inputs.{role}"
-            expected = definition.inputs[role]
-            assert isinstance(expected, DatasetInputPort)
+            expected = registered.port(role, params)
             schemas[role] = source.port
             entries[role] = source.entries
             operation_output = any(binding.producer_element is not None for binding in source.bindings)
@@ -1102,7 +1101,7 @@ class _Lowerer:
                 except ValueError as error:
                     raise _ElementIssue(f"params.{setting}", str(error)) from error
         outputs = self._operation_ports(registered, inputs, schemas, sources, params, entries)
-        carries_stack = registered.output_resolver is None or any(MEMBER in port.coordinates for port in outputs.values())
+        carries_stack = registered.resolvers.keys() < outputs.keys() or any(MEMBER in port.coordinates for port in outputs.values())
         return outputs, _carried(entries, outputs) if carries_stack else ()
 
     def _collect_model_choices(
@@ -1174,11 +1173,14 @@ class _Lowerer:
             self._check_model_choices(name, params)
             requires_objective = definition.requires_objective(params)
             self.objective_required |= requires_objective
-            self._check_roles(element.inputs, set(definition.inputs))
+            roles = registered.value.input_ports(params)
+            if isinstance(roles, tuple):
+                raise OperationParametersInvalid(roles)
+            self._check_roles(element.inputs, set(roles))
             readers = {
                 role: OperationReads(expected, params, registered.value.setting_paths)
                 if isinstance(expected, DatasetInputPort) else None
-                for role, expected in definition.inputs.items() if isinstance(expected, DatasetPort)
+                for role, expected in roles.items() if isinstance(expected, DatasetPort)
             }
             datasets = {}
             for role, reader in readers.items():
@@ -1196,7 +1198,7 @@ class _Lowerer:
                     if not any(problem.path == "inputs.objective" for problem in self.problems):
                         self.problem("inputs.objective", "Choose an Objective document.", code=ResolutionCode.BAD_REFERENCE)
                     return
-            ports = {role: port for role, port in definition.inputs.items() if isinstance(port, DatasetInputPort)}
+            ports = {role: port for role, port in roles.items() if isinstance(port, DatasetInputPort)}
             groups = {
                 role: grouped for role, port in ports.items()
                 if (grouped := self._groups(role, port.takes, inputs[role], params, f"inputs.{role}")) is not None
