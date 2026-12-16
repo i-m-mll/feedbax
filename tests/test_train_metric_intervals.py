@@ -12,12 +12,12 @@ import pytest
 from feedbax.contracts.jobs import StudioTrainMetricHistory
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.train_metric_intervals import metric_interval_history
-from feedbax.persistence.train_metrics import MetricDelta, metric_segments, read_metric_prefix
+from feedbax.persistence.train_metrics import NO_METRIC_VALUES, MetricDelta, metric_segments, read_metric_prefix
 from feedbax.web.api.jobs import router
 
 
 def _store_history(store, segments, *, origin=0):
-    writer = MetricDelta(start=origin, previous=None, inherited={})
+    writer = MetricDelta(start=origin, previous=None, inherited={}, head=NO_METRIC_VALUES)
     start = origin
     for end, metrics in segments:
         writer.write(start, end, metrics, replicas=1)
@@ -114,6 +114,6 @@ def test_resume_rejects_changes_in_metric_layout_and_keeps_ambiguous_keys_distin
     (inherited,) = metric_segments(store, history)
     assert inherited[("a.b",)].tolist() == [1] and inherited[("a", "b")].tolist() == [2]
     ref, _ = history.chunks[-1]
-    delta = MetricDelta(start=1, previous=ref, inherited=inherited)
+    delta = MetricDelta(start=1, previous=ref, inherited=inherited, head=history.chunks[-1][1].values_sha256)
     with pytest.raises(ValueError, match="paths, dtypes or shapes changed"):
         delta.write(1, 2, {"a.b": np.array([[3]], dtype=np.int32), "a": {"b": np.array([[4.]])}}, replicas=1)

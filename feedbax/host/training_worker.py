@@ -652,7 +652,7 @@ def _run(
         bind_method_checkpoint_content, materialize_checkpoint_content,
     )
     from feedbax.persistence.train_metrics import (
-        MetricDelta, metric_segments, read_metric_prefix, summary_metrics, train_metric_artifact,
+        NO_METRIC_VALUES, MetricDelta, metric_segments, read_metric_prefix, summary_metrics, train_metric_artifact,
     )
     from feedbax.runtime._graph_key_schedule import derive_key
     from feedbax.training.methods import labelled_metrics, undeclared_metrics
@@ -991,8 +991,8 @@ def _run(
             last_frame = completed
 
         delta = MetricDelta(
-            start=completed, previous=metric_prefix, inherited=latest_metric_arrays,
-            descriptions=descriptions,
+            start=completed, previous=metric_prefix, inherited=latest_metric_arrays, descriptions=descriptions,
+            head=inherited_metrics.chunks[-1][1].values_sha256 if inherited_metrics.chunks else NO_METRIC_VALUES,
         )
 
         def record_block(block, batch) -> None:

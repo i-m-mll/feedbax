@@ -90,7 +90,7 @@ def publish_train_success(
     provider = TypeAdapter(DistributionSource).validate_python(completion["provider"])
     products = {"checkpoint": (product,)}
     if metrics is not None:
-        products["metrics"] = (train_metric_product(metrics),)
+        products["metrics"] = (train_metric_product(store, metrics),)
     with store._exclusive_lock():
         view = SuccessView(store)
         bindings = collected.inputs if collected is not None else bind_train_inputs(

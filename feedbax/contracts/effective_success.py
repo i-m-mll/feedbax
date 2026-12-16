@@ -56,6 +56,9 @@ class Product(ReferenceValue):
     name: Name
     content: ContentRef
     descriptor: JsonValue = None
+    values_sha256: Sha256 | None = Field(default=None, exclude_if=lambda value: value is None)
+    """A digest of the output's values that does not depend on how its bytes were cut: a Train's metrics history's
+    head. A remade output is compared by it where its bytes follow where checkpoints fell."""
 
     @property
     def recorded(self) -> ContentRef:
@@ -460,6 +463,8 @@ def kept_form(products: Products, names: Container[str] | None = None) -> Produc
 
 def _kept(product: ReceiptProduct) -> Product:
     """``product`` in its kept form."""
+    if isinstance(product, Product):
+        return product
     return Product(name=product.name, content=product.recorded, descriptor=product.descriptor)
 
 

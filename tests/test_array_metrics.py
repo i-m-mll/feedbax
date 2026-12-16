@@ -13,7 +13,7 @@ from feedbax.jobs import JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.train_metrics import (
-    MetricDelta, metric_descriptions, metric_segments, read_final_train_metrics, read_metric_prefix, train_metrics_ref,
+    NO_METRIC_VALUES, MetricDelta, metric_descriptions, metric_segments, read_final_train_metrics, read_metric_prefix, train_metrics_ref,
 )
 from feedbax.project_folder import ProjectFolder
 from feedbax.training.methods import MetricDescription
@@ -86,7 +86,7 @@ def test_a_record_is_saved_with_its_dimensions_and_left_out_of_live_progress_and
 
 
 def test_a_record_whose_coordinates_disagree_with_its_shape_is_refused(tmp_path):
-    delta = MetricDelta(start=0, previous=None, inherited={}, descriptions=(
+    delta = MetricDelta(start=0, previous=None, inherited={}, head=NO_METRIC_VALUES, descriptions=(
         MetricDescription(("energy",), "Energy", dims=("band", "channel"), coords={"channel": ("x", "y", "z")}),
     ))
     with pytest.raises(ValueError, match="Energy has 2 values along channel"):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from hashlib import sha256
 from math import fsum, isfinite
 from typing import Any, cast
 
@@ -191,10 +192,11 @@ def manifest_metric_history(manifest: TrainingRunManifest) -> tuple[ContentObjec
     return ContentObjectRef((artifact.sha256, artifact.size_bytes)), len(replicas)
 
 
-def train_metric_product(ref: ContentObjectRef) -> Product:
+def train_metric_product(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> Product:
+    """The receipt's metrics output for the history whose last segment is ``ref``, stating its values' head."""
     return Product(name=TRAIN_METRIC_HISTORY_NAME, content=ContentRef(
         sha256=ref.sha256, size=ref.size_bytes, media_type=TRAIN_METRIC_HISTORY_MEDIA_TYPE,
-    ))
+    ), values_sha256=_read_node(store, ref, None).values_sha256)
 
 
 def metric_product_prefix(product: Product) -> ContentObjectRef:
@@ -287,13 +289,39 @@ def _metric_arrays(metrics: Mapping[str, Any], replicas: int, path: MetricPath =
             yield branch, array[:, 0] if replicas == 1 else array
 
 
+NO_METRIC_VALUES = bytes(32).hex()
+"""The head of a metric history before its first update."""
+
+
+def chain_metric_values(head: str, arrays: MetricArrays) -> str:
+    """``head`` continued over each update of ``arrays``, in order: ``h(n) = sha256(h(n-1) + record(n))``, where an
+    update's record is the layout of the metrics (paths, dtypes, per-update shapes) and its values in path order. Two
+    histories with equal values have equal heads wherever they were cut."""
+    paths = sorted(arrays)
+    layout = sha256(canonical_json_v2_bytes(
+        [[list(path), arrays[path].dtype.str, list(arrays[path].shape[1:])] for path in paths],
+    )).digest()
+    rows = [np.ascontiguousarray(arrays[path]) for path in paths]
+    digest = bytes.fromhex(head)
+    for index in range(len(rows[0]) if rows else 0):
+        update = sha256(digest)
+        update.update(layout)
+        for row in rows:
+            update.update(row[index].tobytes())
+        digest = update.digest()
+    return digest.hex()
+
+
 class MetricDelta:
     def __init__(
         self, *, start: int, previous: ContentObjectRef | None, inherited: MetricArrays,
-        descriptions: tuple[MetricDescription, ...] = (),
+        head: str | None, descriptions: tuple[MetricDescription, ...] = (),
     ) -> None:
+        """``head`` is the values head of ``previous`` (``NO_METRIC_VALUES`` when there is none), or ``None`` when
+        ``previous`` states no head: then no segment states one."""
         self.descriptions = {description.path: description for description in descriptions}
         self.previous = previous
+        self.head = head
         self.start = self.completed = start
         self._layout = _metric_layout(inherited) if previous is not None else None
         self._blocks: list[MetricArrays] = []
@@ -338,11 +366,11 @@ class MetricDelta:
             raise ValueError("Train checkpoint clock differs from its recorded metric arrays")
         if self.completed == self.start:
             return self.previous, ()
+        arrays = {path: np.concatenate([block[path] for block in self._blocks]) for path in self._blocks[0]}
+        if self.head is not None:
+            self.head = chain_metric_values(self.head, arrays)
         encoded = encode_array_container(
-            {
-                str(index): np.concatenate([block[path] for block in self._blocks])
-                for index, path in enumerate(self._blocks[0])
-            },
+            {str(index): array for index, array in enumerate(arrays.values())},
             metadata=[
                 self.descriptions[path].record() if path in self.descriptions else list(path) for path in self._blocks[0]
             ],
@@ -350,7 +378,7 @@ class MetricDelta:
         container = store.store_object(encoded.chunks)
         node = TrainMetricPrefix(
             start_exclusive=self.start, end_inclusive=completed, container=container,
-            descriptor_sha256=encoded.descriptor_sha256, previous=self.previous,
+            descriptor_sha256=encoded.descriptor_sha256, previous=self.previous, values_sha256=self.head,
         )
         ref = store.store_object(canonical_json_v2_bytes(node.model_dump(mode="json")))
         self.previous = ref
