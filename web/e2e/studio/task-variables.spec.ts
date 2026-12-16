@@ -113,7 +113,7 @@ test('the Variables table names, types and values a new task\'s variables, and s
     if (save || holding === 'read' && !body.includes('"change"')) await held;
     await route.fallback();
   });
-  await add('offset', 'Point', '[0.1 m, 0 m]');
+  await add('offset', 'Displacement', '[0.1 m, 0 m]');
   releaseType();
   await page.keyboard.press('Escape');
   await sending;
