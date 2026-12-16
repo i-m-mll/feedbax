@@ -164,6 +164,7 @@ CREATE TABLE attempt_addresses (
     job TEXT NOT NULL REFERENCES jobs(id),
     PRIMARY KEY (project, root, address, job)
 ) WITHOUT ROWID;
+CREATE INDEX attempt_addresses_by_job ON attempt_addresses(job);
 CREATE TABLE address_requests (
     project TEXT NOT NULL,
     root TEXT NOT NULL,
@@ -755,8 +756,21 @@ class Store:
         reused = outcome["outcome"] == "reused"
         if not reused:
             self.deferred.discard(row["id"])
-        if not settled and row["delivery"] and self._is_managed_launch(row, TRAINING_ENTRYPOINT):
+        train = self._is_managed_launch(row, TRAINING_ENTRYPOINT)
+        if not settled and row["delivery"] and train:
             self._settle_train(row, succeeded=outcome["outcome"] == "succeeded")
+        if outcome["outcome"] != "succeeded" and self.db.execute(
+            "SELECT 1 FROM live_evaluations WHERE evaluation=? LIMIT 1", (row["id"],),
+        ).fetchone() is not None:
+            self._release_live_points(row)
+        # An ended job's row holds its latest progress. A Train's progress events are its metric history: kept for one
+        # that did not succeed until it is resumed or removed, and on a venue's Host, whose Store the page reads only
+        # after collection, until its database ends with its machine.
+        self.db.execute(
+            """DELETE FROM events WHERE job=? AND kind='progress'
+               AND (NOT ? OR (? AND (SELECT session_id FROM session_stream) IS NULL))""",
+            (row["id"], train, outcome["outcome"] == "succeeded"),
+        )
         self.append(row, "reused" if reused else "terminal", {"outcome": outcome["outcome"]}, now)
         if outcome["outcome"] in {"succeeded", "reused", "blocked", "not_chosen"}:
             forget_reads(self.db, row["id"])
@@ -868,15 +882,6 @@ class Store:
                     ) is not None:
                         outcome |= {"outcome": "failed", "error": failed}
             self.finished(row, outcome, settled=settled, answers=answers)
-            if outcome["outcome"] == "succeeded" and answers and self._is_managed_launch(row, TRAINING_ENTRYPOINT):
-                # The receipt's metric history holds what these rows copied, up to its last update. A venue's Host
-                # publishes to the venue's Store, which the page reads only after collection, and its database ends
-                # with its machine: its rows are the only live record until then.
-                self.db.execute(
-                    "DELETE FROM events WHERE job=? AND kind='progress' AND json_extract(data, '$.completed') <= ?"
-                    " AND (SELECT session_id FROM session_stream) IS NULL",
-                    (job_id, outcome["completion"]["checkpoint"]["completed_updates"]),
-                )
             return
         self.append(row, kind, data)
 
@@ -927,6 +932,14 @@ class Store:
         release_job_staging(store, row["id"])
         if not succeeded and (job := read_named_train_job(store, row["id"])) is not None:
             hold_train_job(store, job)
+
+    def _release_live_points(self, row: sqlite3.Row) -> None:
+        """Release what the live points of the Evaluate of `row`, which ended without success, staged in its Store: no
+        receipt names them, and only a succeeded Evaluate's worker releases them in the hold that writes its receipt."""
+        from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+        from feedbax.persistence.evidence import release_job_staging
+
+        release_job_staging(ImmutableArtifactBlobProvider(json.loads(row["launch"])["payload"]["manifest_root"]), row["id"])
 
     def _is_managed_launch(self, row: sqlite3.Row, entrypoint: str) -> bool:
         launch = json.loads(row["launch"])
@@ -2198,6 +2211,64 @@ class Store:
         if marked:
             self.held.changed = True
         return marked
+
+    def ended_attempts(self, store_id: str) -> list[list]:
+        """Each ended, seen job of the Store ``store_id``, as ``[job, ended_at_ms, [[attempt, made_result], ...]]``:
+        what a collection of that Store reads to find the jobs whose result is gone or that made none."""
+        return [
+            [job, ended, json.loads(attempts)] for job, ended, attempts in self.db.execute(
+                f"""SELECT jobs.id, jobs.ended_at_ms, json_group_array(json_array(
+                        r.attempt, json(CASE WHEN json_type(r.outcome, '$.receipt') IS NULL THEN 'false' ELSE 'true' END)
+                    )) FROM jobs INDEXED BY jobs_by_store_state JOIN job_requests r ON r.job = jobs.id
+                    WHERE jobs.store_id=? AND jobs.state IN {TERMINAL} AND jobs.seen_at_ms IS NOT NULL
+                    GROUP BY jobs.id""",
+                (store_id,),
+            )
+        ]
+
+    def forget(self, store_id: str, attempts: list[str]) -> dict:
+        """Forget the answers of ``attempts``, whose results left the Store ``store_id``: each one's `job_requests` row,
+        and a job when none of its rows is left, with every row that names it (`ladder.FORGET`), and the seen record of
+        an attempt that ran on a machine. A job that has not ended, is not seen, holds the checkpoint a Resume would
+        continue or is waited on by a live job is kept. ``{"forgotten": jobs, "kept": {attempt: why}}``."""
+        with self.db:
+            found = self.db.execute(
+                f"""SELECT r.attempt, r.job,
+                        CASE WHEN jobs.state NOT IN {TERMINAL} THEN 'live'
+                             WHEN jobs.seen_at_ms IS NULL THEN 'unseen'
+                             WHEN jobs.resumable AND jobs.checkpoint IS NOT NULL AND NOT {_STUDIO_CONTINUATION}
+                                 THEN 'resumable'
+                             WHEN EXISTS (
+                                 SELECT 1 FROM edges INDEXED BY edges_by_parent JOIN jobs reader ON reader.id = edges.job
+                                 WHERE edges.parent = jobs.id AND reader.state IN {LIVE}
+                             ) THEN 'read'
+                        END AS why
+                    FROM json_each(?) named JOIN job_requests r ON r.attempt = named.value
+                    JOIN jobs ON jobs.id = r.job WHERE jobs.store_id = ?""",
+                (dump(attempts), store_id),
+            ).fetchall()
+            kept = {row["attempt"]: row["why"] for row in found if row["why"] is not None}
+            gone = [row["attempt"] for row in found if row["why"] is None]
+            machine = sorted(set(attempts) - {row["attempt"] for row in found})
+            self.db.execute(
+                "DELETE FROM records WHERE key IN (SELECT 'activity/seen/' || value FROM json_each(?))", (dump(machine),),
+            )
+            jobs = {row["job"] for row in found if row["why"] is None}
+            self.db.execute("DELETE FROM job_requests WHERE attempt IN (SELECT value FROM json_each(?))", (dump(gone),))
+            forgotten = [job for (job,) in self.db.execute(
+                """SELECT value FROM json_each(?) WHERE NOT EXISTS (SELECT 1 FROM job_requests r WHERE r.job = value)""",
+                (dump(sorted(jobs)),),
+            )]
+            held = {digest for (digest,) in self.db.execute(
+                "SELECT sha256 FROM held_outputs WHERE job IN (SELECT value FROM json_each(?))", (dump(forgotten),),
+            )}
+            self.db.execute("CREATE TEMP TABLE forgotten (id TEXT PRIMARY KEY)")
+            self.db.executemany("INSERT INTO temp.forgotten VALUES (?)", [(job,) for job in forgotten])
+            ladder.run_script(self.db, ladder.FORGET)
+        if held:
+            self.held.replaced |= held
+            self.held.changed = True
+        return {"forgotten": forgotten, "kept": kept}
 
     def events(self, after: HostCursor, projects: list[str], limit: int) -> dict:
         """The events after ``after`` of ``projects`` (all with none), at most ``limit`` and about 8 MiB of them, with

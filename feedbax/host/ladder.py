@@ -1051,6 +1051,72 @@ DELETE FROM records WHERE key LIKE 'activity/seen/%' AND substr(key, 15) IN (SEL
 """
 
 
+FORGET = """
+DELETE FROM job_requests WHERE job IN (SELECT id FROM temp.forgotten);
+DELETE FROM events WHERE job IN (SELECT id FROM temp.forgotten);
+DELETE FROM edges WHERE job IN (SELECT id FROM temp.forgotten) OR parent IN (SELECT id FROM temp.forgotten);
+DELETE FROM publications WHERE job IN (SELECT id FROM temp.forgotten);
+DELETE FROM job_reads WHERE job IN (SELECT id FROM temp.forgotten);
+DELETE FROM memory_claims WHERE job IN (SELECT id FROM temp.forgotten);
+DELETE FROM deferred_reuses WHERE job IN (SELECT id FROM temp.forgotten);
+DELETE FROM live_evaluations WHERE evaluation IN (SELECT id FROM temp.forgotten) OR producer IN (SELECT id FROM temp.forgotten);
+DELETE FROM evaluation_points WHERE evaluation IN (SELECT id FROM temp.forgotten);
+DELETE FROM held_outputs WHERE job IN (SELECT id FROM temp.forgotten);
+DELETE FROM records WHERE key IN (SELECT 'activity/seen/' || id FROM temp.forgotten);
+CREATE TEMP TABLE forgotten_addresses AS SELECT DISTINCT project, root, address FROM attempt_addresses
+WHERE job IN (SELECT id FROM temp.forgotten);
+DELETE FROM attempt_addresses WHERE job IN (SELECT id FROM temp.forgotten);
+DELETE FROM address_requests WHERE (project, root, address) IN (
+    SELECT project, root, address FROM temp.forgotten_addresses gone WHERE NOT EXISTS (
+        SELECT 1 FROM attempt_addresses a WHERE (a.project, a.root, a.address) = (gone.project, gone.root, gone.address)
+    )
+);
+DROP TABLE temp.forgotten_addresses;
+UPDATE jobs SET continues=NULL WHERE continues IN (SELECT id FROM temp.forgotten);
+DELETE FROM jobs WHERE id IN (SELECT id FROM temp.forgotten);
+DROP TABLE temp.forgotten;
+"""
+"""Delete the jobs `temp.forgotten` lists with every row that names them, and the current request of each of their
+addresses that no other attempt is at; drops the list."""
+
+_ATTEMPT_ADDRESSES_BY_JOB = "CREATE INDEX attempt_addresses_by_job ON attempt_addresses(job);"
+
+
+
+def _name_stores(db: sqlite3.Connection) -> tuple[int, int]:
+    """Give each ended job that names no Store the id of the Store its launch writes to, read through the job's
+    record, so that the collection of that Store can name it; and list in `temp.forgotten` each one whose launch writes
+    to no Store, or to a folder that holds none, so that nothing holds its result. One whose Store cannot be read is
+    left. The jobs named and the jobs left."""
+    db.execute("CREATE TEMP TABLE forgotten (id TEXT PRIMARY KEY)")
+    named = left = 0
+    for job, launch in db.execute(f"SELECT id, launch FROM jobs WHERE store_id IS NULL AND state IN {_TERMINAL}").fetchall():
+        decoded = json.loads(launch)
+        try:
+            store_id = _store_id(decoded) and ImmutableArtifactBlobProvider(
+                decoded["payload"]["manifest_root"], recorded=True,
+            ).read_store_id()
+        except (OSError, ValueError):
+            left += 1
+            continue
+        if store_id is None:
+            db.execute("INSERT INTO temp.forgotten VALUES (?)", (job,))
+        else:
+            db.execute("UPDATE jobs SET store_id=? WHERE id=?", (store_id, job))
+            named += 1
+    return named, left
+
+
+_STEP_19_PROGRESS = f"""
+DELETE FROM events WHERE kind = 'progress' AND job IN (
+    SELECT id FROM jobs WHERE state IN {_TERMINAL} AND NOT (
+        json_extract(launch, '$.warm_entrypoint') = ?
+        AND (state <> 'succeeded' OR (SELECT session_id FROM session_stream) IS NOT NULL)
+    )
+)
+"""
+
+
 def _step_19(db: sqlite3.Connection) -> None:
     """Delete the rows from before a Store's conversion, which every read hides, with every row that names them; then
     state each stored failure as a declared refusal or a defect (`_failure`), drop the record of rejected
@@ -1061,7 +1127,9 @@ def _step_19(db: sqlite3.Connection) -> None:
     for; state each light launch's request and what computes it as the one operation of its launch; and give
     `job_reads` the items a job reads of each request, which a job admitted before states as all of them; and state in
     each ended job's row when it ended, and when it was seen for one marked seen, whose record goes; a record of a job
-    this Host does not hold, a machine's, stays."""
+    this Host does not hold, a machine's, stays; then give each ended job that names no Store the one its launch
+    writes to, or delete it with every row that names it when there is none (`FORGET`), and delete the current request
+    of each address no attempt is at and the progress events of each ended job but a Train that did not succeed."""
     (deleted,) = db.execute("SELECT count(*) FROM jobs WHERE before_conversion").fetchone()
     run_script(db, _STEP_19_BEFORE_CONVERSION)
     failures = db.execute(
@@ -1095,7 +1163,27 @@ def _step_19(db: sqlite3.Connection) -> None:
         payload = decoded["payload"]
         payload["operations"] = [{key: payload.pop(key) for key in _LIGHT_OPERATION if key in payload}]
         db.execute("UPDATE jobs SET launch=? WHERE id=?", (_dump(decoded), job))
-    _log.info("Host database: deleted %d rows from before a conversion and restated %d failures.", deleted, len(failures))
+    # A job leaves the Host with its result. One that names no Store can be named by no collection, so an ended one
+    # names the Store its launch writes to, or leaves now when there is none; an address's request leaves with its last
+    # attempt; and an ended job's progress is its row's, its events kept only for a Train that did not succeed, whose
+    # metric history they are.
+    db.execute(_ATTEMPT_ADDRESSES_BY_JOB)
+    named, left = _name_stores(db)
+    (unstored,) = db.execute("SELECT count(*) FROM temp.forgotten").fetchone()
+    run_script(db, FORGET)
+    addresses = db.execute(
+        """DELETE FROM address_requests WHERE NOT EXISTS (
+               SELECT 1 FROM attempt_addresses a
+               WHERE (a.project, a.root, a.address) = (address_requests.project, address_requests.root, address_requests.address)
+           )"""
+    ).rowcount
+    progress = db.execute(_STEP_19_PROGRESS, (TRAINING_ENTRYPOINT,)).rowcount
+    _log.info(
+        "Host database: deleted %d rows from before a conversion and restated %d failures; of the ended jobs that "
+        "named no Store, named the Store of %d, deleted %d that write to none and left %d whose Store cannot be read; "
+        "deleted %d addresses with no attempt and %d progress events of ended jobs.",
+        deleted, len(failures), named, unstored, left, addresses, progress,
+    )
 
 
 STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (

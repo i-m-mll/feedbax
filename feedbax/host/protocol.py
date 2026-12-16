@@ -108,6 +108,7 @@ OPERATIONS: dict[str, Operation] = {
     "see_all": _WRITE,
     "hold_output": _WRITE,
     "keep_success": _WRITE,
+    "forget": _WRITE,
     "jobs_snapshot": _READ,
     "jobs": _READ,
     "submissions": _READ,
@@ -124,6 +125,7 @@ OPERATIONS: dict[str, Operation] = {
     "record_get_many": _KEYED,
     "activity": _KEYED,
     "bindings": Operation(),
+    "ended_attempts": Operation(),
     "live_projects": Operation(),
     "job_events": Operation(),
 }
