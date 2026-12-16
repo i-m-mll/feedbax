@@ -190,7 +190,7 @@ def test_an_unnamed_out_of_date_evaluate_starts_only_when_short_or_confirmed(bud
         settled = bare("settled", long=timedelta(), named=calibrations, confirmed=trains)
     (blocked,) = [job for job in settled if job["request"] == high.request_id]
     assert blocked["state"] == "blocked", blocked["outcome"]
-    assert blocked["outcome"]["error"]["code"] == "runs_unconfirmed"
+    assert blocked["outcome"]["error"]["code"] == "run_not_confirmed"
 
 
 def test_a_long_failed_attempt_or_another_long_run_of_the_step_needs_confirming(budget_bundle, tmp_path, monkeypatch):
