@@ -290,7 +290,7 @@ def _restricted(
     """For each output that restricts an input, the fields upstream of that input its job does not open."""
     return MappingProxyType({
         role: source.unopened for role, port in outputs.items()
-        if port.schema_ids == "input" and (source := datasets.get(port.carries or "")) is not None and source.unopened
+        if port.fields == "input" and (source := datasets.get(port.carries or "")) is not None and source.unopened
     })
 
 

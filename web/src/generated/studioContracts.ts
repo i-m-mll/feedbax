@@ -814,6 +814,7 @@ export type DatasetOutputPort = {
   "optional_dimensions"?: Array<string>;
   "singleton_dimensions"?: Array<string>;
   "element_sizes"?: Record<string, number>;
+  "fields"?: "declared" | "input" | "resolved";
   "label": string;
   "carries"?: string | null;
   "member_dimension"?: string | null;
@@ -11590,6 +11591,7 @@ export const DatasetOutputPortSchema: z.ZodType<DatasetOutputPort> = z.lazy(() =
     "optional_dimensions": z.array(z.string()).optional(),
     "singleton_dimensions": z.array(z.string()).optional(),
     "element_sizes": z.record(z.string(), z.number().int().safe()).optional(),
+    "fields": z.union([z.literal("declared"), z.literal("input"), z.literal("resolved")]).optional(),
     "label": z.string().regex(new RegExp("\\S")),
     "carries": z.union([z.string(), z.null()]).optional(),
     "member_dimension": z.union([z.string(), z.null()]).optional(),

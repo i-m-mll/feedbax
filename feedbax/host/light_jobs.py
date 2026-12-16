@@ -34,7 +34,7 @@ from feedbax.contracts.model_input import (
     OBJECTIVE_INPUT_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE, DocumentInput, model_port_reference,
 )
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE, SemanticModelEncoding
-from feedbax.contracts.operation import DatasetInputPort, DatasetPort, ModelPort, OperationDefinition, TaskPort
+from feedbax.contracts.operation import DatasetInputPort, DatasetOutputPort, ModelPort, OperationDefinition, TaskPort
 from feedbax.contracts.refusal import Refused, SeveralOutputsNotRun
 from feedbax.contracts.request_identity import DecodedRequest
 from feedbax.contracts.request_refs import ContentRef, ProductRef, RequestId
@@ -384,9 +384,11 @@ def draft_products(products: object) -> Products:
 
 
 def _verify_dataset_output(
-    store: ImmutableArtifactBlobProvider, product: ReceiptProduct, port: DatasetPort, *,
-    restriction_of: Dataset | None = None,
+    store: ImmutableArtifactBlobProvider, product: ReceiptProduct, port: DatasetOutputPort, *,
+    carried: Dataset | None = None,
 ) -> None:
+    """Check an operation's dataset against its declared output: a restriction against the ``carried`` input it
+    narrows, a resolved output for its schema and the type of every field, a declared one for its fields."""
     # Opening a dataset loads JAX; the Host admits light jobs and must not pay for it.
     from feedbax.analysis.operation_inputs import dataset_port, require_dtype, verify_dataset
     from feedbax.contracts.operation import require_restricted_output
@@ -394,16 +396,30 @@ def _verify_dataset_output(
     from feedbax.persistence.dataset import dataset_member, open_stored_dataset
 
     with open_stored_dataset(store, dataset_member(product)) as dataset:
-        if restriction_of is not None:
-            source = dataset_port(restriction_of)
+        if port.fields == "input":
+            assert carried is not None
+            source = dataset_port(carried)
             require_restricted_output(source, dataset_port(dataset))
             for name in source.variables.keys() | source.coordinates.keys():
-                require_dtype(dataset, name, restriction_of.field_dtype(name))
-            before, after = restriction_of.descriptor.dimensions, dataset.descriptor.dimensions
+                require_dtype(dataset, name, carried.field_dtype(name))
+            before, after = carried.descriptor.dimensions, dataset.descriptor.dimensions
             if before.keys() != after.keys() or any(
                 size > before[dim] or (size == 0 and before[dim] != 0) for dim, size in after.items()
             ):
                 raise ValueError("The operation's restricted output must narrow its input dimensions.")
+            return
+        if port.fields == "resolved":
+            descriptor = dataset.descriptor
+            schema = (descriptor.schema_id or descriptor.schema_version)
+            expected = port.schema_ids if carried is None else (
+                carried.descriptor.schema_id or carried.descriptor.schema_version,
+            )
+            if schema not in expected:
+                raise ValueError(f"Operation dataset requires one of {expected}, got {schema!r}")
+            if untyped := sorted(
+                name for name, field in (descriptor.variables | descriptor.coords).items() if field.dtype is None
+            ):
+                raise ValueError(f"Resolved output fields must state their types: {untyped}")
             return
         if not port.uses_replicate_axis and replicate_ids(dataset) is not None:
             dataset = select_replicate(dataset, 0)
@@ -482,7 +498,7 @@ def _verify_staged_product(
 
 def _verify_operation_output(
     store: ImmutableArtifactBlobProvider, output: ImmutableArtifactBlobProvider, request: DecodedRequest, bindings: Bindings, product: ReceiptProduct,
-    definition: LightDefinition, port: DatasetPort, held: ImmutableArtifactBlobProvider | None,
+    definition: LightDefinition, port: DatasetOutputPort, held: ImmutableArtifactBlobProvider | None,
 ) -> None:
     if port.schema_ids == "input":
         from contextlib import ExitStack
@@ -491,7 +507,7 @@ def _verify_operation_output(
         assert isinstance(definition, OperationDefinition) and port.carries is not None
         with ExitStack() as stack:
             inputs = _dataset_inputs(store, request, {port.carries: bindings[port.carries]}, stack, held=held)
-            _verify_dataset_output(output, product, port, restriction_of=inputs[port.carries])
+            _verify_dataset_output(output, product, port, carried=inputs[port.carries])
     else:
         _verify_dataset_output(output, product, port)
 
