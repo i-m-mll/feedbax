@@ -153,10 +153,11 @@ def variance_without_pair(
         ), shape), params.ddof)
         for name in names
     ]
-    variance = np.stack(made) if VARIABLE_DIM in dims else made[0]
+    several = params.variable is None and len(names) > 1
+    variance = np.stack(made) if several else made[0]
     coordinates = {
         name: Variable.from_field(
-            np.asarray(names) if name == VARIABLE_DIM else dataset.data(
+            np.asarray(names) if several and name == VARIABLE_DIM else dataset.data(
                 name if name in descriptor.coords else params.over if name == params.pair else name.removesuffix(_TWIN),
             ),
             field, field.dims,
