@@ -16,6 +16,7 @@ from feedbax.contracts.receipt_validity import (
     VersionNotice,
 )
 from feedbax.contracts.request_refs import ReferenceValue
+from feedbax.validity.source import Keep, unkept
 
 if TYPE_CHECKING:
     from feedbax.contracts.effective_success import Success
@@ -53,9 +54,10 @@ def observe_notice(
     registry: Mapping[tuple[str, str], RegistryBinding],
     environment: Mapping[str, str],
     read_object: Callable[[ContentObjectRef], bytes],
+    keep: Keep = unkept,
 ) -> VersionNotice | None:
     """What of the code, registry and environment that ``traces`` recorded differs now, read without imports or
-    execution; None when nothing does."""
+    execution; None when nothing does. ``keep`` keeps each comparison of two contents of a source file."""
     code: list = [
         SourceDifference(path=path, before=before, after=after, status=status)
         for path, before, after, status in _file_reads(traces, catalog) if path.scope == "feedbax"
@@ -67,7 +69,7 @@ def observe_notice(
         for source in trace.sources:
             difference = catalog.compare_source(
                 source.path, source.content.sha256,
-                partial(read_object, source.content), source.entered,
+                partial(read_object, source.content), source.entered, keep,
             )
             if source.path in indeterminate:
                 indeterminate.discard(source.path)

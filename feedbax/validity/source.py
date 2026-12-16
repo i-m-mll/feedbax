@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Hashable, Mapping
 from copy import copy
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -18,7 +18,7 @@ from pathlib import Path
 import stat
 import symtable
 import sys
-from typing import Literal
+from typing import Literal, Protocol
 
 from packaging.utils import canonicalize_name
 
@@ -33,6 +33,17 @@ class SourceFile:
     data: bytes
     sha256: str
     modified_ns: int
+
+
+class Keep(Protocol):
+    """Returns the value of ``compute``, or the one kept under ``key``."""
+
+    def __call__[T](self, key: Hashable, compute: Callable[[], T]) -> T: ...
+
+
+def unkept[T](key: Hashable, compute: Callable[[], T]) -> T:
+    """The `Keep` that keeps nothing."""
+    return compute()
 
 
 _files: dict[Path, tuple[FileStamp, SourceFile]] = {}
@@ -116,8 +127,9 @@ class SourceCatalog:
 
     def compare_source(
         self, path: SourcePath, before: str, read_archived: Callable[[], bytes], entered: tuple[str, ...],
+        keep: Keep = unkept,
     ) -> SourceDifference | None:
-        """Read archived bytes only when the present content differs and this comparison has not been made."""
+        """Read archived bytes only when the present content differs and ``keep`` holds no comparison of the two."""
         try:
             current = self.read(path)
         except OSError:
@@ -126,7 +138,7 @@ class SourceCatalog:
             return SourceDifference(path=path, before=before, after=None, status="removed")
         if current.sha256 == before:
             return None
-        return compare_source(path, read_archived, before, current, entered)
+        return compare_source(path, read_archived, before, current, entered, keep)
 
 
 class RequestSources(SourceCatalog):
@@ -336,9 +348,6 @@ type _Comparison = tuple[tuple[str, ...], tuple[str, ...]] | Literal["invalid"]
 """What differs between two contents of a file outside the bodies of unentered functions: the changed statements
 and the changed entered functions, or that a content cannot be parsed."""
 
-_comparisons: dict[tuple[str, str, tuple[str, ...]], _Comparison] = {}
-"""Each comparison made in this process, by archived digest, current digest and entered functions."""
-
 
 def _compare(archived: bytes, current: bytes, entered: tuple[str, ...]) -> _Comparison:
     try:
@@ -360,12 +369,13 @@ def _compare(archived: bytes, current: bytes, entered: tuple[str, ...]) -> _Comp
 
 def compare_source(
     path: SourcePath, read_archived: Callable[[], bytes], before: str, current: SourceFile, entered: tuple[str, ...],
+    keep: Keep,
 ) -> SourceDifference | None:
-    """Count syntax changes outside the bodies of unentered functions, once per process for each archived digest,
-    current digest and entered functions; ``read_archived`` is called only for a comparison not yet made."""
-    key = before, current.sha256, entered
-    if (comparison := _comparisons.get(key)) is None:
-        comparison = _comparisons.setdefault(key, _compare(read_archived(), current.data, entered))
+    """Count syntax changes outside the bodies of unentered functions. ``keep`` keeps the comparison by archived
+    digest, current digest and entered functions; ``read_archived`` is called only for one it does not hold."""
+    comparison = keep(
+        ("comparison", before, current.sha256, entered), lambda: _compare(read_archived(), current.data, entered),
+    )
     if comparison == "invalid":
         return SourceDifference(path=path, before=before, after=current.sha256, status="invalid")
     statements, functions = comparison
