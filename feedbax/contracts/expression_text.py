@@ -80,7 +80,7 @@ WITHOUT: "without"
      | "false" -> false
      | NAME "(" [argument ("," argument)*] ")" -> call
      | NAME -> name
-     | ESCAPED_STRING -> quoted_name
+     | ESCAPED_STRING -> text
      | SINGLE_QUOTED_NAME -> single_quoted_name
      | "[" sequence_item ("," sequence_item)* "]" -> vector
      | "(" expr ")"
@@ -179,14 +179,19 @@ class _Reader:
     def __init__(
         self, names: Mapping[str, str] | None, functions: FunctionRegistry | None, *,
         stored: bool = False, keep_unknown_names: bool = False, constants: frozenset[str] = CONSTANTS,
+        rule: bool = False,
     ):
-        """``names`` maps the names in scope to their references; ``None`` takes every name as its own reference."""
+        """``names`` maps the names in scope to their references; ``None`` takes every name as its own reference.
+
+        In a ``rule``, double quotes write a name, as they do the rule's own words, rather than text.
+        """
         self.names = names
         self.spans: dict[NodePath, TextSpan] = {}
         self.functions = functions
         self.stored = stored
         self.keep_unknown_names = keep_unknown_names
         self.constants = constants
+        self.rule = rule
 
     def field(self, node: Tree) -> FieldValue:
         self.spans[()] = _span(node)
@@ -224,7 +229,7 @@ class _Reader:
         expression = self._expr(node, path)
         if isinstance(expression, CallValue) and not expression.kwargs:
             match expression.function, expression.args:
-                case ("neg" | "pos") as sign, (LiteralValue(value=value, unit=unit),) if self.stored and type(value) is not bool:
+                case ("neg" | "pos") as sign, (LiteralValue(value=value, unit=unit),) if self.stored and type(value) in (int, float):
                     self._keep_operand_spans(path)
                     return LiteralValue(value=_stored_number(-value if sign == "neg" else value), unit=unit)
                 case "lag", (operand, LiteralValue(value=0, unit=None)) if type(expression.args[1].value) is int:
@@ -254,11 +259,12 @@ class _Reader:
                 return LiteralValue(value=_stored_number(value) if self.stored else value, unit=UNIT_SPELLINGS[units[0]] if units else None)
             case "true" | "false":
                 return LiteralValue(value=node.data == "true")
-            case "name" | "quoted_name" | "single_quoted_name":
+            case "text":
+                text = strict_json_loads(str(node.children[0]))
+                return NameValue(reference=text) if self.rule else LiteralValue(value=text)
+            case "name" | "single_quoted_name":
                 spelling = str(node.children[0])
-                if node.data == "quoted_name":
-                    name = strict_json_loads(spelling)
-                elif node.data == "single_quoted_name":
+                if node.data == "single_quoted_name":
                     name = re.sub(r"\\(['\\])", r"\1", spelling[1:-1])
                 else:
                     name = spelling
@@ -589,7 +595,7 @@ def parse_rule(text: str) -> tuple[RuleTerm, ...] | Problem:
     """Parse a run rule: terms separated by spaces or ``and``, every one of which a chosen run meets."""
     try:
         tree = _parser("rule").parse(text)
-        reader = _Reader(None, None, constants=frozenset())
+        reader = _Reader(None, None, constants=frozenset(), rule=True)
         return tuple(term for node in tree.children for term in _rule_terms(reader, node))
     except _ReadError as error:
         return error.problem
@@ -641,6 +647,8 @@ def _printed(node: Expression, names: Mapping[str, str] | None, expected: ValueB
     match node:
         case UnresolvedValue(text=text):
             return text, _ATOM
+        case LiteralValue(value=str() as value):
+            return json.dumps(value, ensure_ascii=False), _ATOM
         case LiteralValue(value=value, unit=unit):
             text = _literal_text(_stored_number(value) if names is None else value, unit, expected)
             return text, _UNARY if text.startswith("-") else _ATOM
@@ -648,10 +656,8 @@ def _printed(node: Expression, names: Mapping[str, str] | None, expected: ValueB
             name = reference if names is None else names.get(reference, reference)
             if _IDENTIFIER.fullmatch(name) and name not in _KEYWORDS | CONSTANTS:
                 return name, _ATOM
-            if names is None:
-                escaped = name.replace("\\", "\\\\").replace("'", r"\'")
-                return f"'{escaped}'", _ATOM
-            return json.dumps(name, ensure_ascii=False), _ATOM
+            escaped = name.replace("\\", "\\\\").replace("'", r"\'")
+            return f"'{escaped}'", _ATOM
         case SequenceValue(rule="span", first=first, last=last):
             return f"{_print(first, names, 5)}..{_print(last, names, 5)}", _ATOM
         case SequenceValue(rule=rule, first=first, last=last, count=count):
@@ -716,7 +722,7 @@ def print_field(value: FieldValue, site: Site, *, fragment: bool = False) -> str
 
 def print_stored_expression(value: Expression) -> Scalar | str:
     """Write a keyed expression as a scalar literal or canonical authored text."""
-    if isinstance(value, LiteralValue) and not value.unit:
+    if isinstance(value, LiteralValue) and not value.unit and not isinstance(value.value, str):
         return _stored_number(value.value)
     text = _print(value, None)
     if isinstance(value, (CallValue, UnresolvedValue)):
@@ -724,7 +730,7 @@ def print_stored_expression(value: Expression) -> Scalar | str:
         parsed = parse_stored_expression(text)
         if not isinstance(parsed, tuple):
             canonical = parsed.value
-            if isinstance(canonical, LiteralValue) and not canonical.unit:
+            if isinstance(canonical, LiteralValue) and not canonical.unit and not isinstance(canonical.value, str):
                 return canonical.value
             return _print(canonical, None)
     return text
