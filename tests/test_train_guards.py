@@ -120,6 +120,38 @@ def test_a_guarded_run_until_then_resume_is_the_uninterrupted_request(inline_hos
     assert _state(done) == _state(_finished(inline_host, whole.job_id))
 
 
+def _metrics(store_root, job_id):
+    store = ImmutableArtifactBlobProvider(store_root)
+    ref = train_metrics_ref(SuccessView(store).read_attempt(job_id).receipt)
+    history = read_metric_prefix(store, ref, completed=_UPDATES, origin=0)
+    return ref, list(metric_segments(store, history))
+
+
+@pytest.mark.xfail(strict=True, reason="[issue:c2580f6]: a Run Until's stop cuts a metric segment an unbroken run has no cut at")
+def test_the_metrics_of_a_resumed_attempt_are_the_bytes_of_an_unbroken_one(inline_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    jobs = JobService(inline_host, application_registries())
+    folders = _folders(tmp_path, "split")
+    split = _saved(folders)
+    (first,) = jobs.admit_plan(folders, split, run_keys=(_TRAIN,), token=token("until"), until=6).items
+    assert _finished(inline_host, first.job_id)["state"] == "stopped"
+    second = resume(jobs, split, first.job_id, token("resume"))
+    assert _finished(inline_host, second.job_id)["state"] == "succeeded"
+
+    control_folders = _folders(tmp_path, "whole")
+    control = _saved(control_folders)
+    (whole,) = jobs.admit_plan(control_folders, control, run_keys=(_TRAIN,), token=token("whole")).items
+    assert _finished(inline_host, whole.job_id)["state"] == "succeeded"
+
+    resumed_ref, resumed_segments = _metrics(split.store_path, second.job_id)
+    whole_ref, whole_segments = _metrics(control.store_path, whole.job_id)
+    for path in whole_segments[0]:
+        np.testing.assert_array_equal(
+            np.concatenate([s[path] for s in resumed_segments]), np.concatenate([s[path] for s in whole_segments]),
+        )
+    assert resumed_ref == whole_ref
+
+
 def test_guards_enter_no_request_and_a_bad_guard_is_a_problem_on_the_step(inline_host, tmp_path):
     folders = _folders(tmp_path, "projects")
     plain = _saved(folders, name="plain")
