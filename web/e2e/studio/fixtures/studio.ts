@@ -62,6 +62,8 @@ export type Studio = {
   /** The origin of the Studio's pages: its home backend's, or Vite's in front of it. */
   origin: string;
   home: string;
+  /** The Service's control socket, which the native client asks for tickets. */
+  control: string;
   /** The session cookie and origin a request from outside the browser sends, as a window's page does. */
   headers: Record<string, string>;
   stopBackend(): Promise<void>;
@@ -232,6 +234,7 @@ export async function launchStudio(backend: StudioBackend, frontend: StudioFront
     const studio: Studio = {
       origin,
       home,
+      control,
       headers: { cookie, origin },
       // The Service starts a killed backend again, so it is paused until `startBackend` to hold the outage open.
       stopBackend: async () => {
