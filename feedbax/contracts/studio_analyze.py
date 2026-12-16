@@ -15,7 +15,7 @@ from feedbax.contracts.project import DocumentEdit, Pointer, Sha256
 from feedbax.contracts.project_inputs import DocumentInputReference, NonemptyText, ProjectName, StepReference
 from feedbax.contracts.stored_members import StoredMemberKey
 from feedbax.contracts.studio_trials import StudioMemberRange
-from feedbax.contracts.studio_project import CreateNamedDocument, StudioProjectFilePatch
+from feedbax.contracts.studio_project import CreateNamedDocument, StudioProjectFilePatch, StudioProjectMembers
 from feedbax.contracts.table_document import NumberFormat
 
 
@@ -67,8 +67,45 @@ class StudioAnalyzeAddFigureLayer(StrictModel):
     layer: StoredFigureLayer
 
 
+class StudioAnalyzeGroup(StrictModel):
+    """Move the operations ``elements`` into one composite under a generated key; no request changes."""
+
+    kind: Literal["group"]
+    elements: Annotated[list[ProjectName], Field(min_length=1)]
+    label: NonemptyText | None = None
+
+
+class StudioAnalyzeUngroup(StrictModel):
+    """Replace the composite ``element`` by the operations it holds; no request changes."""
+
+    kind: Literal["ungroup"]
+    element: ProjectName
+
+
+class StudioAnalyzeSaveAsDocument(StrictModel):
+    """Write the inline composite ``element``'s content as a new Analysis document, which it is then based on; no
+    request changes."""
+
+    kind: Literal["save_as_document"]
+    element: ProjectName
+    label: NonemptyText | None = None
+
+
+class StudioAnalyzeRegrouped(StrictModel):
+    """What `feedbax analysis` saved: the composite it made, saved or dissolved, and the document Save As Document
+    made."""
+
+    element: ProjectName
+    document: ProjectName | None = None
+    members: StudioProjectMembers
+
+
+type StudioAnalyzeRegroup = StudioAnalyzeGroup | StudioAnalyzeUngroup | StudioAnalyzeSaveAsDocument
+
+
 type StudioAnalyzeChange = Annotated[
-    StudioAnalyzeWire | StudioAnalyzeDeclare | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset | StudioAnalyzeAddFigureLayer,
+    StudioAnalyzeWire | StudioAnalyzeDeclare | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset
+    | StudioAnalyzeAddFigureLayer | StudioAnalyzeGroup | StudioAnalyzeUngroup | StudioAnalyzeSaveAsDocument,
     Field(discriminator="kind"),
 ]
 

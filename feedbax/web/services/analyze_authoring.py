@@ -40,6 +40,10 @@ from feedbax.contracts.studio_analyze import (
     StudioAnalyzeDeclare,
     StudioAnalyzeEdit,
     StudioAnalyzeFigureValues,
+    StudioAnalyzeGroup,
+    StudioAnalyzeRegroup,
+    StudioAnalyzeSaveAsDocument,
+    StudioAnalyzeUngroup,
     StudioAnalyzeRemove,
     StudioAnalyzeRequest,
     StudioAnalyzeReset,
@@ -62,6 +66,7 @@ from feedbax.planner.project_plan import EVALUATION_MODEL, PlannedAnalyzeRun, Pl
 from feedbax.plot.templates import FigureTemplateRegistry
 from feedbax.project_members import figure_role_names, generated_name
 from feedbax.web.services.analyze_choices import setting_choices
+from feedbax.web.services.analysis_groups import stored_regroup
 from feedbax.web.services.authored_scope import preview_plan
 from feedbax.web.services.figure_choices import authoring_dataset_port, figure_bindings, figure_port, stored_selections
 from feedbax.project_location import ProjectFolderInvalid
@@ -494,7 +499,8 @@ def analyze_edit(
     plan: ProjectPlan,
     key: RunKey,
     document: str,
-    change: StudioAnalyzeWire | StudioAnalyzeDeclare | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset,
+    change: StudioAnalyzeWire | StudioAnalyzeDeclare | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset
+    | StudioAnalyzeRegroup,
     chosen: frozenset[str],
     registry: OperationRegistry,
     states: OfferedDataset | None,
@@ -517,6 +523,9 @@ def analyze_edit(
     family = None
     declared = None
     bindings: list[StudioProjectFilePatch] = []
+    if isinstance(change, StudioAnalyzeGroup | StudioAnalyzeUngroup | StudioAnalyzeSaveAsDocument):
+        stored = stored_regroup(project, document, change, chosen, users, regions).stored
+        return stored, compile_candidate(preview_stored(project, stored)) if stored.files or stored.created else plan
     if isinstance(change, StudioAnalyzeWire):
         analysis = _analysis(project, document, regions)
         family, edit = _wire_edit(analysis, change, registry, states)

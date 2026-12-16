@@ -78,6 +78,10 @@ PROJECT_COMMANDS = {
         "result", "Keep or stop keeping outputs, recompute Analyze and Evaluate results, list kept outputs marked not kept, or list the outputs of results.",
         configure="configure_result_parser",
     ),
+    "analysis": ProjectCommand(
+        "analysis", "Group operations of an Analyze step into a composite, ungroup one, or save one as a document.",
+        configure="configure_analysis_parser",
+    ),
     "compare": ProjectCommand(
         "compare", "Compare two outputs variable by variable and fail beyond a relative tolerance.",
         configure="configure_compare_parser",
@@ -456,6 +460,28 @@ def configure_jobs_parser(parser: argparse.ArgumentParser) -> None:
         "--json", action="store_true", default=argparse.SUPPRESS, help="Write the shared response contract as JSON.",
     )
     add_home_argument(dismiss)
+
+
+def configure_analysis_parser(parser: argparse.ArgumentParser) -> None:
+    commands = parser.add_subparsers(dest="analysis_command", required=True)
+    for name, summary, element in (
+        ("group", "Move operations of an Analyze step into one composite; no request changes.", "operations"),
+        ("ungroup", "Replace a composite of an Analyze step by the operations it holds; no request changes.", "composite"),
+        ("save-as", "Save an Analyze step's inline composite as a new Analysis document; no request changes.", "composite"),
+    ):
+        command = commands.add_parser(name, help=summary, description=summary)
+        command.add_argument("step", help="The Analyze step.")
+        command.add_argument(
+            element, nargs="+" if name == "group" else None,
+            help="The operations to group." if name == "group" else "The composite's key.",
+        )
+        if name != "ungroup":
+            command.add_argument("--label", help="Title the composite (group) or the document (save-as).")
+        command.add_argument("--project-dir", type=Path, default=Path("."), help=_PROJECT_DIR_HELP)
+        command.add_argument(
+            "--json", action="store_true", default=argparse.SUPPRESS, help="Write the shared response contract as JSON.",
+        )
+        add_home_argument(command)
 
 
 def configure_result_parser(parser: argparse.ArgumentParser) -> None:

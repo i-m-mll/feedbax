@@ -4697,7 +4697,7 @@ export type StudioAnalyzeAuthoring = {
   "problems"?: Array<Refusal>;
 };
 
-export type StudioAnalyzeChange = StudioAnalyzeWire | StudioAnalyzeDeclare | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset | StudioAnalyzeAddFigureLayer;
+export type StudioAnalyzeChange = StudioAnalyzeWire | StudioAnalyzeDeclare | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset | StudioAnalyzeAddFigureLayer | StudioAnalyzeGroup | StudioAnalyzeUngroup | StudioAnalyzeSaveAsDocument;
 
 export type StudioAnalyzeDeclare = {
   "kind": "declare";
@@ -4717,6 +4717,12 @@ export type StudioAnalyzeFigureValues = {
   "panels": Record<string, StudioFigurePanelValues>;
 };
 
+export type StudioAnalyzeGroup = {
+  "kind": "group";
+  "elements": Array<string>;
+  "label"?: string | null;
+};
+
 export type StudioAnalyzeRemove = {
   "kind": "remove";
   "element": string;
@@ -4732,6 +4738,12 @@ export type StudioAnalyzeRequest = {
 export type StudioAnalyzeReset = {
   "kind": "reset";
   "paths": Array<Pointer>;
+};
+
+export type StudioAnalyzeSaveAsDocument = {
+  "kind": "save_as_document";
+  "element": string;
+  "label"?: string | null;
 };
 
 export type StudioAnalyzeStep = {
@@ -4757,6 +4769,11 @@ export type StudioAnalyzeTableColumnValues = {
 
 export type StudioAnalyzeTableValues = {
   "columns": Array<StudioAnalyzeTableColumnValues>;
+};
+
+export type StudioAnalyzeUngroup = {
+  "kind": "ungroup";
+  "element": string;
 };
 
 export type StudioAnalyzeValues = {
@@ -16836,7 +16853,7 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
 );
 
 export const StudioAnalyzeChangeSchema: z.ZodType<StudioAnalyzeChange> = z.lazy(() =>
-  z.union([StudioAnalyzeWireSchema, StudioAnalyzeDeclareSchema, StudioAnalyzeEditSchema, StudioAnalyzeRemoveSchema, StudioAnalyzeResetSchema, StudioAnalyzeAddFigureLayerSchema])
+  z.union([StudioAnalyzeWireSchema, StudioAnalyzeDeclareSchema, StudioAnalyzeEditSchema, StudioAnalyzeRemoveSchema, StudioAnalyzeResetSchema, StudioAnalyzeAddFigureLayerSchema, StudioAnalyzeGroupSchema, StudioAnalyzeUngroupSchema, StudioAnalyzeSaveAsDocumentSchema])
 );
 
 export const StudioAnalyzeDeclareSchema: z.ZodType<StudioAnalyzeDeclare> = z.lazy(() =>
@@ -16863,6 +16880,14 @@ export const StudioAnalyzeFigureValuesSchema: z.ZodType<StudioAnalyzeFigureValue
   }).strict()
 );
 
+export const StudioAnalyzeGroupSchema: z.ZodType<StudioAnalyzeGroup> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("group"),
+    "elements": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).min(1),
+    "label": z.union([z.string().min(1), z.null()]).optional(),
+  }).strict()
+);
+
 export const StudioAnalyzeRemoveSchema: z.ZodType<StudioAnalyzeRemove> = z.lazy(() =>
   z.object({
     "kind": z.literal("remove"),
@@ -16883,6 +16908,14 @@ export const StudioAnalyzeResetSchema: z.ZodType<StudioAnalyzeReset> = z.lazy(()
   z.object({
     "kind": z.literal("reset"),
     "paths": z.array(PointerSchema).min(1),
+  }).strict()
+);
+
+export const StudioAnalyzeSaveAsDocumentSchema: z.ZodType<StudioAnalyzeSaveAsDocument> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("save_as_document"),
+    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "label": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 );
 
@@ -16914,6 +16947,13 @@ export const StudioAnalyzeTableColumnValuesSchema: z.ZodType<StudioAnalyzeTableC
 export const StudioAnalyzeTableValuesSchema: z.ZodType<StudioAnalyzeTableValues> = z.lazy(() =>
   z.object({
     "columns": z.array(StudioAnalyzeTableColumnValuesSchema),
+  }).strict()
+);
+
+export const StudioAnalyzeUngroupSchema: z.ZodType<StudioAnalyzeUngroup> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("ungroup"),
+    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 );
 
@@ -22304,12 +22344,15 @@ export interface ContractTypeMap {
   StudioAnalyzeDeclare: StudioAnalyzeDeclare;
   StudioAnalyzeEdit: StudioAnalyzeEdit;
   StudioAnalyzeFigureValues: StudioAnalyzeFigureValues;
+  StudioAnalyzeGroup: StudioAnalyzeGroup;
   StudioAnalyzeRemove: StudioAnalyzeRemove;
   StudioAnalyzeRequest: StudioAnalyzeRequest;
   StudioAnalyzeReset: StudioAnalyzeReset;
+  StudioAnalyzeSaveAsDocument: StudioAnalyzeSaveAsDocument;
   StudioAnalyzeStep: StudioAnalyzeStep;
   StudioAnalyzeTableColumnValues: StudioAnalyzeTableColumnValues;
   StudioAnalyzeTableValues: StudioAnalyzeTableValues;
+  StudioAnalyzeUngroup: StudioAnalyzeUngroup;
   StudioAnalyzeValues: StudioAnalyzeValues;
   StudioAnalyzeValuesRequest: StudioAnalyzeValuesRequest;
   StudioAnalyzeWire: StudioAnalyzeWire;
@@ -23619,12 +23662,15 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioAnalyzeDeclare: StudioAnalyzeDeclareSchema,
   StudioAnalyzeEdit: StudioAnalyzeEditSchema,
   StudioAnalyzeFigureValues: StudioAnalyzeFigureValuesSchema,
+  StudioAnalyzeGroup: StudioAnalyzeGroupSchema,
   StudioAnalyzeRemove: StudioAnalyzeRemoveSchema,
   StudioAnalyzeRequest: StudioAnalyzeRequestSchema,
   StudioAnalyzeReset: StudioAnalyzeResetSchema,
+  StudioAnalyzeSaveAsDocument: StudioAnalyzeSaveAsDocumentSchema,
   StudioAnalyzeStep: StudioAnalyzeStepSchema,
   StudioAnalyzeTableColumnValues: StudioAnalyzeTableColumnValuesSchema,
   StudioAnalyzeTableValues: StudioAnalyzeTableValuesSchema,
+  StudioAnalyzeUngroup: StudioAnalyzeUngroupSchema,
   StudioAnalyzeValues: StudioAnalyzeValuesSchema,
   StudioAnalyzeValuesRequest: StudioAnalyzeValuesRequestSchema,
   StudioAnalyzeWire: StudioAnalyzeWireSchema,
