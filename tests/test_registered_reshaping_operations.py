@@ -19,7 +19,8 @@ def _dataset():
             "start": Variable(np.array([1.0, 3.0, np.nan, 8.0]), ("trial",), dtype="float"),
         },
         coords={
-            "sample": Variable(np.arange(12) * 0.01, ("sample",), dtype="float"),
+            "sample": Variable(np.arange(12) * 0.01, ("sample",), dtype="float", label="Sample"),
+            "trial": Variable(np.arange(4), ("trial",), dtype="int", label="Trial"),
             "bearing": Variable(np.array([0, 90, 0, 90]), ("trial",), dtype="int"),
             "level": Variable(np.array([1.0, 1.0, 2.0, 2.0]), ("trial",), dtype="float"),
         },

@@ -346,3 +346,20 @@ def test_a_chosen_model_output_meets_a_port_that_declares_its_element_axis():
         registered, expected, port, StepInput(input="states"),
         OperationElement(operation="tests.respond", label="Respond", inputs={}), [], _NO_MODELS, ValueLists(),
     )["command"]) == {command: command}
+
+
+def test_fit_offers_the_numeric_variables_and_coordinates_that_share_its_dimension_of_points():
+    raw = _project()
+    analysis = raw["documents"]["speed-analysis"]["payload"]
+    analysis["operations"]["fit"] = {
+        "label": "Fit", "operation": "feedbax.fit", "params": {"y": "speed", "over": "trial"},
+        "inputs": {"dataset": {"element": "speed", "product": "speed"}},
+    }
+    operations = _operations()
+    plan = compile_project(Project.model_validate(raw), application_registries(operations=operations))
+    offered = _setting_choices(analysis, operations, plan.row(RunKey("default", "analyze", "default")))["fit"]["x"]
+    assert offered.setting == "over"
+    labels = {over: {choice.value: choice.label for choice in found.choices} for over, found in offered.by_value.items()}
+    assert {found.kind for found in offered.by_value.values()} == {"field"}
+    assert labels["state_time"] == {"speed": "Speed", "state_time": "Time"}
+    assert labels["trial"] == {"speed": "Speed", DISTANCE: "Reach distance", BEARING: "Bearing"}
