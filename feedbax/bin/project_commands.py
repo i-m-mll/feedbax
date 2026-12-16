@@ -78,6 +78,10 @@ PROJECT_COMMANDS = {
         "result", "Keep or stop keeping outputs, recompute Analyze and Evaluate results, list kept outputs marked not kept, or list the outputs of results.",
         configure="configure_result_parser",
     ),
+    "compare": ProjectCommand(
+        "compare", "Compare two outputs variable by variable and fail beyond a relative tolerance.",
+        configure="configure_compare_parser",
+    ),
     "describe": ProjectCommand(
         "describe", "Show authored schemas and registry declarations.",
         configure="configure_describe_parser",
@@ -504,6 +508,37 @@ def configure_result_parser(parser: argparse.ArgumentParser) -> None:
         help="Each output the Store keeps that is now marked not kept, with its result's request and its size.",
     )
     common(listed)
+
+
+def _renaming(text: str) -> tuple[str, str]:
+    old, separator, new = text.partition("=")
+    if not separator or not old or not new:
+        raise argparse.ArgumentTypeError(f"{text!r} is not of the form old=new")
+    return old, new
+
+
+def configure_compare_parser(parser: argparse.ArgumentParser) -> None:
+    from feedbax.contracts.comparison import DEFAULT_TOLERANCE
+
+    parser.add_argument(
+        "outputs", nargs=2, metavar="[card/]element[@row][:label=value,...]#role/name",
+        help="The two outputs, each a result's address and an output as `feedbax result outputs` lists it, joined by #.",
+    )
+    parser.add_argument(
+        "--map", action="append", default=[], type=_renaming, metavar="OLD=NEW",
+        help="The name in the first output of a dimension, variable or coordinate, and its name in the second.",
+    )
+    parser.add_argument(
+        "--ignore", action="append", default=[], metavar="NAME",
+        help="Leave out a variable or coordinate, by its name in either output.",
+    )
+    parser.add_argument(
+        "--tolerance", type=float, default=DEFAULT_TOLERANCE,
+        help="The largest relative difference, to the largest absolute value of either output, that agrees "
+        "(default: %(default)g).",
+    )
+    parser.add_argument("--project-dir", type=Path, default=Path("."), help=_PROJECT_DIR_HELP)
+    add_home_argument(parser)
 
 
 def configure_resume_parser(parser: argparse.ArgumentParser) -> None:
