@@ -9,5 +9,8 @@ by both the Python and TypeScript suites.
 them into a fresh environment, and runs the fixture outside the source checkout.
 Its package and schema identities are independent of this directory's location.
 
+`host_v18/` is the Host's database at ladder version 18, made once by the `generate.py` beside it; see
+`tests/test_host_v18_fixture.py`.
+
 Reusable Python builders, fake projects, and test plugins live in
 `tests/support/`.
