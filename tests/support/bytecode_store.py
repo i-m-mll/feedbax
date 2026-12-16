@@ -17,13 +17,15 @@ import pytest
 from feedbax.desktop.release import AppPaths
 from feedbax.host.source import host_source
 from feedbax.project_environment import EnvironmentFailure, StudioFeedbax, project_environment
-from tests.support.environment_project import REPO, environment_project
 from tests.support.hang import HANG_SECONDS
 
 
 def prepared_store(root: Path, *, uv: str) -> Path:
     """The store at ``root``/bytecode holding the installed packages of ``environment_project``, compiled once under
     a lock that every worker of the session takes, so that the first to need it compiles and the others find it."""
+    # It imports JAX, which pytest's own process must not load with this plugin.
+    from tests.support.environment_project import REPO, environment_project
+
     store = root / "bytecode"
     with FileLock(root / "bytecode.lock", timeout=HANG_SECONDS):
         if not (root / "bytecode.ready").exists():
