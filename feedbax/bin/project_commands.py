@@ -184,12 +184,10 @@ class CommandBackend:
             except ValueError:
                 continue
             for variant, authored in authored_variants.items():
-                if address.card is None and address.name in authored.steps:
-                    steps.add((variant, address.name))
-                elif not isinstance(found := project_holders(
+                if not isinstance(found := project_holders(
                     authored, regions=self.state.project_folders.regions,
-                ).card_of(address.card, address.name), AddressProblem):
-                    steps.add((variant, found))
+                ).resolve(address, authored.steps), AddressProblem):
+                    steps.add((variant, found.card))
         return steps
 
     def open_project(self, project_dir: Path) -> str:
