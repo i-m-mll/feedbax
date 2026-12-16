@@ -66,6 +66,10 @@ PROJECT_COMMANDS = {
         "resume", "Resume the latest attempt of saved Train rows and print the attempts it starts.",
         configure="configure_resume_parser", execute="resume_saved_project", intermixed=True,
     ),
+    "stop": ProjectCommand(
+        "stop", "Stop the live attempts of saved rows, saving a checkpoint first, or at once with --force.",
+        configure="configure_stop_parser", execute="stop_saved_project", intermixed=True,
+    ),
     "side-run": ProjectCommand(
         "side_run", "List, promote or dismiss the side runs of a project.",
         configure="configure_side_run_parser",
@@ -514,6 +518,18 @@ def configure_resume_parser(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("runs", nargs="+", metavar="step[@row][:axis=value,...]")
     add_until_argument(parser)
     parser.add_argument("--label", help="Label the attempts (default: FEEDBAX_ACTOR_LABEL).")
+    add_home_argument(parser)
+
+
+def configure_stop_parser(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "project_dir", nargs="?", type=Path, default=Path("."),
+        help="Project declaration file or directory. Use . before selectors for the current project.",
+    )
+    parser.add_argument("runs", nargs="+", metavar="step[@row][:axis=value,...]")
+    parser.add_argument(
+        "--force", action="store_true", help="Stop at once, without saving a checkpoint (default: save one first).",
+    )
     add_home_argument(parser)
 
 

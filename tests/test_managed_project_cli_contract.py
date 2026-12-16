@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from feedbax.bin.project_commands import PROJECT_COMMANDS
 from feedbax.cli import main
 from feedbax.contracts.jobs import (
+    StudioJobStopItem,
     StudioJobSubmission,
     StudioSavedTrainRuns,
 )
@@ -306,7 +307,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         "run": (StudioJobSubmission, (str(declaration), "train", "--label", "explicit actor")),
         "describe": (AuthoringCatalog, ()),
     }
-    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store", "resume", "side-run", "result", "jobs", "help"}
+    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store", "resume", "stop", "side-run", "result", "jobs", "help"}
 
     state = backend_at(projects, host=HostClient(host.root, interpreter=None))
 
@@ -579,6 +580,33 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
     assert attempt().status.value == "succeeded"
     code, _, problems = call("resume", declaration, "train", "--json")
     assert code == 1 and problems[0].code == "cannot_resume"
+
+
+def test_a_live_run_is_stopped_and_force_stopped_from_the_command_line(host, tmp_path, backend_at):
+    """Caught: no command stopped a run, so an agent could not end one it had started."""
+    from tests.support.host import job_row
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    save_project(declaration.parent, managed_train_project(batches=15), name="managed")
+    state = backend_at(projects, host=HostClient(host.root, interpreter=None))
+
+    def call(*args):
+        code, out, err = command(state, *args)
+        return code, out, written_refusals(err) if code else err
+
+    code, _, problems = call("stop", declaration, "train", "--json")
+    assert (code, problems[0].code) == (1, "nothing_to_stop")
+    code, out, _ = call("run", declaration, "train", "--json")
+    assert code == 0
+    (item,) = StudioJobSubmission.model_validate_json(out).items
+
+    code, out, _ = call("stop", declaration, "train")
+    assert code == 0 and out.split()[-1] == item.job_id
+    assert job_row(host, item.job_id)["stop_mode"] == "checkpoint"
+    code, out, _ = call("stop", declaration, "train", "--force", "--json")
+    assert code == 0 and StudioJobStopItem.model_validate_json(out).job_id == item.job_id
+    assert job_row(host, item.job_id)["stop_mode"] == "force"
 
 
 def test_resume_of_a_stopped_train_whose_request_has_a_result_here_is_refused_at_admission(
