@@ -27,7 +27,7 @@ from feedbax.contracts.analysis_document import (
     AnalysisInputs, AnalyzeDatasetInput, AnalyzeDefinitionInput, AnalyzeInput, AnalyzeModelInput, AnalyzeTaskInput,
 )
 from feedbax.contracts.base import diagnostic_detail, sha256_bytes, validation_failures
-from feedbax.contracts.canonical_json import canonical_json_v2_bytes
+from feedbax.contracts.canonical_json import CanonicalJsonError, canonical_json_v2_bytes
 from feedbax.contracts.dataset import FieldDescriptor, replica_coordinate
 from feedbax.contracts.expression_values import (
     Level, NameValue, Problem, ProblemCode, ScopedValue, TextSpan, UnresolvedValue, ValueBase,
@@ -3077,7 +3077,7 @@ def _encode_row(
     kind: StepKind,
     payload: Payload,
     inputs: Mapping[str, PlannedInput],
-    document_memo: RequestDocumentMemo,
+    encode: Callable[[RequestSpec, RequestInputs, Mapping[str, VariationEdits]], EncodedRequest],
     read_rollout: Callable[[JsonValue], RolloutParameters],
     prepare_trial: Callable[..., _TrainPreparation | tuple[Problem, ...]],
     document_ids: Mapping[str, str],
@@ -3321,13 +3321,7 @@ def _encode_row(
         stated, numbers = stated_inputs(
             kind, {**{role: (binding,) for role, binding in inputs.items()}, **repeated},
         )
-        encoded = request_identity.encode_request(
-            spec,
-            stated,
-            document_memo=document_memo,
-            capture_train_task=kind == "train",
-            params_from=params_from,
-        )
+        encoded = encode(spec, stated, params_from)
     except ValidationError as error:
         problems = tuple((failure.path(), failure.message) for failure in validation_failures(error))
     except _PayloadProblems as error:
@@ -3377,8 +3371,7 @@ def _encode_row(
         return _LoweredRow(
             encoded, (), problems=refusals, numbers=numbers,
             model_source=model_source, encoded_spec=spec if STEP_KINDS[kind].produces_model else None,
-            metric_names=metric_names,
-            guard_scope=guard_scope,
+            metric_names=metric_names, guard_scope=guard_scope,
         )
     return _LoweredRow(
         None,
@@ -5461,7 +5454,7 @@ class _Compiler:
                 payload = payload.payload
             lowered = _encode_row(
                 key, kind, payload, bound_inputs,
-                self.work.request_documents, self.rollout_parameters, self.prepare_train_trial, document_ids,
+                self.encode_request, self.rollout_parameters, self.prepare_train_trial, document_ids,
                 self.registries.python_tasks, self.registries.training_methods, model_source=authored_model, document_pointers=document_pointers,
                 prepared_train=prepared_train, remember_train=remember_train,
                 checkpoint_source=checkpoint_source, components=self.registries.components,
@@ -6072,7 +6065,7 @@ class _Compiler:
             payload = payload | {"params": raw}
             inputs = {role: _plan_document_content(value, objects, components=self.registries.components) for role, value in sources.items()}
             narrowed = _encode_row(
-                key, "evaluate", payload, inputs, self.work.request_documents,
+                key, "evaluate", payload, inputs, self.encode_request,
                 self.rollout_parameters, self.prepare_train_trial, document_ids, self.registries.python_tasks, self.registries.training_methods,
                 self.registries.components, self.registries.synthesis_methods,
             )
@@ -8050,6 +8043,24 @@ class _Compiler:
             self.plan_reads.record(entry.reads)
         self.using[-1][key] = entry
         return cast(T, entry.result)
+
+    def encode_request(
+        self, spec: RequestSpec, inputs: RequestInputs, params_from: Mapping[str, VariationEdits],
+    ) -> EncodedRequest:
+        """``spec`` and what the request states of its ``inputs``, encoded. ``params_from`` is each member of ``params``
+        as the typed value it was dumped from."""
+        def encoded(_) -> EncodedRequest:
+            return request_identity.encode_request(
+                spec, inputs, document_memo=self.work.request_documents,
+                capture_train_task=isinstance(spec, DocumentTrainingRequestSpec), params_from=params_from,
+            )
+
+        try:
+            key = "request", content_key(spec), content_key(inputs)
+        except CanonicalJsonError:
+            # The codec refuses the same value, and names its place.
+            return encoded(None)
+        return self.share(key, lambda _: None, encoded)
 
     def kept_evaluation(self, key: RunKey, evaluation: EvaluationFields | None) -> dict[str, Any]:
         """An Evaluate run's port, ``produces`` and output sizes under its step's keep setting, shared by the runs of
