@@ -1,4 +1,4 @@
-use crate::opening::{Fault, State, Ticket};
+use crate::opening::{Refusal, State, Ticket};
 use block2::RcBlock;
 use objc2_foundation::{NSBundle, NSError, NSString};
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
@@ -841,9 +841,7 @@ impl Connected<'_> {
         for state in self.states(request)? {
             match state? {
                 State::Ready(ticket) => return Ok(ticket),
-                State::Refused { fault, feedbax } => {
-                    return Err(Fault::refused(fault, feedbax).to_string().into())
-                }
+                State::Refused(Refusal(fault)) => return Err(fault.to_string().into()),
                 State::Opening(_) | State::Preparing | State::Starting => {}
             }
         }
@@ -1657,6 +1655,18 @@ mod tests {
         assert_eq!(
             service.open(Duration::ZERO, |_| {}),
             [Step::Refuse(Fault::HostDidNotStart)]
+        );
+
+        let service = Service::start();
+        service
+            .states
+            .send(r#"{"state":"refused","fault":"value_missing","text":"The value is missing."}"#)
+            .unwrap();
+        assert_eq!(
+            service.open(Duration::ZERO, |_| {}),
+            [Step::Refuse(Fault::Refused {
+                text: "The value is missing.".into()
+            })]
         );
     }
 

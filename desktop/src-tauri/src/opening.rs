@@ -1,7 +1,7 @@
 //! Follows the Service's stream of states for one open and decides what its project window does.
 
 use crate::window_session::Folder;
-use serde::Deserialize;
+use serde::{de::value::StrDeserializer, Deserialize};
 use std::{
     fmt,
     path::PathBuf,
@@ -76,26 +76,59 @@ pub enum Fault {
     /// `FeedbaxDiffers` for a project whose environment must lock the Feedbax project at this path.
     #[serde(skip)]
     FeedbaxUnlocked(PathBuf),
+    /// A refusal the shell only shows, in the line the refusal declares. Its code goes to the log.
+    #[serde(skip)]
+    Refused { text: String },
 }
 
-impl Fault {
-    /// What a refusal states: its fault, naming the Feedbax project to lock when the Service gave one.
-    pub fn refused(fault: Fault, feedbax: Option<PathBuf>) -> Fault {
-        match (fault, feedbax) {
-            (Self::FeedbaxDiffers, Some(project)) => Self::FeedbaxUnlocked(project),
-            (fault, _) => fault,
-        }
+/// What a `refused` line of the Service's reply states: a fault the shell acts on, or any other refusal with its own
+/// text.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "Line")]
+pub struct Refusal(pub Fault);
+
+#[derive(Deserialize)]
+struct Line {
+    fault: String,
+    /// For `FeedbaxDiffers`, the Feedbax project the project's environment must lock.
+    #[serde(default)]
+    feedbax: Option<PathBuf>,
+    /// Sent with every code that is not a fault the shell acts on.
+    #[serde(default)]
+    text: Option<String>,
+}
+
+impl TryFrom<Line> for Refusal {
+    type Error = String;
+
+    fn try_from(line: Line) -> Result<Self, String> {
+        let known = Fault::deserialize(StrDeserializer::<serde::de::value::Error>::new(&line.fault));
+        Ok(Self(match (known, line.feedbax, line.text) {
+            (Ok(Fault::FeedbaxDiffers), Some(project), _) => Fault::FeedbaxUnlocked(project),
+            (Ok(fault), _, _) => fault,
+            (Err(_), _, Some(text)) => {
+                eprintln!("Studio refused to open a project: {}", line.fault);
+                Fault::Refused { text }
+            }
+            (Err(_), _, None) => {
+                return Err(format!("The Studio service refused with an unknown fault, {}", line.fault))
+            }
+        }))
     }
 }
 
 impl fmt::Display for Fault {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        if let Self::FeedbaxUnlocked(project) = self {
-            return write!(
-                formatter,
-                "The project must lock Studio’s Feedbax project at {}",
-                project.display()
-            );
+        match self {
+            Self::FeedbaxUnlocked(project) => {
+                return write!(
+                    formatter,
+                    "The project must lock Studio’s Feedbax project at {}",
+                    project.display()
+                )
+            }
+            Self::Refused { text } => return formatter.write_str(text),
+            _ => {}
         }
         formatter.write_str(match self {
             Self::LockStale => "The project’s package lock is out of date",
@@ -112,7 +145,7 @@ impl fmt::Display for Fault {
             Self::HostDisconnected => "Studio’s run service did not answer",
             Self::HostUnanswered => "Studio’s run service stopped answering",
             Self::Disconnected => "The Studio service stopped responding",
-            Self::FeedbaxUnlocked(_) => unreachable!(),
+            Self::FeedbaxUnlocked(_) | Self::Refused { .. } => unreachable!(),
         })
     }
 }
@@ -125,12 +158,7 @@ pub enum State<T> {
     Preparing,
     Starting,
     Ready(T),
-    Refused {
-        fault: Fault,
-        /// For `FeedbaxDiffers`, the Feedbax project the project's environment must lock.
-        #[serde(default)]
-        feedbax: Option<PathBuf>,
-    },
+    Refused(Refusal),
 }
 
 /// What a project window shows until its project is ready.
@@ -184,7 +212,7 @@ pub fn follow<E: fmt::Display>(
         for state in states {
             match state {
                 Ok(state) => {
-                    let last = matches!(state, State::Ready(_) | State::Refused { .. });
+                    let last = matches!(state, State::Ready(_) | State::Refused(_));
                     if send.send(state).is_err() || last {
                         return;
                     }
@@ -219,9 +247,7 @@ pub fn follow<E: fmt::Display>(
             Err(RecvTimeoutError::Timeout) => None,
             Ok(State::Preparing) => Some(Phase::Preparing),
             Ok(State::Starting) => Some(Phase::Starting),
-            Ok(State::Refused { fault, feedbax }) => {
-                Some(Phase::Refused(Fault::refused(fault, feedbax)))
-            }
+            Ok(State::Refused(Refusal(fault))) => Some(Phase::Refused(fault)),
             Err(RecvTimeoutError::Disconnected) => Some(Phase::Refused(Fault::Disconnected)),
         };
         let refused = matches!(phase, Some(Phase::Refused(_)));
