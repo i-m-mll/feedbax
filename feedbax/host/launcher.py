@@ -37,10 +37,7 @@ def _outcome(log: Path, status: int, require_result: bool) -> dict:
         return {
             "outcome": "interrupted" if interrupted else "failed",
             "signal": int(signum),
-            "error": {
-                "code": "worker_interrupted" if interrupted else "worker_signal",
-                "message": f"Worker exited on {signum.name}.",
-            },
+            "error": {"code": "worker_interrupted" if interrupted else "worker_signal"},
         }
     if isinstance(result, dict):
         outcome = result.get("outcome")
@@ -52,18 +49,12 @@ def _outcome(log: Path, status: int, require_result: bool) -> dict:
         return {
             "outcome": "failed",
             "exit": 0,
-            "error": {
-                "code": "worker_result_missing",
-                "message": "Worker exited without a valid result.",
-            },
+            "error": {"code": "worker_result_missing"},
         }
     return {
         "outcome": "failed",
         "exit": status,
-        "error": {
-            "code": "worker_exit",
-            "message": f"Worker exited with status {status}.",
-        },
+        "error": {"code": "worker_exit"},
     }
 
 

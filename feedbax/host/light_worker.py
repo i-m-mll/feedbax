@@ -6,6 +6,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from contextlib import ExitStack
 from dataclasses import asdict
 from functools import cache
+from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
@@ -21,7 +22,9 @@ from feedbax.analysis.table_document import evaluate_table
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef, OutputNotKept
-from feedbax.contracts.refusal import Refused
+from feedbax.contracts.jobs import OmittedDatasetField as OmittedFieldRefusal
+from feedbax.contracts.jobs import OperationParametersInvalid as ParametersRefusal
+from feedbax.contracts.refusal import CannotRunRequest, Place, Refusal, Refused
 from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads
 from feedbax.contracts.effective_success import (
     Bindings, BoundMember, NotKeptProduct, Product, Products, ReceiptProduct, Selection, success_content_ref,
@@ -466,6 +469,11 @@ def _compute_products(
 
 
 @directory_operation()
+def _failed(log: Path, refusal: Refusal) -> int:
+    append(log, "result", {"outcome": "failed", "error": refusal.model_dump(mode="json")}, sync=True)
+    return 1
+
+
 def main(_argv: list[str]) -> int:
     current = current_delivery()
     progress.phase("binding")
@@ -507,25 +515,13 @@ def main(_argv: list[str]) -> int:
         append(log, "result", {"outcome": "failed", "error": refused_error(error)}, sync=True)
         return 1
     except OmittedDatasetField as error:
-        append(log, "result", {"outcome": "failed", "error": {
-            "code": "omitted_dataset_field", "path": error.path, "message": str(error),
-        }}, sync=True)
-        return 1
+        return _failed(log, OmittedFieldRefusal(detail=str(error), at=Place(path=error.path)))
     except FigureBindingError as error:
-        append(log, "result", {"outcome": "failed", "error": {
-            "code": "cannot_run", "path": pointer(path_parts(error.path)), "message": str(error),
-        }}, sync=True)
-        return 1
+        return _failed(log, CannotRunRequest(detail=str(error), at=Place(path=pointer(path_parts(error.path)))))
     except CannotRun as error:
-        append(log, "result", {"outcome": "failed", "error": {
-            "code": "cannot_run", "path": error.path, "message": error.reason,
-        }}, sync=True)
-        return 1
+        return _failed(log, CannotRunRequest(detail=error.reason, at=Place(path=error.path)))
     except OperationParametersInvalid as error:
-        append(log, "result", {"outcome": "failed", "error": {
-            "code": "operation_parameters_invalid", "message": str(error),
-        }}, sync=True)
-        return 1
+        return _failed(log, ParametersRefusal(detail=str(error)))
     result = {"outcome": "succeeded", "products": {
         name: [product.model_dump(mode="json") for product in items] for name, items in products.items()
     }}

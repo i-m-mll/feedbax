@@ -81,8 +81,7 @@ def test_a_claim_whose_least_exceeds_the_pool_fails_with_the_problem_and_runs_no
     local_host.memory(limit=least // 2)
     memory_worker.claim(tmp_path, "alone")
     failed = wait_until(lambda: job_row(local_host, "alone", "failed"))
-    assert failed["outcome"]["error"]["code"] == memory.REFUSED_CODE
-    assert failed["outcome"]["error"]["message"] == memory.Refused(needed=least, budget=least // 2).error()["message"]
+    assert failed["outcome"]["error"] == {"code": memory.REFUSED_CODE, "needed": least, "budget": least // 2}
     assert not (tmp_path / "alone.ran").exists()
 
 

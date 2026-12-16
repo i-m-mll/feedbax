@@ -31,7 +31,6 @@ from feedbax.contracts.execution_target import (
 )
 from feedbax.contracts.intent_diff import first_request_change
 from feedbax.contracts.jobs import (
-    JobError,
     JobOutcome,
     JobProgress,
     JobAction,
@@ -2109,10 +2108,6 @@ class JobService(PlanJobReader):
                 activity.reason = (
                     "Finishing the checkpoint." if row["stop_mode"] == "checkpoint" else "Stopping the worker."
                 )
-            if activity.status == JobStatus.FAILED and activity.outcome and activity.outcome.error:
-                error = activity.outcome.error
-                if error.phase:
-                    activity.reason = f"{error.phase}: {error.message}"
             result.append(activity)
         return tuple(result)
 
@@ -2142,7 +2137,7 @@ class JobService(PlanJobReader):
                 error=(
                     outcomes[job_id].get("error")
                     if job_id in outcomes
-                    else JobError(code="unknown_job", message="Job does not exist.")
+                    else JobMissing()
                 ),
             )
             for job_id in ids

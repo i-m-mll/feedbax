@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { dismissSideRun, fetchSideRuns, launchSideRun, promoteSideRun, rerunSideRun, sideRunRefusal } from '@/api/jobs';
 import { refusalMessage } from '@/api/request';
 import { StudioRunProgress, StudioRunCompleted, StudioRunStatus } from '@/components/activity/StudioRunStatus';
-import { studioAccessibleName, studioName, studioProblemDetail, studioReason } from '@/components/activity/studioVocabulary';
+import { runGuard, studioAccessibleName, studioName, studioProblemDetail, studioReason } from '@/components/activity/studioVocabulary';
 import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
 import { Section } from '@/components/ui/Section';
@@ -189,7 +189,7 @@ export function sideRunResult(line: SideRunLine): ReturnType<typeof focusedResul
   const attempts = line.attempts.map((job): StudioSavedTrainAttempt => ({
     job_id: job.job_id, status: job.status, target: job.target, allowed_actions: job.allowed_actions, reason: job.reason ?? null, progress: job.progress ?? null,
     successful_receipt: job.status === 'succeeded' ? job.outcome?.receipt ?? null : null,
-    continues: job.continues ?? null, checkpoint_source: null, guard: job.outcome?.error?.guard ?? null,
+    continues: job.continues ?? null, checkpoint_source: null, guard: runGuard(job.outcome?.error),
   }));
   const [variant, step, row] = JSON.parse(line.sideRun.run_key) as [string, string, string];
   const shown: StudioSavedTrainRow = {

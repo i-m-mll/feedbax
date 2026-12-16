@@ -12,7 +12,7 @@ import {
 } from '@/api/studioAuthoring';
 import { RegionSkeleton, StudioRegion, studioRegionIssue, type RegionPending, type StudioRegionState } from '@/components/activity/StudioRegion';
 import {
-  problemPackage, studioAccessibleName, studioCountOf, studioFormat, studioName, studioPlaceIsDocument, studioProblemDetail, studioProblemName, studioReason, studioStep,
+  problemPackage, studioAccessibleName, studioCountOf, studioFormat, studioName, studioPlaceIsDocument, studioProblemDetail, studioProblemName, studioReason, studioRunFailure, studioStep,
 } from '@/components/activity/studioVocabulary';
 import { HeaderActivity } from '@/components/layout/HeaderActivity';
 import {
@@ -1299,7 +1299,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     const runOf = new Map(attempts.map(({ job_id, run }) => [job_id, run]));
     void perform(async () => {
       const result = await actions.stop([...runOf.keys()], mode);
-      const refused = result.flatMap(({ job_id, error }) => error ? [[runOf.get(job_id)!, error.message] as const] : []);
+      const refused = result.flatMap(({ job_id, error }) => error ? [[runOf.get(job_id)!, studioRunFailure(error)] as const] : []);
       if (refused.length) setRefusal({ kind: 'runs', reasons: Object.fromEntries(refused) });
     }, refuseRuns([...runOf.values()]));
   }

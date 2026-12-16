@@ -225,13 +225,11 @@ def _claim_memory(
     return need
 
 
-def _error(exc: Exception, phase: str) -> dict[str, str]:
-    path = getattr(exc, "path", None)
-    diagnostics = getattr(getattr(exc, "record", None), "diagnostics", ())
-    if diagnostics:
-        path = diagnostics[0].source_anchor.authored_path
-    elif diagnostics := getattr(exc, "diagnostics", ()):
-        path = (diagnostics[0].location or {}).get("path")
+def _error(exc: Exception, phase: str) -> dict:
+    """The job's failure for ``exc``: its declared refusal, or a defect logged with its traceback in the job's log."""
+    from feedbax.contracts.jobs import (
+        PHASE_REFUSALS, GuardViolated as GuardNotMet, InputDamaged, NumericalFailure, PublicationFailed, job_defect,
+    )
     from feedbax.contracts.refusal import Refused
     from feedbax.persistence.completion import CompletionFileError, refused_error
     from feedbax.persistence.store_damage import Unreadable
@@ -241,29 +239,19 @@ def _error(exc: Exception, phase: str) -> dict[str, str]:
     if isinstance(exc, Refused | Unreadable):
         return refused_error(exc)
     if isinstance(exc, GuardViolated):
-        return {
-            "code": "guard_violated", "phase": "running", "message": str(exc),
-            "guard": exc.violation.model_dump(mode="json"),
-        }
+        return GuardNotMet(guard=exc.violation).model_dump(mode="json")
     if isinstance(exc, CompletionFileError):
-        code = "dependency_corrupt"
+        refusal = InputDamaged()
     elif isinstance(exc, FloatingPointError):
-        code = "numerical_failure"
-        phase = "running"
+        refusal = NumericalFailure()
     elif isinstance(exc, OSError) and phase in {"binding", "running", "finalizing"}:
-        code = "publication_failed"
+        refusal = PublicationFailed()
+    elif type(exc) is ValueError and phase in PHASE_REFUSALS:
+        refusal = PHASE_REFUSALS[phase](detail=str(exc))
     else:
-        code = {
-            "binding": "invalid_request",
-            "building": "preparation_failed",
-            "compiling": "compilation_failed",
-            "restoring": "incompatible_checkpoint",
-            "finalizing": "publication_failed",
-        }.get(phase, "executor_failed")
-    result = {"code": code, "phase": phase, "message": str(exc) or type(exc).__name__}
-    if isinstance(path, str):
-        result["path"] = path
-    return result
+        return job_defect(exc, f"phase {phase}")
+    traceback.print_exception(exc)
+    return refusal.model_dump(mode="json")
 
 
 @directory_operation()
@@ -286,7 +274,6 @@ def main(argv: Sequence[str]) -> int:
                 recovery_views=recovery_views,
             )
     except Exception as exc:
-        traceback.print_exc()
         result = _Result("failed", error=_error(exc, events.current_phase))
     return events.result(result)
 
@@ -741,8 +728,9 @@ def _run(
         provenance["recovery"] = checkpoint_reference(resume).model_dump(mode="json")
 
     def finish_manifest(status: Literal["completed", "cancelled", "failed"], *, error: dict | None = None) -> dict:
-        kind = "diverged" if error and error["code"] == "numerical_failure" else "crashed" if error else status
-        guarded = error is not None and error["code"] == "guard_violated"
+        code = error.get("code") if error else None
+        kind = "diverged" if code == "numerical_failure" else "crashed" if error else status
+        guarded = code == "guard_violated"
         inherited = None
         terminal = None
         if status == "completed" and not checkpoints and resume is not None:
@@ -987,7 +975,6 @@ def _run(
         product, _ = verify_training_model_product(manifest_root, completion)
         return _Result("succeeded", receipt=receipt, completion=completion, model_product=product.model_dump(mode="json"))
     except Exception as exc:
-        traceback.print_exc()
         error = _error(exc, events.current_phase)
         try:
             receipt = finish_manifest("failed", error=error) if not manifest_path.exists() else None

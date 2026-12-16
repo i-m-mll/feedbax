@@ -24,7 +24,7 @@ import psutil
 import pytest
 
 from feedbax.contracts.refusal import Refused
-from feedbax.contracts.jobs import StudioActivityJob
+from feedbax.contracts.jobs import DependencyEnded, JobOutcome, StudioActivityJob
 from feedbax.host import AdmissionItem, Edge, HostClient, HostDefect, Job, Launch
 from tests.support import minimal_worker
 from tests.support.application_registry import new_application_registry_bundle
@@ -149,7 +149,7 @@ with open(os.environ["FEEDBAX_HOST_EVENT_LOG"], "a") as stream:
     admit(local_host, "published-again", same, different)
     assert wait_until(lambda: job_row(local_host, same.id, "succeeded"))
     failed = wait_until(lambda: job_row(local_host, different.id, "failed"))
-    assert failed["outcome"]["error"]["code"] == "worker_event_protocol"
+    assert set(failed["outcome"]["error"]) == {"defect"}
 
 
 @pytest.mark.parametrize("removed", ["cwd", "interpreter"])
@@ -172,6 +172,7 @@ def test_a_job_whose_checkout_is_gone_fails_naming_it_and_its_dependents_point_t
     blocked = wait_until(lambda: job_row(local_host, dependent.id, "blocked"))
     assert blocked["outcome"]["error"]["code"] == "dependency_ended"
     assert blocked["outcome"]["error"]["prerequisite"] == queued.id
+    assert JobOutcome.model_validate(blocked["outcome"]).error == DependencyEnded(prerequisite=queued.id)
 
 
 @pytest.mark.parametrize("stop_first", [False, True])
@@ -229,7 +230,7 @@ def test_warm_entrypoint_reports_checkpoint_stop_and_typed_error(local_host, tmp
     admit(local_host, "resume", continued)
     failed = wait_until(lambda: job_row(local_host, continued.id, "failed"))
     assert failed["continues"] == first.id
-    assert failed["outcome"]["error"]["code"] == "update_failed"
+    assert set(failed["outcome"]["error"]) == {"defect"}
 
 
 def test_studio_resume_retires_only_the_continued_attempt(local_host, monkeypatch, tmp_path):
@@ -406,9 +407,9 @@ def test_a_defect_observing_one_job_ends_that_job_and_the_host_goes_on(local_hos
     monkeypatch.setattr(Host, "_observe", failing)
     admit(local_host, "defect", broken, other)
     failed = ended(local_host, broken.id)
-    assert failed["state"] == "failed" and failed["outcome"]["error"]["code"] == "host_defect", failed
+    assert failed["state"] == "failed" and set(failed["outcome"]["error"]) == {"defect"}, failed
     assert any(
-        record.exc_info and record.getMessage().split()[1] in failed["outcome"]["error"]["message"]
+        record.exc_info and record.getMessage().split()[1] == failed["outcome"]["error"]["defect"]
         and str(record.exc_info[1]) == "observing failed"
         for record in caplog.records
     )

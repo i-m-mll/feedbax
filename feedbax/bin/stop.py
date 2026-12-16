@@ -8,9 +8,9 @@ from .project_commands import CommandBackend, CommandOutput, file_unavailable
 
 
 def stop_saved_project(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
-    from feedbax.contracts.jobs import StudioJobStopItem
+    from feedbax.contracts.jobs import JobDefect, StudioJobStopItem
     from feedbax.contracts.model_origin import ModelProductKey
-    from feedbax.contracts.refusal import JobConflicted, NothingToStop, Place
+    from feedbax.contracts.refusal import NothingToStop, Place
     from feedbax.jobs import active_plan_attempt
     from feedbax.web.api.jobs import stopped_jobs
     from .project_plan import _address
@@ -34,9 +34,12 @@ def stop_saved_project(args: argparse.Namespace, output: CommandOutput, backend:
     if live:
         items: list[StudioJobStopItem] = stopped_jobs(backend.state, list(live), "force" if args.force else "checkpoint")
         for item in items:
-            if item.error is not None:
+            if isinstance(item.error, JobDefect):
                 refused = True
-                output.refused(JobConflicted(detail=item.error.message, at=at))
+                output.defect(item.error.defect)
+            elif item.error is not None:
+                refused = True
+                output.refused(item.error.within(at))
             elif output.json:
                 output.response(item)
             else:

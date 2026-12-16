@@ -24,7 +24,8 @@ from feedbax.persistence.checkpoint_selection import CheckpointSelection
 from feedbax.persistence.outputs import HostFacts, launch_checkpoint, read_result, unmade
 from feedbax.host.bindings import readers
 from feedbax.host.live_evaluate import PLACEMENT_EVENT
-from feedbax.contracts.refusal import Refused, RetainedAttemptElsewhere
+from feedbax.contracts.jobs import ExplicitRunRequired, RunNotConfirmed, host_defect, job_failed
+from feedbax.contracts.refusal import Refusal, Refused, RetainedAttemptElsewhere
 from feedbax.persistence.trash import unreadable
 from feedbax.host.protocol import MANAGED_ENTRYPOINTS
 from feedbax.host.records import DeferredReuse
@@ -261,10 +262,10 @@ class DeferredAdmissions:
                 return
             equal = self._equal_inputs(row, published, view, origins, bindings)
         except Unreadable as unreadable:
-            self._block(row, unreadable.refusal.code, unreadable.refusal.text())
+            self._block(row, unreadable.refusal)
             return
         except _UNAVAILABLE as error:
-            self._block(row, "dependency_corrupt", str(error))
+            self.store.finished(row, {"outcome": "blocked", "error": host_defect(error, f"reading the inputs of job {row['id']}")})
             return
         if not equal:
             self._execute_or_block(row, pending, "an input it reads changed", quick=quick)
@@ -292,7 +293,7 @@ class DeferredAdmissions:
             case "execute":
                 self.execute(row)
             case "explicit_run":
-                self._block(row, "explicit_run_required", "This request requires explicit Run.")
+                self._block(row, ExplicitRunRequired())
             case "unconfirmed":
                 self._block_unconfirmed(row, validity_reason(validity) or "its result is out of date")
 
@@ -327,16 +328,15 @@ class DeferredAdmissions:
         if pending["policy"] == "unconfirmed":
             self._block_unconfirmed(row, reason)
         elif pending["policy"] == "automatic" and not quick():
-            self._block(row, "explicit_run_required", "This request requires explicit Run.")
+            self._block(row, ExplicitRunRequired())
         else:
             self.execute(row)
 
     def _block_unconfirmed(self, row: sqlite3.Row, reason: str) -> None:
-        label = json.loads(row["data"]).get("label") or row["request"]
-        self._block(row, "runs_unconfirmed", f"{label} was not confirmed to start: {reason}.")
+        self._block(row, RunNotConfirmed(reason=reason))
 
-    def _block(self, row: sqlite3.Row, code: str, message: str) -> None:
-        self.store.finished(row, {"outcome": "blocked", "error": {"code": code, "message": message}})
+    def _block(self, row: sqlite3.Row, refusal: Refusal) -> None:
+        self.store.finished(row, job_failed(refusal, outcome="blocked"))
 
 
 _NEAR_READ = """WITH woken(id) AS (SELECT value FROM json_each(?)),

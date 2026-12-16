@@ -442,7 +442,7 @@ def test_reusable_worker_retires_after_edit_to_source_loaded_by_failed_delivery(
     def receive_next(_control, _limit):
         message = next(messages)
         if message is next_job:
-            assert read_worker_result(Path(first["paths"]["event_log"]))["error"]["code"] == "worker_exception"
+            assert read_worker_result(Path(first["paths"]["event_log"]))["error"].keys() == {"defect"}
             before = source.stat()
             source.write_text("value = 2\n")
             os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))

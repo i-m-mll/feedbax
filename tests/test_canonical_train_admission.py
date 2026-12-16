@@ -620,7 +620,8 @@ def test_saved_stateful_train_fork(inline_host, tmp_path, monkeypatch):
 
     incompatible_result = settled(attempts["incompatible"])
     assert incompatible_result["state"] == "failed", incompatible_result["outcome"]
-    assert "checkpoint" in incompatible_result["outcome"]["error"]["message"].lower()
+    error = incompatible_result["outcome"]["error"]
+    assert error["code"] == "incompatible_checkpoint" and "checkpoint" in error["detail"].lower()
 
 
 def test_a_train_that_lists_values_updates_only_those(inline_host, tmp_path, monkeypatch):

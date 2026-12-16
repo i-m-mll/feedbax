@@ -2,7 +2,7 @@
 
 Each delivery of `launch(control)` publishes `checkpoint:1` with `CHECKPOINT`, waits until `release(control,
 job_id)` or the Host's stop file, and reports `succeeded`, or `stopped` at `CHECKPOINT`. With `fail=True` it
-reports the typed failure `update_failed` at once. With `leave_thread=True` it first starts a thread that outlives
+raises `FAILURE` at once, a defect. With `leave_thread=True` it first starts a thread that outlives
 the delivery, and with `load=path` it first imports the Python file at `path`. `train_with(monkeypatch, control)` makes every
 `JobService` launch its Trains with it (with `fail=True`, failing), so Studio admits, warms, stops and resumes them as it does real ones.
 """
@@ -21,6 +21,9 @@ ENTRYPOINT = "tests.support.minimal_worker:main"
 CHECKPOINT = {"completed_updates": 1}
 _REPOSITORY = Path(__file__).resolve().parents[2]
 
+
+FAILURE = "Update 1 failed in minimal_worker"
+"""The text of the exception a failing delivery raises, which no reader of the job is shown."""
 
 def launch(
     control: Path, *, fail: bool = False, leave_thread: bool = False, load: Path | None = None,
@@ -70,8 +73,7 @@ def main(args):
             print(json.dumps({"kind": kind, "data": data}), file=events)
 
         if "fail" in mode:
-            emit("result", {"outcome": "failed", "error": {"code": "update_failed", "message": "Update failed."}})
-            return 1
+            raise RuntimeError(FAILURE)
         emit("publication", {"key": "checkpoint:1", "checkpoint": CHECKPOINT})
         hold_until(lambda: released.exists() or stop.exists(), f"{released} or the stop file")
         emit("result", {"outcome": "stopped", "checkpoint": CHECKPOINT} if stop.exists() else {"outcome": "succeeded"})

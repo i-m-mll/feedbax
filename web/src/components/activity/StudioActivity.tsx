@@ -23,7 +23,7 @@ import { StudioRunInspector } from './StudioRunInspector';
 import { isLive, StudioCollectionProgress, StudioRunProgress, StudioRunReason, StudioRunStatus } from './StudioRunStatus';
 import {
   studioDateTime, studioDefinitionStatus, studioMachinePower, studioMachineStatus, studioMoney, studioName, studioOpeningStep, studioReason,
-  studioRunPodProblem, studioStep, studioStock, studioBytes, type StudioResultState,
+  studioRunFailure, studioRunPodProblem, studioStep, studioStock, studioBytes, type StudioResultState,
 } from './studioVocabulary';
 
 /** The state a finished job's result is in, where the window knows its validity. */
@@ -94,7 +94,7 @@ function ActivityRun({
   const stop = (mode: 'checkpoint' | 'force') => execute(async () => {
     const result = await actions.stop([job.job_id], mode);
     const item = result.find(({ job_id }) => job_id === job.job_id);
-    if (item?.error) setFailure(studioRegionIssue('run', new Error(item.error.message)).reason);
+    if (item?.error) setFailure(studioRunFailure(item.error));
   });
 
   const resume = () => execute(async () => { await actions.resume(job); });

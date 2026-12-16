@@ -1,7 +1,7 @@
 """Run the real Studio with the conditions a test gives its steps.
 
-- Every Train fails at once with the worker's typed failure, so a submitted Train's runs are `failed` with the Host's
-  reason.
+- Every Train fails at once on a defect, its worker raising `minimal_worker.FAILURE`, so a submitted Train's runs are
+  `failed` with the Host's reason.
 - While the file ``admission-gate`` exists in the Studio home, a submission waits before it is admitted.
 - While the file ``check-fault`` exists, each check of a step's statuses meets a Host that is unavailable.
 - The ``compile-gate`` and ``check-gate`` files hold compiles and checks as in `held_compile_backend`.

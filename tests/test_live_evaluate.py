@@ -326,7 +326,7 @@ def test_lost_pinned_continuation_does_not_wait_for_a_sibling(tmp_path, monkeypa
     store.resolve_completions()
     attempt = store.get("evaluate")
     assert attempt["state"] == "interrupted"
-    assert json.loads(attempt["outcome"])["error"]["code"] == "input_unavailable"
+    assert json.loads(attempt["outcome"])["error"]["code"] == "checkpoints_not_saved"
 
     with store.db:
         store.db.execute("UPDATE jobs SET checkpoint=? WHERE id='resumed'", (dump(checkpoint),))

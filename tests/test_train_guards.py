@@ -88,7 +88,7 @@ def test_a_guarded_run_until_then_resume_is_the_uninterrupted_request(inline_hos
     failed = _finished(inline_host, second.job_id)
     assert failed["state"] == "failed"
     error = failed["outcome"]["error"]
-    assert error["code"] == "guard_violated" and error["phase"] == "running"
+    assert error["code"] == "guard_violated"
     violation = error["guard"]
     assert violation["update"] == _UPDATES and violation["holds"] == guard["holds"] and violation["from"] == _UPDATES
     assert failed["checkpoint"]["completed_updates"] == _UPDATES

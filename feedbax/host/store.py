@@ -19,9 +19,13 @@ from feedbax.contracts.effective_success import (
     CheckpointPublicationSource, EmptyInputExclusion, ExcludedProduct, HeldTrainSubject, MetricExclusion, NotKeptProduct, Products,
     RequestObject, TerminalTrainSubject, attempt_predecessor, excluded_inputs, last_checkpoint,
 )
+from feedbax.contracts.jobs import (
+    CheckpointsNotSaved, DependencyEnded, InputDamaged, JobFailure, MetricMissing, NoResumableCheckpoint,
+    ProducerUnassigned, PublicationFailed, ServiceStopped, host_defect, job_failed,
+)
 from feedbax.contracts.refusal import (
     AdmissionChanged, AdmittedElsewhere, AttemptAlreadyRunning, CheckpointUnavailable, CheckpointUnreadable, CollectedAttemptUnreadable,
-    ProducerEndedWithout, ProducerHasNoResult, Refusal, Refused, RunAlreadyResumed, UpdateNotSaved,
+    JobMissing, Place, ProducerEndedWithout, ProducerHasNoResult, Refusal, Refused, RunAlreadyResumed, UpdateNotSaved,
 )
 from feedbax.persistence.trash import unreadable
 from feedbax.contracts.execution_target import SessionTarget, attempt_target
@@ -225,14 +229,6 @@ CREATE TABLE evaluation_points (
     data TEXT NOT NULL,
     PRIMARY KEY (evaluation, publication_cursor)
 );
-CREATE TABLE completion_rejections (
-    job TEXT NOT NULL REFERENCES jobs(id),
-    anchor TEXT NOT NULL,
-    candidate TEXT NOT NULL,
-    stage TEXT NOT NULL,
-    error TEXT NOT NULL,
-    PRIMARY KEY (job, anchor, candidate, stage)
-);
 CREATE TABLE deferred_reuses (
     job TEXT PRIMARY KEY REFERENCES jobs(id),
     attempt TEXT NOT NULL,
@@ -276,13 +272,27 @@ INSERT INTO session_stream VALUES (1, NULL, lower(hex(randomblob(16))), NULL);
 
 def dependency_ended(prerequisite: str) -> dict:
     """The outcome of a job blocked because the job `prerequisite` ended without satisfying it."""
-    return {
-        "outcome": "blocked",
-        "error": {
-            "code": "dependency_ended", "message": "A prerequisite ended before satisfying this job.",
-            "prerequisite": prerequisite,
-        },
-    }
+    return job_failed(DependencyEnded(prerequisite=prerequisite), outcome="blocked")
+
+
+_FAILURE: TypeAdapter[JobFailure] = TypeAdapter(JobFailure)
+_ENDED_WITHOUT_CHECKPOINTS = frozenset({"no_resumable_checkpoint", "checkpoints_not_saved"})
+"""The failures of a live Evaluate whose Train ended without what it reads, which interrupt it rather than block it."""
+
+
+def _worker_failure(error: object, during: str) -> dict:
+    """A failure a worker reported, as its record; one that is not a declared failure is the worker's defect."""
+    try:
+        return _FAILURE.dump_python(_FAILURE.validate_python(error), mode="json")
+    except ValueError as invalid:
+        return host_defect(invalid, during)
+
+
+def _publication_failure(error: Exception, during: str) -> dict:
+    """The failure of a publication that raised ``error``: the Store could not be written, or a defect."""
+    if isinstance(error, OSError):
+        return PublicationFailed().model_dump(mode="json")
+    return host_defect(error, during)
 
 
 JOB_ID = re.compile(r"[a-zA-Z0-9_-]{1,128}")
@@ -714,6 +724,8 @@ class Store:
             pending.extend((row["id"], True) for row in waiting if self._finish(row, dependency_ended(parent)))
 
     def _finish(self, row: sqlite3.Row, outcome: dict) -> bool:
+        if "error" in outcome:
+            _FAILURE.validate_python(outcome["error"])
         checkpoint = outcome.get("checkpoint")
         if self._is_managed_launch(row, TRAINING_ENTRYPOINT) and (completion := outcome.get("completion")) is not None:
             root = Path(json.loads(row["launch"])["payload"]["manifest_root"])
@@ -820,7 +832,7 @@ class Store:
             self._ingest_evaluation_point(row, data)
             return
         elif kind == "live_evaluate_error":
-            self.evaluation_error(row, require_text(data.get("message"), "evaluation error"))
+            self.evaluation_failed(row, _worker_failure(data, f"the live Evaluate of job {row['id']}"))
             return
         elif kind == "result" and json.loads(row["launch"])["warm_entrypoint"] == LIGHT_ENTRYPOINT:
             # The launcher records the independent terminal status. Draft products
@@ -832,19 +844,15 @@ class Store:
             outcome = dict(data)
             outcome.pop("store_success", None)
             outcome.pop("differs", None)
+            if "error" in outcome:
+                outcome["error"] = _worker_failure(outcome["error"], f"the end of job {row['id']}")
             if row["event_error"] and outcome["outcome"] == "succeeded":
-                outcome = {
-                    "outcome": "failed",
-                    "error": {
-                        "code": "worker_event_protocol",
-                        "message": row["event_error"],
-                    },
-                }
+                outcome = {"outcome": "failed", "error": json.loads(row["event_error"])}
             if row["stop_mode"] == "force" and "signal" in outcome:
                 outcome["outcome"] = "stopped"
                 outcome.pop("error", None)
             elif row["stop_mode"] == "interrupt" and outcome["outcome"] == "interrupted":
-                outcome["error"] = {"code": "service_stopped", "message": "The background service stopped."}
+                outcome["error"] = ServiceStopped().model_dump(mode="json")
             if outcome["outcome"] == "succeeded":
                 try:
                     if self._is_managed_launch(row, TRAINING_ENTRYPOINT):
@@ -860,7 +868,7 @@ class Store:
                         raise StorePublicationPending(str(error)) from error
                     outcome = {
                         "outcome": "failed", "receipt": outcome.get("receipt"),
-                        "error": {"code": "publication_failed", "message": str(error)},
+                        "error": _publication_failure(error, f"publishing job {job_id}"),
                     }
             if json.loads(row["launch"])["warm_entrypoint"] == LIGHT_ENTRYPOINT:
                 outcome.pop("products", None)
@@ -946,7 +954,7 @@ class Store:
         except (OSError, ValueError, KeyError, TypeError) as error:
             self.db.execute(
                 "UPDATE jobs SET train_entry_error=? WHERE id=?",
-                (dump({"code": "publication_failed", "message": str(error)}), row["id"]),
+                (dump(_publication_failure(error, f"publishing the checkpoints of job {row['id']}")), row["id"]),
             )
             return
         self.db.execute(
@@ -966,7 +974,7 @@ class Store:
         except (OSError, ValueError) as error:
             self.db.execute(
                 "UPDATE jobs SET train_entry_error=? WHERE id=?",
-                (dump({"code": "publication_failed", "message": str(error)}), row["id"]),
+                (dump(_publication_failure(error, f"holding the checkpoints of job {row['id']}")), row["id"]),
             )
 
     def _first_train_entry(self, row: sqlite3.Row, payload: dict, view: "SuccessView") -> "TrainAttempt":
@@ -2833,12 +2841,7 @@ class Store:
             for job_id in job_ids:
                 row = self.get(job_id)
                 if row is None:
-                    results.append(
-                        {
-                            "job_id": job_id,
-                            "error": {"code": "unknown_job", "message": "Job does not exist."},
-                        }
-                    )
+                    results.append({"job_id": job_id, "error": JobMissing().model_dump(mode="json")})
                     continue
                 state = row["state"]
                 if state in LIVE_STATES and strength[mode] > strength[row["stop_mode"]]:
@@ -3030,9 +3033,9 @@ class Store:
                 raise ValueError("The Train attempt does not continue the selected anchor")
         except Refused as refused:
             (refusal,) = refused.refusals
-            return _CompletionCandidate(None, {"code": refusal.code, "message": refusal.text()}, [])
+            return _CompletionCandidate(None, refusal.model_dump(mode="json"), [])
         except (KeyError, OSError, ValueError) as error:
-            return _CompletionCandidate(None, {"code": "dependency_corrupt", "message": str(error)}, [])
+            return _CompletionCandidate(None, host_defect(error, f"reading the lineage of job {tip}"), [])
         lineage.reverse()
         rejections: list[_CompletionRejection] = []
         path: tuple[sqlite3.Row, ...] = ()
@@ -3041,10 +3044,9 @@ class Store:
             attempt_id = attempt["id"]
             resume = json.loads(attempt["launch"])["payload"].get("resume")
             if path and previous_boundary is None:
-                return _CompletionCandidate(None, {
-                    "code": "input_unavailable", "message": "Producer ended without a resumable completion.",
-                    "path": f"/inputs/{selection.role}/checkpoint",
-                }, rejections)
+                return _CompletionCandidate(None, NoResumableCheckpoint(
+                    at=Place(path=f"/inputs/{selection.role}/checkpoint"),
+                ).model_dump(mode="json"), rejections)
             if path and (
                 (attempt["project"], attempt["request"]) != (lineage[0]["project"], lineage[0]["request"])
                 or dump(resume, sort_keys=True) != previous_boundary
@@ -3052,9 +3054,7 @@ class Store:
                 rejections.append(_CompletionRejection(
                     attempt_id, "continuation", "The continuation does not resume its Train attempt's checkpoint.",
                 ))
-                return _CompletionCandidate(None, {
-                    "code": "dependency_corrupt", "message": rejections[0].message,
-                }, rejections)
+                return _CompletionCandidate(None, InputDamaged().model_dump(mode="json"), rejections)
             path = (*path, attempt)
             is_tip = attempt_id == tip
             try:
@@ -3127,36 +3127,27 @@ class Store:
                     )
                     return _CompletionCandidate(None, None, rejections, waiting, observation if waiting else None)
             if rejections:
-                return _CompletionCandidate(None, {
-                    "code": "dependency_corrupt", "message": rejections[0].message,
-                }, rejections)
+                return _CompletionCandidate(None, InputDamaged().model_dump(mode="json"), rejections)
             if binding is not None and "closure" in binding["checkpoint_selection"]:
                 return _CompletionCandidate(
                     binding, None, rejections,
                     observation=binding["checkpoint_selection"] if observe else None,
                 )
-            return _CompletionCandidate(None, {
-                "code": "input_unavailable",
-                "message": f"Producer closed without checkpoint coordinates {absent}." if binding is not None or absent
-                else "Producer ended without a resumable completion.",
-                "path": f"/inputs/{selection.role}/checkpoint",
-            }, rejections)
+            at = Place(path=f"/inputs/{selection.role}/checkpoint")
+            return _CompletionCandidate(None, (
+                CheckpointsNotSaved(updates=tuple(absent), at=at) if binding is not None or absent
+                else NoResumableCheckpoint(at=at)
+            ).model_dump(mode="json"), rejections)
         raise AssertionError("The lineage ends at its tip")
-
-    def _record_completion_rejections(
-        self, job: sqlite3.Row, anchor: str, rejections: list[_CompletionRejection]
-    ) -> None:
-        self.db.executemany(
-            "INSERT OR IGNORE INTO completion_rejections VALUES (?,?,?,?,?)",
-            ((job["id"], anchor, rejection.candidate_job_id, rejection.stage, rejection.message) for rejection in rejections),
-        )
 
     def _ingest_evaluation_point(self, producer: sqlite3.Row, data: dict) -> None:
         owner = live_evaluate.assigned_evaluation(self.db, producer, producer["delivery"])
         if owner is None or owner["state"] != "queued":
             return
         if owner["id"] != data.get("evaluation_job_id"):
-            self.evaluation_error(producer, "Live Evaluate point names a different owning attempt.")
+            self.evaluation_failed(producer, host_defect(
+                ValueError("Live Evaluate point names a different owning attempt."), f"the live Evaluate of job {producer['id']}",
+            ))
             return
         try:
             point, cursor = live_evaluate.authenticate_point(self.db, producer, owner, data)
@@ -3169,17 +3160,15 @@ class Store:
                     raise CompletionFileError("Conflicting live Evaluate points for one checkpoint.")
                 return
         except (OSError, KeyError, TypeError, ValueError) as error:
-            self.evaluation_error(producer, str(error))
+            self.evaluation_failed(producer, host_defect(error, f"the live Evaluate of job {producer['id']}"))
             return
         self.db.execute("INSERT INTO evaluation_points VALUES (?,?,?)", (owner["id"], cursor, dump(data)))
         self.append(owner, LIVE_EVALUATE_POINT, {})
 
-    def evaluation_error(self, producer: sqlite3.Row, message: str) -> None:
+    def evaluation_failed(self, producer: sqlite3.Row, failure: dict) -> None:
         owner = live_evaluate.assigned_evaluation(self.db, producer, producer["delivery"])
         if owner is not None and owner["state"] == "queued":
-            self.finished(owner, {"outcome": "failed", "error": {
-                "code": "live_evaluation_protocol", "message": message,
-            }})
+            self.finished(owner, {"outcome": "failed", "error": failure})
 
     def _followed(self, inputs: JobInputs) -> sqlite3.Row | None:
         """The Host job of the Train attempt an Evaluate's placement follows: the job its subject waits for, or the
@@ -3239,19 +3228,17 @@ class Store:
 
         try:
             ranking = self._best_ranking(job["project"], payload)
-        except (MetricUnavailable, OSError, KeyError, TypeError, ValueError) as error:
-            code = "input_unavailable" if isinstance(error, MetricUnavailable) else "dependency_corrupt"
-            self.finished(job, {"outcome": "blocked", "error": {
-                "code": code, "message": str(error), "path": "/inputs/subject",
-            }})
+        except MetricUnavailable:
+            self.finished(job, job_failed(MetricMissing(at=Place(path="/inputs/subject")), outcome="blocked"))
+            return
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            self.finished(job, {"outcome": "blocked", "error": host_defect(error, f"ranking job {job['id']}")})
             return
         match ranking:
             case Waiting():
                 return
             case Refusal():
-                self.finished(job, {"outcome": "blocked", "error": {
-                    "code": ranking.code, "message": ranking.text(), "path": "/inputs/subject",
-                }})
+                self.finished(job, job_failed(ranking.within(Place(path="/inputs/subject")), outcome="blocked"))
             case Ranked():
                 binding = ranking.binding()
                 self._bind_best(job["id"], binding)
@@ -3300,9 +3287,7 @@ class Store:
                 )
             )
         except (OSError, KeyError, TypeError, ValueError) as error:
-            self.finished(job, {"outcome": "blocked", "error": {
-                "code": "dependency_corrupt", "message": str(error), "path": path,
-            }})
+            self.finished(job, {"outcome": "blocked", "error": host_defect(error, f"binding the input of job {job['id']}")})
             return
         if isinstance(pin, Pending):
             return
@@ -3320,7 +3305,7 @@ class Store:
                     )
                     if not isinstance(result, Bound)
                 ))
-            self.finished(job, {"outcome": "blocked", "error": {"code": pin.code, "message": pin.text(), "path": path}})
+            self.finished(job, job_failed(pin.within(Place(path=path)), outcome="blocked"))
             return
         if isinstance(reference, ConditionalProduct):
             assert isinstance(pin, TerminalTrainSubject)
@@ -3368,9 +3353,7 @@ class Store:
             if passes_final_metric_condition(store, receipt, reference):
                 return True
         except (OSError, TypeError, KeyError, ValueError) as error:
-            self.finished(job, {"outcome": "blocked", "error": {
-                "code": "input_unavailable", "message": str(error),
-            }})
+            self.finished(job, {"outcome": "blocked", "error": host_defect(error, f"reading the rule of job {job['id']}")})
             return False
         canonical = payload["canonical_request"]
         proof = ExcludedProduct(
@@ -3435,18 +3418,13 @@ class Store:
                 try:
                     selection = CheckpointSelection.of(reader[1])
                 except (CompletionFileError, OSError, KeyError, TypeError, ValueError) as error:
-                    self.finished(job, {
-                        "outcome": "blocked",
-                        "error": {"code": "invalid_request", "message": str(error)},
-                    })
+                    self.finished(job, {"outcome": "blocked", "error": host_defect(error, f"reading job {job['id']}")})
                     continue
                 tip = live_evaluate.pinned_tip(self.db, job["id"])
                 if tip is None:
                     producer = self.get(anchor)
                     if producer["state"] in TERMINAL_STATES:
-                        self.finished(job, {"outcome": "interrupted", "error": {
-                            "code": "producer_unassigned", "message": "Train ended before live Evaluate was assigned.",
-                        }})
+                        self.finished(job, job_failed(ProducerUnassigned(), outcome="interrupted"))
                     continue
                 if tip["state"] in LIVE_STATES:
                     continue
@@ -3455,18 +3433,18 @@ class Store:
                     candidate = candidates[key]
                 else:
                     candidate = candidates[key] = self._completion_candidate(anchor, selection, tip=tip["id"])
-                binding, error, rejections = candidate.binding, candidate.error, candidate.rejections
-                self._record_completion_rejections(job, anchor, rejections)
+                binding, error = candidate.binding, candidate.error
                 if error is not None:
-                    outcome = "interrupted" if error["code"] == "input_unavailable" else "blocked"
+                    outcome = "interrupted" if error.get("code") in _ENDED_WITHOUT_CHECKPOINTS else "blocked"
                     self.finished(job, {"outcome": outcome, "error": error})
                 elif binding is not None:
                     try:
                         binding = self._live_held(job, launch["payload"], binding["checkpoint_selection"])
-                    except (CompletionFileError, OSError, KeyError, TypeError, ValueError) as error:
-                        self.finished(job, {"outcome": "blocked", "error": {
-                            "code": "dependency_corrupt", "message": str(error),
-                        }})
+                    except CompletionFileError:
+                        self.finished(job, job_failed(InputDamaged(), outcome="blocked"))
+                        continue
+                    except (OSError, KeyError, TypeError, ValueError) as error:
+                        self.finished(job, {"outcome": "blocked", "error": host_defect(error, f"binding job {job['id']}")})
                         continue
                     self.db.execute(
                         """UPDATE edges SET satisfied=1, binding=?

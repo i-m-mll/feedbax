@@ -342,7 +342,7 @@ def _completion_edges(db: sqlite3.Connection) -> None:
 
 _DEPENDENCY_ENDED = {
     "outcome": "blocked",
-    "error": {"code": "dependency_ended", "message": "A prerequisite ended before satisfying this job."},
+    "error": {"code": "dependency_ended"},
 }
 
 
@@ -605,7 +605,7 @@ def _step_7(db: sqlite3.Connection) -> None:
 def end_jobs(db: sqlite3.Connection, ended: list[tuple[str, str]], refusal: Refusal) -> int:
     """End each live job of `ended`, failed with `refusal`, without signalling its worker; then block the queued jobs
     that waited on it, as the Host does when a job ends; the number blocked."""
-    outcome = _dump({"outcome": "failed", "error": {"code": refusal.code, "message": refusal.text()}})
+    outcome = _dump({"outcome": "failed", "error": refusal.model_dump(mode="json")})
     now = time.time()
     pending = []
     for job, project in ended:
@@ -886,9 +886,82 @@ def _step_18(db: sqlite3.Connection) -> None:
     db.execute("DELETE FROM conversions")
 
 
+_STEP_19_BEFORE_CONVERSION = """
+CREATE TEMP TABLE converted AS SELECT id FROM jobs WHERE before_conversion;
+DELETE FROM events WHERE job IN (SELECT id FROM temp.converted);
+DELETE FROM edges WHERE job IN (SELECT id FROM temp.converted);
+DELETE FROM publications WHERE job IN (SELECT id FROM temp.converted);
+DELETE FROM job_reads WHERE job IN (SELECT id FROM temp.converted);
+DELETE FROM attempt_addresses WHERE job IN (SELECT id FROM temp.converted);
+DELETE FROM memory_claims WHERE job IN (SELECT id FROM temp.converted);
+DELETE FROM deferred_reuses WHERE job IN (SELECT id FROM temp.converted);
+DELETE FROM live_evaluations WHERE evaluation IN (SELECT id FROM temp.converted) OR producer IN (SELECT id FROM temp.converted);
+DELETE FROM evaluation_points WHERE evaluation IN (SELECT id FROM temp.converted);
+DELETE FROM held_outputs WHERE job IN (SELECT id FROM temp.converted);
+DELETE FROM records WHERE key IN (SELECT 'activity/seen/' || id FROM temp.converted);
+UPDATE jobs SET continues=NULL WHERE continues IN (SELECT id FROM temp.converted);
+DELETE FROM jobs WHERE id IN (SELECT id FROM temp.converted);
+DROP TABLE temp.converted;
+DROP TABLE completion_rejections;
+"""
+
+_UNDECLARED = frozenset({"worker_exception", "executor_failed"})
+"""The codes of failures that were defects; each is read as a failure recorded before the conversion."""
+
+
+def _failure(error: object) -> dict:
+    """A failure as an earlier release stored it, `{code, message, phase?, path?, ...parameters}`, as its record: a
+    declared code keeps its record, its message as its `detail` when it has one; any other is a failure recorded
+    before the conversion, its message as detail."""
+    from pydantic import TypeAdapter, ValidationError
+
+    from feedbax.contracts.jobs import FailedBeforeConversion, JobFailure
+    from feedbax.contracts.refusal import declared_refusals
+
+    if not isinstance(error, dict):
+        return FailedBeforeConversion(detail=str(error)).model_dump(mode="json")
+    if "defect" in error:
+        return error
+    declared = declared_refusals().get(code := error.get("code"))  # type: ignore[arg-type]
+    placed = declared is None or "path" not in declared.model_fields
+    record = {name: value for name, value in error.items() if name not in ("message", "phase") and (name != "path" or not placed)}
+    message = error.get("message")
+    if placed and isinstance(path := error.get("path"), str):
+        record["at"] = {"path": path} | record.get("at", {})
+    if declared is not None and code not in _UNDECLARED:
+        if "detail" in declared.model_fields and "detail" not in record and isinstance(message, str):
+            record["detail"] = message
+        try:
+            adapter: TypeAdapter[JobFailure] = TypeAdapter(JobFailure)
+            return adapter.dump_python(adapter.validate_python(record), mode="json")
+        except ValidationError:
+            pass
+    return FailedBeforeConversion(detail=message if isinstance(message, str) and message else str(code)).model_dump(mode="json")
+
+
+def _step_19(db: sqlite3.Connection) -> None:
+    """Delete the rows from before a Store's conversion, which every read hides, with every row that names them; then
+    state each stored failure as a declared refusal or a defect (`_failure`), and drop the record of rejected
+    completions, which nothing read."""
+    (deleted,) = db.execute("SELECT count(*) FROM jobs WHERE before_conversion").fetchone()
+    run_script(db, _STEP_19_BEFORE_CONVERSION)
+    failures = db.execute(
+        """SELECT id, outcome, event_error, train_entry_error FROM jobs
+           WHERE json_type(outcome, '$.error') IS NOT NULL OR event_error IS NOT NULL OR train_entry_error IS NOT NULL"""
+    ).fetchall()
+    for job, outcome, event_error, train_entry_error in failures:
+        if outcome is not None and (decoded := json.loads(outcome)).get("error") is not None:
+            db.execute("UPDATE jobs SET outcome=? WHERE id=?", (_dump(decoded | {"error": _failure(decoded["error"])}), job))
+        if event_error is not None:
+            db.execute("UPDATE jobs SET event_error=? WHERE id=?", (_dump(_failure(event_error)), job))
+        if train_entry_error is not None:
+            db.execute("UPDATE jobs SET train_entry_error=? WHERE id=?", (_dump(_failure(json.loads(train_entry_error))), job))
+    _log.info("Host database: deleted %d rows from before a conversion and restated %d failures.", deleted, len(failures))
+
+
 STEPS: tuple[Callable[[sqlite3.Connection], None], ...] = (
     _step_1, _step_2, _step_3, _step_4, _step_5, _step_6, _step_7, _step_8, _step_9, _step_10, _step_11, _step_12,
-    _step_13, _step_14, _step_15, _step_16, _step_17, _step_18,
+    _step_13, _step_14, _step_15, _step_16, _step_17, _step_18, _step_19,
 )
 """Step `n` carries a database from version `n - 1` to version `n`."""
 

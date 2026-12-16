@@ -225,8 +225,7 @@ def test_a_run_without_start_long_starts_no_train_whose_result_is_not_current(bu
         ))
     (train,) = [job for job in started if job["request"] in trains]
     assert train["state"] == "blocked", train["outcome"]
-    assert train["outcome"]["error"]["code"] == "runs_unconfirmed"
-    assert "an input it reads changed" in train["outcome"]["error"]["message"]
+    assert train["outcome"]["error"] == {"code": "run_not_confirmed", "reason": "an input it reads changed"}
 
 
 def test_a_bare_run_without_start_long_names_no_train_and_starts_nothing(budget_bundle, tmp_path):

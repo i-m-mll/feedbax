@@ -10,7 +10,7 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.code_validity import ComputationUnavailable
 from feedbax.contracts.computation_validity import ComputationTrace, DriverIdentity, EvaluatePrefix
 from feedbax.contracts.dataset import DatasetProductRef
-from feedbax.contracts.jobs import JobError, StudioEvaluationCheckpointGap
+from feedbax.contracts.jobs import JobFailure, StudioEvaluationCheckpointGap
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_refs import Sha256
 from feedbax.contracts.rollout import ResolvedRolloutMember
@@ -128,7 +128,7 @@ class ScoredEvaluationPoint(StrictModel):
 
 class FailedEvaluationPoint(StrictModel):
     status: Literal["failed"] = "failed"
-    error: JobError
+    error: JobFailure
 
 
 class LiveEvaluationPoint(StrictModel):

@@ -4,7 +4,7 @@ import type {
   ValueType,
   CodeDifference, EnvironmentDifference, RegistryBinding, StudioActivityJob, StudioEvaluateValueSource, VersionNotice,
   StudioDefinitionChange, StudioPlanReviewSource, StudioEvaluationResultDetail,
-  StudioSavedTrainChange, ValidityReason, RunPodAccountProblem, GuardViolation, Place, Refusal, RefusalSlot, RefusalText,
+  StudioSavedTrainChange, ValidityReason, RunPodAccountProblem, GuardViolation, JobFailure, Place, Refusal, RefusalSlot, RefusalText,
 } from '@/generated/studioContracts';
 import { refusalTexts } from '@/generated/studioContracts';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
@@ -403,6 +403,19 @@ export function studioGuardReason({ values, update, holds }: GuardViolation) {
     value: values.map(({ value }) => typeof value === 'number' ? guardValue.format(value) : value).join(', '),
     update: String(update), holds,
   });
+}
+
+/** Why a run failed: its refusal in Studio's words, its guard, or the ref of the defect it failed on. A run's failure
+ * names a place only by its step. */
+export function studioRunFailure(failure: JobFailure) {
+  if ('defect' in failure) return studioReason('runDefect', failure.defect);
+  if (failure.code === 'guard_violated') return studioGuardReason(failure.guard);
+  return refusalText(failure, (named) => typeof named === 'string' ? '' : named.step ?? '');
+}
+
+/** The guard a run failed on, if it failed on one. */
+export function runGuard(failure: JobFailure | null | undefined) {
+  return failure && 'code' in failure && failure.code === 'guard_violated' ? failure.guard : null;
 }
 
 /** A run's reason as one line of text, for its status tooltip. */
