@@ -240,6 +240,8 @@ class RegisteredOperation:
                 *expected.variables, *expected.coordinates, *(extra.get(role) or ()),
                 *(name for setting, name in selector_field_reads(expected, data, self.setting_paths)
                   if not _names_dimensions(expected, setting)),
+                *(name for setting in expected.every_variable
+                  for name in expected.chosen_names(setting, getattr(params, setting), actual.variables)),
             }
             passed: set[str] | None = set()
             for output, port in self.definition.outputs.items():
