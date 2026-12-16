@@ -861,6 +861,7 @@ def _ports(
                 if not any(inner):
                     ports[role] = input_port(operation.value, role, parameters, hand_over(step.request, role, {
                         member.key: edge[request, role, member.key] for member in members
+                        if (request, role, member.key) in edge
                     }, reader, step.input_names.get(role)))
                 elif reads_alone(step.request.kind, members):
                     ports[role] = outputs[inner[0]]
