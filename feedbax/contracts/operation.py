@@ -47,8 +47,9 @@ class DatasetPort(SharedModel):
     singleton_dimensions: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     """Axes Plan knows contain exactly one member."""
     element_sizes: dict[str, int] = Field(default_factory=dict, exclude_if=lambda value: not value)
-    """The size of each dimension that indexes a field's elements, such as ``xy`` and ``{key}:axis{i}``, where Plan
-    knows it."""
+    """The size of a dimension where it is known: a planned port knows those that index a field's elements, such as
+    ``xy`` and ``{key}:axis{i}``, and an operation's output keeps those of its inputs that it does not read across;
+    the port of a bound dataset knows every dimension's."""
 
     @field_validator("coordinates")
     @classmethod

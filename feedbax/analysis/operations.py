@@ -14,6 +14,7 @@ from feedbax.analysis.selector_settings import (
     ChoicePredicate, SettingPath, dependent_choice_failures, register_choices, stated_step_failures,
 )
 from feedbax.contracts.base import ValidationFailure
+from feedbax.contracts.dataset_readers import OperationReads
 from feedbax.contracts.dataset_selectors import selector_field_reads
 from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, without_stack_kind
 from feedbax.contracts.operation import (
@@ -266,6 +267,13 @@ class RegisteredOperation:
         assert isinstance(port, DatasetInputPort)
         return port
 
+    def reader(self, role: str, params: BaseModel) -> OperationReads | None:
+        """What the operation reads of the dataset input ``role`` under ``params``, or None when it reads every field."""
+        extra = self.reads(params) if self.reads is not None else {}
+        if role in extra and extra[role] is None:
+            return None
+        return OperationReads(self.port(role, params), params, self.setting_paths, frozenset(extra.get(role) or ()))
+
     def input_driver(self, params: BaseModel) -> InputDriver | None:
         """The Model inputs this operation drives under ``params``."""
         return input_driver(self.definition.label, self.driven_inputs, params)
@@ -336,7 +344,10 @@ class RegisteredOperation:
     ) -> DatasetOutputPort | tuple[ValidationFailure, ...]:
         output = self.definition.outputs[name]
         if (resolver := self.resolvers.get(name)) is None:
-            return output.for_dimensions({dim for port in inputs.values() for dim in port.dimensions}) if inputs else output
+            if not inputs:
+                return output
+            fitted = output.for_dimensions({dim for port in inputs.values() for dim in port.dimensions})
+            return fitted.model_copy(update={"element_sizes": self._kept_sizes(fitted, inputs, params)})
         resolved = resolver(inputs, params)
         if isinstance(resolved, tuple):
             return resolved
@@ -364,9 +375,29 @@ class RegisteredOperation:
         fitted = output.model_copy(update={
             "schema_ids": resolved.schema_ids, "variables": without_stack_kind(resolved.variables), "coordinates": resolved.coordinates,
             "optional_dimensions": resolved.optional_dimensions, "singleton_dimensions": resolved.singleton_dimensions,
+            "element_sizes": resolved.element_sizes if output.fields == "resolved" else self._kept_sizes(
+                resolved, inputs, params,
+            ),
         })
         source = inputs.get(output.carries) if output.carries is not None else None
         return with_coordinate_value_labels(fitted, source.value_labels) if source is not None else fitted
+
+
+    def _kept_sizes(
+        self, output: DatasetPort, inputs: Mapping[str, DatasetPort], params: BaseModel,
+    ) -> dict[str, int]:
+        """The sizes of the dimensions of ``output`` that are its inputs' and that the operation does not read across,
+        which it keeps as they are."""
+        sizes: dict[str, int] = {}
+        for role, port in inputs.items():
+            if not port.element_sizes:
+                continue
+            across = self.reads_across(role, params, port)
+            sizes |= {
+                dim: size for dim, size in port.element_sizes.items()
+                if dim in output.dimensions and dim not in across and dim not in sizes
+            }
+        return sizes
 
 
 def _declared_fields(port: OutputFields) -> dict[str, Any]:

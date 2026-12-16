@@ -77,6 +77,7 @@ def dataset_port(
         variables=concrete(descriptor.variables, names),
         coordinates=concrete(descriptor.coords, axes | set(selected_coordinates)),
         singleton_dimensions=tuple(name for name, size in descriptor.dimensions.items() if size == 1),
+        element_sizes=dict(descriptor.dimensions),
     )
 
 
