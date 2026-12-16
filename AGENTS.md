@@ -30,6 +30,7 @@ A Store is known outside itself by its id and its path together, and a Host's re
 - A new command or entry adds a call to the backend, never a second way to load a project.
 - A process that is starting, busy or stopping is waited on by its state, which a client reads from its lock and its answer; it is never reported absent or failed while it works. A deadline bounds silence, never work. Silence is a request for a process's state that gets no answer in time, including one the process accepted. The only limit on work is one a third party sets, such as launchd's after it signals the Service.
 - A project that tracks the installed Studio locks the Feedbax project in the installed release. No project environment reads a checkout that merges move.
+- An install waits until the Studio app is quit and no run is active. An agent may quit the app, as its Quit command does, to let an install happen.
 
 ## Speed
 
