@@ -28,6 +28,8 @@ from typing import Any, Literal
 
 QUICK_SECONDS = 0.7
 """The most processor seconds a quick test cost in the last record; chosen from the whole in-process profile of develop c1dd55bf77 on 16 December 2026."""
+ORDER_SECONDS = 2.0
+"""The most processor seconds a test, or an `xdist_group` of tests, costs and still keeps its collection order; chosen from the whole in-process profile of develop c1dd55bf77 on 16 December 2026: with it, `loadgroup` over 7 or 12 workers modelled on that profile leaves under 1% of the tests' seconds idle."""
 SCHEMA = "feedbax.test-costs/1"
 COUNT_MARK = "count"
 RECORD = Path.home() / ".cache" / "feedbax-develop-run" / "test-costs.json"

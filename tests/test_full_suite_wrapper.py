@@ -347,6 +347,7 @@ def test_profile_records_its_execution_and_redacts_argument_values(
     lease = tmp_path / "admit.1"
     lease.mkdir()
     monkeypatch.setattr(full_suite, "lease_root", lambda: lease)
+    monkeypatch.setattr(full_suite.test_costs, "RECORD", tmp_path / "no-costs.json")
 
     def run_pytest(command, *, cwd, env, check):
         if "scripts.pytest_suite_profile" not in command:
