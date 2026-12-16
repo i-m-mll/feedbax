@@ -40,7 +40,7 @@ A Store is known outside itself by its id and its path together, and a Host's re
 - Nobody asks the owner for a speed budget. Start from the algorithm: what must be computed, from which inputs, and what can be shared, skipped or delivered in parts. Make each operation as fast as that allows, and stop when further gains are small.
 - A plan that changes a design says how the change affects speed, from reasoning about the algorithm and, where that is uncertain, from a prototype timed before the work is built.
 - A count test varies three sizes separately: what is asked, the rest of the project, and its history (earlier runs, attempts and submissions). Its counts may grow only with the first. A profile of a fixture where the request is the whole project cannot show a cost that grows with the rest, so a plan does not start from one.
-- A failed count test blocks a merge. Timed tests cover only a few high-overhead operations and record their measured floor. When one regresses, find the cause and fix it; do not raise the number. If repeated attempts give only minor progress, stop and ask the planner to reorient, and if its next best idea also gives only minor progress, finish your work and tell the owner what is still slow and why.
+- A failed count test blocks a merge. Timed tests cover only a few high-overhead operations, judge instructions, and record their measured floor. When one regresses, find the cause and fix it; do not raise the number. If repeated attempts give only minor progress, stop and ask the planner to reorient, and if its next best idea also gives only minor progress, finish your work and tell the owner what is still slow and why.
 
 ## Compile
 
@@ -53,7 +53,7 @@ A Store is known outside itself by its id and its path together, and a Host's re
 
 ## Tests
 
-Tests are grouped by what they exercise. An in-process test has no mark. A test that starts a real Host, job worker, Studio server or other fresh process has `real_process`, with one sentence saying what must really happen. A test that compares a measured time with a budget has `timed`; these run one at a time after the other groups, and each budget states its measured floor. A test of the built wheel or an installed dependency has `distribution`. The Studio browser tests are in `web/`.
+Tests are grouped by what they exercise. An in-process test has no mark. A test that starts a real Host, job worker, Studio server or other fresh process has `real_process`, with one sentence saying what must really happen. A test that compares a measured cost with a budget has `timed`. It judges the instructions its processes retire, which another program's load does not change; it prints its wall time and does not judge it. These run one at a time after the other groups, and each budget states its measured floor and spread. A test of the built wheel or an installed dependency has `distribution`. The Studio browser tests are in `web/`.
 
 - While editing, run the tests you are working against: `make test T=<files or tests>`.
 - `make test` runs the in-process tests and the real-process and timed tests your branch changed. Run it once before a merge request.
