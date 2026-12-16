@@ -824,7 +824,7 @@ class ResultView(SuccessView):
         return self.read_execution_evidence(receipt.evidence)
 
     def read_source(self, ref: ContentObjectRef) -> bytes:
-        return self.keep(("source", ref.root), lambda: self.store.get_object(ref))
+        return self.keep(("source", ref.root), lambda: self.store.get_object(ref), lasting=False)
 
     def terminal_train_subject(self, run: RequestId) -> TerminalTrainSubject | None:
         with self.store.reading(f"refs/{run_ref_name(run)}"):

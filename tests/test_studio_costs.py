@@ -4947,7 +4947,6 @@ def _cold_validity(root: Path, command: str, asked: list[int] | None, monkeypatc
         patch.setenv(WEB_DATA_VARIABLE, home)
         with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
             result_accounts._store_accounts.cache_clear()
-            source._comparisons.clear()
             source._parse.cache_clear()
             for owner, name, kind in (
                 (project_admission, "decide_validity", "decision"),
@@ -5071,14 +5070,18 @@ def test_the_notices_of_shown_runs_parse_and_compare_each_changed_source_once_wh
     tmp_path, monkeypatch, inline_host,
 ):
     """Caught: a shown run's notice parses a changed source file, or compares its archived and current versions for
-    the same entered functions, again for each result that recorded it, so the detail of more shown runs costs time
-    per run; or a shown result's notice is missing the Feedbax files changed since it was made.
+    the same entered functions, again for each result that recorded it; a new backend reads or parses again the files
+    an earlier one compared, because the comparison was not kept or is found by something that differs between
+    processes; a comparison is used after the present file has changed again; or a shown result's notice is missing
+    the Feedbax files changed since it was made.
 
-    Varies the Train runs shown (one and four) with 2 traced Feedbax files changed. Each changed file has one archived
-    and one current content, which every result recorded."""
+    Varies the Train runs shown (one and four), the traced Feedbax files changed (0, 2 and 8) and the earlier backends
+    (none and one, on the same cache folder). Each changed file has one archived and one current content, which every
+    result recorded."""
     from hashlib import sha256
 
     from feedbax import result_accounts
+    from feedbax.home import CACHE_VARIABLE
     from feedbax.validity import source
     from tests.support.changed_sources import changed_feedbax, traced_feedbax_files
     from tests.support.trained_pairs import NAME as PAIRS, trained_pairs
@@ -5086,49 +5089,72 @@ def test_the_notices_of_shown_runs_parse_and_compare_each_changed_source_once_wh
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     trained_pairs(tmp_path, inline_host, pairs=4, history=False)
-    changed = traced_feedbax_files(tmp_path / PAIRS / "results")[:2]
+    traced = traced_feedbax_files(tmp_path / PAIRS / "results")
     url = f"/api/projects/{PAIRS}"
 
-    def details(pairs: int) -> tuple[list[dict], Counter, Counter]:
+    def details(cache: Path, pairs: int, edited: Path | None = None) -> tuple[list[dict], Counter, Counter, Counter]:
+        """The runs' details as a new backend on ``cache`` reads them, the contents it parses, the comparisons it makes
+        and the archived sources it reads. What it keeps is written when this returns. The file ``edited`` gains a
+        function once the backend has named the code it keeps its reads under."""
         parsed: Counter[str] = Counter()
         compared: Counter[tuple] = Counter()
+        archived: Counter[str] = Counter()
         with TemporaryDirectory(dir=tmp_path) as home, monkeypatch.context() as patch:
             patch.setenv(WEB_DATA_VARIABLE, home)
+            patch.setenv(CACHE_VARIABLE, str(cache))
             with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
                 result_accounts._store_accounts.cache_clear()
-                source._comparisons.clear()
                 source._parse.cache_clear()
-                parse, compare = source._parsed, source._compare
+                parse, compare, read = source._parsed, source._compare, result_accounts.ResultView.read_source
 
                 def parsing(data):
                     parsed[sha256(data).hexdigest()] += 1
                     return parse(data)
 
-                def comparing(archived, current, entered):
-                    compared[sha256(archived).hexdigest(), sha256(current).hexdigest(), entered] += 1
-                    return compare(archived, current, entered)
+                def comparing(before, current, entered):
+                    compared[sha256(before).hexdigest(), sha256(current).hexdigest(), entered] += 1
+                    return compare(before, current, entered)
+
+                def reading(view, ref):
+                    archived[ref.sha256] += 1
+                    return read(view, ref)
 
                 patch.setattr(source, "_parsed", parsing)
                 patch.setattr(source, "_compare", comparing)
+                patch.setattr(result_accounts.ResultView, "read_source", reading)
                 revision = client.get(url).json()["revision"]
+                if edited is not None:
+                    client.app.state.project_folders.compiles.code_key(tmp_path / PAIRS)
+                    with edited.open("a") as stream:
+                        stream.write("\n\ndef _installed_later():\n    return None\n")
                 keys = [{"variant": "default", "step": f"train-{index}", "row": "default"} for index in range(pairs)]
                 response = client.post(f"{url}/run-details", json={"revision": revision, "keys": keys})
                 assert response.status_code == 200, response.text
-        return response.json()["runs"], parsed, compared
+                client.app.state.project_folders.compiles.writer.flush()
+        return response.json()["runs"], parsed, compared, archived
 
-    with changed_feedbax(tmp_path / "changed", changed):
-        one = details(1)
-        four = details(4)
-    for runs, parsed, compared in (one, four):
-        assert all(run.get("notices") for run in runs), runs
-        noticed = {
-            difference["path"]["path"] for run in runs for item in run["notices"]
-            for difference in (*item["notice"].get("code", ()), *item["notice"].get("outside_computation", ()))
-            if difference["kind"] == "source"
-        }
-        assert set(changed) <= noticed, (changed, noticed)
-        assert len(parsed) == 2 * len(changed) and set(parsed.values()) == {1}, parsed
-        assert set(compared.values()) == {1}, compared
+    for count in (0, 2, 8):
+        changed = traced[:count]
+        with changed_feedbax(tmp_path / f"changed-{count}", changed):
+            for pairs in (1, 4):
+                cache = tmp_path / f"cache-{count}-{pairs}"
+                runs, parsed, compared, _ = details(cache, pairs)
+                for run in runs:
+                    noticed = {
+                        difference["path"]["path"] for item in run.get("notices", ())
+                        for difference in (*item["notice"].get("code", ()), *item["notice"].get("outside_computation", ()))
+                        if difference["kind"] == "source"
+                    }
+                    assert noticed == set(changed), (count, pairs, noticed)
+                assert len(parsed) == 2 * count and set(parsed.values()) <= {1}, (count, pairs, parsed)
+                assert set(compared.values()) <= {1}, (count, pairs, compared)
+                again, parsed, _, archived = details(cache, pairs)
+                assert (again, parsed, archived) == (runs, {}, {}), (count, pairs, parsed, archived)
+            if changed:
+                current = tmp_path / f"changed-{count}" / "feedbax" / changed[0]
+                runs, parsed, _, _ = details(cache, 4, edited=current)
+                assert len(parsed) == 2 and sha256(current.read_bytes()).hexdigest() in parsed, (count, parsed)
+                assert all("_installed_later" in json.dumps(run["notices"]) for run in runs), runs
 
 
 def _edited_analyses(steps: int, edited: int, *, wide: bool = False, variants: int = 0) -> Project:

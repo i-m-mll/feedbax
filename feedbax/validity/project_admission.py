@@ -23,7 +23,7 @@ from feedbax.validity.environment import read_environment
 from feedbax.persistence.evidence import RecordedFile, trace_files, walk_evidence
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
 from feedbax.validity.registry import snapshot_registry
-from feedbax.validity.source import RequestSources, SourceCatalog, admission_source_catalog
+from feedbax.validity.source import RequestSources, SourceCatalog, admission_source_catalog, unkept
 
 if TYPE_CHECKING:
     from feedbax.result_accounts import ResultView
@@ -164,6 +164,7 @@ class ProjectValidity:
     def notice(self, view: SuccessView, published: PublishedSuccess) -> VersionNotice | None:
         """What differs between the code, registry and environment that made ``published`` and the present ones, or
         None when nothing does. Detail: read only for a result a response shows."""
+        from feedbax.result_accounts import ResultView
 
         def observe(sources: SourceCatalog) -> VersionNotice | None:
             if published.receipt.evidence is None:
@@ -171,6 +172,7 @@ class ProjectValidity:
             return observe_notice(
                 receipt_traces(view, published.receipt), catalog=sources, registry=self._registry,
                 environment=self._environment, read_object=view.read_source,
+                keep=view.keep if isinstance(view, ResultView) else unkept,
             )
 
         with phases.attributed("notice"):
