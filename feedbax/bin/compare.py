@@ -58,7 +58,7 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
             for key, role, name, text in outputs
         ]
         comparison = compare(
-            *datasets, rename=dict(args.map), ignore=args.ignore, tolerance=args.tolerance, bounds=args.bounds,
+            *datasets, rename=dict(args.map), ignore=args.ignore, tolerance=args.tolerance,
         )
     if output.json:
         output.response(comparison, exclude_unset=False)
@@ -79,13 +79,12 @@ def _write(comparison: Comparison, output: CommandOutput) -> None:
         output.write(f"dimension {item.name}: size one in the {item.side} output only, dropped")
     for problem in comparison.problems:
         output.write(f"problem: {problem}")
-    output.write("FIELD\tKIND\tCELLS\tMAX ABSOLUTE\tSCALE\tRELATIVE\tTOLERANCE\tSCALED BY\tAT\tRESULT")
+    output.write("FIELD\tKIND\tCELLS\tMAX ABSOLUTE\tSCALE\tRELATIVE\tAT\tRESULT")
     for item in comparison.fields:
         at = ",".join(f"{dim}={member}" for dim, member in item.cell.items())
         output.write(
             f"{item.label}\t{item.kind or ''}\t{item.cells}\t{_number(item.max_absolute)}\t{_number(item.scale)}"
-            f"\t{_number(item.relative)}\t{_number(item.tolerance)}\t{item.scaled_by or ''}\t{at}"
-            f"\t{'ok' if item.passed else 'differs'}"
+            f"\t{_number(item.relative)}\t{at}\t{'ok' if item.passed else 'differs'}"
         )
         for problem in item.problems:
             output.write(f"  {item.label}: {problem}")

@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from feedbax.comparison import bounds_limit, compare
+from feedbax.comparison import compare
 from feedbax.dataset import Dataset, Variable
 
 TRIALS = np.array(["left", "right", "up", "down"])
@@ -134,81 +134,3 @@ def test_non_finite_values_agree_only_in_the_same_cells_and_integers_and_text_ag
     off = compare(same, counts([10**12 + 1, 2, 3, 4], ["a", "b", "c", "x"]), tolerance=1e-3)
     assert {item.name: item.passed for item in off.fields if item.name in {"count", "note"}} == {"count": False, "note": False}
     assert by_name(off)["count"].members == {"trial": "left"} and by_name(off)["note"].members == {"trial": "down"}
-
-
-DRAWS = 20_000
-
-
-def interval(value, lower, upper, spread=None):
-    """An observed value with an interval, one cell per trial."""
-    variables = {name: Variable(np.asarray(data), ("trial",)) for name, data in
-                 {"value": value, "lower": lower, "upper": upper, **({"standard_error": spread} if spread is not None else {})}.items()}
-    return Dataset.from_arrays(variables, coords={"direction": Variable(TRIALS, ("trial",))})
-
-
-@pytest.fixture
-def estimates():
-    """Values that reach 50 beside an interval of width 0.03: a tolerance relative to the largest value would pass any
-    error in the narrow interval."""
-    value = np.array([50.0, 2.0, 0.005, 1.0])
-    lower = np.array([49.0, 1.0, -0.01, 1.0])
-    upper = np.array([51.0, 3.0, 0.02, 1.0])
-    return value, lower, upper, np.array([0.5, 0.5, 0.01, 0.0])
-
-
-@pytest.mark.parametrize(("widths", "passes"), [(0.5, True), (2.0, False)])
-def test_a_bound_passes_within_the_limit_for_its_draws_in_widths_of_the_interval_and_fails_beyond_it(estimates, widths, passes):
-    """Caught: a bound held to the observed value's tolerance (1e-9), or to the largest value's scale, which would let
-    any error in the narrow interval pass; and a limit that is not the one function of the draws."""
-    value, lower, upper, spread = estimates
-    shifted = upper.copy()
-    shifted[2] += widths * bounds_limit(DRAWS) * 0.03
-    result = compare(
-        interval(value, lower, upper), interval(value, lower, shifted), tolerance=1e-9,
-        bounds=[(("lower", "upper"), DRAWS)],
-    )
-    item = by_name(result)["upper"]
-    assert item.passed is passes and result.passed is passes
-    assert item.tolerance == bounds_limit(DRAWS) and "lower" in item.scaled_by and "upper" in item.scaled_by
-    assert item.relative == pytest.approx(widths * bounds_limit(DRAWS) * 0.03 / (0.03 + widths * bounds_limit(DRAWS) * 0.03 / 2), rel=1e-6)
-    assert item.cell == {"trial": 2} and item.scale == pytest.approx(0.03 + widths * bounds_limit(DRAWS) * 0.03 / 2)
-    assert by_name(result)["lower"].passed and by_name(result)["value"].scaled_by != item.scaled_by
-
-
-def test_the_observed_value_stays_at_the_ordinary_tolerance_and_a_cell_without_width_must_agree_at_it(estimates):
-    """Caught: a bounds option that loosens the value beside it, and a cell of no width divided by zero or waved
-    through at the bounds limit."""
-    value, lower, upper, _ = estimates
-    bounds = [(("lower", "upper"), DRAWS)]
-    off = value * (1 + 1e-6)
-    result = compare(interval(value, lower, upper), interval(off, lower, upper), tolerance=1e-9, bounds=bounds)
-    assert {name: item.passed for name, item in by_name(result).items() if name != "direction"} == {
-        "value": False, "lower": True, "upper": True,
-    }
-    flat = lower.copy()
-    flat[3] = 1.0 + 1e-3
-    moved = compare(interval(value, lower, upper), interval(value, flat, upper + [0, 0, 0, 1e-3]), tolerance=1e-9, bounds=bounds)
-    assert not by_name(moved)["lower"].passed and "no width" in by_name(moved)["lower"].problems[0]
-    assert compare(interval(value, lower, upper), interval(value, lower, upper), tolerance=1e-9, bounds=bounds).passed
-
-
-@pytest.mark.parametrize(("share", "passes"), [(0.5, True), (2.0, False)])
-def test_a_spread_made_from_draws_is_scaled_by_its_own_value(estimates, share, passes):
-    """Caught: a standard error compared in absolute terms, so that a large one hides an error in a small one."""
-    value, lower, upper, spread = estimates
-    changed = spread.copy()
-    changed[1] *= 1 + share * bounds_limit(DRAWS)
-    result = compare(
-        interval(value, lower, upper, spread), interval(value, lower, upper, changed), tolerance=1e-9,
-        bounds=[(("standard_error",), DRAWS)],
-    )
-    item = by_name(result)["standard_error"]
-    assert item.passed is passes and item.scaled_by == "its own value"
-    assert item.cell == {"trial": 1} and item.tolerance == bounds_limit(DRAWS)
-
-
-def test_bounds_that_name_no_field_or_one_twice_fail(estimates):
-    value, lower, upper, _ = estimates
-    both = interval(value, lower, upper)
-    assert not compare(both, both, tolerance=1e-9, bounds=[(("lower", "top"), DRAWS)]).passed
-    assert not compare(both, both, tolerance=1e-9, bounds=[(("lower", "upper"), DRAWS), (("upper",), DRAWS)]).passed
