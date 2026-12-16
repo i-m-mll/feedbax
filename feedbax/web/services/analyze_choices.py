@@ -107,7 +107,8 @@ def _selector_choices(
             else StudioListedValues(kind="listed", values=[])
         ))
     fields = [(name, field) for name, field in named_fields(port, selector).items()
-              if field.label and (predicate is None or predicate(field))]
+              if field.label and (predicate is None or predicate(field))
+              and (selector != "coordinate_value" or field.step is None)]
     if selector == "coordinate_value":
         return StudioValueChoices(kind=selector, coordinates=[
             StudioCoordinateChoice(value=name, label=field.label, values=_values(field, port.value_labels.get(name, {})))

@@ -386,37 +386,54 @@ def _step_values(dataset: Dataset, name: str) -> list[JsonValue]:
 
 
 def renumbered(dataset: Dataset, numbers: Sequence[StepNumber]) -> Dataset:
-    """``dataset`` with its step labels in its reader's numbers: ``numbers`` lists the reader's number for the
-    dataset's 1, 2, …, and is empty when they agree. No other field is read."""
+    """``dataset`` with its step fields in its reader's numbers: ``numbers`` lists the reader's number for the
+    dataset's 1, 2, …, and is empty when they agree. Its step labels are read here, as a stack reads them; the array of
+    any other step field is mapped as it is read. No other field is read."""
     descriptor = dataset.descriptor
-    changed = {
-        name: field.model_copy(update={"inline_values": tuple(
-            numbers[value - 1] if numbers and isinstance(value, int) else value for value in _step_values(dataset, name)
-        )})
-        for name, field in descriptor.coords.items()
-        if name in STEP_LABELS and (numbers or field.inline_values is None)
-    }
-    if not changed:
+
+    def mapped(values: Iterable[JsonValue]) -> tuple[JsonValue, ...]:
+        return tuple(numbers[value - 1] if numbers and isinstance(value, int) else value for value in values)
+
+    inlined = {}
+    lazy = set()
+    for name in descriptor.steps:
+        field = descriptor.field(name)
+        if field.inline_values is not None:
+            if numbers:
+                inlined[name] = field.model_copy(update={"inline_values": mapped(field.inline_values)})
+        elif name in STEP_LABELS and name in descriptor.coords:
+            inlined[name] = field.model_copy(update={"inline_values": mapped(_step_values(dataset, name))})
+        elif numbers:
+            lazy.add(name)
+    if not inlined and not lazy:
         return dataset
-    descriptor = descriptor.model_copy(update={"coords": descriptor.coords | changed})
+    descriptor = descriptor.model_copy(update={
+        "variables": descriptor.variables | {name: inlined[name] for name in inlined.keys() & descriptor.variables.keys()},
+        "coords": descriptor.coords | {name: inlined[name] for name in inlined.keys() & descriptor.coords.keys()},
+    })
+    own = np.asarray(numbers)
+
+    def load(name: str, index: tuple[int | slice, ...]) -> np.ndarray:
+        values = dataset.data(name, index)
+        return own[np.asarray(values) - 1] if name in lazy else values
+
     return Dataset.bind(
-        descriptor, tensor_shapes={name: descriptor.shape(name) for name in descriptor.tensor_names},
-        load_tensor=dataset.data,
+        descriptor, tensor_shapes={name: descriptor.shape(name) for name in descriptor.tensor_names}, load_tensor=load,
     )
 
 
-def check_step_labels(output: Dataset, inputs: Iterable[Dataset]) -> None:
-    """Refuse an output whose step labels hold a value none of its request's datasets holds: its request gives that
+def check_step_fields(output: Dataset, inputs: Iterable[Dataset]) -> None:
+    """Refuse an output whose step fields hold a value none of its request's datasets holds: its request gives that
     value no number, so nothing says what it names."""
-    stated = {name: _step_values(output, name) for name in STEP_LABELS & output.descriptor.coords.keys()}
+    stated = {name: _step_values(output, name) for name in output.descriptor.steps}
     if not stated:
         return
     known = {
-        value for dataset in inputs for name in STEP_LABELS & dataset.descriptor.coords.keys()
+        value for dataset in inputs for name in dataset.descriptor.steps
         for value in _step_values(dataset, name) if type(value) is int
     }
     for name, values in sorted(stated.items()):
         if (unknown := next((value for value in values if value is not None and not (
             type(value) is int and value in known
         )), None)) is not None:
-            raise ValueError(f"The output's coordinate {name!r} holds {unknown!r}, which its request does not number.")
+            raise ValueError(f"The output's field {name!r} holds {unknown!r}, which its request does not number.")

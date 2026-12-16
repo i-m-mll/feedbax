@@ -68,7 +68,7 @@ def _values_coordinate(dimension: str, field: FieldDescriptor) -> bool:
 
 
 def _range_coordinate(dimension: str, field: FieldDescriptor) -> bool:
-    return _values_coordinate(dimension, field) and field.dtype in ("int", "float")
+    return _values_coordinate(dimension, field) and field.dtype in ("int", "float") and field.step is None
 
 
 def _positions(

@@ -8,7 +8,6 @@ import numpy as np
 
 from feedbax.analysis.dataset_selection import DatasetViewSource, replicate_names, select_positions
 from feedbax.contracts.dataset import FieldDescriptor
-from feedbax.contracts.step_numbers import STEP_LABELS
 from feedbax.contracts.studio_figure import FigureNames
 from feedbax.contracts.figure_document import VariableBinding, coordinate_dimension
 from feedbax.contracts.table_document import (
@@ -59,7 +58,9 @@ def evaluate_table(
             if len(indices) != 1:
                 raise TableBindingError(f"columns.{index}.value", f"Select exactly one value of {dim!r}.")
             fixed[dim] = indices[0]
-        columns.append(StoredTableContentColumn(field=name, dtype=dtype, units=field.units))
+        columns.append(StoredTableContentColumn(
+            field=name, dtype=dtype, units=field.units, step=field.step if field.step != name else None,
+        ))
         output.append((field.dims, array, fixed))
 
     rows = []
@@ -84,7 +85,7 @@ def evaluate_table(
 def project_table(
     stored: StoredTableContent, table: TableDocument, names: FigureNames, *, own_names: Mapping[str, Mapping[str, str]],
 ) -> TableContent:
-    """Apply the producer's formats and the names supplied by the current reader. A step label's values are named by
+    """Apply the producer's formats and the names supplied by the current reader. A step field's values are named by
     ``own_names``, the names the table's own request states."""
     columns = []
     formats = []
@@ -94,7 +95,8 @@ def project_table(
         expected = authored.value.variable if isinstance(authored.value, VariableBinding) else authored.value
         if field != expected:
             raise ValueError("The stored table columns do not match the Table request.")
-        member_names = own_names[field] if field in STEP_LABELS else names.coordinates.get(field, {})
+        step = column.step_label
+        member_names = own_names[step] if step is not None else names.coordinates.get(field, {})
         columns.append(TableContentColumn(
             header=(authored.header or names.axes.get(field)
                     or table_header(field, FieldDescriptor(dims=(), units=column.units))),
@@ -109,7 +111,7 @@ def project_table(
         for value, column, specifier, member_names in zip(row, stored.columns, formats, labels, strict=True):
             if column.dtype == "float" and value is not None:
                 value = float(value)
-            if value is not None and (column.field in STEP_LABELS or str(value) in member_names):
+            if value is not None and (column.step_label is not None or str(value) in member_names):
                 value = member_names[str(value)]
             cells.append(_format_cell(value, specifier))
         rows.append(tuple(cells))

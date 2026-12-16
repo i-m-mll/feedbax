@@ -118,22 +118,28 @@ def _merged(*tables: LabelNames) -> dict[str, dict[str, LabelName]]:
     return merged
 
 
-def _printed_labels(document: FigureDocument | TableDocument) -> set[str]:
-    """The coordinates the rendered view prints by their display names."""
+def _printed_labels(document: FigureDocument | TableDocument, ports: Mapping[str, DatasetPort]) -> set[str]:
+    """The labels whose values the rendered view of ``ports`` prints by their display names: each field it shows, or
+    the step label whose numbers the field holds."""
+    def label(role: str, name: str) -> str:
+        port = ports[role]
+        field = port.coordinates.get(name) or port.variables.get(name)
+        return field.step if field is not None and field.step is not None else name
+
     if isinstance(document, TableDocument):
         labels = set()
         for column in document.columns:
             if isinstance(value := column.value, VariableBinding):
-                labels.add(value.variable)
+                labels.add(label(document.dataset, value.variable))
             else:
-                labels.add(value)
+                labels.add(label(document.dataset, value))
         return labels
     used = set()
     for layer in document.layers:
-        used.update(layer.group)
+        used.update(label(layer.role, name) for name in layer.group)
         for channel, encoding in layer_encodings(layer):
             if channel in {"x", "y", "z", "color.field", "line_dash"} and not isinstance(encoding, float):
-                used.add(encoding if isinstance(encoding, str) else encoding.variable)
+                used.add(label(layer.role, encoding if isinstance(encoding, str) else encoding.variable))
     return used
 
 
@@ -761,7 +767,7 @@ class _Lowerer:
         kind = "analyze" if isinstance(spec, AnalysisRequestSpec) else "render"
         stated, numbers = stated_inputs(kind, inputs)
         if isinstance(spec, RenderRequestSpec):
-            printed = _printed_labels(spec.document)
+            printed = _printed_labels(spec.document, {role: source.port for role, source in datasets.items()})
             spec = spec.model_copy(update={"names": {
                 label: {
                     str(numbers[identity]): name for value, name in printed_names(values).items()
