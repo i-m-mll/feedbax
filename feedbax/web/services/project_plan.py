@@ -1704,7 +1704,7 @@ def _labelled_operation_descriptor(
     """The descriptor with each coordinate value the Plan names read as its name, and trials as their labels."""
     names: dict[str, dict[str, str]] = {}
     for element in elements:
-        for axis, values in element.names.items():
+        for axis, values in element.output_names.items():
             for value_id, name in values.items():
                 names.setdefault(axis, {}).setdefault(value_id, name.outside)
     if (trial := descriptor.coords.get("trial")) is not None and trial.inline_values is not None:

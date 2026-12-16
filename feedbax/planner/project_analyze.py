@@ -69,6 +69,7 @@ from feedbax.contracts.refusal import NoSuchOutput
 from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import EncodedRequest, encode_request
+from feedbax.contracts import step_numbers
 from feedbax.contracts.project_sweep import (
     STEP_LABELS, SweepInputMember, differing_labels, entry_coordinates, sweep_value_name,
 )
@@ -131,6 +132,13 @@ def _printed_labels(document: FigureDocument | TableDocument) -> set[str]:
             if channel in {"x", "y", "z", "color.field", "line_dash"} and not isinstance(encoding, float):
                 used.add(encoding if isinstance(encoding, str) else encoding.variable)
     return used
+
+
+def _numbered_names(names: DatasetInputNames, numbers: step_numbers.StepNumbers) -> DatasetInputNames:
+    """``names`` by the member keys the request states."""
+    return names.model_copy(update={
+        "members": {step_numbers.numbered(key, numbers): name for key, name in names.members.items()},
+    })
 
 
 class _ElementIssue(ValueError):
@@ -431,6 +439,12 @@ class _Lowerer:
                 stated=stated,
             )
         )
+
+    def _numbers(self, binding: PlannedInput) -> step_numbers.StepNumbers:
+        """The numbers of the request whose output ``binding`` reads; none for a Train's or an Evaluate's, whose outputs
+        state no step label."""
+        producer = self._producer(binding)
+        return producer.numbers if producer is not None else {}
 
     def _producer(self, binding: PlannedInput) -> PlannedElement | None:
         """The operation request a binding reads, in this card or in the card across an Analyze-to-Analyze edge."""
@@ -750,14 +764,21 @@ class _Lowerer:
         keep: bool = True,
         unopened: Mapping[str, Mapping[str, str]] = MappingProxyType({}),
     ) -> None:
+        numbers = step_numbers.request_numbers(
+            (binding.request_member, self._numbers(binding)) for _, bindings in sorted(inputs.items()) for binding in bindings
+        )
         if isinstance(spec, RenderRequestSpec):
             printed = _printed_labels(spec.document)
             spec = spec.model_copy(update={"names": {
-                label: printed_names(values) for label, values in sorted(names.items()) if label in printed
+                label: {step_numbers.numbered(value, numbers): name for value, name in printed_names(values).items()}
+                for label, values in sorted(names.items()) if label in printed
             }})
         kind = "analyze" if isinstance(spec, AnalysisRequestSpec) else "render"
         encoded = encode_request(spec, {
-            role: given(kind, tuple(binding.request_member for binding in bindings)) for role, bindings in inputs.items()
+            role: given(kind, tuple(
+                step_numbers.numbered_member(binding.request_member, self._numbers(binding), numbers)
+                for binding in bindings
+            )) for role, bindings in inputs.items()
         })
         self.elements.setdefault(name, []).append(PlannedElement(
             ElementKey(self.key, name, member),
@@ -770,16 +791,17 @@ class _Lowerer:
             entries,
             label,
             input_names=MappingProxyType({
-                role: self._dataset_input_names(
+                role: _numbered_names(self._dataset_input_names(
                     role, bindings, datasets[role].labels if role in datasets else {},
                     names if len(inputs) == 1 else None,
-                )
+                ), numbers)
                 for role, bindings in inputs.items()
             }),
             view_document=spec.document if isinstance(spec, RenderRequestSpec) else None,
             table_dataset=table_dataset,
             keep=keep,
             unopened=unopened,
+            numbers=MappingProxyType(numbers),
         ))
         self.encoded.append(encoded)
 

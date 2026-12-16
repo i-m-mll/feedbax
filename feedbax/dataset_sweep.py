@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
+import re
 from typing import cast
 
 import numpy as np
@@ -15,7 +16,7 @@ from feedbax.contracts.member_stack import (
     MEMBER, MemberFields, OmittedField, SharedFields, StackLayout, same_label_value, shared_member_fields, stack_layout,
     stated_labels,
 )
-from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember, differing_labels, entry_coordinates
+from feedbax.contracts.project_sweep import STEP_LABELS, SweepCoordinate, SweepInputMember, differing_labels, entry_coordinates
 from feedbax.contracts.rollout_dataset import UPDATE, UPDATE_COORDINATE
 from feedbax.dataset import Dataset, Variable
 
@@ -371,3 +372,33 @@ def dataset_entries(
             Dataset.bind(view, tensor_shapes={name: view.shape(name) for name in view.tensor_names}, load_tensor=load),
         ))
     return entries
+
+
+_KEY_NUMBER = re.compile(rf"(?:^|(?<=[,/]))({'|'.join(sorted(STEP_LABELS))})=([0-9]+)(?=[,/]|$)")
+"""A step label's number in the key of a member whose producer maps over the label (`PlannedElement.stack_key`)."""
+
+
+def renumbered(dataset: Dataset, numbers: Sequence[str]) -> Dataset:
+    """``dataset`` with the step labels it holds, and those in its members' keys, in its reader's numbers: ``numbers``
+    lists the reader's number for the dataset's 1, 2, …. No tensor is read."""
+    if not numbers:
+        return dataset
+
+    def number(value: object) -> object:
+        return numbers[int(value) - 1] if isinstance(value, str) else value
+
+    def key(value: object) -> object:
+        return _KEY_NUMBER.sub(lambda found: f"{found[1]}={number(found[2])}", value) if isinstance(value, str) else value
+
+    descriptor = dataset.descriptor
+    coords = {
+        name: field.model_copy(update={"inline_values": tuple(
+            (key if name == MEMBER else number)(value) for value in field.inline_values
+        )})
+        if name in STEP_LABELS | {MEMBER} and field.inline_values is not None else field
+        for name, field in descriptor.coords.items()
+    }
+    return Dataset.bind(
+        descriptor.model_copy(update={"coords": coords}),
+        tensor_shapes={name: descriptor.shape(name) for name in descriptor.tensor_names}, load_tensor=dataset.data,
+    )

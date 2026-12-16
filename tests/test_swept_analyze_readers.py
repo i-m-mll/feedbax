@@ -138,7 +138,7 @@ def test_a_swept_analyze_reader_summarizes_the_values_of_the_unswept_one(inline_
         with open_stored_dataset(store, dataset_member(receipt.products["summary"][0])) as data:
             descriptor = data.descriptor
             assert descriptor.coords["model"].dims == descriptor.coords["mass"].dims == ("member",)
-            models = [element.names["model"][value].key for value in np.asarray(data.data("model")).tolist()]
+            models = [element.output_names["model"][value].key for value in np.asarray(data.data("model")).tolist()]
             masses = np.asarray(data.data("mass")).tolist()
             means = np.asarray(data.data("mean"))
             return descriptor.variables["mean"].dims, {

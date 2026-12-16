@@ -77,7 +77,7 @@ def dataset_view_names(
                           (table.variables | table.coordinates).items()},
                     coordinates={
                         name: printed_names(members)
-                        for name, members in element.names.items() if name in table.coordinates
+                        for name, members in element.output_names.items() if name in table.coordinates
                     } | table.value_labels,
                     variables={},
                 ))

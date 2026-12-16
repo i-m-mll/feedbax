@@ -49,7 +49,7 @@ from feedbax.contracts.trial_clock import TrialMeanOptions, TrialMeanSelection
 from feedbax.contracts.table_document import TABLE_MEDIA_TYPE, TableDocument
 from feedbax.dataset import Dataset
 from feedbax.contracts.member_stack import labelled_members
-from feedbax.dataset_sweep import dataset_entries, stack_dataset_members, stack_updates
+from feedbax.dataset_sweep import dataset_entries, renumbered, stack_dataset_members, stack_updates
 from feedbax.persistence.checkpoint_publication import checkpoint_series_members
 from feedbax.persistence.completion import read_bound_inputs, refused_error
 from feedbax.persistence.store_damage import Unreadable, opening
@@ -144,10 +144,14 @@ def _dataset_inputs(
     labels; or its one unlabelled member. An input not kept is read from `held`."""
     datasets = {}
     for role, members in bindings.items():
-        labelled = {member.key: member for member in labelled_members(request.inputs[role])}
-        inputs = [
-            (labelled[key], _open_member(store, items, stack, held)) for key, items in by_member(members).items()
-        ]
+        stated = request.inputs[role]
+        labelled = {
+            member.key: (label, member.numbers) for member, label in zip(stated, labelled_members(stated), strict=True)
+        }
+        inputs = []
+        for key, items in by_member(members).items():
+            label, numbers = labelled[key]
+            inputs.append((label, renumbered(_open_member(store, items, stack, held), numbers)))
         if reads_alone(request.kind, request.inputs[role]):
             ((_, datasets[role]),) = inputs
         else:

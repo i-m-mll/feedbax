@@ -275,6 +275,9 @@ class InputMember(ReferenceValue):
     key: Name = Field(default=ALONE_KEY, exclude_if=lambda key: key == ALONE_KEY)
     reference: ProductRef | ContentRef | BestRank | ConditionalProduct
     labels: dict[Name, MemberLabel] = Field(default_factory=dict, exclude_if=lambda labels: not labels)
+    numbers: tuple[Name, ...] = Field(default=(), exclude_if=lambda numbers: not numbers)
+    """This request's number for each step label the member's dataset numbers 1, 2, …, when they differ
+    (`step_numbers`)."""
 
 
 RequestInputs = dict[Name, tuple[InputMember, ...]]
@@ -296,7 +299,9 @@ def given(kind: RequestKind, members: Sequence[InputMember]) -> tuple[InputMembe
     if not reads_alone(kind, members):
         return tuple(members)
     (member,) = members
-    return (member if member.key == ALONE_KEY and not member.labels else InputMember(reference=member.reference),)
+    if member.key == ALONE_KEY and not member.labels:
+        return (member,)
+    return (InputMember(reference=member.reference, numbers=member.numbers),)
 
 EffectiveBindingId = Annotated[str, StringConstraints(pattern=r"^effective:[0-9a-f]{64}$")]
 

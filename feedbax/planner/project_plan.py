@@ -135,6 +135,7 @@ from feedbax.contracts.rollout import (
 )
 from feedbax.contracts.member_stack import shared_dataset_port
 from feedbax.contracts.rollout_dataset import UpdateAxis, rollout_update_axis
+from feedbax.contracts.step_numbers import StepNumbers
 from feedbax.contracts.project_sweep import (
     STEP_LABELS,
     StepLabel,
@@ -757,6 +758,15 @@ class PlannedElement:
     unopened: Mapping[str, Mapping[str, str]] = field(default_factory=dict, kw_only=True)
     """For each output that restricts an input, each field upstream of that input, with its label, that its job does
     not open: the output does not hold it, and a reader that names it is refused."""
+    numbers: StepNumbers = field(default_factory=dict, kw_only=True)
+    """The request's number for each step label's digest in ``names``, ``mapped``, ``entries`` and ``inputs``, which
+    hold the digests Plan compares by; its stored outputs hold the numbers."""
+
+    @property
+    def output_names(self) -> LabelNames:
+        """``names`` by the values the stored outputs hold."""
+        return {label: {self.numbers.get(value, value): name for value, name in names.items()}
+                for label, names in self.names.items()}
 
     @property
     def stack_key(self) -> str:

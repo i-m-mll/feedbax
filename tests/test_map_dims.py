@@ -228,7 +228,7 @@ def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(inline_host, p
                 axes = [stacking.index(dim) for dim in coords[label].dims]
                 spread = values.reshape([shape[axis] if axis in axes else 1 for axis in range(len(shape))])
                 return [
-                    element.names[label][value].key if label in element.names else value
+                    element.output_names[label][value].key if label in element.names else value
                     for value in np.broadcast_to(spread, shape).ravel().tolist()
                 ]
 
@@ -256,7 +256,7 @@ def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(inline_host, p
     ).receipt
     with open_stored_dataset(store, dataset_member(receipt.products["velocity"][0])) as data:
         stacked = data.descriptor.variables["parallel_velocity"].dims
-        names = align.names
+        names = align.output_names
         labels = list(zip(
             *(
                 [names[name][value].key for value in data.data(name).tolist()] if name in names

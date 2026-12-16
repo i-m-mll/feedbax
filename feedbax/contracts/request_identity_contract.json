@@ -1393,6 +1393,9 @@
       "labels": {
         "absent": {}
       },
+      "numbers": {
+        "absent": []
+      },
       "reference": {
         "families": [
           "best_rank",
