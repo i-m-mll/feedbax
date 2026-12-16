@@ -69,11 +69,16 @@ def row_names(
     return names
 
 
+def plain_row(row: str) -> bool:
+    """Whether ``@row`` reads plainly: the row's id holds no digest."""
+    return "==" not in row and not _GENERATED.search(row)
+
+
 def row_selector(
     row: str, axis_keys: Mapping[str, str], coordinates: Mapping[str, SweepCoordinate],
 ) -> Labels | None:
     """The selector that names a row whose id is not plain (it holds a digest), or None when ``@row`` reads plainly."""
-    if "==" not in row and not _GENERATED.search(row):
+    if plain_row(row):
         return None
     return tuple(
         (axis, coordinate_text(coordinates[axis]) if _GENERATED.fullmatch(key) and axis in coordinates else key)

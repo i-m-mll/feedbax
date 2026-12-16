@@ -40,27 +40,34 @@ from feedbax.planner.plan_requests import (
 from feedbax.contracts.project_resolution import ProjectDiagnostic
 from feedbax.contracts.project_sweep import DEFAULT_SWEEP_ROW
 from feedbax.contracts.result_address import (
-    AddressProblem, ResultAddress, ResultTarget, parse_labels, project_holders, row_names, row_selector, selects,
+    AddressProblem, ResultAddress, ResultTarget, parse_labels, plain_row, project_holders, row_names, row_selector,
+    selects,
 )
 from feedbax.contracts.stored_regions import StoredRegionResolver
 
 if TYPE_CHECKING:
     from feedbax.application.bundle import ApplicationRegistryBundle
+    from feedbax.contracts.refusal import RunNamer
 
 
 def _address(key: RunKey | ElementKey, plan: ProjectPlan) -> str:
     """The result's address as the commands take it: `card[/element][@row][:selector]`, then the variant when not the
     default. A row whose id is not plain is named by its coordinates in the selector, and a mapped request by its
-    member id."""
+    member id; one the plan no longer has, by its step alone."""
     run = run_key(key)
     row = plan.row(run)
     selector = row_selector(run.row, row.axis_keys, row.coordinates) if row is not None else None
     address = str(ResultTarget(
         run.step, key.name if isinstance(key, ElementKey) else None,
-        None if run.row == DEFAULT_SWEEP_ROW or selector is not None else run.row,
+        None if run.row == DEFAULT_SWEEP_ROW or selector is not None or not plain_row(run.row) else run.row,
         (*(selector or ()), *(parse_labels(key.member) if isinstance(key, ElementKey) and key.member else ())),
     ))
     return address if run.variant == DEFAULT_SWEEP_ROW else f"{address} --variant {run.variant}"
+
+
+def run_namer(plan: ProjectPlan) -> RunNamer:
+    """Each run named as `feedbax status` names it in ``plan``, which the command already holds: nothing compiles."""
+    return lambda place: _address(RunKey(place.variant or plan.variants[0], place.step or "", place.row or ""), plan)
 
 
 type _Targets = Mapping[str, tuple[ResultTarget, ...]] | None
@@ -367,7 +374,7 @@ def run_status(args: argparse.Namespace, output: CommandOutput, backend: Command
         print(f"feedbax status: no Host answers at {jobs.host.root}. Only results in the Store are shown.", file=output.stderr)
     named_problems: dict[tuple[str | None, str | None, str | None], list[str]] = defaultdict(list)
     for problem in view.window_map(variants=variants).problems:
-        named_problems[problem.at.variant, problem.at.step, problem.at.row].append(problem.text())
+        named_problems[problem.at.variant, problem.at.step, problem.at.row].append(problem.text(output.namer))
     output.write("ADDRESS\tROW\tSTATE\tREASON")
     selected: set[ResultTarget] = set()
     for row in view.status_rows():
