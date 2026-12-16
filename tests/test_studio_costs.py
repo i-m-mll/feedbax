@@ -833,8 +833,9 @@ def test_the_read_after_an_update_gives_way_before_each_result(tmp_path, monkeyp
         state.project_plan.read(PAIRS, revision=None)
         assert not gave_way, "a read that something asked for waits for nothing"
         read_again(state, PAIRS)
-        results = len(inline_host.jobs())
-    assert results and len(gave_way) >= results
+    results = steps = 4
+    between_steps = steps + 2
+    assert len(gave_way) >= between_steps + results
 
 
 def test_a_model_field_read_compiles_its_step_and_an_edit_that_asks_for_users_compiles_the_variants(tmp_path, monkeypatch):

@@ -43,7 +43,7 @@ test('an aborted page read reaches the backend as a disconnect, or not at all @s
  * The same, from the window of the desktop shell, whose webview is the system's WebKit. `FEEDBAX_STUDIO_SHELL` names a
  * fixture app: a staged build of the commit (`desktop/README.md`, "Fixtures"; `--signing-identity -` signs it ad hoc)
  * cloned to `~/.feedbax-fixtures/<name>/Feedbax Studio.app`, its own fixture home, with no installation. The shell is
- * opened in the background and its Service is `fixtures/shell_service.py`, which gives the shell this Studio's window,
+ * opened in the background and its Service is `shell_service.py`, which gives the shell this Studio's window,
  * whose home page holds and aborts the reads itself. Remove the fixture's folder afterwards.
  */
 test('an aborted page read reaches the backend as a disconnect, or not at all, in the desktop shell @slow', async ({ studio }) => {
@@ -55,7 +55,7 @@ test('an aborted page read reaches the backend as a disconnect, or not at all, i
     env: { PATH: '/usr/bin:/bin' },
   }).toString()) as { service_socket: string; release: string };
   const service = spawn(join(repo, '.venv', 'bin', 'python'), [
-    '-B', '-m', 'web.e2e.studio.fixtures.shell_service', '--socket', paths.service_socket, '--release', paths.release,
+    '-B', '-m', 'web.e2e.studio.shell_service', '--socket', paths.service_socket, '--release', paths.release,
     '--contents', contents, '--control', studio.control,
   ], { cwd: repo, stdio: 'inherit' });
   try {

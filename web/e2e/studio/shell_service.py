@@ -1,6 +1,6 @@
 """Stand in for the Service of a built desktop fixture, so that the fixture's shell opens a window onto a test Studio.
 
-``python -m web.e2e.studio.fixtures.shell_service --socket S --release R --contents C --control T`` listens on the
+``python -m web.e2e.studio.shell_service --socket S --release R --contents C --control T`` listens on the
 fixture's Service socket ``S``. It answers ``health`` as the Service of the release ``R`` installed at ``C`` does, and
 forwards every other request to the control socket ``T`` of a test's Studio, so that the shell's windows load that
 Studio's pages. It ends on SIGTERM.

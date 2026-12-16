@@ -18,6 +18,7 @@ from feedbax.web.api import jobs
 from feedbax.web.services.job_activity import HostEvent
 from feedbax.web.services.plan_step_events import PlanStepEvents
 from tests.support.event_stream import frames_of, frames_until
+from tests.support.hang import HANG_SECONDS
 
 
 _HOST = Cursor("host", 0)
@@ -164,7 +165,7 @@ def test_a_stream_whose_client_goes_leaves_no_task_pending():
             _app(journal), f"after={_id(opened)}&project=training-project", lambda frames: bool(frames),
         )
         left = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
-        _, pending = await asyncio.wait(left, timeout=5) if left else (set(), set())
+        _, pending = await asyncio.wait(left, timeout=HANG_SECONDS) if left else (set(), set())
         return len(pending)
 
     assert asyncio.run(run()) == 0
