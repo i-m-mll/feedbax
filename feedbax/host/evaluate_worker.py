@@ -43,6 +43,7 @@ from feedbax.persistence.store_damage import Unreadable, opening
 from feedbax.contracts.refusal import CannotRunRequest, Place, Refused
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import encode_dataset, hold_dataset, open_stored_dataset, publish_encoded
+from feedbax.persistence.evidence import release_job_staging
 from feedbax.host.evaluate_success import publish_evaluate
 from feedbax.host.publication import publish_result, published
 from feedbax.persistence.evaluation_subject import read_terminal_train_subject, terminal_train_provenance
@@ -879,10 +880,13 @@ def main(argv: Sequence[str]) -> int:
                     manifest.kind, manifest.id, manifest.model_dump_json(exclude_none=True).encode(),
                 )
                 receipt = JobReceipt(manifest_id=manifest.id, manifest_sha256=manifest_ref.object.sha256)
-                return receipt, publish_evaluate(
+                success = publish_evaluate(
                     store, request, receipt, attempt=job_id, binding=binding, target=delivery.target,
                     execution_evidence=evidence, predecessor=delivery.predecessor,
                 )
+                # The receipt now names what the job's live points staged, so their staged refs are let go.
+                release_job_staging(store, job_id)
+                return receipt, success
 
             receipt, success = publish_result(store, write)
         # The outputs the job made: its receipt also restates those of the result it adds to.
