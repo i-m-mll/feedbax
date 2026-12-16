@@ -1194,6 +1194,7 @@ export type FieldDescriptor = {
   "trial_time"?: TrialFigureTime | null;
   "inline_values"?: Array<JsonValue> | null;
   "stack_kind"?: StackCoordinateKind | null;
+  "levels"?: Array<string> | null;
   "step"?: StepLabel | null;
 };
 
@@ -12108,6 +12109,7 @@ export const FieldDescriptorSchema: z.ZodType<FieldDescriptor> = z.lazy(() =>
     "trial_time": z.union([TrialFigureTimeSchema, z.null()]).optional(),
     "inline_values": z.union([z.array(jsonValueSchema), z.null()]).optional(),
     "stack_kind": z.union([StackCoordinateKindSchema, z.null()]).optional(),
+    "levels": z.union([z.array(z.string()), z.null()]).optional(),
     "step": z.union([StepLabelSchema, z.null()]).optional(),
   }).strict()
 );

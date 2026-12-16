@@ -89,7 +89,9 @@ def bin_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -> Datase
             members = tuple(binned(np.asarray(field.inline_values, dtype=np.float64), parameters).tolist())
         except OperationParametersInvalid as refused:
             return refused.failures
-    named = FieldDescriptor(dims=field.dims, dtype="text", label=parameters.name, inline_values=members)
+    named = FieldDescriptor(
+        dims=field.dims, dtype="text", label=parameters.name, inline_values=members, levels=range_names(parameters),
+    )
     return port.model_copy(update={"variables": passed, "coordinates": {**port.coordinates, parameters.name: named}})
 
 
