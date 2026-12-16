@@ -13,7 +13,7 @@ test.use({ studioBackend: 'held' });
 // feed are no longer offered and a drop makes no wire; and a review sent for a run the saved revision's plan has yet to
 // name, so that the drag reviews the earlier revision's run and then again once the step compiles; and a wait on that run
 // that leaves the step to the compile session's own order.
-test('a wire dragged while its step compiles is reviewed once, for the run the step then names', async ({ page, request, studio }) => {
+test('a wire dragged while its step compiles is reviewed once, for the run the step then names', { tag: '@slow' }, async ({ page, request, studio }) => {
   const model = await newModel(page);
   const projectPath = `/api/projects/${new URL(page.url()).searchParams.get('project')!}`;
   const cell = await addFromLibrary(page, model, 'GRU');
