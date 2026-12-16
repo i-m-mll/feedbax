@@ -97,7 +97,7 @@ test('the epochs grid merges cells, draws an absent cell apart from a zero, reor
 
 // Catches a structure change the grid waits on the service's compile to draw (each change below is drawn while its
 // store is held), and a refused change that stays drawn once the service refuses it.
-test('structure changes are drawn before the service answers and a refused one is undone', async ({ page, request }) => {
+test('structure changes are drawn before the service answers and a refused one is undone', { tag: '@slow' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   const spans = async () => Object.values((await delayedReaches(request, projectPath))?.signals.target_pos?.cells ?? {})
     .map(({ first_epoch, last_epoch }) => [first_epoch, last_epoch]);

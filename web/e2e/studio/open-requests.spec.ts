@@ -54,7 +54,7 @@ test.beforeAll(async ({ studio }) => {
 });
 
 // Catches a window whose first click waits behind a read for each of the project's steps or results.
-test('opening a project sends the same requests whatever its size', async ({ page }) => {
+test('opening a project sends the same requests whatever its size', { tag: '@slow' }, async ({ page }) => {
   // A cold backend is still compiling when the first window draws, which adds a demand for the selected step and a
   // second read of the structure; each project is opened once before it is measured, so both are measured warm.
   for (const steps of sizes) await openingRequests(page, projects.get(steps)!);
@@ -68,7 +68,7 @@ test('opening a project sends the same requests whatever its size', async ({ pag
 });
 
 // Catches a window that reads the project's job event history as it opens, whose cost grows with every run made.
-test('opening a project reads no job event history, whatever its history', async ({ page }) => {
+test('opening a project reads no job event history, whatever its history', { tag: '@slow' }, async ({ page }) => {
   for (const steps of sizes) {
     const opened = await openingRequests(page, projects.get(steps)!);
     expect(opened.filter((request) => /\/events(\/|$)|\/api\/jobs\/[^/]+\/events/.test(request))).toEqual([]);
