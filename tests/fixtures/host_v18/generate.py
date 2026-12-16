@@ -284,6 +284,11 @@ def populate(db: sqlite3.Connection) -> None:
     f.event("t1b", PROJECT_A, "continued", {})
     f.event("e1", PROJECT_A, "evaluation_placement", {"location": "live", "reason": "within_budget"})
     f.event("e1", PROJECT_A, "dependency_bound", {"dependency_job_id": "t1", "checkpoint_selection": {"requested": [2, 4]}})
+    # An address whose request names no attempt: a submission answered from the Store with no job.
+    db.execute("INSERT INTO address_requests VALUES (?,?,?,?)", (PROJECT_A, ROOT[PROJECT_A], dump(["default", "answered", "default"]), eval_3))
+    # Progress events kept after their job ended: a stopped Train's, beside the ended Evaluates'.
+    for number in range(3):
+        f.event("t3", PROJECT_A, "progress", {"fraction": number / 3, "completed": number, "total": 3})
 
 
 def sql_dump(db: sqlite3.Connection) -> str:

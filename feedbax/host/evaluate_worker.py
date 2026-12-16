@@ -40,7 +40,7 @@ from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.persistence.completion import CompletionFileError, read_bound_inputs, refused_error
 from feedbax.persistence.store_damage import Unreadable, opening
-from feedbax.contracts.refusal import Refused
+from feedbax.contracts.refusal import CannotRunRequest, Place, Refused
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import encode_dataset, hold_dataset, open_stored_dataset, publish_encoded
 from feedbax.persistence.evidence import stage_outputs
@@ -880,10 +880,9 @@ def main(argv: Sequence[str]) -> int:
         receipt = JobReceipt(manifest_id=manifest.id, manifest_sha256=manifest_ref.object.sha256)
         return events.result(_Result("succeeded", receipt=receipt.model_dump(mode="json")))
     except CannotRun as error:
-        return events.result(_Result("failed", error={
-            "code": "cannot_run", "path": error.path, "phase": events.current_phase,
-            "message": str(error),
-        }))
+        return events.result(_Result("failed", error=CannotRunRequest(
+            detail=error.reason, at=Place(path=error.path),
+        ).model_dump(mode="json")))
     except (Refused, Unreadable) as error:
         return events.result(_Result("failed", error=refused_error(error)))
     except Exception as error:

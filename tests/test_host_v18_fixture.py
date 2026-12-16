@@ -51,7 +51,7 @@ def test_the_jobs_hold_an_error_from_each_writer_declared_and_undeclared(databas
         assert written <= codes, writer
     declared = declared_refusals()
     assert {code for code in codes if code in declared} >= {"checkout_removed", "output_unreadable", "project_missing"}
-    assert {code for code in codes if code not in declared} >= {"worker_exit", "worker_exception", "publication_failed"}
+    assert {code for code in codes if code not in declared} >= {"worker_exception"}
     assert database.execute("SELECT count(*) FROM jobs WHERE event_error IS NOT NULL").fetchone()[0] >= 1
     assert database.execute("SELECT count(*) FROM completion_rejections").fetchone()[0] >= 1
 
@@ -76,14 +76,17 @@ def test_the_tables_hold_rows_of_each_kind_the_step_reads(database):
     assert count("jobs WHERE state NOT IN ('queued', 'assigned', 'running', 'stopping') AND NOT EXISTS (SELECT 1 FROM records WHERE key = 'activity/seen/' || jobs.id)") >= 10
     assert max(column(database, "SELECT length(launch) FROM jobs")) > 30_000
     assert count("jobs WHERE store_id IS NULL") >= 1 and count("conversions") == 0
+    assert count("address_requests r WHERE NOT EXISTS (SELECT 1 FROM attempt_addresses a WHERE (a.project, a.root, a.address) = (r.project, r.root, r.address))") >= 1
+    ended_progress = "events JOIN jobs ON jobs.id = events.job WHERE events.kind = 'progress' AND jobs.request LIKE '{}:%' AND jobs.state = '{}'"
+    assert count(ended_progress.format("evaluate", "succeeded")) and count(ended_progress.format("train", "stopped"))
 
 
-def test_the_dump_loads_on_the_code_that_made_it(tmp_path):
+def test_the_dump_loads_and_keeps_every_job_not_from_before_a_conversion(tmp_path):
     host = Store(restored(tmp_path))
     with closing(host.db):
         jobs = host.jobs(project=None, request=None, job_id=None, include_launch=False)
     assert {job["state"] for job in jobs} == STATES
-    assert len(jobs) == 38
+    assert len(jobs) == 36
 
 
 def snapshot(directory: Path) -> dict[str, str]:
@@ -100,10 +103,10 @@ def test_the_census_reads_a_closed_record_without_creating_a_file_or_changing_on
 
 def test_the_census_reads_a_record_a_running_host_holds_open_without_changing_it(tmp_path, capsys):
     path = restored(tmp_path)
-    host = Store(path)
-    with closing(host.db):
-        host.db.execute("UPDATE jobs SET progress = ? WHERE id = 't4'", (json.dumps({"completed": 5}),))
-        host.db.commit()
+    with closing(sqlite3.connect(path)) as held:
+        held.execute("PRAGMA journal_mode=WAL")
+        held.execute("UPDATE jobs SET progress = ? WHERE id = 't4'", (json.dumps({"completed": 5}),))
+        held.commit()
         before = snapshot(tmp_path)
         assert any(name.endswith("-wal") for name in before)
         assert host_census.read(path) == 0

@@ -247,7 +247,7 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(inline_host, tm
         | {
             "id": "failed-attempt",
             "state": "failed",
-            "outcome": {"error": {"message": "Training stopped at the loss guard."}},
+            "outcome": {"error": {"code": "numerical_failure"}},
         }
     )
     after_failure = compare(JobStatus.SUCCEEDED)

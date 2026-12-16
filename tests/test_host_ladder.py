@@ -20,11 +20,15 @@ import sqlite3
 
 import pytest
 
+from pydantic import TypeAdapter
+
 from feedbax.contracts.canonical_json import canonical_json_v1_bytes
+from feedbax.contracts.jobs import JobFailure
 from feedbax.contracts.refusal import Refused
 from feedbax.host import frames, ladder, logs
 from feedbax.host.store import Store, jobs_written_to_store
 from feedbax.persistence.store_format import STORE_FORMAT
+from tests.support.host_v18 import restored as restored_v18
 
 FIXTURE = Path(__file__).parent / "fixtures" / "host_ladder"
 HOST = Path("local-home", "state", "host")
@@ -269,3 +273,31 @@ def test_held_outputs_are_emptied_and_an_evaluate_queued_under_the_earlier_launc
             (ORDINARY_EVALUATE,),
         ).fetchall()
         assert host.db.execute("SELECT count(*) FROM job_reads WHERE job=?", (ORDINARY_EVALUATE,)).fetchone()[0] == 0
+
+
+def test_step_19_deletes_the_rows_from_before_a_conversion_and_states_each_failure_as_a_record(tmp_path):
+    database = restored_v18(tmp_path)
+    host = Store(database)
+    with closing(host.db):
+        assert not host.db.execute("SELECT 1 FROM jobs WHERE id IN ('c1', 'c2')").fetchall()
+        assert not host.db.execute("SELECT 1 FROM events WHERE job IN ('c1', 'c2')").fetchall()
+        assert not host.db.execute("SELECT 1 FROM sqlite_master WHERE name='completion_rejections'").fetchall()
+        rows = {
+            row["id"]: row for row in host.db.execute(
+                "SELECT id, outcome, event_error FROM jobs WHERE json_type(outcome, '$.error') IS NOT NULL"
+            )
+        }
+        failures = {job: json.loads(row["outcome"])["error"] for job, row in rows.items()}
+        assert failures["e1c"] == {"code": "failed_before_conversion", "detail": "'NoneType' object has no attribute 'shape'"}
+        assert failures["w_cannot"] == {"code": "cannot_run", "at": {"path": "/steps/analyze/source"}, "detail": "No such source."}
+        assert failures["w_params"] == {"code": "operation_parameters_invalid", "detail": "window must be positive"}
+        assert failures["d_checkout"] == {"code": "checkout_removed", "path": "/fixture/checkout"}
+        assert failures["d_blocked"] == {"code": "output_unreadable", "producer": "t1", "output": "checkpoint"}
+        for job, code in (("t2", "worker_exit"), ("g_blocked", "dependency_ended"), ("d_stopped", "service_stopped"),
+                          ("l_launch", "worker_interrupted"), ("s_publication", "publication_failed")):
+            assert failures[job] == {"code": code}, job
+        failure = TypeAdapter(JobFailure)
+        for job, error in failures.items():
+            failure.validate_python(error)
+            assert "message" not in error, job
+        failure.validate_json(rows["s_events"]["event_error"])

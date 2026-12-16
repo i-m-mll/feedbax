@@ -56,16 +56,11 @@ class Refused:
     needed: int
     budget: int
 
-    def error(self) -> dict[str, str]:
+    def error(self) -> dict:
         """The failure a refused job reports, as its run's Problem."""
-        return {
-            "code": REFUSED_CODE,
-            "message": f"Needs {_size(self.needed)} of memory; Memory for runs is {_size(self.budget)}.",
-        }
+        from feedbax.contracts.jobs import MemoryExceedsBudget
 
-
-def _size(count: int) -> str:
-    return f"{count / GIB:.1f} GiB" if count >= GIB else f"{count / 2**20:.0f} MiB"
+        return MemoryExceedsBudget(needed=self.needed, budget=self.budget).model_dump(mode="json")
 
 
 @dataclass(frozen=True)

@@ -67,9 +67,11 @@ SERVER_TEXT_CODES = frozenset({
     "help_edit_refused", "replay_refused", "session_refused",
     "admission_changed", "checkpoint_unreadable", "collected_attempt_unreadable", "host_database_unconvertible",
     "runtime_unavailable", "store_unreadable",
+    "failed_before_conversion", "operation_parameters_invalid", "omitted_dataset_field", "run_not_confirmed",
+    "invalid_request", "preparation_failed", "compilation_failed", "incompatible_checkpoint",
 })
 """The codes whose text is still a sentence the server wrote. A code leaves this list when its sentence becomes
-parameters; no code joins it except one that passes on another record's sentence by the plan (a machine session's, a help edit's, a replay's, and the Host's Store reads)."""
+parameters; no code joins it except one that passes on another record's sentence by the plan (a machine session's, a help edit's, a replay's, and the Host's Store reads), and a job's failure that carried its sentence before failures were declared (the stored ones, and the sentences of a Train's and an Analyze's raise sites)."""
 
 
 def test_no_new_code_states_its_problem_in_server_text() -> None:

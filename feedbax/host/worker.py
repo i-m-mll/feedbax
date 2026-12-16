@@ -282,13 +282,7 @@ def _execute(
             append(
                 log,
                 "result",
-                {
-                    "outcome": "failed",
-                    "error": {
-                        "code": "session_expired",
-                        "message": "The venue session expired before the worker could start.",
-                    },
-                },
+                {"outcome": "failed", "error": {"code": "session_expired"}},
                 sync=True,
             )
             return 1
@@ -298,13 +292,7 @@ def _execute(
             append(
                 log,
                 "result",
-                {
-                    "outcome": "failed",
-                    "error": {
-                        "code": "worker_import_failed",
-                        "message": str(error),
-                    },
-                },
+                {"outcome": "failed", "error": {"code": "worker_import_failed"}},
                 sync=True,
             )
             return 1
@@ -317,19 +305,9 @@ def _execute(
             return int(entrypoint(argv[1:]) or 0)
         return _record_execution(message, recorder, log, entrypoint, argv[1:])
     except Exception as error:  # noqa: BLE001 -- foreign executor boundary
-        traceback.print_exc()
-        append(
-            log,
-            "result",
-            {
-                "outcome": "failed",
-                "error": {
-                    "code": "worker_exception",
-                    "message": str(error),
-                },
-            },
-            sync=True,
-        )
+        from feedbax.contracts.jobs import job_defect
+
+        append(log, "result", {"outcome": "failed", "error": job_defect(error, "the delivery")}, sync=True)
         return 1
 
 
@@ -352,8 +330,6 @@ def _record_execution(message, recorder, log: Path, entrypoint, argv) -> int:
                     raise
             return status
     except EnvironmentMismatch as error:
-        append(
-            log, "result", {"outcome": "failed", "error": {"code": "environment_lock_mismatch", "message": str(error)}},
-            sync=True,
-        )
+        print(error, file=sys.stderr)
+        append(log, "result", {"outcome": "failed", "error": {"code": "environment_lock_mismatch"}}, sync=True)
         return 1

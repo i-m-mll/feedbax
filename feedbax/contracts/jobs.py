@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from enum import StrEnum
+import secrets
+import sys
+import traceback
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -25,7 +28,7 @@ from feedbax.contracts.project_inputs import NonemptyText, ProjectName, StepRefe
 from feedbax.contracts.project_inputs import CheckpointRule
 from feedbax.contracts.project_sources import SourceKind, ValueSource
 from feedbax.contracts.project_sweep import SweepException
-from feedbax.contracts.refusal import AnyRefusal, ObjectInTrash
+from feedbax.contracts.refusal import AnyRefusal, Bytes, Key, ObjectInTrash, Refusal, ServerText, absent, defect_ref
 from feedbax.contracts.studio_place import StudioPlace
 from feedbax.contracts.studio_refinements import validate_cross_field_refinements
 from feedbax.contracts.trial_clock import TrialMeanSelection
@@ -68,13 +71,209 @@ class JobStatus(StrEnum):
     cannot be opened."""
 
 
-class JobError(StrictModel):
-    code: str
-    message: str
-    phase: str | None = None
-    path: str | None = None
-    guard: GuardViolation | None = Field(default=None, exclude_if=lambda value: value is None)
-    """The guard a ``guard_violated`` Train did not meet."""
+class JobDefect(StrictModel):
+    """A job that failed on a defect of Feedbax: the ref its cause was logged under, in the job's log or the Host's."""
+
+    defect: str
+
+
+type JobFailure = Annotated[JobDefect | AnyRefusal, Field(union_mode="left_to_right")]
+"""Why a job ended without its result: a declared refusal, or a defect."""
+
+
+def job_defect(error: BaseException, during: str) -> dict:
+    """A worker's failure for ``error``, a defect: its traceback goes to standard error, the job's log, under a new
+    ref, which is all the failure records."""
+    ref = secrets.token_hex(4)
+    print(f"Defect {ref} during {during}:", file=sys.stderr)
+    traceback.print_exception(error, file=sys.stderr)
+    sys.stderr.flush()
+    return {"defect": ref}
+
+
+def failure_text(failure: JobFailure) -> str:
+    """A job's failure as ``feedbax`` and a status's reason state it."""
+    from feedbax.contracts.train_guard import violation_sentence
+
+    match failure:
+        case JobDefect(defect=ref):
+            return f"A defect in Feedbax failed this run; the log has {ref}."
+        case GuardViolated(guard=guard):
+            return violation_sentence(guard)
+        case _:
+            return failure.text()
+
+
+def job_failed(refusal: Refusal, *, outcome: str = "failed") -> dict:
+    """The outcome of a job that ended with ``refusal``."""
+    return {"outcome": outcome, "error": refusal.model_dump(mode="json")}
+
+
+def host_defect(error: BaseException, during: str) -> dict:
+    """The Host's failure of a job for ``error``, a defect: its traceback goes to the Host's log under a new ref."""
+    return {"defect": defect_ref(error, during)}
+
+
+# The refusals a job ends with. Each is written by the workers, the launcher or the Host, and its record is stored as
+# the job's failure.
+
+
+class DependencyEnded(Refusal, code="dependency_ended", text="A run this waits for ended without its result."):
+    prerequisite: Key | None = absent()
+    """The job it waited for; none in a record from before it was named."""
+
+
+class WorkerSpawnFailed(Refusal, code="worker_spawn", text="The worker could not start.", kind="unavailable"):
+    pass
+
+
+class WorkerSignal(Refusal, code="worker_signal", text="The worker stopped on a signal.", kind="unavailable"):
+    pass
+
+
+class WorkerInterrupted(Refusal, code="worker_interrupted", text="The worker was interrupted.", kind="unavailable"):
+    pass
+
+
+class WorkerExited(Refusal, code="worker_exit", text="The worker exited with an error.", kind="unavailable"):
+    pass
+
+
+class WorkerResultMissing(
+    Refusal, code="worker_result_missing", text="The worker ended without reporting its result.", kind="unavailable",
+):
+    pass
+
+
+class WorkerLost(
+    Refusal, code="worker_lost", text="The worker ended without reporting how it ended.", kind="unavailable",
+):
+    pass
+
+
+class WorkerLaunchFailed(
+    Refusal, code="worker_launch_failed", text="The worker exited before it took the run.", kind="unavailable",
+):
+    pass
+
+
+class WorkerImportFailed(
+    Refusal, code="worker_import_failed", text="The project's packages could not be imported; the run's log has why.",
+):
+    pass
+
+
+class EnvironmentChanged(
+    Refusal, code="environment_lock_mismatch", text="The project's installed packages differ from its lock.",
+):
+    pass
+
+
+class ServiceStopped(Refusal, code="service_stopped", text="Studio's run service stopped.", kind="unavailable"):
+    pass
+
+
+class PublicationFailed(
+    Refusal, code="publication_failed", text="The result could not be saved.", kind="unavailable",
+):
+    pass
+
+
+class OperationParametersInvalid(Refusal, code="operation_parameters_invalid", text="{detail}"):
+    detail: ServerText
+
+
+class OmittedDatasetField(Refusal, code="omitted_dataset_field", text="{detail}"):
+    detail: ServerText
+
+
+class MemoryExceedsBudget(
+    Refusal, code="memory_exceeds_budget", text="Needs {needed} of memory; Memory for runs is {budget}.",
+):
+    needed: Bytes
+    budget: Bytes
+
+
+class GuardViolated(Refusal, code="guard_violated", text="A guard did not hold."):
+    guard: GuardViolation
+
+
+class InputDamaged(Refusal, code="dependency_corrupt", text="An input this run reads is damaged or has changed."):
+    pass
+
+
+class NumericalFailure(
+    Refusal, code="numerical_failure", text="A computed value became infinite or not a number.",
+):
+    pass
+
+
+class ExplicitRunRequired(Refusal, code="explicit_run_required", text="This run starts only when it is run itself."):
+    pass
+
+
+class RunNotConfirmed(Refusal, code="run_not_confirmed", text="Not confirmed to start: {reason}."):
+    reason: ServerText
+
+
+class ProducerUnassigned(
+    Refusal, code="producer_unassigned", text="The Train ended before this live Evaluate started.",
+    kind="unavailable",
+):
+    pass
+
+
+class NoResumableCheckpoint(
+    Refusal, code="no_resumable_checkpoint", text="The Train ended without a checkpoint to continue from.",
+):
+    pass
+
+
+class CheckpointsNotSaved(
+    Refusal, code="checkpoints_not_saved", text="The Train ended without saving updates {updates}.",
+):
+    updates: tuple[int, ...]
+
+
+class MetricMissing(
+    Refusal, code="metric_missing", text="The Train's result has no final value of the metric the rule reads.",
+):
+    pass
+
+
+class RequestInvalid(Refusal, code="invalid_request", text="{detail}"):
+    """A Train's request refused as it was bound."""
+
+    detail: ServerText
+
+
+class PreparationFailed(Refusal, code="preparation_failed", text="{detail}"):
+    """A Train's Model or Task refused as it was built."""
+
+    detail: ServerText
+
+
+class CompilationFailed(Refusal, code="compilation_failed", text="{detail}"):
+    detail: ServerText
+
+
+class CheckpointIncompatible(Refusal, code="incompatible_checkpoint", text="{detail}"):
+    """A checkpoint a Train starts from refused as it was restored."""
+
+    detail: ServerText
+
+
+PHASE_REFUSALS: dict[str, type[RequestInvalid | PreparationFailed | CompilationFailed | CheckpointIncompatible]] = {
+    "binding": RequestInvalid, "building": PreparationFailed, "compiling": CompilationFailed,
+    "restoring": CheckpointIncompatible,
+}
+"""The refusal of a ``ValueError`` a Train raises with its own sentence in each phase that checks its request."""
+
+
+class FailedBeforeConversion(Refusal, code="failed_before_conversion", text="{detail}"):
+    """A failure recorded before failures were declared, in the words it was recorded with."""
+
+    detail: ServerText
 
 
 class JobProgress(StrictModel):
@@ -1124,7 +1323,7 @@ class RunPodMachineAdded(StrictModel):
 
 class JobOutcome(StrictModel):
     outcome: Literal["succeeded", "stopped", "failed", "interrupted", "blocked", "not_chosen"]
-    error: JobError | None = None
+    error: JobFailure | None = None
     receipt: JobReceipt | None = None
     signal: int | None = None
     exit: int | None = None
@@ -1346,7 +1545,7 @@ class StudioJobStopRequest(StrictModel):
 class StudioJobStopItem(StrictModel):
     job_id: str
     job: StudioActivityJob | None = None
-    error: JobError | None = None
+    error: JobFailure | None = None
 
 
 class StudioJobResumeRequest(StrictModel):

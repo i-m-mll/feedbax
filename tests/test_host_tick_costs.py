@@ -200,7 +200,7 @@ def _reading_host(path, *, finished: int, launch_bytes: int, failed: int = 0) ->
             )
             store.db.execute("INSERT INTO job_reads(job, request) VALUES (?, 'request-made')", (f"attempt-{n}",))
             forget_superseded(store.db, "store", "request-attempted")
-            store.finished(store.get(f"attempt-{n}"), {"outcome": "failed", "error": {"code": "worker_exit", "message": ""}})
+            store.finished(store.get(f"attempt-{n}"), {"outcome": "failed", "error": {"code": "worker_exit"}})
     store.policy(compute=2)
     return store
 

@@ -45,7 +45,7 @@ def test_a_job_that_ends_without_success_releases_what_it_staged_and_unlinks_not
                 })),
             )
         host.finished(host.get("light"), {"outcome": "stopped"})
-        host.finished(host.get("evaluate"), {"outcome": "failed", "error": {"code": "x", "message": "x"}})
+        host.finished(host.get("evaluate"), {"outcome": "failed", "error": {"code": "worker_exit"}})
 
     remaining = sorted(path.name for path in (store.root / "refs" / "execution" / "staged").iterdir())
     assert remaining == ["evaluate-2", live_point_scope("evaluate-2", "tx-1")]

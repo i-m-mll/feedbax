@@ -28,9 +28,12 @@ from feedbax._secure_fs import directory_operation
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts import job_inputs
 from feedbax.contracts.execution_target import HostRuntime
+from feedbax.contracts.jobs import (
+    InputDamaged, ServiceStopped, WorkerLaunchFailed, WorkerLost, WorkerSpawnFailed, host_defect, job_failed,
+)
 from feedbax.contracts.refusal import (
-    AcceleratorUnavailable, CheckoutRemoved, CollectionDiffers, MessageTooLarge, ProtocolVersionDiffers, Refused, RootHeld, RunRecordDiskFull,
-    RuntimeOwnedElsewhere, RuntimeStopping, VenueBusy, VenueExpired, VenueFenceUnreadable, VenueUninitialized, defect_ref,
+    AcceleratorUnavailable, CheckoutRemoved, Place, CollectionDiffers, MessageTooLarge, ProtocolVersionDiffers, Refused, RootHeld, RunRecordDiskFull,
+    RuntimeOwnedElsewhere, RuntimeStopping, VenueBusy, VenueExpired, VenueFenceUnreadable, VenueUninitialized,
 )
 from feedbax.host.errors import defect_reply, refused_reply
 from feedbax.host import conversions, frames, jax_cache, live_evaluate, logs, memory
@@ -106,10 +109,6 @@ class Worker:
     job_id: str | None = None
     data: bytes = b""
     connected: bool = True
-
-
-def failure(code: str, message: str, *, outcome: str = "failed") -> dict:
-    return {"outcome": outcome, "error": {"code": code, "message": message}}
 
 
 def _missing_checkout(profile: dict) -> str | None:
@@ -743,11 +742,9 @@ class Host:
                     return
                 ended = self.store.ended_without(row, delivered.origins)
                 self.store.verify_delivered(row, delivered)
-        except CompletionFileError as error:
+        except CompletionFileError:
             with self.store.db:
-                self.store.finished(
-                    row, failure("dependency_corrupt", str(error), outcome="blocked")
-                )
+                self.store.finished(row, job_failed(InputDamaged(), outcome="blocked"))
             return
         except Unreadable as unreadable:
             with self.store.db:
@@ -755,9 +752,7 @@ class Host:
             return
         if ended is not None:
             with self.store.db:
-                self.store.finished(row, {"outcome": "blocked", "error": {
-                    "code": ended.code, "message": ended.text(), "path": "/inputs",
-                }})
+                self.store.finished(row, job_failed(ended.within(Place(path="/inputs")), outcome="blocked"))
             return
         if self.session is not None and not self.session.accepts_work:
             return
@@ -781,13 +776,14 @@ class Host:
         if worker is None:
             if (gone := _missing_checkout(profile)) is not None:
                 with self.store.db:
-                    self.store.finished(row, {"outcome": "failed", "error": refused_error(Refused(CheckoutRemoved(path=gone)))})
+                    self.store.finished(row, job_failed(CheckoutRemoved(path=gone)))
                 return
             try:
                 worker = self._spawn(key, profile)
             except OSError as error:
                 with self.store.db:
-                    self.store.finished(row, failure("worker_spawn", str(error)))
+                    _log.warning("The worker of job %s could not start: %s", row["id"], error)
+                    self.store.finished(row, job_failed(WorkerSpawnFailed()))
                 return
         delivery = row["delivery"] + 1
         paths = self._paths(row, delivery=delivery)
@@ -884,7 +880,7 @@ class Host:
                         raw = stream.readline(EVENT_LINE_LIMIT + 1)
                     if not raw:
                         break
-                    self._event_error(row, "Worker event exceeds size limit.")
+                    self._event_error(row, ValueError("Worker event exceeds size limit."))
                 elif not raw.endswith(b"\n"):
                     break
                 else:
@@ -919,7 +915,7 @@ class Host:
                             self._host_line(row, f"Store publication pending: {error}")
                         return True
                     except (KeyError, TypeError, ValueError) as error:
-                        self._event_error(row, str(error))
+                        self._event_error(row, error)
                 self.store.db.execute(
                     "UPDATE jobs SET event_offset=? WHERE id=?", (stream.tell(), row["id"])
                 )
@@ -930,9 +926,12 @@ class Host:
                 return True
         return False
 
-    def _event_error(self, row: sqlite3.Row, message: str) -> None:
-        self.store.db.execute("UPDATE jobs SET event_error=? WHERE id=?", (message, row["id"]))
-        self._host_line(row, message)
+    def _event_error(self, row: sqlite3.Row, error: Exception) -> None:
+        """Record that the worker of `row` wrote an event the Host cannot read, a defect, which fails a job that
+        reports success."""
+        failure = host_defect(error, f"reading an event of job {row['id']}")
+        self.store.db.execute("UPDATE jobs SET event_error=? WHERE id=?", (json.dumps(failure), row["id"]))
+        self._host_line(row, f"Defect {failure['defect']}: {error}")
 
     def _host_line(self, row: sqlite3.Row, line: str) -> None:
         """Append one of the Host's lines about a job to the log of its delivery."""
@@ -963,9 +962,7 @@ class Host:
                 revoked = json.loads(stream.readline())["kind"] == "revoked"
         if revoked:
             if row["stop_mode"] == "interrupt":
-                self.store.finished(row, failure(
-                    "service_stopped", "The background service stopped.", outcome="interrupted",
-                ))
+                self.store.finished(row, job_failed(ServiceStopped(), outcome="interrupted"))
             elif row["stop_mode"] is not None:
                 self.store.finished(row, {"outcome": "stopped"})
             elif recovering or row["delivery"] < 2:
@@ -974,10 +971,7 @@ class Host:
                     (row["id"],),
                 )
             else:
-                self.store.finished(
-                    row,
-                    failure("worker_launch_failed", "Worker exited before accepting its delivery."),
-                )
+                self.store.finished(row, job_failed(WorkerLaunchFailed()))
             return
         # A launcher can append its last event between our first read and the process check.
         if self._read_job_events(row, paths):
@@ -987,15 +981,9 @@ class Host:
             outcome = (
                 {"outcome": "stopped"}
                 if row["stop_mode"] == "force"
-                else failure(
-                    "service_stopped", "The background service stopped.", outcome="interrupted",
-                )
+                else job_failed(ServiceStopped(), outcome="interrupted")
                 if row["stop_mode"] == "interrupt"
-                else failure(
-                    "worker_lost",
-                    "Worker group disappeared without a terminal event.",
-                    outcome="interrupted",
-                )
+                else job_failed(WorkerLost(), outcome="interrupted")
             )
             self.store.finished(current, outcome)
 
@@ -1054,10 +1042,9 @@ class Host:
             except Exception as error:
                 if self._abandonment() is not None:
                     raise
-                ref = defect_ref(error, f"observing job {row['id']}")
                 with self.store.db:
                     self.store.finished(
-                        self.store.get(row["id"]), failure("host_defect", f"The Host failed following this job ({ref}).")
+                        self.store.get(row["id"]), {"outcome": "failed", "error": host_defect(error, f"observing job {row['id']}")},
                     )
         self._answer_claims()
         live = {row["id"] for row in self.store.active()}
