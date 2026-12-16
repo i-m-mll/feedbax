@@ -54,12 +54,20 @@ A Store is known outside itself by its id and its path together, and a Host's re
 
 ## Tests
 
-Tests are grouped by what they exercise. An in-process test has no mark. A test that starts a real Host, job worker, Studio server or other fresh process has `real_process`, with one sentence saying what must really happen. A test that compares a measured time with a budget has `timed`; these run one at a time after the other groups, and each budget states its measured floor. A test of the built wheel or an installed dependency has `distribution`. The Studio browser tests are in `web/`.
+Tests are grouped by what they exercise. An in-process test has no mark. A test that starts a real Host, job worker, Studio server or any other process that runs Python or JavaScript has `real_process`, with one sentence saying what must really happen. A tool that is not ours and runs none of our code (git, cp, a shell) may be run by an in-process test. A test that compares a measured cost with a budget has `timed`. It judges the instructions its processes retire, which another program's load does not change; it prints its wall time and does not judge it. These run one at a time after the other groups, and each budget states its measured floor and spread. A test of the built wheel or an installed dependency has `distribution`. The Studio browser tests are in `web/`.
 
 - While editing, run the tests you are working against: `make test T=<files or tests>`.
-- `make test` runs the in-process tests and the real-process and timed tests your branch changed. Run it once before a merge request.
-- After every merge, the develop run runs every group whole on develop. It keeps one urgent issue open for each cause of failure and closes it when the tests pass again. It tells the session that answers for the merge's request, which repairs or reverts the merge before other work; when no session can be told, it starts one.
+- `make test` runs the quick tests, the count tests, the tests your branch changed in every group, the costly in-process tests that name what your branch changed, and the Studio interface tests when the branch changes what the page reads. Run it before every merge request. A quick test is an in-process test that cost no more processor time in the last develop run than the limit in `scripts/test_costs.py`; the develop run records the costs, and nobody marks them. A count test has the mark `count` and runs whatever it costs.
+- `make test-all` runs the in-process tests whole. Run it once before the merge request of a branch that changes a stored form, a contract, or test support, or that changes more than one subsystem. After a correction, run the tests that failed and `make test`, not `make test-all` again.
+- After a merge, the develop run runs the quick tests, the count tests and the Studio interface tests on develop at once. It runs every group whole, with the whole browser suite, when develop has been still for ten minutes, or two hours after the oldest merge it has not covered. Timed tests run only on a quiet machine. It keeps one urgent issue open for each cause of failure and closes it when the tests pass again. It tells the session that answers for the merge's request, which repairs or reverts the merge before other work; when no session can be told, it starts one.
 - `make test-release` runs everything, including the `distribution` tests and the Studio browser tests. Run it for a release.
+- A test of how a result is read, kept, held or removed varies how the result came to be: made here or collected from a machine, by one attempt or several, in the current stored form or a converted one, on the Host that made it or another.
+- A change to a stored form, or to how a result is read, kept, held or removed, is checked by running a project through it before it merges. Comparing `feedbax status` before and after shows only that no request changed.
+
+## Defects
+
+- A fix names the fact that was wrong and every place that derives it, found by search. It leaves one place that derives it. A second place that stays is filed with the reason.
+- A fix covers every kind, route and state that reaches the code it changes, not only the one reported.
 
 ## Studio interface
 

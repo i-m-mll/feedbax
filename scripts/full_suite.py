@@ -15,7 +15,7 @@ import time
 import tomllib
 from typing import Any, Literal, Sequence
 
-from scripts import test_costs
+from scripts import changed_names, test_costs
 
 
 PROFILE_SCHEMA_ID = "feedbax.test-suite-profile"
@@ -424,16 +424,16 @@ def last_failed(repo_root: Path) -> list[str]:
     return sorted(test for test in failed if (repo_root / test.partition("::")[0]).is_file())
 
 
-def quick_tier(selection: dict[str, Any] | None, record_path: Path) -> list[str] | None:
-    """The in-process tests an affected run that reaches the whole group leaves out, as `test_costs.left_out` says,
-    keeping the tests the branch changed; None when the run leaves out nothing."""
-    if selection is None or selection["python"]["scope"] != "all":
+def quick_tier(selection: dict[str, Any] | None, record_path: Path, root: Path, base: str | None) -> list[str] | None:
+    """The in-process tests an affected run from `base` that reaches the whole group leaves out, as
+    `changed_names.left_out` says, keeping the tests the branch changed; None when the run leaves out nothing."""
+    if selection is None or base is None or selection["python"]["scope"] != "all":
         return None
     record = test_costs.read(record_path)
     if record is None:
         print(f"No test cost record at {record_path}: running the whole in-process group.")
         return None
-    out = test_costs.left_out(record, selection["python"]["changed"])
+    out = changed_names.left_out(record, selection["python"]["changed"], root, base, None)
     print(
         f"Quick tier: leaving out {len(out)} in-process tests that cost over {test_costs.QUICK_SECONDS} processor"
         f" seconds at {record['head'][:9]}; `make test-all` runs them."
@@ -503,6 +503,18 @@ def parse_args(argv: Sequence[str] | None) -> tuple[argparse.Namespace, list[str
     return namespace, pytest_args
 
 
+def named_tests(text: str, root: Path) -> list[str]:
+    """The test files and node ids in `text`, as `make test T=` gives them: a new one starts at each word that begins
+    with a path under `root`, so an id whose parameters hold spaces or shell characters needs no quoting."""
+    named: list[str] = []
+    for word in text.split():
+        if not named or (root / word.partition("::")[0]).exists():
+            named.append(word)
+        else:
+            named[-1] += f" {word}"
+    return named
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args, passthrough = parse_args(argv)
     repo_root = repo_root_from(Path.cwd())
@@ -513,13 +525,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     selection = (
         affected_test_selection(repo_root, args.affected_base) if args.affected_base else None
     )
-    named = args.affected_tests or (last_failed(repo_root) if args.failed else None)
+    named = (
+        named_tests(" ".join(args.affected_tests), repo_root)
+        if args.affected_tests
+        else (last_failed(repo_root) if args.failed else None)
+    )
     if args.failed and not named:
         print("No failed tests recorded")
         return 0
     if named:
         selection = {"python": {"scope": "selected", "tests": named, "reason": "", "changed": named}}
-    leave_out = None if args.whole else quick_tier(selection, test_costs.RECORD)
+    leave_out = None if args.whole else quick_tier(selection, test_costs.RECORD, repo_root, args.affected_base)
 
     if selection is not None and args.profile_json:
         raise ValueError("--profile-json profiles a whole run, not an affected run")
