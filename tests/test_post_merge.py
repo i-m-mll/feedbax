@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -15,6 +16,7 @@ from scripts import post_merge
 from tests.support.git_fixtures import git_repository, isolate_git
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
+from tests.support.process_groups import group_with_an_unreaped_member
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="kqueue process and directory events")
 
@@ -182,6 +184,14 @@ def test_a_command_ends_with_its_children_when_a_request_arrives(root, tmp_path)
     thread.join(HANG_SECONDS)
     assert results == [post_merge.Superseded()]
     wait_until(lambda: not _alive(pid))
+
+
+@pytest.mark.real_process("macOS itself must refuse to signal a group that holds only an exited, unreaped process.")
+def test_a_group_whose_last_process_has_exited_and_is_not_reaped_has_ended():
+    """Caught: a run that a later request replaced ended on the refusal ([issue:41a717d])."""
+    with group_with_an_unreaped_member() as leader:
+        post_merge._end_group(leader)
+        assert leader.returncode == -signal.SIGTERM
 
 
 JOB_SCRIPT = """
