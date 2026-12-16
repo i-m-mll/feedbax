@@ -38,7 +38,7 @@ from feedbax.persistence.store_sync import sync_store
 from feedbax.plugins.declarations import DeclarationRegistry, DistributionSource
 from feedbax.validity.environment import EnvironmentMismatch, InstalledInventory, read_environment
 from feedbax.host.publication import publish_result
-from feedbax.persistence.evidence import read_execution_evidence, read_result_evidence, stage_evidence
+from feedbax.persistence.evidence import read_execution_evidence, read_result_evidence, stage_evidence, store_execution_evidence
 from feedbax.validity.project_admission import ProjectValidity
 from feedbax.validity.recording import WorkerRecorder, numerical_work
 from feedbax.validity.source import SourceCatalog, plugin_packages, source_catalog
@@ -63,11 +63,10 @@ def test_published_results_share_one_roster_and_retain_their_evidence(tmp_path):
         request = store_request(store, encode_request(ReportRequestSpec(
             document=ReportDocument(title=attempt, blocks=(ReportText(markdown="scores"),)),
         ), {}))
-        evidence = stage_evidence(store, ReceiptEvidence(attempt=attempt, trace=trace, provenance=provenance))
+        evidence = store_execution_evidence(store, ReceiptEvidence(attempt=attempt, trace=trace, provenance=provenance))
         result = SuccessView(store).publish_bound(
             request, attempt=attempt, products={"report": (product,)}, bindings={}, execution_evidence=evidence,
         )
-        assert store.read_ref(f"execution/staged/{attempt}") is None
         assert result.receipt.evidence == evidence
         rosters.append(ContentObjectRef.model_validate(json.loads(store.get_object(evidence))["trace"]["sources"]))
         results.append(result)

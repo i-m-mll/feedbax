@@ -311,7 +311,7 @@ def test_worker_names_a_field_omitted_because_its_size_differs(tmp_path):
     """Plan may not know a size, so only the worker can tell a reader which rows differ."""
     error = _table_of_two_sizes(tmp_path)
     assert error["code"] == "omitted_dataset_field"
-    assert all(label in error["message"] for label in ("Test response", "Short test row", "Long test row"))
+    assert all(label in error["detail"] for label in ("Test response", "Short test row", "Long test row"))
 
 
 def test_a_light_job_whose_input_bytes_are_gone_ends_unreadable_naming_the_output(tmp_path):

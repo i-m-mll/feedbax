@@ -315,12 +315,18 @@ def _execute(
         return 1
 
 
+def _deliver(entrypoint, argv) -> int:
+    """Run ``entrypoint`` inside its delivery's scope, which enters this runner there, so that the delivery's code
+    evidence names the runner and what it imports on every delivery, whether the worker is fresh or warm."""
+    return int(entrypoint(argv) or 0)
+
+
 def _record_execution(message, recorder, log: Path, entrypoint, argv) -> int:
     from feedbax.validity.environment import EnvironmentMismatch
 
     try:
         with recorder.delivery(message["job_id"], Path(message["store_root"]), log.parent):
-            return int(entrypoint(argv) or 0)
+            return _deliver(entrypoint, argv)
     except EnvironmentMismatch as error:
         print(error, file=sys.stderr)
         append(log, "result", {"outcome": "failed", "error": {"code": "environment_lock_mismatch"}}, sync=True)
