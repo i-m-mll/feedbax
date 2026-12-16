@@ -81,3 +81,90 @@ def test_a_slope_states_the_units_of_y_over_x_where_both_are_read():
     result = _fit(metres_over_seconds, y="y", x="x", over="point")
     assert result.descriptor.variables["slope"].units == "m/s"
     assert result.descriptor.variables["intercept"].units == "m"
+
+
+def _counts(points: int, draws: int, seed: int = 3) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    counts = np.zeros((draws, points), dtype=np.int64)
+    counts[0] = 1
+    np.add.at(counts, (np.arange(1, draws)[:, None], rng.integers(0, points, (draws - 1, points))), 1)
+    counts[1] = 0
+    counts[1, :2] = 3
+    return counts
+
+
+def test_fit_with_counts_equals_fit_over_the_points_gathered():
+    """Caught: weights that differ from repeating a point, a NaN point counted, a draw of one distinct x given a
+    slope, or draws placed other than first."""
+    dataset, x, y = _dataset()
+    counts = _counts(x.shape[1], 30)
+    weighted = Dataset.from_arrays(
+        {name: Variable(dataset.data(name), dataset.descriptor.variables[name].dims, dtype="float") for name in ("y", "x")},
+        coords={
+            "group": Variable(np.array(["a", "b", "c"]), ("group",)),
+            "counts": Variable(counts, ("resample", "point"), dtype="int", counts="point"),
+        },
+        schema_id="tests.fit",
+    )
+    result = _fit(weighted, y="y", x="x", over="point")
+    assert result.descriptor.variables["slope"].dims == ("resample", "replicate", "group")
+    for draw in range(len(counts)):
+        members = np.repeat(np.arange(x.shape[1]), counts[draw])
+        gathered = Dataset.from_arrays(
+            {"y": Variable(y[..., members], ("replicate", "group", "point"), dtype="float"),
+             "x": Variable(x[..., members], ("group", "point"), dtype="float")},
+            schema_id="tests.fit",
+        )
+        expected = _fit(gathered, y="y", x="x", over="point")
+        for name in ("slope", "intercept", "count"):
+            np.testing.assert_allclose(result.data(name)[draw], expected.data(name), rtol=1e-9, atol=1e-12)
+
+
+def _held_out_reference(features, sign, fold, held, ridge):
+    """rlrmp3.responses.held_out_accuracy's fit for one fold, copied: the ridge weights and the prediction's offset."""
+    train = fold != held
+    mean = features[train].mean(0)
+    x = features[train] - mean
+    scale = np.trace(x.T @ x) / x.shape[1]
+    weights = np.linalg.solve(
+        x.T @ x + ridge * max(scale, 1e-12) * np.eye(x.shape[1]), x.T @ (sign[train] - sign[train].mean()),
+    )
+    return weights, sign[train].mean() - mean @ weights
+
+
+def test_ridge_on_each_fitting_part_equals_the_closed_form_of_held_out_accuracy():
+    """Caught: a penalty scaled other than by the features' mean centred sum of squares, a penalised intercept, or a
+    fold's held-out trials weighed in its fit."""
+    rng = np.random.default_rng(4)
+    trials, units, folds, ridge = 60, 12, 5, 0.1
+    sign = np.where(rng.random(trials) < 0.5, -1.0, 1.0)
+    features = rng.normal(size=(trials, units)) + 0.4 * sign[:, None] * rng.normal(size=units)
+    fold = np.empty(trials, dtype=int)
+    for value in (-1, 1):
+        members = np.flatnonzero(sign == value)
+        fold[members] = np.arange(members.size) % folds
+    fitting = (fold[None] != np.arange(folds)[:, None]).astype(np.int64)
+    dataset = Dataset.from_arrays(
+        {"sign": Variable(sign, ("trial",), dtype="float"), "hidden": Variable(features, ("trial", "unit"), dtype="float")},
+        coords={"fitting": Variable(fitting, ("fold", "trial"), dtype="int", counts="trial")},
+        schema_id="tests.fit",
+    )
+    result = _fit(dataset, y="sign", x="hidden", over="trial", method="ridge", features="unit", penalty=ridge)
+    assert result.descriptor.variables["coefficients"].dims == ("fold", "unit")
+    for held in range(folds):
+        weights, intercept = _held_out_reference(features, sign, fold, held, ridge)
+        np.testing.assert_allclose(result.data("coefficients")[held], weights, rtol=1e-9, atol=1e-12)
+        np.testing.assert_allclose(result.data("intercept")[held], intercept, rtol=1e-9, atol=1e-12)
+        assert result.data("count")[held] == (fold != held).sum()
+
+
+@pytest.mark.parametrize("settings", [
+    {"method": "ridge", "penalty": 0.1},
+    {"method": "ridge", "features": "point", "penalty": 0.1},
+    {"method": "ridge", "features": "group"},
+    {"penalty": 0.1},
+], ids=["no features", "features is over", "no penalty", "penalty on a line"])
+def test_ridge_settings_are_refused_where_they_do_not_make_a_ridge_map(settings):
+    dataset, _, _ = _dataset()
+    with pytest.raises(OperationParametersInvalid):
+        _fit(dataset, y="y", x="x", over="point", **settings)
