@@ -252,7 +252,7 @@ def test_kept_evidence_equals_evidence_read_from_nothing_after_every_kind_of_wri
         "succeed with a held output": hold,
         "reuse": lambda store: store.finished(store.get("reader-0"), {"outcome": "reused", "retained_attempt": "ended-0"}),
         "fail": lambda store: store.finished(store.get("reader-3"), {"outcome": "failed"}),
-        "dismiss": lambda store: store.record_put("activity/seen/reader-3", {"seen": True}),
+        "dismiss": lambda store: store.see(["reader-3"]),
         "release": release,
         "admit again": lambda store: job(store, "again", "evaluate:reader-3", "producer"),
         "submit a new job": submit("new", new("row-held-1", "evaluate:late-2")),

@@ -281,7 +281,7 @@ it('marks a job seen in every window', async () => {
   const second = await windowOf();
   const two = second.attach({ type: 'subscribe', projectId: 'training' });
   await settle();
-  two.send({ type: 'seen', jobId: 'train-1' });
+  two.send({ type: 'seen', jobIds: ['train-1'] });
   await settle();
-  for (const window of [one, two]) expect(window.received).toContainEqual({ type: 'seen', jobId: 'train-1' });
+  for (const window of [one, two]) expect(window.received).toContainEqual({ type: 'seen', jobIds: ['train-1'] });
 });

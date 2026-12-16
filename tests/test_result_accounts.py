@@ -264,7 +264,7 @@ def _activity(reports: _SavedReports, job: dict):
         jobs_snapshot=lambda **_: JobsSnapshot(cursor={"instance": "one", "position": 1}, jobs=[row]),
         record_get_many=lambda keys: {}, address_requests=lambda keys: {},
     )
-    (activity,) = JobService(host, new_application_registry_bundle()).activity_snapshot().rows
+    (activity,) = JobService(host, new_application_registry_bundle()).activity(None).rows
     return activity
 
 

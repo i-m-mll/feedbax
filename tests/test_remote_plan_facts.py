@@ -324,26 +324,15 @@ def test_a_window_reads_the_machines_only_while_it_shows_them(tmp_path):
         assert owner.asked == 1
 
 
-@pytest.mark.parametrize("machines", [True, False])
-def test_an_earlier_job_that_a_machine_continues_arrives_without_resume_where_the_machines_are_shown(tmp_path, machines):
-    """Caught: a job read after the first answer offers Resume again though the window, which shows the machines, was
-    told that a machine continues it; or a window that shows only this Mac asks the home backend for that."""
-    import asyncio
-    from contextlib import nullcontext
-
-    from fastapi import FastAPI
-
+def test_an_older_run_that_a_machine_continues_is_read_on_without_resume(tmp_path):
+    """Caught: a run read on after the first answer offers Resume again, though a machine continues it."""
     from feedbax.contracts.jobs import RemoteOpening, RemoteOpeningRow, StudioActivityJob
-    from feedbax.feeds import Journal
-    from feedbax.web.api import jobs
-    from feedbax.web.services.job_activity import EarlierRows
-    from tests.support.event_stream import frames_until, opened_at
 
     def stopped(name: str) -> StudioActivityJob:
         return StudioActivityJob(
             job_id=name, project_id=PROJECT, request_id=name, kind="train", run_key=name, stage_id="train",
             scenario_id="default", label=name, coordinates={}, status=JobStatus.STOPPED, submitted_at_ms=0,
-            ended_at_ms=1, allowed_actions=["resume"], can_resume=True, seen=True,
+            ended_at_ms=1, allowed_actions=["resume"], can_resume=True,
         )
 
     owner = CountedOwner((tmp_path,))
@@ -351,20 +340,8 @@ def test_an_earlier_job_that_a_machine_continues_arrives_without_resume_where_th
         session_id=uuid4(), project=PROJECT, store=str(tmp_path), profile="pod", continues="continued",
         rows=[RemoteOpeningRow.model_construct(status=JobStatus.STARTING, job_id="after", request_id="continued")],
     )]})
-    app = FastAPI()
-    app.include_router(jobs.router)
-    app.state.remote_runs = ProjectRemoteRuns(owner)
-    app.state.project_uses = SimpleNamespace(held=lambda folders: nullcontext())
-    app.state.journal = Journal("here", 8)
-    query = opened_at(app) + f"&project={PROJECT}" + ("&machines=true" if machines else "")
-    app.state.journal.append((), {"jobs:earlier": EarlierRows((stopped("continued"), stopped("ended")), {})})
-    frames = asyncio.run(frames_until(
-        app, query, lambda frames: any(frame.event == "earlier_jobs" for frame in frames),
-    ))
-    (sent,) = (frame.data for frame in frames if frame.event == "earlier_jobs")
-    resumes = {job["job_id"]: job["allowed_actions"] for job in sent["jobs"]}
-    assert resumes == {"continued": [] if machines else ["resume"], "ended": ["resume"]}
-    assert (owner.asked > 0) == machines
+    listed = ProjectRemoteRuns(owner).listed([stopped("continued"), stopped("ended")])
+    assert {job.job_id: job.allowed_actions for job in listed} == {"continued": [], "ended": ["resume"]}
 
 
 def test_records_of_an_earlier_release_are_brought_up_to_date_by_the_home_backend_asked_once(tmp_path):

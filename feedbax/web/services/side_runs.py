@@ -251,8 +251,8 @@ class SideRuns:
         return record
 
     def listing(self, project_id: str, step: str | None = None) -> list[StudioSideRun]:
-        """Each side run with the status and progress of its latest attempt, or Done when its request has a result
-        and it has no attempt. Compiles nothing."""
+        """Each side run with its attempts and the status and progress of its latest one, or Done when its request has
+        a result and it has no attempt. Compiles nothing."""
         records = self.records(project_id, step)
         if not records:
             return []
@@ -263,6 +263,9 @@ class SideRuns:
             project=project, store=text.store_path, requests={record.request_id for record in records},
             addresses=set(addresses.values()), project_root=text.root,
         )
+        rows = self.jobs.activity_rows([
+            attempt.job_id for address in addresses.values() for attempt in attempts.by_address.get(address, ())
+        ])
         shown = []
         for record in records:
             address = addresses[record.id]
@@ -278,6 +281,7 @@ class SideRuns:
                 job_id=latest.job_id if latest is not None and own else None,
                 allowed_actions=list(latest.allowed_actions) if latest is not None and own else [],
                 progress=latest.progress if latest is not None and own else None,
+                attempts=[rows[attempt.job_id] for attempt in own if attempt.job_id in rows],
             ))
         return shown
 

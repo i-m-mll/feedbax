@@ -393,7 +393,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
     assert jobs.admit_plan(folders, reviewed, run_keys=(child, prefix), token=token("chain")) == submitted
     prefix_resume = resume(jobs, reviewed, prefix_id, token=token("resume-prefix"), guards=no_guards)
     assert prefix_resume.actor == StudioSubmissionActor(client="studio")
-    attempts = {job.job_id: job for job in jobs.activity_snapshot().rows}
+    attempts = {job.job_id: job for job in jobs.activity(None).rows}
     assert attempts[prefix_id].actor == actor
     succeeded = wait_until(lambda: job_row(inline_host, prefix_resume.job_id, "succeeded"))
     producer = succeeded["outcome"]["completion"]

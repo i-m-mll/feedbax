@@ -469,10 +469,15 @@ def configure_side_run_parser(parser: argparse.ArgumentParser) -> None:
 def configure_jobs_parser(parser: argparse.ArgumentParser) -> None:
     commands = parser.add_subparsers(dest="jobs_command", required=True)
     dismiss = commands.add_parser(
-        "dismiss", help="Dismiss a finished job, as the Activity panel does, or a run whose machine opening failed.",
+        "dismiss",
+        help="Dismiss a finished job, or every finished job of the project, as Activity does, or a run whose machine "
+        "opening failed.",
     )
     dismissed = dismiss.add_mutually_exclusive_group(required=True)
     dismissed.add_argument("id", nargs="?", help="The job's id.")
+    dismissed.add_argument(
+        "--all", action="store_true", help="Dismiss every finished job of the project not yet dismissed (Dismiss All Runs).",
+    )
     dismissed.add_argument("--run", help="The run's name, as `feedbax run` takes it, whose machine opening failed.")
     dismiss.add_argument("--project-dir", type=Path, default=Path("."), help=_PROJECT_DIR_HELP)
     dismiss.add_argument(

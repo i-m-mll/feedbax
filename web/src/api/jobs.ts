@@ -1,6 +1,7 @@
 import { ApiRequestError, asApiRequestError, requestDone, requestJson, sentBody } from '@/api/request';
 import {
   parseContract,
+  type StudioActivityAfter,
   type StudioSideRunLaunch,
   type StudioSideRunRerun,
   type ContractName,
@@ -287,6 +288,30 @@ export function fetchStudioJobFrame(jobId: string, signal: AbortSignal) {
 /** The Activity of this Mac, and with `machines` that of the machines, read only while a window shows them. */
 export function fetchStudioJobs(signal: AbortSignal, machines = false) {
   return readContract(machines ? '/api/jobs?machines=true' : '/api/jobs', 'StudioJobSnapshot', signal);
+}
+
+/** The ended runs not yet seen that are older than `after`, as Activity shows them when it is scrolled to them. */
+export function fetchMoreStudioJobs(after: StudioActivityAfter, signal: AbortSignal, machines = false) {
+  const query = new URLSearchParams({ ended_at_ms: String(after.ended_at_ms), position: String(after.position) });
+  if (machines) query.set('machines', 'true');
+  return readContract(`/api/jobs/more?${query}`, 'StudioActivityRuns', signal);
+}
+
+/** The run `jobId` and the attempts it continues, oldest first. */
+export async function fetchStudioJobAttempts(jobId: string, signal: AbortSignal) {
+  const path = `/api/jobs/${encodeURIComponent(jobId)}/attempts`;
+  try {
+    const result = await requestJson(path, { cache: 'no-store', signal });
+    if (!Array.isArray(result)) throw new Error('Attempts must be a list');
+    return result.map((item) => parseContract('StudioActivityJob', item));
+  } catch (error) {
+    throw asApiRequestError(error, path);
+  }
+}
+
+/** Dismiss All Runs: every ended run not yet seen, of every project. */
+export function dismissAllStudioJobs() {
+  return writeContract('/api/jobs/dismiss-all', 'StudioRunsDismissed');
 }
 
 export async function warmStudioWorkers() {

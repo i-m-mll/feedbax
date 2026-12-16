@@ -49,7 +49,7 @@ from feedbax.contracts.job_inputs import (
 )
 from feedbax.host.deferred_reuse import DeferredAdmissions
 from feedbax.host.bindings import (
-    DISMISSED_PREFIX, bindings, forget_reads, forget_superseded, inputs as job_inputs, job_inputs as inputs_of, readers, record_reads,
+    bindings, forget_reads, forget_superseded, inputs as job_inputs, job_inputs as inputs_of, readers, record_reads,
 )
 from feedbax.host.held_outputs import HELD_DIRECTORY, HeldOutputs, held_requests, held_totals
 from feedbax.persistence.artifact_custody import content_object_relative_path
@@ -118,6 +118,7 @@ CREATE TABLE jobs (
     train_entry TEXT,
     submitted_at_ms INTEGER,
     ended_at_ms INTEGER,
+    seen_at_ms INTEGER,
     binding_sha256 TEXT,
     bound_inputs_sha256 TEXT,
     resumable INTEGER GENERATED ALWAYS AS (
@@ -126,6 +127,7 @@ CREATE TABLE jobs (
     before_conversion INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX jobs_by_end ON jobs(ended_at_ms);
+{ladder.SHOWN_JOBS.strip()}
 CREATE INDEX jobs_by_state ON jobs(state, slot, seq);
 CREATE INDEX jobs_by_continues ON jobs(continues, seq);
 CREATE INDEX jobs_by_collected_resume ON jobs(json_extract(launch, '$.payload.collected_resume'))
@@ -2024,6 +2026,7 @@ class Store:
         live_store_id: str | None = None,
         requests: list[str] | None = None,
         states: list[str] | None = None,
+        edges_of: list[str] | None = None,
     ) -> list[dict]:
         """Read what jobs answer, with their lifecycle times: one row for each job and request it answers, which
         states the job and, as ``request``, ``custody`` and ``answer``, that request, its custody and its own outcome
@@ -2032,7 +2035,8 @@ class Store:
         the one its launch names.
 
         With ``requests``, reads only the jobs that answer those requests, through ``job_requests_by_request``, as
-        SQLite may otherwise walk every live job; with ``states``, only the jobs in those states."""
+        SQLite may otherwise walk every live job; with ``states``, only the jobs in those states. With ``edges_of``, a
+        job's edges are read only when it is in one of those states."""
         conditions: list[str] = []
         params: list = []
         if project is not None:
@@ -2086,6 +2090,7 @@ class Store:
                     "worker_pid",
                     "submitted_at_ms",
                     "ended_at_ms",
+                    "seen_at_ms",
                 )
             }
             view.update(
@@ -2119,10 +2124,71 @@ class Store:
                         else {}
                     ),
                 }
-                for edge in self.db.execute("SELECT * FROM edges WHERE job=?", (row["id"],))
+                for edge in (
+                    self.db.execute("SELECT * FROM edges WHERE job=?", (row["id"],))
+                    if edges_of is None or row["state"] in edges_of else ()
+                )
             ]
             result.append(view)
         return result
+
+    def activity(self, *, project: str | None, after: list[int] | None, limit: int) -> dict:
+        """What Activity lists of ``project``, or of every project with none: the jobs that have not ended, unless
+        ``after`` is given, and the newest ``limit`` ended ones not seen, those ended before ``after`` (an `[ended_at_ms,
+        seq]`) when it is given. Each comes without its launch, and without its edges unless it is queued. With the
+        Host's cursor, and ``after`` to read on from while more remain. Reads only through `jobs_shown`, so it costs
+        what it returns."""
+        index, scope, params = (
+            ("jobs_shown_everywhere", "", []) if project is None else ("jobs_shown", "project=? AND", [project])
+        )
+        before = "AND (ended_at_ms, seq) < (?, ?)" if after is not None else ""
+        ended = self.db.execute(
+            f"""SELECT id, ended_at_ms, seq FROM jobs INDEXED BY {index}
+                WHERE {scope} seen_at_ms IS NULL AND ended_at_ms IS NOT NULL {before}
+                ORDER BY ended_at_ms DESC, seq DESC LIMIT ?""",
+            [*params, *(after or ()), limit + 1],
+        ).fetchall()
+        live = [] if after is not None else [job for (job,) in self.db.execute(
+            f"SELECT id FROM jobs INDEXED BY {index} WHERE {scope} seen_at_ms IS NULL AND ended_at_ms IS NULL", params,
+        )]
+        shown = ended[:limit]
+        ids = live + [row["id"] for row in shown]
+        jobs = self.jobs(
+            project=None, request=None, job_id=None, include_launch=False, job_ids=ids, edges_of=["queued"],
+        ) if ids else []
+        return {
+            "cursor": self.cursor(), "jobs": jobs,
+            "after": [shown[-1]["ended_at_ms"], shown[-1]["seq"]] if len(ended) > limit else None,
+        }
+
+    def see(self, job_ids: list[str]) -> list[str]:
+        """Mark seen each of the ended jobs ``job_ids`` not seen yet, which forgets what it read, each with a `seen`
+        event; the jobs marked."""
+        now = time.time()
+        with self.db:
+            marked = self.db.execute(
+                """UPDATE jobs SET seen_at_ms=? WHERE id IN (SELECT value FROM json_each(?))
+                   AND ended_at_ms IS NOT NULL AND seen_at_ms IS NULL RETURNING id, project""",
+                (int(now * 1000), dump(job_ids)),
+            ).fetchall()
+            for row in marked:
+                forget_reads(self.db, row["id"])
+                self.append(row, "seen", {}, now)
+        if marked:
+            self.held.changed = True
+        return [row["id"] for row in marked]
+
+    def see_all(self, project: str | None) -> list[str]:
+        """Mark seen every ended job of ``project``, or of every project with none, that is not seen yet; the jobs
+        marked."""
+        index, scope, params = (
+            ("jobs_shown_everywhere", "", []) if project is None else ("jobs_shown", "project=? AND", [project])
+        )
+        ids = [job for (job,) in self.db.execute(
+            f"SELECT id FROM jobs INDEXED BY {index} WHERE {scope} seen_at_ms IS NULL AND ended_at_ms IS NOT NULL",
+            params,
+        )]
+        return self.see(ids) if ids else []
 
     def events(self, after: HostCursor, projects: list[str], limit: int) -> dict:
         """The events after ``after`` of ``projects`` (all with none), at most ``limit`` and about 8 MiB of them, with
@@ -2664,10 +2730,6 @@ class Store:
     def record_put(self, key: str, value: dict) -> None:
         with self.db:
             self._write_record(key, value)
-            if key.startswith(DISMISSED_PREFIX):
-                forget_reads(self.db, key.removeprefix(DISMISSED_PREFIX))
-        if key.startswith(DISMISSED_PREFIX):
-            self.held.changed = True
 
     def _write_record(self, key: str, value: dict) -> None:
         self.db.execute(

@@ -87,21 +87,20 @@ it('enables Run with Changes on one run of a Train, Promote while its run exists
   expect(commands(ofChanged).dismissSideRun?.reason).toBeTruthy();
 });
 
-// Catches: while the latest attempt is still to come, commands that act on an older attempt the window holds, and one
-// that waits for an attempt that will not come.
-it('reads a side run by its listed attempt while that is still to come, and by the window\'s once it has it', () => {
-  const listed: StudioSideRun = { ...noted, status: 'stopped', job_id: 'job-2', allowed_actions: ['resume'] };
+// Catches: a side run whose attempts Activity no longer lists shown with none, commands that act on an older attempt
+// than the one listed, a row the window follows that loses to the listed one, and an attempt whose read failed taken
+// for no attempt.
+it('reads a side run by the attempts listed with it, and by the window\'s rows of them where it holds them', () => {
   const older: StudioActivityJob = { ...running(noted), status: 'failed', allowed_actions: [] };
-  const line = (jobs: StudioActivityJob[], earlier: number) =>
-    sideRunLines({ sideRuns: [listed], step, jobs, earlier, describe })[0];
-  expect(line([older], 3)).toMatchObject({ awaited: true, status: 'stopped', latest: { job_id: 'job-2', allowed_actions: ['resume'] } });
-  expect(line([older, { ...older, job_id: 'job-2', status: 'stopped', submitted_at_ms: 2, allowed_actions: ['resume'] }], 1))
-    .toMatchObject({ awaited: false, latest: { job_id: 'job-2' } });
-  expect(line([], 0)).toMatchObject({ awaited: false, latest: { job_id: 'job-2' } });
-  // Its read failed: it waits for nothing, though others are still to come.
-  const unread = { project_id: 'project', job_id: 'job-2', label: 'Train', reason: 'OSError()' };
-  expect(sideRunLines({ sideRuns: [listed], step, jobs: [older], unreadable: [unread], earlier: 3, describe })[0])
-    .toMatchObject({ awaited: false, unreadable: true, status: 'stopped', latest: { job_id: 'job-2' } });
+  const latest: StudioActivityJob = { ...older, job_id: 'job-2', status: 'stopped', submitted_at_ms: 2, allowed_actions: ['resume'] };
+  const listed: StudioSideRun = { ...noted, status: 'stopped', job_id: 'job-2', allowed_actions: ['resume'], attempts: [older, latest] };
+  const line = (jobs: StudioActivityJob[], sideRun = listed) => sideRunLines({ sideRuns: [sideRun], step, jobs, describe })[0];
+  expect(line([])).toMatchObject({ unreadable: false, status: 'stopped', latest: { job_id: 'job-2', allowed_actions: ['resume'] } });
+  expect(line([]).attempts.map(({ job_id }) => job_id)).toEqual([older.job_id, 'job-2']);
+  // The window follows the attempt, which has since been resumed elsewhere.
+  expect(line([{ ...latest, allowed_actions: [] }])).toMatchObject({ latest: { job_id: 'job-2', allowed_actions: [] } });
+  // Its read failed.
+  expect(line([], { ...listed, attempts: [older] })).toMatchObject({ unreadable: true, status: 'stopped', latest: { job_id: 'job-2' } });
   // A rerun the window follows is later than the attempt last listed.
-  expect(line([{ ...running(noted), job_id: 'job-3' }], 3)).toMatchObject({ awaited: false, status: 'running', latest: { job_id: 'job-3' } });
+  expect(line([{ ...running(noted), job_id: 'job-3', submitted_at_ms: 3 }])).toMatchObject({ status: 'running', latest: { job_id: 'job-3' } });
 });

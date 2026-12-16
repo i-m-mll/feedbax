@@ -83,7 +83,7 @@ const glyphs: Partial<Record<StudioCommandId, LucideIcon>> = {
 
 export type StudioCommandId = keyof typeof shortcuts | ProjectWindowView | AppearanceCommandId |
   'newStep' | 'newSweep' | 'useSet' | 'useSetInTrials' | 'duplicateStep' | 'editBaseRuns' | 'setBaseOptional' | 'duplicateRun' | 'export' | 'removeValue' | 'addEntry' | 'split' | 'merge' | 'saveSet' | 'inlineSet' | 'toField' | 'toSweep' | 'followRun' | 'openRun' | 'resume' | 'runAgain' | 'runUntil' | 'resumeUntil' | 'runWithChanges' | 'promoteSideRun' | 'dismissSideRun' | 'keepResult' | 'stopKeepingResult' | 'showKeep' | 'removeKeptResult' | 'recomputeResult' | 'restoreRemoval' | 'emptyTrash' | 'addGuard' | 'removeGuard' | 'forceStop' | 'activity' | 'problems' | 'retry' |
-  'pivot' | 'pin' | 'dismiss' | 'connectPorts' | 'group' | 'ungroup' | 'renameGroup' | 'moveGroup' | 'collapseGroup' | 'hideGroup' |
+  'pivot' | 'pin' | 'dismiss' | 'dismissAllRuns' | 'connectPorts' | 'group' | 'ungroup' | 'renameGroup' | 'moveGroup' | 'collapseGroup' | 'hideGroup' |
   'flip' | 'arrange' | 'enter' | 'collapseAll' | 'lock' | 'portTypes' | 'addDelay' | 'addHold' | 'addIntervention' | 'addProbe' | 'addWaypoint' | 'removeWaypoint' |
   'addText' | 'addFigure' | 'addTable' | 'editBlockRuns' | 'editRepeatLayout' | 'moveEarlier' | 'moveLater' | 'remove' |
   'isolateUpstream' | 'isolateDownstream' |

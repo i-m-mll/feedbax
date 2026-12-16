@@ -22,9 +22,6 @@ from feedbax.contracts.job_inputs import EdgeRow, Excluded, JobInputs, Pinned, d
 from feedbax.host.job_requests import operation_of, requests_column, sole_request
 from feedbax.host.protocol import LIGHT_ENTRYPOINT
 
-DISMISSED_PREFIX = "activity/seen/"
-"""The Host record that Dismiss writes for a settled job."""
-
 LIVE = "('queued','assigned','running','stopping')"
 """SQL: the states of a job that is queued or running."""
 

@@ -1034,6 +1034,23 @@ def _failure(error: object) -> dict:
     return FailedBeforeConversion(detail=message if isinstance(message, str) and message else str(code)).model_dump(mode="json")
 
 
+SHOWN_JOBS = """
+CREATE INDEX jobs_shown ON jobs(project, ended_at_ms, seq) WHERE seen_at_ms IS NULL;
+CREATE INDEX jobs_shown_everywhere ON jobs(ended_at_ms, seq) WHERE seen_at_ms IS NULL;
+"""
+"""The jobs Activity lists, of a project and of every project: those that have not ended (`ended_at_ms` is null) and
+the ended ones not seen, newest last."""
+
+_STEP_19_SEEN = f"""
+ALTER TABLE jobs ADD COLUMN seen_at_ms INTEGER;
+UPDATE jobs SET ended_at_ms = coalesce(submitted_at_ms, 0) WHERE ended_at_ms IS NULL AND state NOT IN {_LIVE};
+UPDATE jobs SET seen_at_ms = ended_at_ms
+WHERE ended_at_ms IS NOT NULL AND EXISTS (SELECT 1 FROM records WHERE key = 'activity/seen/' || jobs.id);
+DELETE FROM records WHERE key LIKE 'activity/seen/%' AND substr(key, 15) IN (SELECT id FROM jobs);
+{SHOWN_JOBS}
+"""
+
+
 def _step_19(db: sqlite3.Connection) -> None:
     """Delete the rows from before a Store's conversion, which every read hides, with every row that names them; then
     state each stored failure as a declared refusal or a defect (`_failure`), drop the record of rejected
@@ -1042,7 +1059,9 @@ def _step_19(db: sqlite3.Connection) -> None:
     each the attempt its job's id names, with the receipt its job's outcome named as that request's outcome and only
     there; name in each edge the one request of its parent, and in each blocked job's failure the request it waited
     for; state each light launch's request and what computes it as the one operation of its launch; and give
-    `job_reads` the items a job reads of each request, which a job admitted before states as all of them."""
+    `job_reads` the items a job reads of each request, which a job admitted before states as all of them; and state in
+    each ended job's row when it ended, and when it was seen for one marked seen, whose record goes; a record of a job
+    this Host does not hold, a machine's, stays."""
     (deleted,) = db.execute("SELECT count(*) FROM jobs WHERE before_conversion").fetchone()
     run_script(db, _STEP_19_BEFORE_CONVERSION)
     failures = db.execute(
@@ -1064,6 +1083,8 @@ def _step_19(db: sqlite3.Connection) -> None:
     if orphaned:
         raise ValueError(f"{orphaned} edges name a job the Host does not hold, whose request no edge can name.")
     run_script(db, _STEP_19_JOB_REQUESTS)
+    # A job's end and whether it was seen are its row's, so Activity reads only what it lists.
+    run_script(db, _STEP_19_SEEN)
     # What a job reads of each request is stated from its admission on; an earlier job reads all of it.
     db.execute("ALTER TABLE job_reads ADD COLUMN items TEXT")
     light = db.execute(

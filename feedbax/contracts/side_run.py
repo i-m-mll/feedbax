@@ -13,7 +13,9 @@ from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.jobs import JobAction, JobProgress, JobStatus, StudioJobSubmission, StudioSavedTrainKey, Token
+from feedbax.contracts.jobs import (
+    JobAction, JobProgress, JobStatus, StudioActivityJob, StudioJobSubmission, StudioSavedTrainKey, Token,
+)
 from feedbax.contracts.project import Sha256
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.project_sweep import PatchValue, SweepTarget
@@ -98,6 +100,8 @@ class StudioSideRun(StrictModel):
     allowed_actions: list[JobAction] = Field(default_factory=list, exclude_if=lambda value: not value)
     """What may be done with the attempt ``job_id``."""
     progress: JobProgress | None = Field(default=None, exclude_if=lambda value: value is None)
+    attempts: list[StudioActivityJob] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """Its attempts, oldest first, as Activity shows a run; one whose row cannot be read is left out."""
 
 
 class StudioSideRuns(StrictModel):

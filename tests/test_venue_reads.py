@@ -58,7 +58,7 @@ class _VenueHost:
     def notice(self, job: str, kind: str) -> None:
         self.position += 1
         self.notices.append({
-            "cursor": self.position, "job_id": job, "project": "p", "request": job, "kind": kind, "data": {}, "time": 0,
+            "cursor": self.position, "job_id": job, "project": "p", "requests": [job], "kind": kind, "data": {}, "time": 0,
         })
 
     def ping(self):
@@ -68,10 +68,11 @@ class _VenueHost:
         page = [event for event in self.notices if event["cursor"] > before["position"]]
         return {"cursor": {"instance": "stream", "position": self.position}, "events": page}
 
-    def jobs_snapshot(self, *, include_launch):
+    def jobs_snapshot(self, *, include_launch, job_ids=None):
+        self.reads.append(("rows", tuple(job_ids) if job_ids is not None else None))
         return {
             "cursor": {"instance": "stream", "position": self.position},
-            "jobs": [{"id": job, "state": state} for job, state in self.states.items()],
+            "jobs": [{"id": job, "state": state} for job, state in self.states.items() if job_ids is None or job in job_ids],
         }
 
     def job_frame(self, job_id):
@@ -107,7 +108,7 @@ def test_a_poll_keeps_the_frame_and_the_log_of_each_job_that_changed_with_one_re
     host.notice(TRAIN, "progress")
 
     session.poll()
-    assert sorted(host.reads) == [("frame", TRAIN), ("log", EVALUATE), ("log", TRAIN)]
+    assert sorted(host.reads) == [("frame", TRAIN), ("log", EVALUATE), ("log", TRAIN), ("rows", None)]
     assert session.history.frame(TRAIN) == FRAME
     assert session.history.frame(EVALUATE) is None
     assert _kept(session, TRAIN)["text"] == "epoch 1\n"
@@ -121,13 +122,15 @@ def test_a_poll_keeps_the_frame_and_the_log_of_each_job_that_changed_with_one_re
     host.states[EVALUATE] = "succeeded"
     host.notice(EVALUATE, "terminal")
     session.poll()
-    assert sorted(host.reads) == [("log", EVALUATE), ("log", TRAIN)]
+    assert sorted(host.reads) == [("log", EVALUATE), ("log", TRAIN), ("rows", (EVALUATE,))]
     assert session.history.log(TRAIN) == {"text": "epoch 1\nepoch 2\n", "start": 0, "end": 16}
     assert _kept(session, EVALUATE)["text"] == "évaluation\ndone\n"
 
-    # An ended job with no notice is not read again.
-    host.reads.clear()
+    # The Train ends, and once its notice is kept, an ended job with no notice is not read again.
     host.states[TRAIN] = "succeeded"
+    host.notice(TRAIN, "terminal")
+    session.poll()
+    host.reads.clear()
     session.poll()
     assert host.reads == []
 

@@ -1528,14 +1528,23 @@ class StudioCursor(StrictModel):
     position: int = Field(ge=0)
 
 
+class StudioActivityAfter(StrictModel):
+    """Where a read of the ended runs Activity lists continues: after the run that ended at ``ended_at_ms`` in the
+    Host's ``position``, newest first."""
+
+    ended_at_ms: int
+    position: int
+
+
 class StudioJobSnapshot(StrictModel):
+    """What Activity lists: the runs that have not ended, the newest ended ones not yet seen, and every run an event
+    told of since; with where a read of more ended ones continues while more remain."""
+
     jobs: list[StudioActivityJob]
     unreadable: list[StudioUnreadableJob]
     cursor: StudioCursor
     """The backend's cursor, taken before the rows were read: they hold every change up to it."""
-    earlier: int = Field(default=0, ge=0, exclude_if=lambda value: not value)
-    """How many ended, seen jobs are still to come: ``jobs`` holds the others, and these follow as ``earlier_jobs``
-    frames of the event stream."""
+    after: StudioActivityAfter | None = Field(default=None, exclude_if=lambda value: value is None)
     sessions: list[StudioLocalSession | StudioRemoteSession]
     remote_version: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     machine_catalog_version: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
@@ -1544,14 +1553,18 @@ class StudioJobSnapshot(StrictModel):
     runpod: RunPodAccount | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-class StudioEarlierJobs(StrictModel):
-    """Ended, seen jobs read after the first answer, in the order a snapshot lists them, before every job it held."""
+class StudioActivityRuns(StrictModel):
+    """More of the ended runs Activity lists, older than those a window holds."""
 
     jobs: list[StudioActivityJob]
     unreadable: list[StudioUnreadableJob]
-    """Those whose read failed, which are read again after the next snapshot."""
-    earlier: int = Field(ge=0)
-    """How many are still to come."""
+    after: StudioActivityAfter | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class StudioRunsDismissed(StrictModel):
+    """The runs Dismiss All Runs marked seen."""
+
+    job_ids: list[str]
 
 
 class StudioSubmissionItem(StrictModel):
