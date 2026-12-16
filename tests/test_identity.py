@@ -16,6 +16,7 @@ from feedbax.contracts.base import SharedModel
 from feedbax.contracts.canonical_json import CanonicalJsonError, CanonicalJsonErrorCode
 from feedbax.contracts.identity import NoContent, content_digest, content_key, freeze_json, read_payload
 from feedbax.planner.compile_counts import counting
+from tests.support.hang import HANG_SECONDS
 
 
 class _Frozen(BaseModel):
@@ -174,7 +175,7 @@ def test_a_dataclass_is_named_by_its_class_and_its_members_types_and_values_in_e
     for seed in "12":
         told = subprocess.run(
             [sys.executable, "-c", "__name__ = 'keyed'\n" + _KEYED + "print(*map(content_digest, VALUES))"],
-            env=os.environ | {"PYTHONHASHSEED": seed}, capture_output=True, text=True, check=True, timeout=60,
+            env=os.environ | {"PYTHONHASHSEED": seed}, capture_output=True, text=True, check=True, timeout=HANG_SECONDS,
         )
         assert told.stdout.split() == names
 

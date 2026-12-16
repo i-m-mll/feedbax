@@ -12,6 +12,7 @@ import pytest
 from feedbax import kept_values
 from feedbax.contracts.base import SharedModel, StrictModel
 from feedbax.kept_values import KeptValues
+from tests.support.hang import HANG_SECONDS
 from tests.support.kept_values import kept_groups
 
 
@@ -155,7 +156,7 @@ def test_a_process_that_ends_inside_a_write_leaves_what_was_there(tmp_path):
     _write(KeptValues(tmp_path / "kept"), {"a": earlier})
     ended = subprocess.run(
         [sys.executable, "-c", _ENDS, str(tmp_path / "kept")], cwd=Path(__file__).parents[1],
-        env=os.environ | {"PYTHONPATH": str(Path(__file__).parents[1])}, timeout=60,
+        env=os.environ | {"PYTHONPATH": str(Path(__file__).parents[1])}, timeout=HANG_SECONDS,
     )
     assert ended.returncode == 9
     assert _read(tmp_path / "kept", "a") == earlier
