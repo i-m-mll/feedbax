@@ -7,12 +7,12 @@ const module = 'web.e2e.studio.fixtures.populated';
 const quiet = 1_000;
 
 /**
- * What the page at `project` sends the Service as it opens, each distinct request once, as its method and its path
- * within the project. A read repeated with the same query is not counted again: whether the page reads again after its
- * event connection opens depends on timing, not size.
+ * What the page at `project` sends the Service as it opens, each distinct method and path within the project once. A
+ * read repeated, with its query or another, is not counted again: whether the page reads again after its event
+ * connection opens, or after a check it hears during its first read, depends on timing, not size.
  */
 async function openingRequests(page: Page, project: string) {
-  const sent = new Map<string, string>();
+  const sent = new Set<string>();
   const waiting = new Set<Request>();
   let planned = false;
   let last = performance.now();
@@ -20,7 +20,7 @@ async function openingRequests(page: Page, project: string) {
     const { pathname } = new URL(request.url());
     // The event streams stay open for as long as the window does.
     if (!pathname.startsWith('/api/') || pathname === '/api/events') return;
-    sent.set(`${request.method()} ${request.url()}`, `${request.method()} ${pathname.replace(project, ':project')}`);
+    sent.add(`${request.method()} ${pathname.replace(project, ':project')}`);
     waiting.add(request);
     last = performance.now();
   };
@@ -37,7 +37,7 @@ async function openingRequests(page: Page, project: string) {
   page.off('request', start);
   page.off('requestfinished', end);
   page.off('requestfailed', end);
-  return [...sent.values()].sort();
+  return [...sent].sort();
 }
 
 const sizes = [5, 40];
@@ -54,7 +54,7 @@ test.beforeAll(async ({ studio }) => {
 });
 
 // Catches a window whose first click waits behind a read for each of the project's steps or results.
-test('opening a project sends the same requests whatever its size', async ({ page }) => {
+test('opening a project sends the same requests whatever its size', { tag: '@slow' }, async ({ page }) => {
   // A cold backend is still compiling when the first window draws, which adds a demand for the selected step and a
   // second read of the structure; each project is opened once before it is measured, so both are measured warm.
   for (const steps of sizes) await openingRequests(page, projects.get(steps)!);
@@ -68,7 +68,7 @@ test('opening a project sends the same requests whatever its size', async ({ pag
 });
 
 // Catches a window that reads the project's job event history as it opens, whose cost grows with every run made.
-test('opening a project reads no job event history, whatever its history', async ({ page }) => {
+test('opening a project reads no job event history, whatever its history', { tag: '@slow' }, async ({ page }) => {
   for (const steps of sizes) {
     const opened = await openingRequests(page, projects.get(steps)!);
     expect(opened.filter((request) => /\/events(\/|$)|\/api\/jobs\/[^/]+\/events/.test(request))).toEqual([]);

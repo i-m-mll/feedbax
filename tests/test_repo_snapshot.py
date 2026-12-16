@@ -350,6 +350,7 @@ def _reap_sealed_entry(staging_root: Path, *, keep: int = 0) -> None:
     subprocess.run(["chmod", "-R", "a-w", staging_root], check=True)
 
 
+@pytest.mark.real_process("Concurrent sealer processes of identical content must all succeed.")
 def test_concurrent_sealers_of_identical_content_all_succeed(tmp_path: Path) -> None:
     template = _bulky_repo(tmp_path / "template")
     sources = []
@@ -376,6 +377,7 @@ def test_concurrent_sealers_of_identical_content_all_succeed(tmp_path: Path) -> 
     )
 
 
+@pytest.mark.real_process("Concurrent sealer processes must repair a reaped cache entry.")
 def test_concurrent_sealers_repair_a_reaped_cache_entry(tmp_path: Path) -> None:
     template = _bulky_repo(tmp_path / "template")
     sources = []

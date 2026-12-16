@@ -16,7 +16,7 @@ from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.contracts.expression_text import parse_stored_expression
 from feedbax.contracts.expression_units import canonical_unit, unit_of
 from feedbax.contracts.expression_values import (
-    RESERVED_NAMES, CallValue, DrawValue, Level, ScopedValue, Site, ValueBase, ValueType, walk,
+    RESERVED_NAMES, CallValue, DrawValue, Expression, Level, NameValue, ScopedValue, Site, ValueBase, ValueType, walk,
 )
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, ReadsAcross, carried_coordinates
 from feedbax.contracts.retained_state import sampled_quantity
@@ -29,7 +29,7 @@ from feedbax.expression_builtins import builtin_functions
 _STATIC = {"feedbax": {"static": True}}
 _SCHEMA = "feedbax.analysis.compute.v1"
 _DATASET = "dataset"
-_BASES = {"float": ValueBase.REAL, "int": ValueBase.INTEGER, "bool": ValueBase.BOOLEAN}
+_BASES = {"float": ValueBase.REAL, "int": ValueBase.INTEGER, "bool": ValueBase.BOOLEAN, "text": ValueBase.TEXT}
 _DTYPES = {ValueBase.REAL: np.float64, ValueBase.INTEGER: np.int64, ValueBase.BOOLEAN: np.bool_}
 
 
@@ -117,6 +117,15 @@ def _size(dim: str, port: DatasetPort) -> int | None:
     return None
 
 
+def _compared(tree: Expression) -> frozenset[str]:
+    """The names a formula compares with ``==`` or ``!=``."""
+    return frozenset(
+        arg.reference for _, node in walk(tree)
+        if isinstance(node, CallValue) and node.function in ("eq", "ne")
+        for arg in node.args if isinstance(arg, NameValue)
+    )
+
+
 def _formula_reads(text: str) -> frozenset[str] | None:
     parsed = parse_stored_expression(text)
     return None if isinstance(parsed, tuple) else references(parsed.value) - RESERVED_NAMES
@@ -181,6 +190,8 @@ def _formulas(
             port = ports[role]
             field = port.variables.get(key) or port.coordinates.get(key)
             if field is None:
+                if ref in _compared(tree):
+                    return (_failure(name, f'The input has no field {key}. Text is written in double quotes: "{key}".'),)
                 return (_failure(name, f"The input has no field {key}."),)
             label = field.label or ref
             base = _BASES.get(field.dtype) if field.dtype is not None else None
@@ -201,7 +212,7 @@ def _formulas(
             if member:
                 frames.add(field.frame)
         site = Site(
-            finest=Level.RUN, structural=True,
+            finest=Level.RUN, structural=True, analysis=True,
             names=tuple(ScopedValue(id=ref, name=ref, type=kind, level=Level.RUN) for ref, kind in types.items()),
         )
         checked = check(tree, site, functions)
@@ -211,6 +222,8 @@ def _formulas(
         if isinstance(evaluate, tuple):
             return tuple(_failure(name, problem.reason) for problem in evaluate)
         kind = checked.root.type
+        if kind.base is ValueBase.TEXT:
+            return (_failure(name, "A formula gives a number or a boolean, not text."),)
         widest = sorted(reads.values(), key=lambda read: len(read.dims) - len(read.member), reverse=True)
         batch = tuple(dict.fromkeys(dim for read in widest for dim in read.dims if dim not in read.member))
         member = next(

@@ -40,6 +40,7 @@ from feedbax.contracts.expression_registry import (
 _BOOL = ValueBase.BOOLEAN
 _INT = ValueBase.INTEGER
 _REAL = ValueBase.REAL
+_TEXT = ValueBase.TEXT
 _SHAPE = FunctionClass.SHAPE
 _DRAW = FunctionClass.DRAW
 _PENALTY = FunctionClass.PENALTY
@@ -225,6 +226,13 @@ def _where(
 def _equality(
     operation: str, args: tuple[ValueType, ...], kwargs: Mapping[str, ValueType]
 ) -> ValueType | SignatureError:
+    texts = [arg.base == _TEXT for arg in args]
+    if any(texts):
+        if not all(texts):
+            return _on_argument(_type("Text is compared only with text."), texts.index(False))
+        if len({arg.shape for arg in args if arg.shape}) > 1:
+            return _type("Argument shapes differ.")
+        return ValueType(base=_BOOL, shape=next((arg.shape for arg in args if arg.shape), ()))
     return _elementwise(
         args, kwargs, base=_BOOL, boolean=all(arg.base == _BOOL for arg in args), operation=operation,
     )
@@ -399,6 +407,18 @@ def _real_operation(op: str, context: CallContext, value):
 def _pi(context: CallContext):
     xp = context.xp
     return xp.asarray(xp.pi, dtype=float)
+
+
+def _nan(context: CallContext):
+    xp = context.xp
+    return xp.asarray(xp.nan, dtype=float)
+
+
+def _isnan_type(args: tuple[ValueType, ...], _kwargs: Mapping[str, ValueType]) -> ValueType | SignatureError:
+    (value,) = args
+    if value.base not in (_REAL, _INT):
+        return _on_argument(_type("Expected a numeric argument."), 0)
+    return ValueType(base=_BOOL, shape=value.shape)
 
 
 def _power(context: CallContext, base, exponent):
@@ -1023,6 +1043,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
         variadic_parameter=None,
         density=None,
         nominal=None,
+        analysis=False,
     ):
         minimum, maximum = count if isinstance(count, tuple) else (count, count)
         if signature is None:
@@ -1049,6 +1070,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
                     stateful=initial_state is not None,
                     requires_period=requires_period,
                     reset=reset,
+                    analysis=analysis,
                 ),
                 infer,
                 evaluate,
@@ -1224,6 +1246,11 @@ def register_builtins(registry: FunctionRegistry) -> None:
             label=label,
         )
     add("pi", (), 0, lambda _args, _kwargs: ValueType(base=_REAL), _pi, result_dimensions=lambda _: DIMENSIONLESS, label="Pi")
+    # NaN has no unit of its own: like a number written without one, it takes the unit of the value beside it.
+    add("nan", (), 0, lambda _args, _kwargs: ValueType(base=_REAL), _nan, result_dimensions=lambda _: None,
+        analysis=True, label="Not a number")
+    add("isnan", value, 1, _isnan_type, partial(_operation, "isnan"), result_dimensions=lambda _: DIMENSIONLESS,
+        analysis=True, label="Is not a number")
     for name, label, operator, angle, result in (
         ("exp", "Exponential", "exp", False, DIMENSIONLESS),
         ("log", "Natural logarithm", "log", False, DIMENSIONLESS),

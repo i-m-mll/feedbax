@@ -52,6 +52,7 @@ def test_environment_declares_one_uv(tmp_path, uv_source):
         _environment(tmp_path, **uv_source)
 
 
+@pytest.mark.real_process("The venue's staging script must really fetch and run the exact uv.")
 def test_venue_fetches_and_runs_exact_uv(tmp_path):
     executable = shutil.which("uv")
     if executable is None:

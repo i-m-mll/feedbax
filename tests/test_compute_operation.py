@@ -33,10 +33,11 @@ _SIZE = _rng.choice([1.0, 2.0, 4.0], size=_T)
 _START = _rng.choice([0.05, 0.15, 0.4], size=_T)
 _UNDELAYED = _rng.random(_T) < 0.5
 _GAIN = _rng.uniform(0.5, 1.5, size=_R)
+_ENTRY = _rng.choice(["push", "kick", "sensed-velocity"], size=_T)
 
 
 def _field(array, dims, **metadata) -> Variable:
-    descriptor = FieldDescriptor(dims=dims, dtype={"f": "float", "b": "bool"}[array.dtype.kind], **metadata)
+    descriptor = FieldDescriptor(dims=dims, dtype={"f": "float", "b": "bool", "U": "text"}[array.dtype.kind], **metadata)
     return Variable.from_field(array, descriptor, dims)
 
 
@@ -47,7 +48,9 @@ _ROLLOUTS = Dataset.from_arrays({
     "size": _field(_SIZE, ("trial",), units="cm"),
     "start": _field(_START, ("trial",), units="s"),
     "undelayed": _field(_UNDELAYED, ("trial",)),
-}, coords={"trial": _field(np.arange(_T, dtype=float), ("trial",))}, schema_id="tests.rollouts")
+}, coords={
+    "trial": _field(np.arange(_T, dtype=float), ("trial",)), "entry": _field(_ENTRY, ("trial",)),
+}, schema_id="tests.rollouts")
 _GAINS = Dataset.from_arrays({"gain": _field(_GAIN, ("replicate",))}, schema_id="tests.gains")
 
 
@@ -73,6 +76,9 @@ def test_formulas_equal_the_arithmetic_written_out(tmp_path):
         "across": "cross(direction, velocity)",
         "go": "start + where(undelayed, 0 s, 0.06 s)",
         "scaled": "speed * g",
+        "masked": 'where(entry == "push" or entry != "kick" and size > 1 cm, speed, nan)',
+        "unmasked": "not isnan(masked)",
+        "sensed": 'entry == "sensed-velocity"',
     }, names={"g": {"input": "gains", "variable": "gain"}}, inputs={"gains": _GAINS})
 
     speed = np.sqrt(_VELOCITY[..., 0] ** 2 + _VELOCITY[..., 1] ** 2)
@@ -87,7 +93,10 @@ def test_formulas_equal_the_arithmetic_written_out(tmp_path):
         "across": direction[..., 0] * _VELOCITY[..., 1] - direction[..., 1] * _VELOCITY[..., 0],
         "go": _START + np.where(_UNDELAYED, 0.0, 0.06),
         "scaled": speed * _GAIN[:, None, None],
+        "masked": np.where(((_ENTRY == "push") | (_ENTRY != "kick") & (_SIZE > 1))[None, :, None], speed, np.nan),
     }
+    np.testing.assert_array_equal(result.data("unmasked"), ~np.isnan(expected["masked"]))
+    np.testing.assert_array_equal(result.data("sensed"), _ENTRY == "sensed-velocity")
     for name, value in expected.items():
         assert result.data(name).dtype == np.float64, name
         np.testing.assert_allclose(result.data(name), value, rtol=1e-12, atol=1e-15, err_msg=name)
@@ -109,6 +118,10 @@ def test_formulas_equal_the_arithmetic_written_out(tmp_path):
     ("lag(speed, 1)", "along a trial"),
     ("missing * 2", "missing"),
     ("later * 2", "after"),
+    ("entry == 'push'", 'Text is written in double quotes: "push"'),
+    ("entry", "not text"),
+    ('entry + "push"', "only compared"),
+    ('entry == 1', "compared only with text"),
 ])
 def test_a_refused_formula_is_a_problem_on_that_formula(tmp_path, formula, refused):
     """Caught: a sum of positions, a sum of a speed and a length, a draw or a value along a trial is evaluated, or the

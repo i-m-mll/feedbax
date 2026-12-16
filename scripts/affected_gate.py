@@ -13,9 +13,11 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(command: list[str], *, cwd: Path = ROOT, env: dict[str, str], timeout: int = 60) -> None:
+def run(command: list[str], *, cwd: Path = ROOT, env: dict[str, str]) -> None:
+    """Runs one step of the gate to its end: a deadline bounds silence, never work, and a suite that stops answering
+    is ended by its own watcher (`scripts/pytest_watch` for pytest)."""
     print("Running:", " ".join(command), flush=True)
-    result = subprocess.run(command, cwd=cwd, env=env, check=False, timeout=timeout)
+    result = subprocess.run(command, cwd=cwd, env=env, check=False)
     if result.returncode:
         raise RuntimeError(f"command exited {result.returncode}: {' '.join(command)}")
 
@@ -55,14 +57,14 @@ def selection(base: str, env: dict[str, str]) -> dict:
         raise RuntimeError("affected-test selection returned invalid capability gates")
     if any(
         not isinstance(report.get(name), bool)
-        for name in ("browser", "build", "contracts", "clean_wheel")
+        for name in ("browser", "interface", "build", "contracts", "clean_wheel")
     ):
         raise RuntimeError("affected-test selection returned invalid auxiliary gates")
     return report
 
 
-def reference_steps(profile_json: Path | None, python_junit: Path | None) -> list[tuple[list[str], Path, int]]:
-    """Each command of the reference gate, with its directory and timeout in seconds.
+def reference_steps(profile_json: Path | None, python_junit: Path | None) -> list[tuple[list[str], Path]]:
+    """Each command of the reference gate, with its directory.
 
     Its pytest run is every group: in-process, real-process, distribution and, where installed, MJX.
     """
@@ -73,15 +75,15 @@ def reference_steps(profile_json: Path | None, python_junit: Path | None) -> lis
         python.append(f"--junitxml={python_junit}")
     web = ROOT / "web"
     return [
-        (["uv", "run", "--no-sync", "python", "scripts/generate_studio_contracts.py"], ROOT, 60),
-        (["git", "diff", "HEAD", "--exit-code", "--", "web/src/generated/studioContracts.ts"], ROOT, 60),
-        (python, ROOT, 900),
-        (["bun", "run", "test"], web, 60),
-        (["bun", "run", "test:e2e"], web, 60),
-        (["bun", "run", "test:studio:all"], web, 1800),
-        (["bun", "run", "test:studio:release"], web, 600),
-        (["bun", "run", "check"], web, 120),
-        (["bun", "run", "build"], web, 60),
+        (["uv", "run", "--no-sync", "python", "scripts/generate_studio_contracts.py"], ROOT),
+        (["git", "diff", "HEAD", "--exit-code", "--", "web/src/generated/studioContracts.ts"], ROOT),
+        (python, ROOT),
+        (["bun", "run", "test"], web),
+        (["bun", "run", "check"], web),
+        (["bun", "run", "build"], web),
+        (["bun", "run", "test:e2e"], web),
+        (["bun", "run", "test:studio:all"], web),
+        (["bun", "run", "test:studio:release"], web),
     ]
 
 
@@ -95,8 +97,8 @@ def reference(env: dict[str, str], profile_json: Path | None, python_junit: Path
     )
     if status.returncode or status.stdout:
         raise RuntimeError("complete reference requires a clean checkout for wheel provenance")
-    for command, cwd, timeout in reference_steps(profile_json, python_junit):
-        run(command, cwd=cwd, env=env, timeout=timeout)
+    for command, cwd in reference_steps(profile_json, python_junit):
+        run(command, cwd=cwd, env=env)
 
 
 def affected(base: str, env: dict[str, str], include_capabilities: bool) -> None:
@@ -109,7 +111,7 @@ def affected(base: str, env: dict[str, str], include_capabilities: bool) -> None
         if include_capabilities and report["capabilities"]:
             python.append("--include-optional")
         python.extend(["--affected-base", base])
-        run(python, env=env, timeout=420)
+        run(python, env=env)
     if studio_gate["scope"] == "all":
         run(["bun", "run", "test"], cwd=ROOT / "web", env=env)
     elif studio_gate["scope"] == "selected":
@@ -128,11 +130,14 @@ def affected(base: str, env: dict[str, str], include_capabilities: bool) -> None
             ],
             env=env,
         )
+    if report["build"] or report["browser"] or report["interface"]:
+        run(["bun", "run", "check"], cwd=ROOT / "web", env=env)
+    if report["build"]:
+        run(["bun", "run", "build"], cwd=ROOT / "web", env=env)
     if report["browser"]:
         run(["bun", "run", "test:e2e"], cwd=ROOT / "web", env=env)
-    if report["build"]:
-        run(["bun", "run", "check"], cwd=ROOT / "web", env=env, timeout=120)
-        run(["bun", "run", "build"], cwd=ROOT / "web", env=env)
+    if report["interface"]:
+        run(["bun", "run", "test:studio"], cwd=ROOT / "web", env=env)
     if report["clean_wheel"]:
         print("Pending committed-candidate obligation: clean-wheel conformance", flush=True)
     if report["capabilities"] and not include_capabilities:
@@ -171,7 +176,7 @@ def main() -> int:
             {
                 "reference": [
                     {"command": command, "cwd": str(cwd.relative_to(ROOT))}
-                    for command, cwd, _ in reference_steps(args.profile_json, args.python_junit)
+                    for command, cwd in reference_steps(args.profile_json, args.python_junit)
                 ],
                 "requires_clean_checkout": True,
             }

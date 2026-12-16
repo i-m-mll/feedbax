@@ -1344,6 +1344,7 @@ export type FunctionInfo = {
   "random"?: boolean;
   "stateful"?: boolean;
   "reset"?: StateReset;
+  "analysis"?: boolean;
 };
 
 export type FunctionParameter = {
@@ -1787,7 +1788,7 @@ export type ListedSetTrials = {
 
 export type LiteralValue = {
   "kind"?: "literal";
-  "value": Scalar;
+  "value": Scalar | string;
   "unit"?: string | null;
 };
 
@@ -8096,7 +8097,7 @@ export type ValueAboveMaximum = {
   "maximum": number;
 };
 
-export type ValueBase = "real" | "integer" | "boolean";
+export type ValueBase = "real" | "integer" | "boolean" | "text";
 
 export type ValueBelowMinimum = {
   "code": "value_below_minimum";
@@ -11764,7 +11765,7 @@ export const DocumentPresentationSchema: z.ZodType<DocumentPresentation> = z.laz
 
 export const DocumentReferenceSchema: z.ZodType<DocumentReference> = z.lazy(() =>
   z.object({
-    "document": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "document": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.string().regex(new RegExp("^[A-Za-z_][A-Za-z0-9_]*\\.[A-Za-z0-9_][A-Za-z0-9_-]*$"))]),
     "pointer": z.union([PointerSchema, z.null()]).optional(),
     "unresolved": z.union([z.literal(true), z.null()]).optional(),
   }).strict()
@@ -12308,6 +12309,7 @@ export const FunctionInfoSchema: z.ZodType<FunctionInfo> = z.lazy(() =>
     "random": z.boolean().optional(),
     "stateful": z.boolean().optional(),
     "reset": StateResetSchema.optional(),
+    "analysis": z.boolean().optional(),
   }).strict()
 );
 
@@ -12905,7 +12907,7 @@ export const ListedSetTrialsSchema: z.ZodType<ListedSetTrials> = z.lazy(() =>
 export const LiteralValueSchema: z.ZodType<LiteralValue> = z.lazy(() =>
   z.object({
     "kind": z.literal("literal").optional(),
-    "value": ScalarSchema,
+    "value": z.union([ScalarSchema, z.string()]),
     "unit": z.union([z.string(), z.null()]).optional(),
   }).strict()
 );
@@ -21230,7 +21232,7 @@ export const ValueAboveMaximumSchema: z.ZodType<ValueAboveMaximum> = z.lazy(() =
 );
 
 export const ValueBaseSchema: z.ZodType<ValueBase> = z.lazy(() =>
-  z.union([z.literal("real"), z.literal("integer"), z.literal("boolean")])
+  z.union([z.literal("real"), z.literal("integer"), z.literal("boolean"), z.literal("text")])
 );
 
 export const ValueBelowMinimumSchema: z.ZodType<ValueBelowMinimum> = z.lazy(() =>

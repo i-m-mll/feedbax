@@ -48,6 +48,8 @@ from tests.support.exact_operation_checkpoint import PROBE
 from tests.support.saved_project import save_project
 from tests.support.probe_plugin import install_plugin
 
+pytestmark = pytest.mark.count
+
 SHORT, LONG = 4, 8
 """The two Train lengths compared, in updates, each saving every update: a cost that follows the length doubles."""
 

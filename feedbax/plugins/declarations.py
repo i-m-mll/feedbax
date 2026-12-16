@@ -46,8 +46,9 @@ def observe_declarations(observer: DeclarationObserver) -> Iterator[None]:
 class DeclarationRegistry[T]:
     """Store declaration authority and mediate every executable lookup."""
 
-    def __init__(self, kind: str) -> None:
+    def __init__(self, kind: str, *, check_key: Callable[[str], str] | None = None) -> None:
         self._kind = kind
+        self._check_key = validate_declaration_key if check_key is None else check_key
         self._entries: dict[str, ResolvedDeclaration[T]] = {}
         self._renames: dict[str, str] = {}
         self._sealed = False
@@ -61,7 +62,7 @@ class DeclarationRegistry[T]:
         if len(set(names)) != len(names):
             raise RegistryCollisionError(f"{self._kind} {key!r} repeats a key in its rename history")
         for name in names:
-            validate_declaration_key(name)
+            self._check_key(name)
             if name in self._entries or name in self._renames:
                 raise RegistryCollisionError(f"{self._kind} {name!r} is already registered")
         self._entries[key] = ResolvedDeclaration(key, source, defining_object, value)
@@ -123,10 +124,16 @@ class DeclarationRegistry[T]:
 
 
 @dataclass(frozen=True, kw_only=True)
-class CallableDeclaration:
+class Declaration:
+    """What a decorator attaches to a function the package scan finds."""
+
+    label: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class CallableDeclaration(Declaration):
     settings_model: type[BaseModel]
     key: str | None = None
-    label: str | None = None
     renamed_from: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -169,13 +176,13 @@ def missing_declaration(kind: str, key: str) -> str:
     return f"Unknown {kind} {key!r}. No installed package provides it (package {key.split('.', 1)[0]!r})."
 
 
-def mark_callable[F: Callable[..., Any]](function: F, declaration: CallableDeclaration) -> F:
+def mark_callable[F: Callable[..., Any]](function: F, declaration: Declaration) -> F:
     if callable_declaration(function) is not None:
         raise ValueError(f"{function.__qualname__} already has a Feedbax declaration")
     setattr(function, "__feedbax_declaration__", declaration)
     return function
 
 
-def callable_declaration(function: object) -> CallableDeclaration | None:
+def callable_declaration(function: object) -> Declaration | None:
     declaration = getattr(function, "__feedbax_declaration__", None)
-    return declaration if isinstance(declaration, CallableDeclaration) else None
+    return declaration if isinstance(declaration, Declaration) else None

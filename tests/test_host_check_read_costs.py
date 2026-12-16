@@ -22,6 +22,8 @@ from tests.support.open_requests import CountedHost
 from tests.support.asking_makes_current import saved_responses
 from tests.support.train_dataset_inputs import run_budgets
 
+pytestmark = pytest.mark.count
+
 OUTSIDE = 300
 """Jobs added under requests and addresses the check does not ask for, each with a launch and data of
 LAUNCH_BYTES."""

@@ -19,6 +19,7 @@ from feedbax.persistence.array_container import (
 from tests.support.hang import HANG_SECONDS
 
 
+@pytest.mark.real_process("Equal values must encode to the same bytes in another Python process.")
 def test_equal_values_encode_identically_across_processes(tmp_path: Path) -> None:
     expected = {
         "mechanics.effector.pos": np.arange(12, dtype=np.float32).reshape(3, 4),

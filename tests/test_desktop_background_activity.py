@@ -274,6 +274,7 @@ def test_warming_rewarms_idle_host_after_restart(private_host, tmp_path, monkeyp
         assert _worker_token(host, job) == profile.parent.name
 
 
+@pytest.mark.real_process("After a restart the Host must keep one real idle job worker for the next Train.")
 @pytest.mark.parametrize("desktop_owned", [False, True], ids=["standalone", "desktop-owned"])
 def test_warming_after_restart_keeps_one_idle_worker_for_the_next_train(
     tmp_path, monkeypatch, request, desktop_owned,
@@ -393,6 +394,7 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
         wait_until(lambda: host.retire_runtime(runtime, str(release), "force")["status"] == "absent")
 
 
+@pytest.mark.real_process("A real service process sent a signal must wait for its runtime's release, then exit successfully.")
 def test_service_signal_waits_for_runtime_release_and_exits_successfully(tmp_path):
     marker = tmp_path / "ready"
     completed = tmp_path / "released"

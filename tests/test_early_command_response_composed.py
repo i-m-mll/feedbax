@@ -56,7 +56,6 @@ def _rollouts():
             "command": _field(command, ("replicate", "trial", "step", "xy")),
             "origin": _field(origin, ("replicate", "trial", "xy"), units="m", space="point", frame="world"),
             "target": _field(goal, ("trial", "xy"), units="m", space="point", frame="world"),
-            "undelayed": _field(np.isin(entry, UNDELAYED), ("trial",)),
         },
         coords={
             "trial": _field(np.arange(trials, dtype=float), ("trial",)),
@@ -122,11 +121,10 @@ def _analysis() -> dict:
                     "command_change": "difference",
                     "reach": "target - origin",
                     "heading": "reach / norm(reach)",
-                    "feedback_at": "onset + where(undelayed, 0 s, 0.06 s)",
+                    "feedback_at": 'onset + where(entry == "sensed-velocity", 0 s, 0.06 s)',
                 }, "names": {
                     "target": {"input": "rollouts", "variable": "target"},
                     "origin": {"input": "rollouts", "variable": "origin"},
-                    "undelayed": {"input": "rollouts", "variable": "undelayed"},
                 }},
                 dataset={"element": "difference", "product": "difference"}, rollouts={"input": "rollouts"},
             ),
@@ -155,19 +153,14 @@ def _analysis() -> dict:
                 {"by": ["entry", "size", "angle", "level", "onset"]},
                 dataset={"element": "measures", "product": "values"},
             ),
-            "sized": element(
-                "Trials with a size", "feedbax.select",
-                {"dimension": "size", "selection": {"kind": "range", "coordinate": "size", "minimum": 0.0}},
-                dataset={"element": "arranged", "product": "arranged"},
-            ),
             "growth": element(
                 "Per size and logarithms", "feedbax.compute",
                 {"values": {
-                    "change_per_size": "change_size / size",
-                    "log_change": "log(change_size)",
-                    "log_size": "log(size)",
+                    "change_per_size": "where(size > 0, change_size / size, nan)",
+                    "log_change": "where(size > 0, log(change_size), nan)",
+                    "log_size": "where(size > 0, log(size), nan)",
                 }},
-                dataset={"element": "sized", "product": "dataset"},
+                dataset={"element": "arranged", "product": "arranged"},
             ),
             "exponent": element(
                 "Growth exponent", "feedbax.fit", {"y": "log_change", "x": "log_size", "over": "size"},
@@ -243,7 +236,8 @@ def test_early_command_response_composed_from_general_operations_equals_the_arit
                 rtol=1e-12, atol=1e-12,
             )
         else:
-            assert name == "kick" and np.isnan(values["change_per_size"]).all()
+            assert name == "kick"
+            assert np.isnan(_at(growth, "change_per_size", **labels)).all()
         compared += 1
     assert compared == sum(1 for row in rows if row[0] != "undisturbed")
     axis = exponent.descriptor.variables["slope"].dims.index("entry")

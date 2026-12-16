@@ -128,8 +128,14 @@ _COMPOSED_ANALYSIS = _ANALYSIS | {"operations": _ANALYSIS["operations"] | {
         "base": {"document": "fixture"}, "inputs": {"states": {"element": "inline", "product": "aligned"}},
         "differences": {"/operations/align/params/over": {"value": ["condition"]}},
     },
+    "packaged": {
+        "base": {"document": "feedbax.change-against-the-undisturbed-trial"},
+        "inputs": {"dataset": {"element": "inline", "product": "aligned"}},
+        "differences": {"/operations/change/params/pair_by": {"value": ["level"]}},
+    },
 }}
-"""An Analysis that places one composite inline and names another by document, with its differences."""
+"""An Analysis that places one composite inline, names another by document, and names one a package ships, each with
+its differences."""
 _REPORT = {
     "title": "Report", "blocks": [
         {"markdown": "## Summary"}, {"figure": "velocity", "caption": None}, {"table": "values", "caption": None},

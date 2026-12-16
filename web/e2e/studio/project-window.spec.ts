@@ -446,7 +446,7 @@ test('keyboard reaches the last Runs column in a narrow split', async ({ page, r
   await captureStudioWindow(page, info, 'narrow-runs-overflow');
 });
 
-test('mounted Scene owns its drawer and inspector and Problems matches the saved Plan', async ({ page, request }, info) => {
+test('mounted Scene owns its drawer and inspector and Problems matches the saved Plan', { tag: '@slow' }, async ({ page, request }, info) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await sceneModels());
   const host = await request.get('/api/jobs');
   expect(host.ok(), await host.text()).toBe(true);

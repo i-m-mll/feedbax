@@ -26,6 +26,9 @@ from feedbax.contracts.expression_text import RuleBest, RuleCondition
 
 # These names serve as file stems and path segments in project-level patches.
 ProjectName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_-]*$")]
+PackagedName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z0-9_][A-Za-z0-9_-]*$")]
+"""A document a package ships, named by its package's root and its own name. A project name has no dot, so the two never
+collide."""
 RowKey = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_=-]*$")]
 AxisValueId = Literal[""] | Name
 """An axis value's ID: a value's name, or an input axis's member key (``seed=0``, ``variant/row``)."""
@@ -34,7 +37,7 @@ type Pointer = Annotated[str, StringConstraints(pattern=r"^(?:/(?:[^~/]|~[01])*)
 
 
 class DocumentReference(StrictModel):
-    document: ProjectName
+    document: ProjectName | PackagedName
     pointer: Pointer | None = None
     unresolved: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
     """The original spelling of a missing target whose key was subsequently taken."""
