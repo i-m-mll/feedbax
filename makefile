@@ -1,4 +1,4 @@
-.PHONY: test test-release check lint lint-fatal typecheck format test-record compile-profile first-read-profile edit-profile
+.PHONY: test test-release check lint lint-fatal typecheck step-number-gate format test-record compile-profile first-read-profile edit-profile
 
 BASE ?= $(shell git merge-base HEAD develop)
 
@@ -21,6 +21,9 @@ lint-fatal:
 
 typecheck:
 	scripts/pyright.sh
+
+step-number-gate:
+	uv run --no-sync python scripts/step_number_gate.py
 
 format:
 	uv run ruff format feedbax tests scripts

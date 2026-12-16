@@ -11,6 +11,7 @@ from tests.support.commands import command_on
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import ElementKey, PlannedAnalyzeRun
+from feedbax.contracts.request_refs import MemberLabel
 from feedbax.contracts.step_numbers import STEP_LABELS
 from feedbax.contracts.request_identity import decode_request
 from feedbax.persistence.dataset import dataset_member
@@ -25,6 +26,11 @@ from tests.support.host import wait_until
 from tests.support.saved_project import save_project
 from tests.support.list_inputs import two_model_definition
 from tests.support.map_dims import MASSES, _card, _compile, operations_of, _plan
+
+
+def _member_label(label: object) -> MemberLabel:
+    assert isinstance(label, MemberLabel)
+    return label
 
 
 def _named(element, label, value_id):
@@ -50,7 +56,7 @@ def test_a_port_taking_one_member_plans_a_request_per_member_and_a_model_edit_ch
     assert len(members) == 8
     assert sorted(
         (_named(figure, "source", labels["source"]), _named(figure, "model", labels["model"]),
-         labels["mass"].value)
+         _member_label(labels["mass"]).value)
         for labels in (binding.labels for binding in members)
     ) == sorted(
         (source, model, mass)
@@ -79,7 +85,7 @@ def test_a_dimensions_parameter_plans_a_request_per_other_label_and_a_figure_spl
     aligned = card.requests("align")
     assert len(aligned) == 4
     assert {tuple(sorted(element.mapped)) for element in aligned} == {("mass", "source")}
-    assert len({(element.mapped["source"], element.mapped["mass"].value_id) for element in aligned}) == 4
+    assert len({(element.mapped["source"], _member_label(element.mapped["mass"]).value_id) for element in aligned}) == 4
     for element in aligned:
         (states,) = element.inputs.values()
         assert {_named(element, "model", binding.labels["model"]) for binding in states} == {

@@ -1,3 +1,4 @@
+# pyright: strict
 """Step labels as numbers local to the request that states them.
 
 Plan compares the values of step labels by a digest of their producers' requests, which it never stores. Where a
