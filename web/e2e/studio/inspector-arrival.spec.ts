@@ -69,7 +69,7 @@ const cases: readonly Case[] = [
 // Catches: an Inspector that draws a step's later fields, then moves them when an earlier part's read arrives; one
 // that is blank while a read is pending; and a step kind whose fields arrive outside that order.
 for (const { name, steps, make, prepare } of cases) {
-  test(`what the Inspector draws of a step stays in place as its data arrives: ${name}`, async ({ page, request, studio }) => {
+  test(`what the Inspector draws of a step stays in place as its data arrives: ${name}`, { tag: '@slow' }, async ({ page, request, studio }) => {
     const project = await make(request, studio.home);
     const projectPath = `/api/projects/${project}`;
     const inspector = windowInspector(page);

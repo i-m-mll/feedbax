@@ -7,7 +7,7 @@ import { windowInspector } from './fixtures/page';
 // Catches Edit Base Runs not reaching the field, a based step whose runs are not the ones its rule keeps, a rule being
 // written checked against the runs the saved rule kept rather than the base's, and a refused
 // rule shown anywhere but on the field: on the base step, or again on the based step's runs.
-test('Edit Base Runs keeps the base runs a rule chooses, and a value the base lacks is refused on the field alone', async ({ page, request }) => {
+test('Edit Base Runs keeps the base runs a rule chooses, and a value the base lacks is refused on the field alone', { tag: '@slow' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await keptRuns());
   const inspector = windowInspector(page);
   const field = inspector.getByRole('combobox', { name: studioName('baseRuns'), exact: true });
@@ -48,7 +48,7 @@ test('Edit Base Runs keeps the base runs a rule chooses, and a value the base la
 
 // Catches a based step that takes its base's copies of a run without asking, Include Optional Runs not adding them, and
 // the command not reaching the step from the palette.
-test("Include Optional Runs takes the base step's copies of a run, and Exclude Optional Runs leaves its own runs", async ({ page, request }) => {
+test("Include Optional Runs takes the base step's copies of a run, and Exclude Optional Runs leaves its own runs", { tag: '@slow' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await keptRuns());
   const inspector = windowInspector(page);
   const runs = page.locator('[data-studio-focus-region="primary"]').getByRole('table', { name: studioName('runs'), exact: true }).getByRole('rowheader');

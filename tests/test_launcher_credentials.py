@@ -32,6 +32,7 @@ else:
 """
 
 
+@pytest.mark.real_process("The key must round-trip through a launcher run as a real Python process.")
 def test_the_key_round_trips_through_the_launcher_and_a_refusal_is_reported(tmp_path):
     launcher = tmp_path / "feedbax-studio"
     launcher.write_text(f"#!{sys.executable}\n{_FAKE_LAUNCHER}")

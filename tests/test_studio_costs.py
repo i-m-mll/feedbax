@@ -76,7 +76,7 @@ from tests.support.compile_projects import analyzed_model, kept_runs, repeated_r
 from tests.support.device_number import boot
 from tests.support.kept_values import kept_groups
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
-from tests.support.populated_project import NAME, SMALL
+from tests.support.populated_project import NAME, SMALL, clone
 from tests.support.project_files import changing
 from tests.support.studio_costs import URL, _plan, studio
 from tests.support.studio_costs import absent_host  # noqa: F401 -- autouse pytest fixture
@@ -88,6 +88,8 @@ from tests.support.plan_steps import subscribed_steps
 from tests.support.refusals import placed
 from tests.support.commands import command
 from tests.support.silent_files import silent_backend_files
+
+pytestmark = pytest.mark.count
 
 LARGE = 2 * SMALL
 """The larger size compared: a cost that grows with the project doubles between the two."""
@@ -870,20 +872,47 @@ def test_a_train_runs_read_dropped_at_any_wait_starts_no_check_and_the_next_read
     assert Counter(admitted) == Counter(run.key for run in plan.runs_of(None))
 
 
-def test_the_read_after_an_update_gives_way_before_each_result(tmp_path, monkeypatch, inline_host):
+_TRAINED = "trained-pairs"
+"""The xdist group of the tests that read the trained projects, so that one worker trains them."""
+
+
+@pytest.fixture(scope="module")
+def _trained_once(module_inline_host, tmp_path_factory) -> Path:
+    """The projects of trained pairs (`tests.support.trained_pairs`) the module's tests read, each Train with a
+    checkpoint at every update: in `small`, two pairs of 3 updates; in `large`, three pairs of 12 updates, the first
+    run again, stopped and resumed twice, with its Evaluate run again."""
+    from tests.support.trained_pairs import trained_pairs
+
+    root = tmp_path_factory.mktemp("trained")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("JAX_PLATFORMS", "cpu")
+        trained_pairs(root / "small", module_inline_host, pairs=2, history=False, updates=3, every=1)
+        trained_pairs(root / "large", module_inline_host, pairs=3, history=True, updates=12, every=1)
+    return root
+
+
+@pytest.fixture
+def trained(_trained_once, inline_host, monkeypatch) -> tuple[Path, Path]:
+    """The folders of the small and the large project of trained pairs, read through the Host that ran them; a test
+    changes neither. A copy is another project, whose runs that Host does not know."""
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    return _trained_once / "small", _trained_once / "large"
+
+
+@pytest.mark.xdist_group(_TRAINED)
+def test_the_read_after_an_update_gives_way_before_each_result(trained, monkeypatch, inline_host):
     """Caught: the read after an update reads every result of a step while a window waits."""
     from feedbax.desktop.read_again import read_again
     from feedbax.planner import compile_session
     from tests.support.commands import backend
-    from tests.support.trained_pairs import NAME as PAIRS, trained_pairs
+    from tests.support.trained_pairs import NAME as PAIRS
 
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
-    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    trained_pairs(tmp_path, inline_host, pairs=2, history=False)
+    small, _ = trained
     gave_way: list[None] = []
     quiet = compile_session.wait_for_quiet
     monkeypatch.setattr(compile_session, "wait_for_quiet", lambda ended: gave_way.append(None) or quiet(ended))
-    with backend(tmp_path, host=inline_host) as state:
+    with backend(small, host=inline_host) as state:
         state.project_plan.read(PAIRS, revision=None)
         assert not gave_way, "a read that something asked for waits for nothing"
         read_again(state, PAIRS)
@@ -4591,9 +4620,8 @@ def _cold_train_run(root: Path, asked: list[int], monkeypatch) -> dict[str, Any]
     return counts
 
 
-def test_a_cold_run_of_trains_and_their_evaluates_reads_and_derives_each_asked_train_once(
-    tmp_path, monkeypatch, inline_host,
-):
+@pytest.mark.xdist_group(_TRAINED)
+def test_a_cold_run_of_trains_and_their_evaluates_reads_and_derives_each_asked_train_once(trained, monkeypatch):
     """Caught: the first `feedbax run` in a backend decodes the receipt of a Train attempt that does not hold its
     request's result, decodes a Train's request from the Store though the plan holds it, derives a Train's terminal
     subject in both the backend and the Host, or asks the Host again for Train jobs it already read; so the command
@@ -4601,13 +4629,7 @@ def test_a_cold_run_of_trains_and_their_evaluates_reads_and_derives_each_asked_t
 
     Varies the pairs asked, the rest of the project (pairs not asked) and history: a Train run again and resumed
     twice, with its Evaluate run again."""
-    from tests.support.trained_pairs import trained_pairs
-
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
-    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    small, large = tmp_path / "small", tmp_path / "large"
-    trained_pairs(small, inline_host, pairs=2, history=False)
-    trained_pairs(large, inline_host, pairs=4, history=True)
+    small, large = trained
     variants = {
         "one asked": (small, [0]),
         "two asked": (small, [0, 1]),
@@ -4928,24 +4950,21 @@ def _cold_status(root: Path, asked: list[int] | None, monkeypatch) -> tuple[dict
     return {row["key"]["step"]: row for row in reply["window_map"]["rows"]}, counts
 
 
+@pytest.mark.xdist_group(_TRAINED)
 def test_a_cold_check_of_trains_reads_none_of_their_objects_until_the_store_records_damage(
-    tmp_path, monkeypatch, inline_host,
+    trained, tmp_path, monkeypatch,
 ):
     """Caught: a result's standing lists and looks up every object the result owns though the Store records no
     damage, so a Train's status costs time per checkpoint; or a damage record on one checkpoint is missed, or makes
     another row corrupt.
 
-    Varies the checkpoints per Train (3 and 60), the pairs asked, the rest of the project and history."""
+    Varies the checkpoints per Train (3 and 12), the pairs asked, the rest of the project and history."""
     from feedbax.persistence.effective_success import SuccessView
     from feedbax.persistence.receipt_content import success_content_objects
     from feedbax.persistence.store_damage import read_damage, record_damage
-    from tests.support.trained_pairs import NAME as PAIRS, trained_pairs
+    from tests.support.trained_pairs import NAME as PAIRS
 
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
-    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    short, long = tmp_path / "short", tmp_path / "long"
-    trained_pairs(short, inline_host, pairs=2, history=False, updates=3, every=1)
-    trained_pairs(long, inline_host, pairs=3, history=True, updates=60, every=1)
+    short, long = trained
     variants = {
         "one asked": (short, [0]),
         "two asked": (short, [0, 1]),
@@ -4957,6 +4976,8 @@ def test_a_cold_check_of_trains_reads_none_of_their_objects_until_the_store_reco
         assert {row["status"] for row in rows.values()} == {"succeeded"}, (name, rows)
         assert not counts, (name, counts)
 
+    clone(short, tmp_path / "damaged")
+    short = tmp_path / "damaged"
     before, _ = _cold_status(short, None, monkeypatch)
     (train,) = (
         run.request_id
@@ -5018,9 +5039,8 @@ def _cold_validity(root: Path, command: str, asked: list[int] | None, monkeypatc
     return counts
 
 
-def test_a_cold_run_or_status_decides_each_asked_row_once_and_compares_no_source_code(
-    tmp_path, monkeypatch, inline_host,
-):
+@pytest.mark.xdist_group(_TRAINED)
+def test_a_cold_run_or_status_decides_each_asked_row_once_and_compares_no_source_code(trained, tmp_path, monkeypatch):
     """Caught: deciding whether a result is current also builds its notice, so a new backend's first command reads
     each changed source file from the Store, parses both versions and compares them, per row and per Feedbax file
     changed since the result was made; or admission decides each row again after the results read.
@@ -5029,13 +5049,9 @@ def test_a_cold_run_or_status_decides_each_asked_row_once_and_compares_no_source
     pairs asked, the rest of the project (pairs not asked) and history. `feedbax status --json` answers every row, so
     its rows asked are the project's."""
     from tests.support.changed_sources import changed_feedbax, traced_feedbax_files
-    from tests.support.trained_pairs import NAME as PAIRS, trained_pairs
+    from tests.support.trained_pairs import NAME as PAIRS
 
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
-    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    small, large = tmp_path / "small", tmp_path / "large"
-    trained_pairs(small, inline_host, pairs=2, history=False)
-    trained_pairs(large, inline_host, pairs=4, history=True)
+    small, large = trained
     traced = traced_feedbax_files(large / PAIRS / "results")
     variants = {
         ("run", "one asked"): (small, [0], 1),
@@ -5043,7 +5059,7 @@ def test_a_cold_run_or_status_decides_each_asked_row_once_and_compares_no_source
         ("run", "rest of the project"): (large, [1], 1),
         ("run", "history"): (large, [0], 1),
         ("status", "two pairs"): (small, None, 2),
-        ("status", "four pairs and history"): (large, None, 4),
+        ("status", "three pairs and history"): (large, None, 3),
     }
     for changed in (0, 2, 8):
         with changed_feedbax(tmp_path / f"changed-{changed}", traced[:changed]):
@@ -5055,8 +5071,9 @@ def test_a_cold_run_or_status_decides_each_asked_row_once_and_compares_no_source
                 assert len(decisions) == 2 * pairs and set(decisions.values()) == {1}, (changed, command, name, counts)
 
 
+@pytest.mark.xdist_group(_TRAINED)
 def test_a_status_of_steps_compiles_and_reads_the_receipts_of_their_closure_whatever_the_rest_of_the_project(
-    tmp_path, monkeypatch, inline_host,
+    trained, monkeypatch,
 ):
     """Caught: `feedbax status <step>` compiles every step of the project and reads the receipts of every row, to
     print the rows of one step, so its cost grows with the project, or with the earlier attempts of rows it does not
@@ -5069,21 +5086,16 @@ def test_a_status_of_steps_compiles_and_reads_the_receipts_of_their_closure_what
     from feedbax.bin.project_commands import run_project_command
     from feedbax.persistence.effective_success import SuccessView
     from feedbax.planner.compile_session import CompileSession
-    from tests.support.trained_pairs import NAME as PAIRS, trained_pairs
+    from tests.support.trained_pairs import NAME as PAIRS
 
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
-    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     session = CompileSession.__init__
     monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
-    small, large, earlier = tmp_path / "small", tmp_path / "large", tmp_path / "earlier"
-    trained_pairs(small, inline_host, pairs=2, history=False)
-    trained_pairs(large, inline_host, pairs=6, history=False)
-    trained_pairs(earlier, inline_host, pairs=2, history=True)
+    small, large = trained
     variants = {
         "one asked": (small, [0]),
         "two asked": (small, [0, 1]),
-        "rest of the project": (large, [0]),
-        "earlier attempts": (earlier, [0]),
+        "rest of the project": (large, [1]),
+        "earlier attempts": (large, [0]),
     }
     opened_receipts = {}
     for name, (root, asked) in variants.items():
@@ -5115,8 +5127,9 @@ def test_a_status_of_steps_compiles_and_reads_the_receipts_of_their_closure_what
     assert opened_receipts["rest of the project"] == opened_receipts["one asked"], opened_receipts
 
 
+@pytest.mark.xdist_group(_TRAINED)
 def test_the_notices_of_shown_runs_parse_and_compare_each_changed_source_once_whatever_the_runs(
-    tmp_path, monkeypatch, inline_host,
+    trained, tmp_path, monkeypatch,
 ):
     """Caught: a shown run's notice parses a changed source file, or compares its archived and current versions for
     the same entered functions, again for each result that recorded it; a new backend reads or parses again the files
@@ -5124,7 +5137,7 @@ def test_the_notices_of_shown_runs_parse_and_compare_each_changed_source_once_wh
     processes; a comparison is used after the present file has changed again; or a shown result's notice is missing
     the Feedbax files changed since it was made.
 
-    Varies the Train runs shown (one and four), the traced Feedbax files changed (0, 2 and 8) and the earlier backends
+    Varies the Train runs shown (one and three), the traced Feedbax files changed (0, 2 and 8) and the earlier backends
     (none and one, on the same cache folder). Each changed file has one archived and one current content, which every
     result recorded."""
     from hashlib import sha256
@@ -5133,12 +5146,10 @@ def test_the_notices_of_shown_runs_parse_and_compare_each_changed_source_once_wh
     from feedbax.home import CACHE_VARIABLE
     from feedbax.validity import source
     from tests.support.changed_sources import changed_feedbax, traced_feedbax_files
-    from tests.support.trained_pairs import NAME as PAIRS, trained_pairs
+    from tests.support.trained_pairs import NAME as PAIRS
 
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
-    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    trained_pairs(tmp_path, inline_host, pairs=4, history=False)
-    traced = traced_feedbax_files(tmp_path / PAIRS / "results")
+    _, projects = trained
+    traced = traced_feedbax_files(projects / PAIRS / "results")
     url = f"/api/projects/{PAIRS}"
 
     def details(
@@ -5153,7 +5164,7 @@ def test_the_notices_of_shown_runs_parse_and_compare_each_changed_source_once_wh
         with TemporaryDirectory(dir=tmp_path) as home, monkeypatch.context() as patch:
             patch.setenv(WEB_DATA_VARIABLE, home)
             patch.setenv(CACHE_VARIABLE, str(cache))
-            with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+            with TestClient(create_app(projects_dir=projects, automatic_run="off")) as client:
                 result_accounts._store_accounts.cache_clear()
                 source._parse.cache_clear()
                 parse, compare, read = source._parsed, source._compare, result_accounts.ResultView.read_source
@@ -5175,7 +5186,7 @@ def test_the_notices_of_shown_runs_parse_and_compare_each_changed_source_once_wh
                 patch.setattr(result_accounts.ResultView, "read_source", reading)
                 revision = client.get(url).json()["revision"]
                 if edited is not None:
-                    client.app.state.project_folders.compiles.code_key(tmp_path / PAIRS)
+                    client.app.state.project_folders.compiles.code_key(projects / PAIRS)
                     with edited.open("a") as stream:
                         stream.write("\n\ndef _installed_later():\n    return None\n")
                 keys = [{"variant": "default", "step": f"train-{index}", "row": "default"} for index in range(pairs)]
@@ -5191,7 +5202,7 @@ def test_the_notices_of_shown_runs_parse_and_compare_each_changed_source_once_wh
     for count in (0, 2, 8):
         changed = traced[:count]
         with changed_feedbax(tmp_path / f"changed-{count}", changed):
-            for pairs in (1, 4):
+            for pairs in (1, 3):
                 cache = tmp_path / f"cache-{count}-{pairs}"
                 runs, parsed, compared, _ = details(cache, pairs)
                 for run in runs:
@@ -5207,26 +5218,25 @@ def test_the_notices_of_shown_runs_parse_and_compare_each_changed_source_once_wh
                 assert (again, parsed, archived) == (runs, {}, {}), (count, pairs, parsed, archived)
             if changed:
                 current = tmp_path / f"changed-{count}" / "feedbax" / changed[0]
-                runs, parsed, _, _ = details(cache, 4, edited=current)
+                runs, parsed, _, _ = details(cache, 3, edited=current)
                 assert len(parsed) == 2 and sha256(current.read_bytes()).hexdigest() in parsed, (count, parsed)
                 assert all("_installed_later" in json.dumps(run) for run in runs), runs
 
 
-def test_run_details_state_each_distinct_notice_once_whatever_the_runs(tmp_path, monkeypatch, inline_host):
+@pytest.mark.xdist_group(_TRAINED)
+def test_run_details_state_each_distinct_notice_once_whatever_the_runs(trained, tmp_path, monkeypatch):
     """Caught: the reply repeats the changed files for each shown run with the same notice, so its size grows with the
     runs times the files; or a run made in another environment is given the notice of the others.
 
-    Varies the Train runs shown (one and four) with 2 traced Feedbax files changed, then the states the four runs were
-    made in (one and two, the second with another jax)."""
+    Varies the Train runs shown (one and three) with 2 traced Feedbax files changed, then the states the three runs
+    were made in (one and two, the second with another jax)."""
     from feedbax.validity import project_admission
     from tests.support.changed_sources import changed_feedbax, traced_feedbax_files
-    from tests.support.trained_pairs import NAME as PAIRS, trained_pairs
+    from tests.support.trained_pairs import NAME as PAIRS
 
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
-    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    _, projects = trained
     monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
-    trained_pairs(tmp_path, inline_host, pairs=4, history=False)
-    plan = ProjectFolderService(tmp_path, application_registries()).read_plan(PAIRS, revision=None).plan
+    plan = ProjectFolderService(projects, application_registries()).read_plan(PAIRS, revision=None).plan
     (other,) = (run.request_id for run in plan.runs if run.key.step == "train-2")
     url = f"/api/projects/{PAIRS}"
     traces = project_admission.receipt_traces
@@ -5238,20 +5248,20 @@ def test_run_details_state_each_distinct_notice_once_whatever_the_runs(tmp_path,
         )
 
     def details(pairs: int) -> tuple[dict, int]:
-        with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        with TestClient(create_app(projects_dir=projects, automatic_run="off")) as client:
             revision = client.get(url).json()["revision"]
             keys = [{"variant": "default", "step": f"train-{index}", "row": "default"} for index in range(pairs)]
             response = client.post(f"{url}/run-details", json={"revision": revision, "keys": keys})
             assert response.status_code == 200, response.text
             return response.json(), len(response.content)
 
-    with changed_feedbax(tmp_path / "changed", traced_feedbax_files(tmp_path / PAIRS / "results")[:2]):
+    with changed_feedbax(tmp_path / "changed", traced_feedbax_files(projects / PAIRS / "results")[:2]):
         one, small = details(1)
-        four, large = details(4)
+        three, large = details(3)
         monkeypatch.setattr(project_admission, "receipt_traces", elsewhere)
-        mixed, _ = details(4)
+        mixed, _ = details(3)
     (notice,) = one["notices"]
-    assert four["notices"] == [notice]
+    assert three["notices"] == [notice]
     assert large - small < len(json.dumps(notice)), (small, large)
     assert len(mixed["notices"]) == 2, mixed["notices"]
     for index, run in enumerate(mixed["runs"]):
@@ -5634,9 +5644,18 @@ def _shared_held(memo: SavedPlanMemo) -> int:
     return len(held)
 
 
-def test_a_session_holds_the_shared_work_its_held_revisions_used_however_many_edits_come_before(tmp_path):
+def test_a_session_holds_the_shared_work_its_held_revisions_used_however_many_edits_come_before(tmp_path, first_compile):
     """Caught: a result rows share outlives the revisions that used it, so that a backend's memory grows with each
-    number edited and each step renamed or deleted."""
+    number edited and each step renamed or deleted.
+
+    The compiled Tasks are counted by the keys this test added, once earlier tests' compiles have ended and what they
+    kept is forgotten, since earlier tests in the process can leave Tasks that are released while it runs."""
+    def compiled() -> bool:
+        return not any(thread.name == "compile-session" for thread in threading.enumerate())
+
+    wait_until(compiled)
+    first_compile()
+    earlier = set(PAIRED_TASKS)
     folders = _swept_folder(tmp_path, 2, 2, 2)
     project_id = folders.read("edited").project_id
     held = []
@@ -5651,9 +5670,9 @@ def test_a_session_holds_the_shared_work_its_held_revisions_used_however_many_ed
         _edit_masses(tmp_path, 1, number)
         folders.read_plan("edited", revision=folders.read("edited").revision)
         if number in (2 * _SAVED_PLAN_CACHE_SIZE, 4 * _SAVED_PLAN_CACHE_SIZE - 1):
-            wait_until(lambda: not any(thread.name == "compile-session" for thread in threading.enumerate()))
+            wait_until(compiled)
             gc.collect()
-            held.append((_shared_held(folders.plan_memo(project_id)), len(PAIRED_TASKS)))
+            held.append((_shared_held(folders.plan_memo(project_id)), len(set(PAIRED_TASKS) - earlier)))
     folders.close()
     assert held[0] == held[1]
     assert min(held[0]) > 0

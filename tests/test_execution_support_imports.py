@@ -4,6 +4,7 @@ import sys
 import pytest
 
 
+@pytest.mark.real_process("Each execution support module must import in a fresh interpreter.")
 @pytest.mark.parametrize(
     "module_name",
     ("feedbax.training.methods", "feedbax.orchestration.runpod"),

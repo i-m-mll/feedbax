@@ -5,12 +5,15 @@ import copy
 import sys
 
 from pydantic import BaseModel
+import pytest
 
 from feedbax.planner.compile_counts import Derivation, counting, distinct_arguments
 from feedbax.planner.project_plan import compile_project
 from tests.support.incremental_compile import Incremental
 from tests.support.compile_projects import BRANCHES, CHAIN, branching, shared_rows
 from tests.support.application_registry import application_registries
+
+pytestmark = pytest.mark.count
 
 
 class _Document(BaseModel):

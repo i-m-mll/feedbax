@@ -21,6 +21,7 @@ import {
 } from '../../../src/generated/studioContracts';
 import { studioName } from '../../../src/components/activity/studioVocabulary';
 import { serviceTicket } from '../../../studio-window';
+import { ownStudioAnnotation } from '../durations';
 
 export const repo = fileURLToPath(new URL('../../../../', import.meta.url));
 
@@ -579,8 +580,15 @@ async function studioRequest(
  * Each worker owns one Studio; tests in the worker share its home and job host. Each starts with no stored app settings
  * and leaves the queue empty.
  */
-export const test = traced.extend<{ connectedContext: void; defaultSettings: void; settledJobs: void; memberLabels: MemberLabels; serviceLog: void }, WorkerFixtures>({
+export const test = traced.extend<{ connectedContext: void; defaultSettings: void; settledJobs: void; memberLabels: MemberLabels; serviceLog: void; ownStudio: void }, WorkerFixtures>({
   connectedContext: [connectedContext, { auto: true }],
+  // Worker options other than the defaults put a test in a worker, and a Studio, of its own.
+  ownStudio: [async ({ studioBackend, studioFrontend, browserName }, use, info) => {
+    if (studioBackend !== 'app' || studioFrontend !== 'preview' || browserName !== 'chromium') {
+      info.annotations.push({ type: ownStudioAnnotation });
+    }
+    await use();
+  }, { auto: true }],
   defaultSettings: [async ({ studio }, use) => {
     await storeSettings(studio.origin, {});
     await use();
@@ -627,6 +635,7 @@ export const isolatedTest = traced.extend<{ studio: Studio; connectedContext: vo
   request: studioRequest,
   memberLabels: [checkMemberLabels, { auto: true }],
   studio: [async ({ browser }, use, info) => {
+    info.annotations.push({ type: ownStudioAnnotation });
     const { studio, close } = await launchStudio('app', 'preview', browser);
     try {
       await use(studio);

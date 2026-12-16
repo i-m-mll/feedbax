@@ -1,5 +1,8 @@
 setup: git -c protocol.file.allow=always submodule update --init -- vendor/window-shell && uv sync --locked --dev --all-extras && (cd web && bun install --frozen-lockfile) && (cd desktop && bun install --frozen-lockfile) && uv run --offline python desktop/package.py icons
 
+shared:
+  - .cache/populated-project
+
 post-merge:
   - paths: ["."]
     run: uv run --no-project --offline python scripts/post_merge.py record

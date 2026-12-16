@@ -119,6 +119,7 @@ def test_detached_watchdog_recovers_host_then_retries_termination(tmp_path):
         stop_host(client, ping)
 
 
+@pytest.mark.real_process("The venue watchdog script must run as a real process and stop at its cutoff.")
 def test_watchdog_cutoff_does_not_wait_for_ready_marker_or_host(tmp_path):
     bootstrap = tmp_path / "venue"
     ends_at_ms = time.time_ns() // 1_000_000 - 1

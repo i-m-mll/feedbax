@@ -350,6 +350,7 @@ def test_rbg_keys_and_draws_match_scalar_execution(implementation) -> None:
     assert jnp.allclose(combined[1], rows[1] + draw(roots[1]), atol=1e-7)
 
 
+@pytest.mark.real_process("A fresh process with another hash seed must give the same keys and diagnostics.")
 def test_branching_seeded_execution_and_cycle_diagnostics_ignore_hash_seed():
     script = textwrap.dedent(
         """
