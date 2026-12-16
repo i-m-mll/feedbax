@@ -203,7 +203,7 @@ def _run(document: AnalysisDocument, rollouts: Dataset, tmp_path) -> dict[str, D
         result = run_operation(
             operation, params, {}, {role: data[source] for role, source in wired.items()},
             registry=bundle, artifacts=artifacts,
-        )
+        )[product]
         for name, field in port.variables.items():
             assert result.descriptor.variables[name].dims == field.dims, (key, name)
         ports[key, product], data[key, product], results[key] = port, result, result
