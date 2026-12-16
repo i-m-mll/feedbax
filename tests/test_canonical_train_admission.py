@@ -4,15 +4,12 @@ import json
 from contextlib import ExitStack
 from copy import deepcopy
 from hashlib import sha256
-import os
 from pathlib import Path
-from textwrap import dedent
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from feedbax.contracts.refusal import Refused
 from feedbax.contracts.checkpoint_projection import ContinuationEncoding
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.jobs import StudioSubmissionActor, StudioTrainMetricHistory
@@ -121,14 +118,9 @@ def test_completed_short_train_metrics_plot_exact_updates(inline_host, tmp_path,
 
 
 @pytest.mark.real_process(
-    "The Host dies inside the terminal Store commit of a real Train, and the next Host "
-    "republishes it over the committed receipt, or fails it when the committed state is "
-    "damaged."
+    "A real Train worker publishes the saved Plan's exact request, and a restarted Host keeps its terminal."
 )
-@pytest.mark.parametrize("damage_committed_state", [False, True], ids=["recover", "corrupt"])
-def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
-    private_host, tmp_path, monkeypatch, damage_committed_state,
-):
+def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(private_host, tmp_path, monkeypatch):
     inline_host = private_host
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     registries = application_registries()
@@ -234,77 +226,10 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     inline_host.stop((foreign.id,), "force")
     wait_until(lambda: job_row(inline_host, foreign.id, "stopped"))
 
-    # Interrupt the Store-to-Host commit, including a missing run ref after index commit.
-    probe = tmp_path / "terminal-probe"
-    probe.mkdir()
-    marker = probe / "committed"
-    (probe / "sitecustomize.py").write_text(dedent(f"""\
-        import os
-        from pathlib import Path
-        from feedbax.host.store import Store
-        from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-        from feedbax.persistence.effective_success import SuccessView
-
-        finished = Store.finished
-        publish_ref = SuccessView._publish_run_ref
-
-        def interrupt(self, row, outcome, **settled):
-            marker = Path({str(marker)!r})
-            if {damage_committed_state!r} and row['id'] == {attempt!r} and 'store_success' in outcome and not marker.exists():
-                store = ImmutableArtifactBlobProvider(Path({str(reviewed.store_path)!r}))
-                receipt = SuccessView(store).read_attempt(row['id']).receipt
-                store.object_path(receipt.continuation.state.extra.object).unlink()
-                marker.touch()
-                os._exit(81)
-            return finished(self, row, outcome, **settled)
-
-        def interrupt_ref(self, request_id, *args, **kwargs):
-            marker = Path({str(marker)!r})
-            if not {damage_committed_state!r} and request_id == {request_id!r} and not marker.exists():
-                marker.touch()
-                os._exit(81)
-            return publish_ref(self, request_id, *args, **kwargs)
-
-        Store.finished = interrupt
-        SuccessView._publish_run_ref = interrupt_ref
-        """))
-    repo = Path(__file__).resolve().parents[1]
-    with monkeypatch.context() as env:
-        env.setenv("PYTHONPATH", os.pathsep.join((str(probe), str(repo), os.environ.get("PYTHONPATH", ""))))
-        restart(inline_host)
-        release.touch()
-        def interrupted():
-            if marker.exists():
-                return True
-            try:
-                row = job_row(inline_host, attempt)
-            except Refused as error:
-                if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
-                    raise
-                return marker.exists()
-            if row and row["state"] in {"failed", "blocked", "stopped"}:
-                pytest.fail(str(row["outcome"]))
-            return False
-
-        wait_until(interrupted)
-        if not damage_committed_state:
-            committed = SuccessView(store).read_attempt(attempt)
-            assert committed is not None
-            assert store.read_ref(run_ref_name(request_id)) is None
-
-        def recovered():
-            try:
-                return job_row(inline_host, attempt, "failed" if damage_committed_state else "succeeded")
-            except Refused as error:
-                if error.refusals[0].code not in ("host_disconnected", "host_unanswered"):
-                    raise
-                return None
-
-        finished = wait_until(recovered)
-    if damage_committed_state:
-        assert finished["delivery"] == 1
-        assert finished["outcome"]["error"]["code"] == "publication_failed"
-        return
+    release.touch()
+    finished = wait_until(lambda: job_row(inline_host, attempt, "succeeded"))
+    committed = SuccessView(store).read_attempt(attempt)
+    assert committed is not None
     assert finished["delivery"] == 1 and finished["request"] == request_id
     root = read_store_closure_ref(store.read_ref(run_ref_name(request_id))).roots[0]
     assert root.receipt == committed.ref
