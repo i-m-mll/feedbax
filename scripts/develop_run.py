@@ -19,11 +19,14 @@ first-parent ancestor only in files that neither a Python test nor the Studio in
 private checkout, so no merge moves the tree under it, and without bytecode caches, so an edit that keeps a file's
 size and second cannot run stale code. Each pytest runs under `scripts.pytest_watch`, which ends one that has stopped:
 a test that was running then did not finish, which is a failure like any other, and the tests that had not started
-still run. An `admit` refusal is waited out. The whole in-process run is profiled, and when it finished in one round
-its tests' costs replace the record of `scripts.test_costs`, by which `make test` and the first pass choose the quick
-tier. From that profile the whole pass reports, as one finding, the in-process tests that spent processor time in
-processes that run Python or JavaScript; and it tells the session of each merge it covers which of the tests the merge
-added cost more than the quick tier's limit, as information.
+still run. Each suite is admitted by the process that runs it, the Studio browser runner included, and the run itself
+holds no `admit` lease, so nothing it runs is booked to it and no lease limit ends it while it waits; the files a
+pytest reads from it are in the run's folder for that pytest's attempt. An `admit` refusal is waited out. The
+whole in-process run is profiled, and when it finished in one round its tests' costs replace the record of
+`scripts.test_costs`, by which `make test` and the first pass choose the quick tier. From that profile the whole pass
+reports, as one finding, the in-process tests that spent processor time in processes that run Python or JavaScript;
+and it tells the session of each merge it covers which of the tests the merge added cost more than the quick tier's
+limit, as information.
 
 The run keeps findings: a finding is one cause, its tests, one issue, and the session that answers for it. A cause is
 
@@ -85,8 +88,6 @@ from scripts.full_suite import (
     configure_native_threads,
     cost_order_arguments,
     has_green_memo,
-    lease_environment,
-    lease_root,
     pytest_command,
     shared_cache_root,
     write_green_memo,
@@ -438,29 +439,29 @@ class Checkout:
         the log. A run that `admit` refused is started again."""
         python = self.at(sha)
         configure_native_threads()
-        root = lease_root()
-        scratch = Path(tempfile.mkdtemp(prefix="pytest-", dir=root))
-        command = [
-            str(python), *pytest_command(["--continue-on-collection-errors"], collection_roots=roots, group=group)[1:],
-        ]
-        env = {**lease_environment(root, scratch), **NO_BYTECODE}
-        if group == "in-process" and wanted is None:
-            if leave_out is None:
-                command.extend(["-p", "scripts.pytest_suite_profile"])
-                env["FEEDBAX_SUITE_PROFILE_RAW"] = str(self.profile)
-            elif leave_out:
-                listed = scratch / "leave-out.json"
-                listed.write_text(json.dumps(sorted(leave_out)), encoding="utf-8")
-                command.extend(["-p", "tests.support.quick_tier", f"--leave-out={listed}"])
-            command.extend(cost_order_arguments(self.costs, root))
-        with self.log.open("a", encoding="utf-8") as log:
-            while True:
-                log.write(f"\n$ {' '.join(command)}\n")
-                start = Pressure.now()
-                result = pytest_watch.run(command, cwd=self.path, env=env, output=log, wanted=wanted)
-                if result.returncode != ADMIT_REFUSED:
-                    break
-                log.write("develop run: admit refused the run; asking again.\n")
+        with tempfile.TemporaryDirectory(prefix="pytest-", dir=self.log.parent) as directory:
+            scratch = Path(directory)
+            command = [
+                str(python), *pytest_command(["--continue-on-collection-errors"], collection_roots=roots, group=group)[1:],
+            ]
+            env = {**os.environ, **NO_BYTECODE}
+            if group == "in-process" and wanted is None:
+                if leave_out is None:
+                    command.extend(["-p", "scripts.pytest_suite_profile"])
+                    env["FEEDBAX_SUITE_PROFILE_RAW"] = str(self.profile)
+                elif leave_out:
+                    listed = scratch / "leave-out.json"
+                    listed.write_text(json.dumps(sorted(leave_out)), encoding="utf-8")
+                    command.extend(["-p", "tests.support.quick_tier", f"--leave-out={listed}"])
+                command.extend(cost_order_arguments(self.costs, scratch))
+            with self.log.open("a", encoding="utf-8") as log:
+                while True:
+                    log.write(f"\n$ {' '.join(command)}\n")
+                    start = Pressure.now()
+                    result = pytest_watch.run(command, cwd=self.path, env=env, output=log, wanted=wanted)
+                    if result.returncode != ADMIT_REFUSED:
+                        break
+                    log.write("develop run: admit refused the run; asking again.\n")
         self.runs.append(
             SuiteRun(
                 sha, group, None if wanted is None else sorted(wanted), result.returncode, sorted(result.failed),

@@ -121,7 +121,12 @@ def _rewritten(run_operation):
     """``run_operation``, where a Summarize with a ``bounds_scale`` of 2 returns its step label as an array of no stated dtype, and a Peak
     of the mean states step 70."""
     def run(operation, parameters, *args, **kwargs):
-        data = run_operation(operation, parameters, *args, **kwargs)
+        return {
+            output: changed(operation, parameters, data)
+            for output, data in run_operation(operation, parameters, *args, **kwargs).items()
+        }
+
+    def changed(operation, parameters, data):
         if getattr(parameters, "bounds_scale", None) == 2:
             name, values = "source", np.asarray(data.data("source").tolist(), dtype=np.int64)
         elif operation.key == "feedbax.peak" and parameters.variable == "mean":

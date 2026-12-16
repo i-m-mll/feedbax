@@ -1,0 +1,6 @@
+# What `admit` books for each worker of a Studio browser run, which scripts/run-browser-tests.ts leases. A worker is a
+# Studio, its browser and its Playwright worker: four workers peaked at 7.6 GiB and one at 2.8 GiB on four one-test
+# specs, and the develop run's iteration tier on seven workers reached 16.9 GiB.
+want = 7
+min = 2
+mem_per_worker = "2.5GiB"
