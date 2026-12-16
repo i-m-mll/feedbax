@@ -1,5 +1,4 @@
 import { defineConfig, devices } from '@playwright/test';
-import { availableParallelism } from 'node:os';
 import { requireBrowserTestRunner } from './e2e/runner';
 
 requireBrowserTestRunner();
@@ -25,7 +24,8 @@ export default defineConfig({
   ],
   globalSetup: './e2e/studio/globalSetup.ts',
   fullyParallel: true,
-  workers: tier === 'release' ? 1 : Number(process.env.FEEDBAX_STUDIO_E2E_WORKERS ?? Math.max(1, Math.floor(availableParallelism() / 2))),
+  // The runner sets the workers `admit` granted it.
+  workers: Number(process.env.FEEDBAX_STUDIO_E2E_WORKERS),
   // Waits are on state. Their bounds, and each test's, say when a state is surely not coming on a loaded machine, not
   // how fast it comes; a test that starts jobs gets the jobs project's.
   timeout: 60_000,
