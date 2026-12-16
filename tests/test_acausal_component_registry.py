@@ -86,7 +86,7 @@ def _constructor_param_defaults(element_type: type[Any]) -> dict[str, Any]:
 
 def test_api_components_include_acausal_elements_and_boundary_adapters(tmp_path) -> None:
     with TestClient(create_app(projects_dir=tmp_path)) as client:
-        response = client.get("/api/components")
+        response = client.post("/api/op/listComponents", json={})
 
     assert response.status_code == 200
     definitions = {

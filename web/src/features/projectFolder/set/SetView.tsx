@@ -4,7 +4,8 @@ import { ChevronDown, ChevronRight, MoreHorizontal, Plus } from 'lucide-react';
 import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { newestRead } from '@/api/queryClient';
-import { readSetView, useAuthoringCatalog } from '@/api/studioAuthoring';
+import { call } from '@/api/request';
+import { useAuthoringCatalog } from '@/api/studioAuthoring';
 import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
 import {
   studioAccessibleName, studioFormat, studioName, studioReason, type StudioNameId,
@@ -85,7 +86,7 @@ export function useSetProjectionOn(editor: ProjectEditController, step: string, 
   const { project_id: project, revision } = editor.getSnapshot().saved;
   return useQuery({
     queryKey: setViewKey(project, revision, step, set ?? '', run),
-    ...stepRead(editor, revision, (signal) => readSetView(project, { revision, step, set: set!, ...run && { run } }, signal)),
+    ...stepRead(editor, revision, (signal) => call('readSetView', { revision, step, set: set!, ...run && { run } }, { project, signal })),
     placeholderData: () => newestRead<StudioSetView>(queries, ['set-view', project],
       (key) => key[3] === step && key[4] === set),
     enabled: set !== undefined,

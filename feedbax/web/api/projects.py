@@ -71,6 +71,7 @@ from feedbax.contracts.studio_scene import (
     StudioSceneGeometryResponse,
 )
 from feedbax.contracts.studio_field import ModelFieldRequest, ModelFieldResponse, TrainFieldRequest, TrainFieldResponse
+from feedbax.web.operations import Backend, Operations
 from feedbax.web.reads import StudioRoute, read
 from feedbax.web.services.job_activity import studio_cursor
 from feedbax.web.services.project_folder import revision_changed
@@ -78,6 +79,7 @@ from feedbax.project_location import ProjectFolderInvalid
 
 
 router = APIRouter(prefix="/api/projects", tags=["projects"], route_class=StudioRoute)
+operations = Operations()
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
@@ -245,47 +247,36 @@ def prepare_subset_to_rows(
     return _project_response(response, lambda: request.app.state.project_plan.subset_to_rows(project_id, body))
 
 
-@router.post("/{project_id}/authoring/sets", response_model_exclude_unset=True)
-@read
-def prepare_set_edit(
-    project_id: ProjectName, body: StudioSetEditRequest, request: Request, response: Response,
-) -> StudioSetEdit:
+@operations()
+def prepare_set_edit(backend: Backend, project: ProjectName, request: StudioSetEditRequest) -> StudioSetEdit:
+    """The files that store a Set edit (Duplicate Run, Save Set, Inline Set, a Set applied, a value removed)."""
     from feedbax.web.services.set_authoring import set_edit
 
-    return _project_response(response, lambda: set_edit(request.app.state.project_folders, project_id, body))
+    return set_edit(backend.project_folders, project, request)
 
 
-@router.post("/{project_id}/authoring/set-view", response_model_exclude_unset=True)
-@read
-def read_set_view(
-    project_id: ProjectName, body: StudioSetViewRequest, request: Request, response: Response,
-) -> StudioSetView:
+@operations()
+def read_set_view(backend: Backend, project: ProjectName, request: StudioSetViewRequest) -> StudioSetView:
+    """One Set drawn on a step's Model: its entries, their members, variables and changes."""
     from feedbax.web.services.set_view import set_view
 
-    components = request.app.state.bootstrap_state.bundle.components
-    return _project_response(
-        response, lambda: set_view(request.app.state.project_folders, project_id, body, components),
-    )
+    return set_view(backend.project_folders, project, request, backend.bootstrap_state.bundle.components)
 
 
-@router.post("/{project_id}/authoring/set-members")
-@read
-def read_set_members(
-    project_id: ProjectName, body: StudioSetMembersRequest, request: Request, response: Response,
-) -> StudioSetMembers:
+@operations()
+def read_set_members(backend: Backend, project: ProjectName, request: StudioSetMembersRequest) -> StudioSetMembers:
+    """A range of a family's members, with their ordinals and the family's count."""
     from feedbax.web.services.set_authoring import set_members
 
-    return _project_response(response, lambda: set_members(request.app.state.project_folders, project_id, body))
+    return set_members(backend.project_folders, project, request)
 
 
-@router.post("/{project_id}/authoring/sets-offered")
-@read
-def read_sets_offered(
-    project_id: ProjectName, body: StudioSetsOfferedRequest, request: Request, response: Response,
-) -> StudioSetsOffered:
+@operations()
+def read_sets_offered(backend: Backend, project: ProjectName, request: StudioSetsOfferedRequest) -> StudioSetsOffered:
+    """The Set documents whose every entry applies to the step's Model."""
     from feedbax.web.services.set_authoring import sets_offered_to
 
-    return _project_response(response, lambda: sets_offered_to(request.app.state.project_folders, project_id, body))
+    return sets_offered_to(backend.project_folders, project, request)
 
 
 @router.post("/{project_id}/authoring/removed-runs")

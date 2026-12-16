@@ -1,8 +1,8 @@
 import { serviceDidNotRespond, serviceResponded } from './connection';
 import { refusalText } from '@/components/activity/studioVocabulary';
 import {
-  ContractViolation, parseContract, refusalContracts, refusalTexts, type ContractName, type ContractTypeMap, type Place,
-  type Refusal, type RefusalKind,
+  ContractViolation, operations, parseContract, refusalContracts, refusalTexts, type ContractName, type ContractTypeMap,
+  type OperationEntry, type OperationId, type Place, type Refusal, type RefusalKind,
 } from '@/generated/studioContracts';
 
 /**
@@ -53,6 +53,10 @@ export class ApiRequestError extends Error {
 
 /** The JSON body of a request, once it satisfies `contract`; a body that does not is Studio's defect and is not sent. */
 export function sentBody<K extends ContractName>(contract: K, body: ContractTypeMap[K], path: string, method = 'POST') {
+  return checkedBody(contract, body, path, method);
+}
+
+function checkedBody(contract: ContractName, body: unknown, path: string, method: string) {
   try {
     parseContract(contract, body);
   } catch (error) {
@@ -166,6 +170,55 @@ export async function requestDone(path: string, options: RequestOptions): Promis
 export async function requestJson(path: string, options: RequestOptions): Promise<unknown> {
   const response = await requestResponse(path, options);
   return response.json() as Promise<unknown>;
+}
+
+type Operation<Id extends OperationId> = (typeof operations)[Id];
+export type OperationRequest<Id extends OperationId> = ContractTypeMap[Operation<Id>['request']];
+export type OperationResponse<Id extends OperationId> = ContractTypeMap[Operation<Id>['response']];
+type OperationAnswer<Id extends OperationId> = Extract<Refusal, { code: Operation<Id>['answers'][number] }>;
+
+/** A refusal the caller of an operation branches on, returned in place of its response. */
+export class Answered<R extends Refusal = Refusal> {
+  constructor(readonly refusal: R) {}
+}
+
+type AnsweredBy<R> = R extends Refusal ? Answered<R> : never;
+
+/** What an operation returns: its response, or one of its answers. */
+export type Called<Id extends OperationId> = OperationResponse<Id> | AnsweredBy<OperationAnswer<Id>>;
+
+/** A project's operation names its project; a read is dropped by `signal` once nothing shows what it reads. */
+export type CallOptions<Id extends OperationId> =
+  (Operation<Id>['project'] extends true ? { readonly project: string } : { readonly project?: never }) &
+  (Operation<Id>['writes'] extends true ? { readonly signal?: never } : { readonly signal: AbortSignal });
+
+/** Where operation `id` is asked, of `project` when it is a project's. */
+export function operationPath(id: OperationId, project?: string) {
+  return project === undefined ? `/api/op/${id}` : `/api/projects/${encodeURIComponent(project)}/op/${id}`;
+}
+
+/**
+ * Asks the service for operation `id`. The request is checked before it is sent, the response is parsed, and a
+ * refusal among the operation's answers is returned as `Answered`; any other failure is thrown as an `ApiRequestError`.
+ */
+export function call<Id extends OperationId>(id: Id, request: OperationRequest<Id>, options: CallOptions<Id>): Promise<Called<Id>>;
+export async function call(
+  id: OperationId, request: unknown, options: { readonly project?: string; readonly signal?: AbortSignal },
+): Promise<unknown> {
+  const operation: OperationEntry = operations[id];
+  const path = operationPath(id, options.project);
+  try {
+    const body = checkedBody(operation.request, request, path, 'POST');
+    const sent: RequestOptions = options.signal
+      ? { method: 'POST', body, cache: 'no-store', signal: options.signal }
+      : { method: 'POST', writes: true, body };
+    return parseContract(operation.response, await requestJson(path, sent));
+  } catch (error) {
+    const answer = error instanceof ApiRequestError
+      ? error.refusals.find((refusal) => operation.answers.includes(refusal.code)) : undefined;
+    if (answer) return new Answered(answer);
+    throw asApiRequestError(error, path);
+  }
 }
 
 /** A failure reading the service's answer at `path`: the error itself when the request failed, else a `response` error. */

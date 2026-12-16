@@ -169,7 +169,7 @@ test('a Library template dropped on a wire is inserted into it', async ({ page }
 /** A template the Service refuses to place is dimmed with its reason, and placing it from the Library sends nothing. */
 test('a refused Library template is dimmed with its reason and places nothing', async ({ page }) => {
   const reason = 'Its recurrent history cannot be stored.';
-  await page.route('**/api/components', async (route) => {
+  await page.route('**/api/op/listComponents', async (route) => {
     const response = await route.fetch();
     const body = await response.json();
     for (const component of body.data.components) {

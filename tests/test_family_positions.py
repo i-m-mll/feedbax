@@ -158,11 +158,11 @@ def test_the_route_answers_a_range_and_a_key_of_a_stored_family_and_refuses_what
     revision = folders.read(PROJECT).revision
 
     def ask(entry, members):
-        return client.post(f"{BASE}/authoring/set-members", json={
+        return client.post(f"{BASE}/op/readSetMembers", json={
             "revision": revision, "set": "bank", "entry": entry, "members": members,
         })
 
-    seen = {member["key"]: member for member in client.post(f"{BASE}/authoring/set-view", json={
+    seen = {member["key"]: member for member in client.post(f"{BASE}/op/readSetView", json={
         "revision": revision, "step": "kick-check", "set": "bank",
     }).json()["models"][0]["entries"][1]["members"]}
     window = ask("pulse", {"first": 1, "count": 2})

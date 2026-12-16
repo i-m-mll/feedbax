@@ -67,7 +67,7 @@ class SuccessResponse(StudioApiModel):
 
 
 class ComponentListPayload(StudioApiModel):
-    """Payload for ``GET /api/components``."""
+    """The registered component types."""
 
     components: list[ComponentDefinition]
 
@@ -76,6 +76,12 @@ class ComponentListResponse(StudioApiModel):
     """Standard API envelope for component library listings."""
 
     data: ComponentListPayload
+
+
+class ComponentRequest(StrictModel):
+    """One registered component type, by name."""
+
+    name: str
 
 
 class ComponentDetailResponse(StudioApiModel):

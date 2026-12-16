@@ -649,6 +649,10 @@ export type ComponentPortEnd = {
   "port": string;
 };
 
+export type ComponentRequest = {
+  "name": string;
+};
+
 export type ComponentSpec = {
   "type": string;
   "params"?: Record<string, number | string | boolean | Array<JsonValue> | Record<string, JsonValue> | null>;
@@ -2387,6 +2391,10 @@ export type NoFailedOpening = {
 export type NoFeedbax = {
   "code": "no_feedbax";
   "at"?: Place;
+};
+
+export type NoRequest = {
+
 };
 
 export type NoScriptedWindows = {
@@ -10152,8 +10160,87 @@ export const gpuComputeSlots = 1;
 export const defaultLongRunThreshold = 30;
 export const defaultPlanAfterUpdate = 7;
 
+export interface OperationEntry {
+  /** Asked of one project, named in the path. */
+  readonly project: boolean;
+  readonly writes: boolean;
+  readonly request: ContractName;
+  readonly response: ContractName;
+  /** The refusal codes the caller branches on, which it is returned as values. */
+  readonly answers: readonly Refusal['code'][];
+}
+
+/** Every operation of a project's backend, by id. */
+export const operations = {
+  "listComponents": {
+    "project": false,
+    "writes": false,
+    "request": "NoRequest",
+    "response": "ComponentListResponse",
+    "answers": []
+  },
+  "readComponent": {
+    "project": false,
+    "writes": false,
+    "request": "ComponentRequest",
+    "response": "ComponentDetailResponse",
+    "answers": []
+  },
+  "readHelp": {
+    "project": false,
+    "writes": false,
+    "request": "NoRequest",
+    "response": "StudioHelp",
+    "answers": []
+  },
+  "saveHelp": {
+    "project": false,
+    "writes": true,
+    "request": "StudioHelpEdit",
+    "response": "StudioHelp",
+    "answers": []
+  },
+  "prepareSetEdit": {
+    "project": true,
+    "writes": false,
+    "request": "StudioSetEditRequest",
+    "response": "StudioSetEdit",
+    "answers": []
+  },
+  "readSetView": {
+    "project": true,
+    "writes": false,
+    "request": "StudioSetViewRequest",
+    "response": "StudioSetView",
+    "answers": []
+  },
+  "readSetMembers": {
+    "project": true,
+    "writes": false,
+    "request": "StudioSetMembersRequest",
+    "response": "StudioSetMembers",
+    "answers": []
+  },
+  "readSetsOffered": {
+    "project": true,
+    "writes": false,
+    "request": "StudioSetsOfferedRequest",
+    "response": "StudioSetsOffered",
+    "answers": []
+  }
+} as const satisfies { readonly [id: string]: OperationEntry };
+
+export type OperationId = keyof typeof operations;
+
 /** The paths of the POST requests that only read, as each route declares itself. */
 export const readPaths: readonly string[] = [
+  "/api/op/listComponents",
+  "/api/op/readComponent",
+  "/api/op/readHelp",
+  "/api/projects/{project}/op/prepareSetEdit",
+  "/api/projects/{project}/op/readSetView",
+  "/api/projects/{project}/op/readSetMembers",
+  "/api/projects/{project}/op/readSetsOffered",
   "/api/projects/{project_id}/run-details",
   "/api/projects/{project_id}/result-keeping/edit",
   "/api/projects/{project_id}/result-keeping/planned-outputs",
@@ -10167,10 +10254,6 @@ export const readPaths: readonly string[] = [
   "/api/projects/{project_id}/authoring/checkpoint-rule",
   "/api/projects/{project_id}/authoring/run-rule",
   "/api/projects/{project_id}/authoring/subset-to-rows",
-  "/api/projects/{project_id}/authoring/sets",
-  "/api/projects/{project_id}/authoring/set-view",
-  "/api/projects/{project_id}/authoring/set-members",
-  "/api/projects/{project_id}/authoring/sets-offered",
   "/api/projects/{project_id}/authoring/removed-runs",
   "/api/projects/{project_id}/authoring/trials",
   "/api/projects/{project_id}/authoring/documents/choose",
@@ -11392,6 +11475,12 @@ export const ComponentPortEndSchema: z.ZodType<ComponentPortEnd> = z.lazy(() =>
     "owner": z.literal("component"),
     "component": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
     "port": z.string().regex(new RegExp("^[A-Za-z0-9_-]+$")),
+  }).strict()
+);
+
+export const ComponentRequestSchema: z.ZodType<ComponentRequest> = z.lazy(() =>
+  z.object({
+    "name": z.string(),
   }).strict()
 );
 
@@ -13712,6 +13801,12 @@ export const NoFeedbaxSchema: z.ZodType<NoFeedbax> = z.lazy(() =>
   z.object({
     "code": z.literal("no_feedbax"),
     "at": PlaceSchema.optional(),
+  }).strict()
+);
+
+export const NoRequestSchema: z.ZodType<NoRequest> = z.lazy(() =>
+  z.object({
+  
   }).strict()
 );
 
@@ -21687,6 +21782,7 @@ export interface ContractTypeMap {
   ComponentMissing: ComponentMissing;
   ComponentPortAddress: ComponentPortAddress;
   ComponentPortEnd: ComponentPortEnd;
+  ComponentRequest: ComponentRequest;
   ComponentSpec: ComponentSpec;
   ComponentToPlace: ComponentToPlace;
   CompositeComponent: CompositeComponent;
@@ -21973,6 +22069,7 @@ export interface ContractTypeMap {
   NoAttemptToResume: NoAttemptToResume;
   NoFailedOpening: NoFailedOpening;
   NoFeedbax: NoFeedbax;
+  NoRequest: NoRequest;
   NoScriptedWindows: NoScriptedWindows;
   NoSpace: NoSpace;
   NoSuchOutput: NoSuchOutput;
@@ -23006,6 +23103,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ComponentMissing: ComponentMissingSchema,
   ComponentPortAddress: ComponentPortAddressSchema,
   ComponentPortEnd: ComponentPortEndSchema,
+  ComponentRequest: ComponentRequestSchema,
   ComponentSpec: ComponentSpecSchema,
   ComponentToPlace: ComponentToPlaceSchema,
   CompositeComponent: CompositeComponentSchema,
@@ -23292,6 +23390,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   NoAttemptToResume: NoAttemptToResumeSchema,
   NoFailedOpening: NoFailedOpeningSchema,
   NoFeedbax: NoFeedbaxSchema,
+  NoRequest: NoRequestSchema,
   NoScriptedWindows: NoScriptedWindowsSchema,
   NoSpace: NoSpaceSchema,
   NoSuchOutput: NoSuchOutputSchema,
