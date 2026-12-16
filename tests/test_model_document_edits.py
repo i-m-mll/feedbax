@@ -723,9 +723,9 @@ def test_library_previews_the_same_reason_as_an_unplaceable_template_edit(tmp_pa
     graph = {"composites": [], "element": {"kind": "graph"}}
     with project.client:
         before = project.snapshot()
-        response = project.client.get("/api/components")
+        response = project.client.post("/api/op/listComponents", json={})
         assert response.status_code == 200, response.text
-        library = {entry["name"]: entry["placement_reason"] for entry in response.json()["data"]["components"]}
+        library = {entry["name"]: entry.get("placement_reason") for entry in response.json()["data"]["components"]}
         assert library["feedbax.CDEStandard"] is None
         assert library["feedbax.RecurrentController"] is None
         assert library["feedbax.PointMass"] is None
@@ -850,7 +850,7 @@ def test_equations_edits_store_and_run_like_a_direct_document(
     data["documents"]["model"]["payload"] = model
     project = _Project(tmp_path, data)
     with project.client:
-        library = project.client.get("/api/components")
+        library = project.client.post("/api/op/listComponents", json={})
         assert library.status_code == 200, library.text
         entries = {row["name"]: row for row in library.json()["data"]["components"]}
         assert set(entries["feedbax.AcausalSystem"]["equations_domains"]) == {"translational", "rotational"}

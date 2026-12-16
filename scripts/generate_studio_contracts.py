@@ -65,6 +65,7 @@ from feedbax.desktop.last_seen import register_last_seen
 from feedbax.desktop.preferences import PLAN_AFTER_UPDATE, register_preferences
 from feedbax.studio.library import first_train_task
 from feedbax.validity.admission import LONG_RUN_THRESHOLD
+from feedbax.web.api import BACKEND
 from feedbax.web.app import create_app
 from feedbax.web.reads import StudioRoute
 from scripts.studio_json_schema import emit_contracts
@@ -235,6 +236,35 @@ def _refusal_texts() -> str:
     )
 
 
+def _operations() -> str:
+    """The backend's table as the page's client reads it: each operation's contracts, scope and answers."""
+    entries = {
+        id: {
+            "project": operation.in_project,
+            "writes": operation.writes,
+            "request": operation.request.__name__,
+            "response": operation.response.__name__,
+            "answers": [answer.model_fields["code"].default for answer in operation.answers],
+        }
+        for id, operation in BACKEND.items()
+    }
+    return (
+        "export interface OperationEntry {\n"
+        "  /** Asked of one project, named in the path. */\n"
+        "  readonly project: boolean;\n"
+        "  readonly writes: boolean;\n"
+        "  readonly request: ContractName;\n"
+        "  readonly response: ContractName;\n"
+        "  /** The refusal codes the caller branches on, which it is returned as values. */\n"
+        "  readonly answers: readonly Refusal['code'][];\n"
+        "}\n\n"
+        "/** Every operation of a project's backend, by id. */\n"
+        f"export const operations = {json.dumps(entries, indent=2)} as const satisfies "
+        "{ readonly [id: string]: OperationEntry };\n\n"
+        "export type OperationId = keyof typeof operations;\n"
+    )
+
+
 def served_app() -> FastAPI:
     """The routes the desktop backend serves, without starting it."""
     app = create_app(projects_dir=Path())
@@ -261,8 +291,10 @@ def _models_in(annotation: Any, aliases: frozenset[TypeAliasType] = frozenset())
 
 
 def contract_roots(app: FastAPI) -> tuple[type[BaseModel], ...]:
-    """Each model a route of ``app`` reads or answers with, then the root set."""
+    """Each model an operation or another route of ``app`` reads or answers with, then the root set."""
     roots: dict[type[BaseModel], None] = {}
+    for operation in BACKEND.values():
+        roots.update(dict.fromkeys((operation.request, operation.response)))
     for route in app.routes:
         if not isinstance(route, APIRoute):
             continue
@@ -368,6 +400,7 @@ def generate() -> str:
         f"export const gpuComputeSlots = {GPU_COMPUTE_SLOTS};\n\n"
         f"export const defaultLongRunThreshold = {LONG_RUN_THRESHOLD.total_seconds():g};\n"
         f"export const defaultPlanAfterUpdate = {PLAN_AFTER_UPDATE / timedelta(days=1):g};\n\n"
+        f"{_operations()}\n"
         "/** The paths of the POST requests that only read, as each route declares itself. */\n"
         f"export const readPaths: readonly string[] = {json.dumps(_read_paths(app), indent=2)};\n\n"
         f"export const projectWindowViews = {json.dumps(get_args(ProjectWindowView.__value__))} as const;\n\n"

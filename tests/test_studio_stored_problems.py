@@ -307,7 +307,7 @@ def _set_project():
 
 def _empty_required_set(studio):
     prepared = studio.post(
-        "/authoring/sets", command={"kind": "remove_value", "step": "fee", "axis": "draft", "value": "one"},
+        "/op/prepareSetEdit", command={"kind": "remove_value", "step": "fee", "axis": "draft", "value": "one"},
     )
     reopened = studio.reopen(studio.write(prepared["files"]), "document", "draft")
     assert reopened["project"]["documents"]["draft"]["payload"]["entries"] == {}

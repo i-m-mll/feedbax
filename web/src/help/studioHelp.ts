@@ -3,8 +3,8 @@ import { appHelp, installTooltips } from '@window-shell/browser/tooltip';
 import { readSettings, subscribeSettings, writeSetting } from '@/appearance/appSettings';
 import vocabulary from '@/components/activity/vocabulary.json';
 import type { StudioNameId } from '@/components/activity/studioVocabulary';
-import { parseContract, type StudioHelp } from '@/generated/studioContracts';
-import { asApiRequestError, requestJson, sentBody } from '@/api/request';
+import type { StudioHelp } from '@/generated/studioContracts';
+import { call } from '@/api/request';
 
 declare const declared: unique symbol;
 /** The help id of a declaration, or of one of its ports or parameters, as the Service's catalogues key it. */
@@ -27,12 +27,7 @@ function notify() {
 
 /** Reads the loaded packages' help from the Service. */
 export async function loadStudioHelp(signal: AbortSignal) {
-  const path = '/api/help';
-  try {
-    service = parseContract('StudioHelp', await requestJson(path, { signal }));
-  } catch (error) {
-    throw asApiRequestError(error, path);
-  }
+  service = await call('readHelp', {}, { signal });
   notify();
 }
 
@@ -84,14 +79,7 @@ export function useStudioHelp() {
 
 /** Saves `text` as the help of `id` in the Service's pending edits; blank text removes it. */
 export async function saveStudioHelp(id: HelpId, text: string) {
-  const path = '/api/help/pending';
-  try {
-    service = parseContract('StudioHelp', await requestJson(path, {
-      method: 'PUT', writes: true, body: sentBody('StudioHelpEdit', { id, text }, path, 'PUT'),
-    }));
-  } catch (error) {
-    throw asApiRequestError(error, path);
-  }
+  service = await call('saveHelp', { id, text }, {});
   notify();
 }
 

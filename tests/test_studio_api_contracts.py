@@ -61,7 +61,7 @@ def test_component_api_serves_representation_contract(tmp_path) -> None:
         app.state.bootstrap_state = BootstrapState(
             replace(current.bundle, components=registry)
         )
-        response = client.get("/api/components")
+        response = client.post("/api/op/listComponents", json={})
 
     assert response.status_code == 200
     contract = ComponentListResponse.model_validate(response.json())

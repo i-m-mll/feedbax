@@ -1289,7 +1289,7 @@ def test_model_projection_and_compilation_get_input_size_from_the_wire(tmp_path,
         assert "input_size" not in model["interior"]["components"]["receiver"].get("fields", {})
         row, = (row for row in folders.read_plan("nested", revision=saved.revision).plan.rows if row.key.step == "train")
         assert not row.problems, row.problems
-        linear = client.get("/api/components/feedbax.Linear").json()["data"]
+        linear = client.post("/api/op/readComponent", json={"name": "feedbax.Linear"}).json()["data"]
         assert "input_size" not in linear["default_params"]
         assert "input_size" not in {item["name"] for item in linear["param_schema"]}
 
@@ -2441,7 +2441,7 @@ def test_a_listed_field_sweep_is_a_sweep_and_a_duplicate_run_axis_is_copies(tmp_
         assert "values" in axes["learning-rate"]
         run = train.runs(tmp_path, "kinds")[0]
         command = {"kind": "duplicate_run", "run": {"variant": run.variant, "step": run.step, "row": run.row}, "rows": []}
-        edit = client.post(url + "/authoring/sets", json={"revision": train.revision, "command": command})
+        edit = client.post(url + "/op/prepareSetEdit", json={"revision": train.revision, "command": command})
         assert edit.status_code == 200, edit.text
         saved = client.patch(url, json={"revision": train.revision, "files": edit.json()["files"]})
         assert saved.status_code == 200, saved.text
