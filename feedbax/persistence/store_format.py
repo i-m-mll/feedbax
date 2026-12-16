@@ -308,7 +308,7 @@ def _request_id_rule():
     from feedbax.contracts.base import StrictModel, sha256_bytes
     from feedbax.contracts.canonical_json import canonical_json_v2_bytes
     from feedbax.contracts.effective_success import Success
-    from feedbax.contracts.project_sweep import STEP_LABELS
+    from feedbax.contracts.step_numbers import STEP_LABELS
     from feedbax.contracts.request_identity import (
         _identity_contract, _pins, decode_request, effective_binding_id,
     )

@@ -13,9 +13,10 @@ from feedbax.contracts.dataset import FieldDescriptor, FieldDType
 from feedbax.contracts.identity import content_key
 from feedbax.contracts.operation import DatasetPort, common_coordinate_value_labels, with_coordinate_value_labels
 from feedbax.contracts.project_sweep import (
-    STEP_LABELS, SweepCoordinate, SweepInputMember, sweep_axis_name, sweep_value_identity_bytes,
+    SweepCoordinate, SweepInputMember, sweep_axis_name, sweep_value_identity_bytes,
 )
 from feedbax.contracts.request_refs import InputMember
+from feedbax.contracts.step_numbers import STEP_LABELS
 
 MEMBER = "member"
 COMPARED_MEMBERS = ("dims", "dtype", "units", "quantity", "space", "frame", "trial_time")
@@ -185,7 +186,7 @@ class StackLayout:
                 tuple(member.coordinates.get(name) for member in self.members)
             )
             if name in STEP_LABELS:
-                fields[name] = FieldDescriptor(dims=dims, dtype="text", stack_kind="step_identity")
+                fields[name] = FieldDescriptor(dims=dims, dtype="int", stack_kind="step_identity")
                 continue
             known = [coordinate for coordinate in axis if coordinate is not None]
             label = sweep_axis_name(known) if any(coordinate.axis_label for coordinate in known) else (
@@ -244,9 +245,10 @@ def stack_layout(members: Sequence[SweepInputMember]) -> StackLayout:
 
 
 def labelled_members(members: Sequence[InputMember]) -> tuple[SweepInputMember, ...]:
+    """A request's members by their labels, each step label by its number as text, which a stack writes as a number."""
     return tuple(
         SweepInputMember(member.key, {
-            name: SweepCoordinate(label.value_id, value=label.value) for name, label in member.labels.items()
+            name: SweepCoordinate(str(label.value_id), value=label.value) for name, label in member.labels.items()
         })
         for member in members
     )

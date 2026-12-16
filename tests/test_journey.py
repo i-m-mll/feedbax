@@ -10,11 +10,13 @@ from __future__ import annotations
 
 
 from collections.abc import Callable
+from contextlib import ExitStack
 import faulthandler
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 from typing import Any, cast
 
@@ -22,23 +24,29 @@ import pytest
 from _pytest.faulthandler import fault_handler_stderr_fd_key
 from fastapi.testclient import TestClient
 
+from feedbax.contracts import request_identity
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
-from feedbax.host import HostClient, logs
+from feedbax.dataset import Dataset
+from feedbax.host import HostClient, light_worker, logs, operation_runtime
 from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.store_format import STORE_FORMAT, store_format
 from tests.support.host import wait_until
 from tests.support.inline_host import InlineExecutor, deliveries_held, inline_host_at
-from tests.support.journey import FORCE, STEPS, Journey, authored, check, copy_folder, job_rows, project_id
+from tests.support.journey import FORCE, STEPS, Journey, authored, check, code_installed, copy_folder, job_rows, made, project_id
 from tests.support.store_format import format_three
-from tests.support.journey_rows import FRESH, OPERATIONS, PEEK, PEEK_AGAIN, READER, ROW, _unpeek, state_group
+from tests.support.journey_rows import (
+    FRESH, OPERATIONS, PEEK, PEEK_AGAIN, READER, ROW, _element_reader, _step_label_readers, _unpeek, state_group,
+)
 
 pytest_plugins = ["tests.support.journey_rows"]
 pytestmark = pytest.mark.workers
 
 HANG_SECONDS = 150
+STEP_DIGEST = re.compile(rb"members-[0-9a-f]{64}")
+"""The identity Plan compares a step label's values by, which nothing stores."""
 
 
 @pytest.fixture(autouse=True)
@@ -145,6 +153,71 @@ def test_an_operation_in_a_state_leaves_every_result_readable_and_equal_to_the_r
     OPERATIONS[operation](journey)
     journey.deliver()
     check(journey, reference)
+
+
+def _contents(journey: Journey) -> dict[tuple[str, str, str], str]:
+    """The content digest of each output of every row and element, by its address."""
+    stored = {key: output.product.recorded.sha256 for key, (output,) in made(journey.store).items()}
+    steps = [*STEPS, "spread", "deep", "mapped", "listed", "swept", "swept_read", "scalar", "report"]
+    listed = journey.succeeds("result", "outputs", *steps)["results"]
+    return {
+        (result["address"], output["role"], output["name"]): stored[result["request_id"], output["role"], output["name"]]
+        for result in listed for output in result["outputs"]
+    }
+
+
+def test_nothing_stored_holds_a_value_made_from_a_request_id(journey_code, tmp_path, monkeypatch):
+    """The project run under three rules for request ids makes the same bytes for every output and the same row ids,
+    among them stacks of stacks whose members number their step labels differently from their reader. Caught: an output
+    or a row id is made from a request id, so that a change of the rule rewrites it; or a step label is numbered in an
+    order that a request id decides."""
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    code_installed(monkeypatch)
+
+    def run(name: str) -> tuple[set[str], set[str], dict[tuple[str, str, str], str]]:
+        with ExitStack() as stack:
+            journey = Journey(tmp_path / name, kept=True, stack=stack, edits=[_element_reader, _step_label_readers])
+            journey.save()
+            journey.serve("host")
+            rows = {item["run_key"] for item in journey.run()["items"]}
+            requests = {key[0] for key in made(journey.store)}
+            files = [path.read_bytes() for path in (journey.folder / "results").rglob("*") if path.is_file()]
+            assert any(b'"value_id":4' in data for data in files), "no request states four step labels"
+            digests = {found for data in (*files, *(row.encode() for row in rows)) for found in STEP_DIGEST.findall(data)}
+            assert not digests
+            return requests, rows, _contents(journey)
+
+    requests, rows, expected = run("today")
+    assert len(expected) > 50
+    for salt in ("one", "two"):
+        with monkeypatch.context() as patch:
+            patch.setattr(request_identity, "_IDENTITY", f"feedbax.identity.request.{salt}")
+            salted, salted_rows, actual = run(salt)
+        assert salted.isdisjoint(requests)
+        assert actual == expected
+        assert salted_rows == rows
+
+
+def test_an_output_holding_a_step_number_its_request_does_not_give_is_refused(journey, monkeypatch):
+    """Caught: an operation writes a step label no request numbers, which every reader then names wrongly."""
+    run_operation = operation_runtime.run_operation
+
+    def mislabelled(*args, **kwargs):
+        data = run_operation(*args, **kwargs)
+        coords = data.descriptor.coords
+        source = coords["source"].model_copy(update={"inline_values": (7,)})
+        descriptor = data.descriptor.model_copy(update={"coords": coords | {"source": source}})
+        return Dataset.bind(
+            descriptor, tensor_shapes={name: descriptor.shape(name) for name in descriptor.tensor_names},
+            load_tensor=data.data,
+        )
+
+    monkeypatch.setattr(light_worker, "run_operation", mislabelled)
+    submission = journey.succeeds("run", ".", "resp", "--start-long", "--again")
+    failed = [job for job in journey.settled(submission["project_id"]) if job["state"] == "failed"]
+    assert failed
+    assert all("'source' holds 7, which its request does not number" in json.dumps(job["outcome"]) for job in failed)
 
 
 def _attempts(journey: Journey, request: str) -> dict[str, tuple[int, bool]]:

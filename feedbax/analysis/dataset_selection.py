@@ -2,13 +2,13 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-import re
 
 import numpy as np
 
 from feedbax.contracts.dataset import REPLICATE_DIM, DatasetDescriptor
 from feedbax.contracts.figure_document import IndexSelection, Selection, coordinate_dimension, matches_coordinate_value
 from feedbax.contracts.member_stack import MEMBER
+from feedbax.contracts.step_numbers import STEP_LABELS
 from feedbax.dataset import Dataset
 from feedbax.dataset_replicates import replicate_ids
 
@@ -22,7 +22,8 @@ class DatasetViewSource:
     dataset: Dataset
     descriptor: DatasetDescriptor
     names: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
-    """The printed name of each value ID of a coordinate whose values name things of the project."""
+    """The printed name of each value of a coordinate whose values name things of the project, as its request states
+    them: every value of a step label, by its number as text."""
     values: dict[str, np.ndarray] = field(default_factory=dict)
 
     def read(self, name: str) -> np.ndarray:
@@ -45,12 +46,9 @@ class DatasetViewSource:
         return dimension, labels
 
     def printed(self, name: str, value: Label) -> Label:
-        if isinstance(value, str):
-            if (label := self.names.get(name, {}).get(value)) is not None:
-                return label
-            if re.fullmatch(r"members-[0-9a-f]{64}(?:-\d+)?", value):
-                return None
-        return value
+        if name in STEP_LABELS and value is not None:
+            return self.names[name][str(value)]
+        return self.names.get(name, {}).get(value, value) if isinstance(value, str) else value
 
     def group_names(self, group: Mapping[str, Label]) -> dict[str, Label]:
         labels = {name: self.printed(name, value) for name, value in group.items()}

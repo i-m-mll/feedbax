@@ -34,12 +34,13 @@ from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor, OutputNotKept
 from feedbax.contracts.effective_success import (
-    BoundMember, NotKeptProduct, ReceiptProduct, Success, read_effective_request, success_content_ref,
+    BoundMember, NotKeptProduct, ReceiptProduct, Success, read_effective_request, read_success_request, success_content_ref,
 )
 from feedbax.contracts.expression_values import Expression
 from feedbax.contracts.execution_target import LOCAL_TARGET_ID, SessionTarget, TargetId
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, FigureDocument, PlotlyFigurePort
 from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
+from feedbax.contracts.step_numbers import STEP_LABELS, StepNames, StepNumber
 from feedbax.contracts.studio_figure import FigureTaskNames
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.table_document import (
@@ -139,7 +140,7 @@ from feedbax.contracts.studio_subset import (
 )
 from feedbax.contracts.project_io import project_declaration_name
 from feedbax.planner.project_plan import (
-    DefinitionMember, ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedInput, PlannedRow, PlannedRun, PlannedSubset,
+    DefinitionMember, ElementKey, LabelName, PlannedAnalyzeRun, PlannedElement, PlannedInput, PlannedRow, PlannedRun, PlannedSubset,
     ProjectPlan, RunKey, row_inputs,
     RunProblem,
     authored_request_change, common_train_metrics, planned_input_groups,
@@ -1685,6 +1686,18 @@ class _SavedLightReceipt:
     def view_names(self) -> dict[str, FigureTaskNames]:
         return dataset_view_names(self.plan.row, self.elements)
 
+    def step_names(self) -> StepNames[LabelName] | None:
+        """What the step labels in this result's outputs name: read by a planned element that makes the result's request,
+        or one that states its inputs and so numbers them alike. None when every such element reads other inputs now."""
+        element = next((element for element in self.elements if element.request_id == self.receipt.request.id), None)
+        if element is None and self.elements:
+            stated = read_success_request(self.receipt.request, self.store.get_object).inputs
+            element = next((
+                element for element in self.elements
+                if decode_request(self.plan.requests[element.request_id], self.plan.documents.__getitem__).inputs == stated
+            ), None)
+        return element.step_names if element is not None else None
+
 
 def _source_trial_names(plan: ProjectPlan, key: RunKey | ElementKey | None) -> dict[str, tuple[str, ...]]:
     """The authored trial labels of the rows an element's or row's inputs come from."""
@@ -1699,14 +1712,19 @@ def _source_trial_names(plan: ProjectPlan, key: RunKey | ElementKey | None) -> d
 
 
 def _labelled_operation_descriptor(
-    plan: ProjectPlan, elements: Sequence[PlannedElement], descriptor: DatasetDescriptor,
+    saved: _SavedLightReceipt, descriptor: DatasetDescriptor,
 ) -> DatasetDescriptor:
-    """The descriptor with each coordinate value the Plan names read as its name, and trials as their labels."""
+    """The descriptor of an output of ``saved`` with each coordinate value the Plan names read as its name, and trials as
+    their labels. A step label stays a number when nothing planned now says what it names."""
+    plan, elements = saved.plan, saved.elements
     names: dict[str, dict[str, str]] = {}
     for element in elements:
         for axis, values in element.names.items():
+            if axis in STEP_LABELS:
+                continue
             for value_id, name in values.items():
                 names.setdefault(axis, {}).setdefault(value_id, name.outside)
+    steps = saved.step_names() if STEP_LABELS & descriptor.coords.keys() else None
     if (trial := descriptor.coords.get("trial")) is not None and trial.inline_values is not None:
         trials = tuple(dict.fromkeys(value for value in trial.inline_values if isinstance(value, str)))
         parts = {
@@ -1717,10 +1735,15 @@ def _labelled_operation_descriptor(
             named.id: named.name for named in _named_trials(trials, parts or numbered_trial_parts(trials))
             if named.name is not None
         }
+
+    def read(name: str, value: JsonValue) -> JsonValue:
+        if name in STEP_LABELS:
+            return steps[name, StepNumber(value)].outside if steps is not None and isinstance(value, int) else value
+        return names[name].get(value, value) if name in names and isinstance(value, str) else value
+
     coords = {
-        name: field.model_copy(update={"inline_values": tuple(
-            names[name].get(value, value) if isinstance(value, str) else value for value in field.inline_values
-        )}) if name in names and field.inline_values is not None else field
+        name: field.model_copy(update={"inline_values": tuple(read(name, value) for value in field.inline_values)})
+        if (name in names or name in STEP_LABELS) and field.inline_values is not None else field
         for name, field in descriptor.coords.items()
     }
     return descriptor.model_copy(update={"coords": coords})
@@ -2544,7 +2567,7 @@ class ProjectPlanService:
 
                 TableProduct(content=product.content)
                 stored = StoredTableContent.model_validate(strict_json_loads(store.get_object(content)))
-                table = project_table(stored, document, names[document.dataset])
+                table = project_table(stored, document, names[document.dataset], own_names=request.spec.names)
                 return SavedLightProduct(table.model_dump_json().encode(), TABLE_MEDIA_TYPE)
             if role != PLOTLY_FIGURE_ROLE or not isinstance(document, FigureDocument):
                 raise ValueError("The saved view request does not match the product.")
@@ -2594,7 +2617,7 @@ class ProjectPlanService:
             store = ImmutableArtifactBlobProvider(self.jobs.host.root / HELD_DIRECTORY)
         try:
             with open_stored_dataset(store, dataset_member(product)) as dataset:
-                yield dataset, _labelled_operation_descriptor(saved.plan, saved.elements, dataset.descriptor)
+                yield dataset, _labelled_operation_descriptor(saved, dataset.descriptor)
         except FileNotFoundError as error:
             if not isinstance(product, NotKeptProduct):
                 raise JobConflict("The saved operation product could not be authenticated.") from error
@@ -2614,7 +2637,7 @@ class ProjectPlanService:
                 descriptor = read_descriptor_object(saved.store, product.descriptor_object)
             except (OSError, TypeError, ValueError, KeyError) as error:
                 raise JobConflict("The saved operation product could not be authenticated.") from error
-            return _labelled_operation_descriptor(saved.plan, saved.elements, descriptor)
+            return _labelled_operation_descriptor(saved, descriptor)
         with self._operation_dataset(project, revision, job_id, role) as (_, descriptor):
             return descriptor
 

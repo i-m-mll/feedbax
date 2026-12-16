@@ -311,6 +311,7 @@ def bind_train_datasets(
     """Open the Dataset each declared role reads, from the producer receipts the Host delivered."""
     from feedbax.analysis.operation_inputs import verify_dataset
     from feedbax.dataset import Dataset
+    from feedbax.dataset_sweep import renumbered
     from feedbax.persistence.store_damage import opening
     from feedbax.persistence.dataset import dataset_member, open_stored_dataset
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -330,9 +331,9 @@ def bind_train_datasets(
                 decoded, member, launch.dataset_inputs[reference.request_id],
                 launch.canonical_request.dataset_items.get(role),
             )
-            dataset = Dataset.join([
+            dataset = renumbered(Dataset.join([
                 views.enter_context(open_stored_dataset(store, dataset_member(item))) for item in items
-            ])
+            ]), member.numbers)
         try:
             verify_dataset(dataset, ports[role], check_dtypes=True)
         except ValueError as error:

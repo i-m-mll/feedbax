@@ -86,7 +86,7 @@ def test_an_analyze_gathers_listed_documents_keyed_by_run_along_the_input_axis()
     plan = _plan(raw)
     assert not plan.diagnostics, plan.diagnostics
     (run,) = (run for run in plan.rows if isinstance(run, PlannedAnalyzeRun))
-    members = {binding.member.key: binding.member.labels["ensemble"].value_id for binding in run.inputs["states"]}
+    members = {binding.member.key: binding.labels["ensemble"].value_id for binding in run.inputs["states"]}
     assert members == {"ensemble=point-mass": "point-mass", "ensemble=heavy": "heavy"}
 
 
