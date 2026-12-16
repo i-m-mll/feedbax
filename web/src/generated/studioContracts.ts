@@ -4686,7 +4686,7 @@ export type StudioAnalyzeAuthoring = {
   "states": StudioDatasetPort | null;
   "operation_outputs"?: Record<string, Record<string, StudioDatasetPort>>;
   "sources": Record<string, Record<string, Array<SourceVerdict>>>;
-  "input_names"?: Record<string, string>;
+  "input_names"?: Record<string, Array<StudioInputSource>>;
   "choices"?: Record<string, Record<string, StudioSettingChoices>>;
   "figure": StoredFigureDocument;
   "figure_values": Record<string, StudioAnalyzeFigureValues>;
@@ -5371,6 +5371,12 @@ export type StudioInputBindingRequest = {
 export type StudioInputPlace = {
   "part": "input";
   "role": string;
+};
+
+export type StudioInputSource = {
+  "group"?: Array<string>;
+  "name": string;
+  "output"?: Array<string>;
 };
 
 export type StudioJobEvent = {
@@ -16845,7 +16851,7 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
     "states": z.union([StudioDatasetPortSchema, z.null()]),
     "operation_outputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioDatasetPortSchema)).optional(),
     "sources": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(SourceVerdictSchema))),
-    "input_names": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.string().min(1)).optional(),
+    "input_names": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(StudioInputSourceSchema)).optional(),
     "choices": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.record(SelectorSettingSchema, StudioSettingChoicesSchema)).optional(),
     "figure": StoredFigureDocumentSchema,
     "figure_values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StudioAnalyzeFigureValuesSchema),
@@ -17738,6 +17744,14 @@ export const StudioInputPlaceSchema: z.ZodType<StudioInputPlace> = z.lazy(() =>
   z.object({
     "part": z.literal("input"),
     "role": z.string(),
+  }).strict()
+);
+
+export const StudioInputSourceSchema: z.ZodType<StudioInputSource> = z.lazy(() =>
+  z.object({
+    "group": z.array(z.string().min(1)).optional(),
+    "name": z.string().min(1),
+    "output": z.array(z.string().min(1)).optional(),
   }).strict()
 );
 
@@ -22454,6 +22468,7 @@ export interface ContractTypeMap {
   StudioInputBindingEdit: StudioInputBindingEdit;
   StudioInputBindingRequest: StudioInputBindingRequest;
   StudioInputPlace: StudioInputPlace;
+  StudioInputSource: StudioInputSource;
   StudioJobEvent: StudioJobEvent;
   StudioJobFrame: StudioJobFrame;
   StudioJobLog: StudioJobLog;
@@ -23772,6 +23787,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioInputBindingEdit: StudioInputBindingEditSchema,
   StudioInputBindingRequest: StudioInputBindingRequestSchema,
   StudioInputPlace: StudioInputPlaceSchema,
+  StudioInputSource: StudioInputSourceSchema,
   StudioJobEvent: StudioJobEventSchema,
   StudioJobFrame: StudioJobFrameSchema,
   StudioJobLog: StudioJobLogSchema,
