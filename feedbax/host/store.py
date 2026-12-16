@@ -1,6 +1,5 @@
 """Transactions for the host's jobs, submissions and durable event cursor."""
 
-import errno
 import json
 import re
 import sqlite3
@@ -16,8 +15,8 @@ from pydantic import TypeAdapter
 from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import (
-    CheckpointPublicationSource, EmptyInputExclusion, ExcludedProduct, HeldTrainSubject, MetricExclusion, NotKeptProduct, Products,
-    RequestObject, TerminalTrainSubject, attempt_predecessor, excluded_inputs, last_checkpoint,
+    CheckpointPublicationSource, EmptyInputExclusion, ExcludedProduct, HeldTrainSubject, MetricExclusion,
+    RequestObject, TerminalTrainSubject, excluded_inputs, last_checkpoint,
 )
 from feedbax.contracts.jobs import (
     CheckpointsNotSaved, DependencyEnded, InputDamaged, JobFailure, MetricMissing, NoResumableCheckpoint,
@@ -45,7 +44,7 @@ from feedbax.persistence.completion import (
 )
 from feedbax.contracts.job_inputs import (
     Content, Edge, EdgeRow, Excluded, Held, Input, JobInputs, Members, Origin, Pinned, Ranked as RankedInput, Start, Synthesized, SynthesizedSubjectBinding,
-    Terminal, Whole, model_fields, model_selection, pinned_origin, subject_binding,
+    Terminal, Whole, model_fields, model_selection, pinned_origin,
 )
 from feedbax.host.deferred_reuse import DeferredAdmissions
 from feedbax.host.bindings import (
@@ -54,7 +53,7 @@ from feedbax.host.bindings import (
 from feedbax.host.held_outputs import HELD_DIRECTORY, HeldOutputs, held_requests, held_totals
 from feedbax.persistence.artifact_custody import content_object_relative_path
 from feedbax.host import memory
-from feedbax.contracts.outputs import Custody, custody, makes_not_kept
+from feedbax.contracts.outputs import makes_not_kept
 from feedbax.host.protocol import (
     EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES,
     AdmissionItems, HostCursor, MalformedCall, StoreAt, StoreRoot,
@@ -65,12 +64,6 @@ from feedbax.persistence.store_damage import Unreadable, inspect_without_recordi
 if TYPE_CHECKING:
     from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
     from feedbax.contracts.effective_success import Success
-    from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
-    from feedbax.persistence.train_job import TrainAttempt
-
-
-class StorePublicationPending(Exception):
-    """The accepted worker terminal event can be retried without recomputing."""
 
 
 _TERMINAL_REUSE = TypeAdapter(TerminalReuse)
@@ -122,10 +115,10 @@ CREATE TABLE jobs (
     store_id TEXT,
     preexisting_collision INTEGER NOT NULL DEFAULT 0,
     train_entry TEXT,
-    train_entry_error TEXT,
     submitted_at_ms INTEGER,
     ended_at_ms INTEGER,
     binding_sha256 TEXT,
+    bound_inputs_sha256 TEXT,
     resumable INTEGER GENERATED ALWAYS AS (
         state IN ('stopped', 'failed', 'interrupted') AND (checkpoint IS NOT NULL OR (state = 'stopped' AND delivery = 0))
     ) VIRTUAL,
@@ -297,7 +290,7 @@ def _publication_failure(error: Exception, during: str) -> dict:
 
 JOB_ID = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 TRAIN_REQUEST_ID = re.compile(r"train:[0-9a-f]{64}")
-JSON_COLUMNS = ("data", "phase", "progress", "checkpoint", "outcome", "train_entry", "train_entry_error")
+JSON_COLUMNS = ("data", "phase", "progress", "checkpoint", "outcome", "train_entry")
 
 
 class _CompletionRejection(NamedTuple):
@@ -338,14 +331,6 @@ def jobs_written_to_store(database: Path, store_id: str, *, since: float | None,
         StoreJob(*row) for row in rows
         if row[3] is not None and (since is None or row[3] >= since * 1000) and (until is None or row[3] <= until * 1000)
     ]
-
-
-def _published(published: "PublishedSuccess") -> dict:
-    """What a terminal outcome records of its Store publication: the receipt, and the outputs it made again
-    differently, when there are some."""
-    return {"store_success": published.ref.model_dump(mode="json")} | (
-        {"differs": list(published.differs)} if published.differs else {}
-    )
 
 
 def dump(value, *, sort_keys: bool = False) -> str:
@@ -702,10 +687,10 @@ class Store:
             (row["id"], row["project"], kind, dump(data), time.time() if now is None else now),
         ).lastrowid
 
-    def finished(self, row: sqlite3.Row, outcome: dict) -> None:
+    def finished(self, row: sqlite3.Row, outcome: dict, *, settled: bool = False) -> None:
         """End the job of `row` with `outcome`, unless it has ended, and block the queued jobs it can no longer
-        satisfy."""
-        if self._finish(row, outcome):
+        satisfy. `settled` when its worker reported the outcome, having written what it leaves in the Store."""
+        if self._finish(row, outcome, settled=settled):
             self._block_dependents(row["id"], completions=False)
 
     def _block_dependents(self, ended: str, *, completions: bool) -> None:
@@ -723,7 +708,7 @@ class Store:
             ).fetchall()
             pending.extend((row["id"], True) for row in waiting if self._finish(row, dependency_ended(parent)))
 
-    def _finish(self, row: sqlite3.Row, outcome: dict) -> bool:
+    def _finish(self, row: sqlite3.Row, outcome: dict, *, settled: bool = False) -> bool:
         if "error" in outcome:
             _FAILURE.validate_python(outcome["error"])
         checkpoint = outcome.get("checkpoint")
@@ -748,16 +733,10 @@ class Store:
         if isinstance(error := outcome.get("error"), dict) and error.get("code") == "output_not_kept":
             self.held.drop_gone(row["store_id"], error["producer"], error["outputs"])
         reused = outcome["outcome"] == "reused"
-        launch = json.loads(row["launch"])
-        if not reused and _uses_managed_store(launch):
-            from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-            from feedbax.persistence.evidence import release_job_staging
-
-            release_job_staging(ImmutableArtifactBlobProvider(launch["payload"]["manifest_root"]), row["id"])
         if not reused:
             self.deferred.discard(row["id"])
-        if outcome["outcome"] != "succeeded" and self._is_managed_launch(row, TRAINING_ENTRYPOINT):
-            self._hold_train_entry(row)
+        if not settled and row["delivery"] and self._is_managed_launch(row, TRAINING_ENTRYPOINT):
+            self._settle_train(row, succeeded=outcome["outcome"] == "succeeded")
         self.append(row, "reused" if reused else "terminal", {"outcome": outcome["outcome"]}, now)
         if outcome["outcome"] in {"succeeded", "reused", "blocked", "not_chosen"}:
             forget_reads(self.db, row["id"])
@@ -825,8 +804,8 @@ class Store:
                 self.db.execute(
                     "UPDATE jobs SET checkpoint=? WHERE id=?", (dump(checkpoint), job_id)
                 )
-            if custody is not None:
-                self._advance_train_entry(row)
+            if (entry := data.get("train_entry")) is not None:
+                self.db.execute("UPDATE jobs SET train_entry=? WHERE id=?", (dump(entry), job_id))
             return
         elif kind == LIVE_EVALUATE_POINT:
             self._ingest_evaluation_point(row, data)
@@ -842,8 +821,11 @@ class Store:
             if row["outcome"] is not None:
                 return
             outcome = dict(data)
-            outcome.pop("store_success", None)
-            outcome.pop("differs", None)
+            settled = "signal" not in outcome and "exit" not in outcome
+            published = self._publishes(row)
+            if not published:
+                outcome.pop("store_success", None)
+                outcome.pop("differs", None)
             if "error" in outcome:
                 outcome["error"] = _worker_failure(outcome["error"], f"the end of job {row['id']}")
             if row["event_error"] and outcome["outcome"] == "succeeded":
@@ -853,29 +835,15 @@ class Store:
                 outcome.pop("error", None)
             elif row["stop_mode"] == "interrupt" and outcome["outcome"] == "interrupted":
                 outcome["error"] = ServiceStopped().model_dump(mode="json")
-            if outcome["outcome"] == "succeeded":
+            if outcome["outcome"] == "succeeded" and published:
                 try:
-                    if self._is_managed_launch(row, TRAINING_ENTRYPOINT):
-                        outcome = self._publish_train_result(row, outcome)
-                    elif self._is_managed_launch(row, EVALUATE_ENTRYPOINT):
-                        outcome = self._publish_evaluate_result(row, outcome)
-                    elif json.loads(row["launch"])["warm_entrypoint"] == LIGHT_ENTRYPOINT:
-                        outcome = self._publish_light_result(row, outcome)
+                    outcome = self._accept_published(row, outcome)
                 except (ValueError, KeyError, TypeError, OSError) as error:
-                    if isinstance(error, OSError) and error.errno in {
-                        errno.ENOSPC, errno.EDQUOT, errno.EIO, errno.EBUSY, errno.EINTR,
-                    }:
-                        raise StorePublicationPending(str(error)) from error
                     outcome = {
                         "outcome": "failed", "receipt": outcome.get("receipt"),
-                        "error": _publication_failure(error, f"publishing job {job_id}"),
+                        "error": _publication_failure(error, f"accepting the result of job {job_id}"),
                     }
-            if json.loads(row["launch"])["warm_entrypoint"] == LIGHT_ENTRYPOINT:
-                outcome.pop("products", None)
-            outcome.pop("execution_evidence", None)
-            if self.get(job_id)["train_entry_error"] is not None:
-                self._advance_train_entry(row)
-            self.finished(row, outcome)
+            self.finished(row, outcome, settled=settled)
             if "store_success" in outcome and self._is_managed_launch(row, TRAINING_ENTRYPOINT):
                 # The receipt's metric history holds what these rows copied, up to its last update. A venue's Host
                 # publishes to the venue's Store, which the page reads only after collection, and its database ends
@@ -888,136 +856,40 @@ class Store:
             return
         self.append(row, kind, data)
 
-    def _publish_train_result(self, row: sqlite3.Row, outcome: dict) -> dict:
-        from feedbax.host.train_success import publish_train_success
-        from feedbax.persistence.train_job import read_train_job
-
-        payload = json.loads(row["launch"])["payload"]
-        root = Path(payload["manifest_root"])
-        self._check_completion_identity(row, outcome)
-        collected = read_train_job(self._success_view(root).store, payload["collected_resume"]) if payload.get("collected_resume") else None
-        data = json.loads(row["data"])
-        published = publish_train_success(
-            root, row["id"], row["request"], payload, outcome,
-            self._train_start(row) if collected is None else None, collected=collected,
-            target=attempt_target(data.get("target")), predecessor=attempt_predecessor(data),
-            execution_evidence=self._execution_evidence(outcome),
-            origins=self._train_origins(row) if collected is None else None,
-        )
-        return outcome | _published(published)
-
-    def _train_origins(self, row: sqlite3.Row) -> dict[str, ContentObjectRef] | None:
-        origins = self.origins(row, self.inputs(row))
-        assert all(isinstance(origin, ContentObjectRef) for origin in origins.values())
-        return dict(origins) or None  # type: ignore[arg-type]
-
-    def _train_start(self, row: sqlite3.Row) -> ContentObjectRef | None:
-        """The receipt of the producer a Train attempt started from, as its delivered inputs name it: the predecessor
-        Train whose last checkpoint it read, or the Synthesize whose Model it read; None for one that started from
-        neither."""
-        match self._delivered_model(row, self.inputs(row)):
-            case Pinned(_, Start(start)):
-                return start.receipt
-            case Pinned(_, Synthesized(receipt)):
-                return receipt
-            case _:
-                return None
-
-    def _advance_train_entry(self, row: sqlite3.Row) -> None:
-        """Publish to the Store each checkpoint the attempt published here after the newest the Store names for it.
-
-        A failed write is recorded on the row and retried at the next publication or at the end.
-        """
-        from feedbax.persistence.train_job import TrainJobCheckpoint, advance_train_job, read_named_train_job
-
-        payload = json.loads(row["launch"])["payload"]
-        view = self._success_view(payload["manifest_root"])
-        try:
-            held = read_named_train_job(view.store, row["id"])
-            added = tuple(
-                TrainJobCheckpoint.model_validate_json(raw) for (raw,) in self.db.execute(
-                    """SELECT json_extract(data, '$.checkpoint_custody') FROM publications
-                       WHERE job=? AND json_type(data, '$.checkpoint_custody') IS NOT NULL
-                       AND json_extract(data, '$.checkpoint_custody.pointer.completed_updates') > ?
-                       ORDER BY cursor""",
-                    (row["id"], held.recovery.pointer.completed_updates if held is not None else -1),
-                )
-            )
-            if added:
-                ref = advance_train_job(
-                    view.store, held if held is not None else self._first_train_entry(row, payload, view), added,
-                )
-            elif held is not None:
-                ref = held.ref
-            else:
-                return
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            self.db.execute(
-                "UPDATE jobs SET train_entry_error=? WHERE id=?",
-                (dump(_publication_failure(error, f"publishing the checkpoints of job {row['id']}")), row["id"]),
-            )
-            return
-        self.db.execute(
-            "UPDATE jobs SET train_entry=?, train_entry_error=NULL WHERE id=?",
-            (dump(ref.model_dump(mode="json")), row["id"]),
+    def _publishes(self, row: sqlite3.Row) -> bool:
+        """Whether the worker of `row` writes its result to the Store: a managed Train, Evaluate or light job."""
+        return (
+            self._is_managed_launch(row, TRAINING_ENTRYPOINT) or self._is_managed_launch(row, EVALUATE_ENTRYPOINT)
+            or json.loads(row["launch"])["warm_entrypoint"] == LIGHT_ENTRYPOINT
         )
 
-    def _hold_train_entry(self, row: sqlite3.Row) -> None:
-        """Name the newest publication of a Train attempt that ended here without success as its request's held
-        progress, as a collected attempt's is, so that a Host without its row resumes it from the Store."""
+    def _accept_published(self, row: sqlite3.Row, outcome: dict) -> dict:
+        """The outcome of a success its worker wrote to the Store, once it names the inputs the Host bound for it, with
+        the outputs the Store does not keep held from the job's scratch. It reads nothing of the Store."""
+        ContentObjectRef.model_validate(outcome["store_success"])
+        if outcome.pop("bound_inputs_sha256", None) != row["bound_inputs_sha256"]:
+            raise ValueError("The job's result names inputs other than those the Host bound for it.")
+        if self._is_managed_launch(row, TRAINING_ENTRYPOINT):
+            self._completion_matches(row, outcome)
+        for held in outcome.pop("held", ()):
+            assert self.scratch is not None
+            self.held.install(
+                row["store_id"], row["request"], held["role"], held["name"], row["id"],
+                self.scratch(row) / content_object_relative_path(held["sha256"]), held["sha256"], held["size"],
+            )
+        return outcome
+
+    def _settle_train(self, row: sqlite3.Row, *, succeeded: bool) -> None:
+        """What a Train's worker leaves in the Store when it reports its end, for one that did not: its staged evidence
+        released, and its newest publication held as its request's progress unless it succeeded."""
+        from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+        from feedbax.persistence.evidence import release_job_staging
         from feedbax.persistence.train_job import hold_train_job, read_named_train_job
 
-        store = self._success_view(json.loads(row["launch"])["payload"]["manifest_root"]).store
-        try:
-            if (job := read_named_train_job(store, row["id"])) is not None:
-                hold_train_job(store, job)
-        except (OSError, ValueError) as error:
-            self.db.execute(
-                "UPDATE jobs SET train_entry_error=? WHERE id=?",
-                (dump(_publication_failure(error, f"holding the checkpoints of job {row['id']}")), row["id"]),
-            )
-
-    def _first_train_entry(self, row: sqlite3.Row, payload: dict, view: "SuccessView") -> "TrainAttempt":
-        """The attempt as its first publication names it, with the publication it resumed from: the newest of a
-        collected attempt it continues, or the one of the checkpoint it resumed from here."""
-        from feedbax.host.job_completion import training_binding_path
-        from feedbax.host.train_success import bind_train_inputs
-        from feedbax.persistence.train_job import TrainAttempt, published_at, read_train_job
-
-        binding = payload["canonical_request"]
-        request = RequestObject.model_validate({
-            "id": row["request"], "object": binding["request"], "documents": binding["documents"],
-        })
-        resumed = None
-        if source := payload.get("collected_resume"):
-            original = read_train_job(view.store, source)
-            if original.request != request:
-                raise ValueError("Collected Resume differs from its original Train request")
-            inputs, resumed = original.inputs, original.ref
-        else:
-            inputs = bind_train_inputs(
-                view, request, self._train_start(row), binding,
-                origins=self._train_origins(row),
-            )
-            if (resume := payload.get("resume")) is not None:
-                pointer = resume["pointer"]
-                resumed = published_at(
-                    view.store, pointer["run_id"], pointer["transaction_id"], pointer["manifest_sha256"],
-                ).ref
-        (raw,) = self.db.execute(
-            """SELECT json_extract(data, '$.checkpoint_product') FROM publications
-               WHERE job=? AND json_type(data, '$.checkpoint_custody') IS NOT NULL
-               ORDER BY cursor LIMIT 1""",
-            (row["id"],),
-        ).fetchone()
-        product = json.loads(raw)
-        path = training_binding_path(Path(payload["manifest_root"]), row["id"])
-        (size,) = (
-            file["size_bytes"] for file in product["files"]
-            if file["path"] == path.relative_to(payload["manifest_root"]).as_posix()
-        )
-        stored = view.store._store_file(path, sha256=product["binding_sha256"], size_bytes=size)
-        return TrainAttempt(attempt=row["id"], request=request, inputs=inputs, binding=stored, resumed=resumed)
+        store = ImmutableArtifactBlobProvider(json.loads(row["launch"])["payload"]["manifest_root"])
+        release_job_staging(store, row["id"])
+        if not succeeded and (job := read_named_train_job(store, row["id"])) is not None:
+            hold_train_job(store, job)
 
     def _is_managed_launch(self, row: sqlite3.Row, entrypoint: str) -> bool:
         launch = json.loads(row["launch"])
@@ -1025,65 +897,6 @@ class Store:
             launch["warm_entrypoint"] == entrypoint
             and launch["payload"].get("canonical_request") is not None
         )
-
-    def _publish_evaluate_result(self, row: sqlite3.Row, outcome: dict) -> dict:
-        from feedbax.host.evaluate_success import publish_evaluate_success
-
-        launch = json.loads(row["launch"])
-        payload = launch["payload"]
-        binding = subject_binding(self.delivered(row))
-        data = json.loads(row["data"])
-        published = publish_evaluate_success(
-            attempt=row["id"], request_id=row["request"], project=row["project"],
-            payload=payload, receipt=outcome["receipt"], binding=binding,
-            target=attempt_target(data.get("target")), predecessor=attempt_predecessor(data),
-            execution_evidence=self._execution_evidence(outcome),
-        )
-        products = published.receipt.products
-        # The outputs the job made: its receipt also restates those of the result it adds to.
-        self._hold_not_kept(row, {
-            role: tuple(product for product in items if custody(payload["produces"], product.name) is not Custody.NOT_MADE)
-            for role, items in products.items()
-        })
-        return outcome | _published(published)
-
-    def _hold_not_kept(self, row: sqlite3.Row, products: Products) -> None:
-        """Hold each output of `row`'s success that the Store does not keep, from the job's scratch."""
-        for role, items in products.items():
-            for product in items:
-                if isinstance(product, NotKeptProduct):
-                    assert self.scratch is not None
-                    content = product.recorded
-                    self.held.install(
-                        row["store_id"], row["request"], role, product.name, row["id"],
-                        self.scratch(row) / content_object_relative_path(content.sha256), content.sha256, content.size,
-                    )
-
-    def _publish_light_result(self, row: sqlite3.Row, outcome: dict) -> dict:
-        from feedbax.host.light_jobs import draft_products, publish_light_success
-
-        if not {"outcome", "products"} <= outcome.keys() <= {"outcome", "products", "provider", "execution_evidence"}:
-            raise ValueError("Managed success must supply draft products and optional provider provenance.")
-        payload = json.loads(row["launch"])["payload"]
-        scratch = self.scratch(row) if self.scratch is not None else None
-        published = publish_light_success(
-            payload, row["id"], row["request"], self.delivered(row), outcome["products"],
-            provider=outcome.get("provider"),
-            target=attempt_target(json.loads(row["data"]).get("target")),
-            execution_evidence=self._execution_evidence(outcome),
-            scratch=scratch, held=self.held.provider(),
-        )
-        self._hold_not_kept(row, draft_products(outcome["products"]))
-        return {
-            "outcome": "succeeded",
-            "receipt": {"manifest_id": row["id"], "manifest_sha256": published.ref.sha256},
-        } | _published(published)
-
-    @staticmethod
-    def _execution_evidence(outcome: dict) -> ContentObjectRef:
-        if "execution_evidence" not in outcome:
-            raise ValueError("The managed worker did not publish its execution evidence")
-        return ContentObjectRef.model_validate(outcome["execution_evidence"])
 
     @staticmethod
     def _light_request(launch: dict, project: str, request_id: str):
@@ -2868,11 +2681,17 @@ class Store:
         return completion, None
 
     def _check_completion_identity(self, attempt: sqlite3.Row, outcome: dict) -> Path:
+        root = Path(json.loads(attempt["launch"])["payload"]["manifest_root"])
+        self._require_completion_store(attempt, root)
+        self._completion_matches(attempt, outcome)
+        return root
+
+    def _completion_matches(self, attempt: sqlite3.Row, outcome: dict) -> None:
+        """Require the completion of a Train's `outcome` to name the attempt, its binding, receipt and last checkpoint
+        as the Host recorded them."""
         completion = outcome.get("completion")
         (binding_sha256,) = self.db.execute("SELECT binding_sha256 FROM jobs WHERE id=?", (attempt["id"],)).fetchone()
         launch = json.loads(attempt["launch"])["payload"]
-        root = Path(launch["manifest_root"])
-        self._require_completion_store(attempt, root)
         checkpoint = outcome.get("checkpoint")
         if self._is_managed_launch(attempt, TRAINING_ENTRYPOINT):
             published = json.loads(attempt["checkpoint"]) if attempt["checkpoint"] else launch.get("resume")
@@ -2892,7 +2711,6 @@ class Store:
             raise CompletionFileError(
                 "Completion does not match its admitted producer and terminal outcome."
             )
-        return root
 
     def _checkpoint_members(
         self, path: tuple[sqlite3.Row, ...], selection: CheckpointSelection,

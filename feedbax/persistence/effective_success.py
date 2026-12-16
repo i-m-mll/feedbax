@@ -731,7 +731,7 @@ class SuccessView:
     ) -> PublishedSuccess:
         """Commit ``attempt``'s receipt, which states its whole result: what it made and, when it ``adds`` to the
         request's current result, each output of that result it did not make, restated as that receipt lists it."""
-        from feedbax.persistence.evidence import read_staged_evidence, release_staged, verify_execution_replay
+        from feedbax.persistence.evidence import require_attempt_evidence, verify_execution_replay
 
         exclusions = excluded or {}
         with self.store._exclusive_lock():
@@ -750,11 +750,9 @@ class SuccessView:
                     raise ValueError("Published attempt has different request, bindings, or products")
                 verify_execution_replay(published.receipt, execution_evidence)
                 self.ensure_published_run_ref(existing, published.receipt)
-                if execution_evidence is not None:
-                    release_staged(self.store, attempt)
                 return published
             if execution_evidence is not None:
-                read_staged_evidence(self.store, attempt, execution_evidence)
+                require_attempt_evidence(self.store, attempt, execution_evidence)
             if bindings is None:
                 effective, inputs = self.bind(request)
             else:
@@ -807,8 +805,6 @@ class SuccessView:
             published = self._remade(PublishedSuccess(ref, receipt), prior)
             self._commit_attempts({attempt: ref})
             self._publish_run_ref(request.id, StoreClosureRef(roots=(ReceiptRoot(receipt=ref),)), previous=previous)
-            if execution_evidence is not None:
-                release_staged(self.store, attempt)
         return published
 
     def _remade(self, published: PublishedSuccess, prior: Success | None) -> PublishedSuccess:

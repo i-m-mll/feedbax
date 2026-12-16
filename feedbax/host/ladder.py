@@ -941,21 +941,24 @@ def _failure(error: object) -> dict:
 
 def _step_19(db: sqlite3.Connection) -> None:
     """Delete the rows from before a Store's conversion, which every read hides, with every row that names them; then
-    state each stored failure as a declared refusal or a defect (`_failure`), and drop the record of rejected
-    completions, which nothing read."""
+    state each stored failure as a declared refusal or a defect (`_failure`), drop the record of rejected
+    completions, which nothing read, and the failure of the Host's write of a Train's checkpoints, which the worker
+    now writes; and record the digest of each delivery's bound inputs."""
     (deleted,) = db.execute("SELECT count(*) FROM jobs WHERE before_conversion").fetchone()
     run_script(db, _STEP_19_BEFORE_CONVERSION)
     failures = db.execute(
-        """SELECT id, outcome, event_error, train_entry_error FROM jobs
-           WHERE json_type(outcome, '$.error') IS NOT NULL OR event_error IS NOT NULL OR train_entry_error IS NOT NULL"""
+        """SELECT id, outcome, event_error FROM jobs
+           WHERE json_type(outcome, '$.error') IS NOT NULL OR event_error IS NOT NULL"""
     ).fetchall()
-    for job, outcome, event_error, train_entry_error in failures:
+    for job, outcome, event_error in failures:
         if outcome is not None and (decoded := json.loads(outcome)).get("error") is not None:
             db.execute("UPDATE jobs SET outcome=? WHERE id=?", (_dump(decoded | {"error": _failure(decoded["error"])}), job))
         if event_error is not None:
             db.execute("UPDATE jobs SET event_error=? WHERE id=?", (_dump(_failure(event_error)), job))
-        if train_entry_error is not None:
-            db.execute("UPDATE jobs SET train_entry_error=? WHERE id=?", (_dump(_failure(json.loads(train_entry_error))), job))
+    # A worker writes its own Train's checkpoints to the Store, so the Host keeps no failure of that write; it records
+    # the digest of the inputs it bound for each delivery, which the worker's result names.
+    db.execute("ALTER TABLE jobs DROP COLUMN train_entry_error")
+    db.execute("ALTER TABLE jobs ADD COLUMN bound_inputs_sha256 TEXT")
     _log.info("Host database: deleted %d rows from before a conversion and restated %d failures.", deleted, len(failures))
 
 
