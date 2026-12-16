@@ -241,6 +241,11 @@ def python_gate(root: Path, base: str) -> PythonGate:
     return _python_gate(_changes(root, revision), Sources(root, revision))
 
 
+def interface_changed(root: Path, base: str) -> bool:
+    """Whether the Studio interface tests read what changed between the commit `base` and the checkout at `root`."""
+    return interface_gate(_changes(root, _revision(root, base)))
+
+
 def _studio_related(root: Path, paths: set[str]) -> list[str]:
     command = ["bun", "scripts/affected-tests.ts", *(str(root / path) for path in sorted(paths))]
     raw = subprocess.check_output(command, cwd=root / "web", timeout=20)

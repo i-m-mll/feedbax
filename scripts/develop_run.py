@@ -1,18 +1,29 @@
-"""The develop run: both test groups, whole, on the head of develop, and one open issue for each cause of failure.
+"""The develop run: two passes over develop's heads, and one open issue for each cause of failure.
 
-It follows merges to develop as a job of `scripts.post_merge`: the post-merge entry `trigger` leaves a request
-and starts `serve` at low CPU priority, and `serve` runs one develop run at a time, at develop's head, starting
-another when a merge landed during it. Its state, lock, log, single checkout and findings are under `STATE`; the
-deploy does not wait for it.
+It follows merges to develop as a job of `scripts.post_merge`: the post-merge entry `trigger` leaves a request and
+starts `serve` at low CPU priority, and `serve` follows develop one process at a time, starting another when a merge
+landed during it. Its state, lock, log, single checkout and findings are under `STATE`; the deploy does not wait for
+it.
 
-One call of `develop_run` tests one commit, its run's commit. A commit whose tree already has a green memo is
-skipped, and so is one that differs from its nearest green first-parent ancestor only in files no Python test reads,
-as `scripts.affected_tests` answers for `make test`; it stands on that ancestor's result and gets a memo of its own.
-Otherwise every group runs whole in the job's private checkout, so no merge moves the tree under it. Each pytest runs
-under `scripts.pytest_watch`, which ends one that has stopped: a test that was running then did not finish, which is a
-failure like any other, and the tests that had not started still run. The whole in-process run is profiled, and when it
-finished in one round its tests' costs replace the record of `scripts.test_costs`, by which `make test` chooses its
-quick tier.
+- The **first pass** runs at every head: the in-process quick tier with the count tests and the tests the merges it
+  covers changed (`scripts.test_costs`, as `make test` chooses them), then the Studio iteration tier.
+- The **whole pass** runs every Python group whole, then the whole Studio browser suite. It starts when develop has
+  had no merge for `QUIET_SECONDS`, or `COVER_SECONDS` after the oldest merge that no whole pass has covered, at the
+  head of the process that is waiting for it. The timed group runs only once the machine is quiet
+  (`wait_for_quiet`); otherwise it is recorded as not run, and the next whole pass runs it.
+
+A pass covers the merges since the last pass of its kind. Each pass tests one commit, its run's commit. A commit whose
+tree already has a green memo of a whole pass is skipped, and so is one that differs from its nearest green
+first-parent ancestor only in files that neither a Python test nor the Studio interface tests read, as
+`scripts.affected_tests` answers for `make test`; it stands on that ancestor's result. Every suite runs in the job's
+private checkout, so no merge moves the tree under it, and without bytecode caches, so an edit that keeps a file's
+size and second cannot run stale code. Each pytest runs under `scripts.pytest_watch`, which ends one that has stopped:
+a test that was running then did not finish, which is a failure like any other, and the tests that had not started
+still run. An `admit` refusal is waited out. The whole in-process run is profiled, and when it finished in one round
+its tests' costs replace the record of `scripts.test_costs`, by which `make test` and the first pass choose the quick
+tier. From that profile the whole pass reports, as one finding, the in-process tests that spent processor time in
+processes that run Python or JavaScript; and it tells the session of each merge it covers which of the tests the merge
+added cost more than the quick tier's limit, as information.
 
 The run keeps findings: a finding is one cause, its tests, one issue, and the session that answers for it. A cause is
 
@@ -21,14 +32,15 @@ The run keeps findings: a finding is one cause, its tests, one issue, and the se
 - unexplained: the test failed every time back to the end of the walk, or a test session ended without results or did
   not exit;
 - one run: the tests that failed in it and passed when rerun, which is evidence about the run and not about them;
-- an intermittent test: one that did so in two of the kept runs, or whose reruns had mixed results.
+- an intermittent test: one that did so in two of the kept runs, or whose reruns had mixed results;
+- unmarked tests: the in-process tests the last whole profile found starting Python or JavaScript.
 
-Each run drops the findings whose issues were closed. From each finding but an intermittent one it removes the tests
-that passed in a finished group; from an intermittent one, the tests that failed in none of the last `KEPT_RUNS`
-finished runs of their group, which the run records say, or are no longer collected. It closes the issues left with
-none. A failing test that a merge or unexplained finding knows is not rerun. Every other one is, as `settle` says,
-whatever else knows it: all of a group together, without the rest of the suite. A test belongs to the finding its last
-failure gave it.
+Each pass drops the findings whose issues were closed. From each finding of a merge, unexplained cause or run it
+removes the tests that passed in it: in a whole pass, those of a finished suite; in a first pass, those it ran. From
+an intermittent finding it removes the tests that failed in none of the last `KEPT_RUNS` finished whole runs of their
+group, which the run records say, or are no longer collected. It closes the issues left with none. A failing test that
+a merge or unexplained finding knows is not rerun. Every other one is, as `settle` says, whatever else knows it: all of
+a group together, without the rest of the suite. A test belongs to the finding its last failure gave it.
 An intermittent failure is commented on at the open issue whose title names the test, if there is one, and then files
 nothing. A merge or unexplained finding is filed whatever names its tests, and that issue gets a comment too. Issues
 carry the load and the swap in use at the start and end of each run they rest on.
@@ -50,6 +62,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import shlex
 import shutil
 import subprocess
@@ -62,8 +75,9 @@ import psutil
 from ruamel.yaml import YAML
 
 from scripts import post_merge, pytest_watch, test_costs
-from scripts.affected_tests import python_gate
+from scripts.affected_tests import interface_changed, python_gate
 from scripts.full_suite import (
+    ADMIT_REFUSED,
     GROUPS,
     Group,
     SuiteFingerprint,
@@ -78,7 +92,19 @@ from scripts.full_suite import (
     write_green_memo,
     xdist_args,
 )
-from scripts.post_merge import Job, Run
+from scripts.post_merge import Job, Run, Wake
+
+QUIET_SECONDS = 10 * 60
+"""A whole pass starts when develop has had no merge for this long, ..."""
+COVER_SECONDS = 2 * 60 * 60
+"""... or this long after the oldest merge that no whole pass has covered, whichever comes first."""
+QUIET_LOAD_PER_CORE = 0.4
+"""The timed group starts once the one-minute load is under this much per core: 5.6 on the 14 cores of the develop
+run's machine. Of the timed groups the develop run recorded from 15 to 16 December, every one that failed started at a
+load of 4.5 or more and ended at 6.4 or more, and those that started under 6 passed but one."""
+QUIET_WAIT_SECONDS = 20 * 60
+"""How long the timed group waits for that load before it is recorded as not run."""
+QUIET_POLL_SECONDS = 15
 
 WALK_LIMIT = 30
 REPEATS = 3
@@ -101,10 +127,21 @@ STOPPED_SHOWN = 3
 """Tests that did not finish whose stacks one issue shows; the run's log has them all."""
 
 
+Pass = Literal["first", "whole"]
+Suite = Group | Literal["studio"]
+"""A pytest group, or the Studio browser tests."""
+SUITES: dict[Pass, tuple[Suite, ...]] = {"first": ("in-process", "studio"), "whole": (*GROUPS, "studio")}
+"""The suites of each pass, in order. The first pass runs only the in-process group's quick tier."""
+STUDIO_TIERS: dict[Pass, str] = {"first": "iteration", "whole": "all"}
+STUDIO_FAILED = {"failed", "timedOut", "interrupted"}
+"""The statuses of a Studio browser test that did not pass and was not skipped."""
+
+
 @dataclass(frozen=True, order=True)
 class Failure:
-    group: Group
+    group: Suite
     nodeid: str
+    """A pytest node id, or a Studio browser test as `<file> › <title>`, its spec file relative to `web/e2e/studio`."""
 
     @property
     def name(self) -> str:
@@ -125,11 +162,11 @@ class Pressure:
 
 
 @dataclass(frozen=True)
-class PytestRun:
-    """What one pytest of a develop run did at `sha`: over the whole group when `tests` is None, else over `tests`."""
+class SuiteRun:
+    """What one run of a suite did at `sha`: over the whole suite when `tests` is None, else over `tests`."""
 
     sha: str
-    group: Group
+    group: Suite
     tests: list[str] | None
     returncode: int | None
     failed: list[str]
@@ -145,6 +182,8 @@ class Commit:
     tree: str
     parents: tuple[str, ...]
     subject: str
+    time: float = 0.0
+    """When it was committed, which for a merge to develop is when it landed."""
 
     @property
     def short(self) -> str:
@@ -309,6 +348,7 @@ def declared_environment(checkout: Path) -> Path:
     return the interpreter of its environment."""
     setup = YAML(typ="safe").load((checkout / ".worktree.yaml").read_text(encoding="utf-8"))["setup"]
     env = {key: value for key, value in os.environ.items() if key not in {"VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT"}}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     result = subprocess.run(
         ["bash", "-c", setup], cwd=checkout, env=env, capture_output=True, text=True, check=False, timeout=900,
     )
@@ -325,12 +365,12 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 def first_parent_history(repo: Path, head: str, limit: int) -> list[Commit]:
-    out = _git(repo, "log", "--first-parent", f"-n{limit}", "--format=%H%x00%T%x00%P%x00%s%x1e", head)
+    out = _git(repo, "log", "--first-parent", f"-n{limit}", "--format=%H%x00%T%x00%P%x00%ct%x00%s%x1e", head)
     commits = []
     for record in out.split("\x1e"):
         if record.strip():
-            sha, tree, parents, subject = record.strip("\n").split("\x00")
-            commits.append(Commit(sha, tree, tuple(parents.split()), subject))
+            sha, tree, parents, committed, subject = record.strip("\n").split("\x00")
+            commits.append(Commit(sha, tree, tuple(parents.split()), subject, float(committed)))
     return commits
 
 
@@ -349,6 +389,19 @@ def at_tree(fingerprint: SuiteFingerprint, tree: str) -> SuiteFingerprint:
     return replace(fingerprint, payload={**fingerprint.payload, "git_tree": tree})
 
 
+NO_BYTECODE = {"PYTHONDONTWRITEBYTECODE": "1"}
+UNCACHED = {".git", ".venv", "node_modules"}
+"""Folders of the checkout whose bytecode caches are not the checkout's own sources'."""
+
+
+def remove_bytecode(checkout: Path) -> None:
+    """Remove the checkout's bytecode caches, outside `UNCACHED`."""
+    for folder, children, _ in os.walk(checkout):
+        if "__pycache__" in children:
+            shutil.rmtree(Path(folder) / "__pycache__")
+        children[:] = [child for child in children if child not in UNCACHED and child != "__pycache__"]
+
+
 @dataclass
 class Checkout:
     """The job's private checkout, which `Run.checkout` keeps; it reaches every commit of develop."""
@@ -357,10 +410,10 @@ class Checkout:
     path: Path
     prepare: Prepare
     log: Path
-    runs: list[PytestRun]
-    """Every pytest this run started, which its record and its issues show."""
+    runs: list[SuiteRun]
+    """Every suite run this pass started, which its record and its issues show."""
     costs: Path
-    """The cost record the whole in-process run is ordered by, and then replaces."""
+    """The cost record the in-process runs are ordered by, which the whole in-process run replaces."""
     prepared: tuple[str, Path] | None = None
 
     @property
@@ -368,16 +421,21 @@ class Checkout:
         return self.log.parent / "profile.json"
 
     def at(self, sha: str) -> Path:
-        """Check out `sha` with its own environment, and return that environment's interpreter."""
+        """Check out `sha` with its own environment and no bytecode caches, and return that environment's
+        interpreter."""
         if self.prepared is None or self.prepared[0] != sha:
             self.prepared = None
             replace(self.run, commit=sha).checkout(self.path)
+            remove_bytecode(self.path)
             self.prepared = sha, self.prepare(self.path)
         return self.prepared[1]
 
-    def pytest(self, sha: str, group: Group, roots: Sequence[str], wanted: set[str] | None) -> pytest_watch.Result:
-        """Run `group` at `sha` over `roots`, only the `wanted` node IDs when given. A whole in-process run is
-        profiled, into `profile.json` beside the log."""
+    def pytest(
+        self, sha: str, group: Group, roots: Sequence[str], wanted: set[str] | None, leave_out: Sequence[str] | None = None,
+    ) -> pytest_watch.Result:
+        """Run `group` at `sha` over `roots`, only the `wanted` node IDs when given, and leaving out the in-process
+        tests `leave_out` names other than count tests. A whole in-process run is profiled, into `profile.json` beside
+        the log. A run that `admit` refused is started again."""
         python = self.at(sha)
         configure_native_threads()
         root = lease_root()
@@ -385,20 +443,65 @@ class Checkout:
         command = [
             str(python), *pytest_command(["--continue-on-collection-errors"], collection_roots=roots, group=group)[1:],
         ]
-        env = lease_environment(root, scratch)
+        env = {**lease_environment(root, scratch), **NO_BYTECODE}
         if group == "in-process" and wanted is None:
-            command.extend(["-p", "scripts.pytest_suite_profile", *cost_order_arguments(self.costs, root)])
-            env["FEEDBAX_SUITE_PROFILE_RAW"] = str(self.profile)
-        start = Pressure.now()
+            if leave_out is None:
+                command.extend(["-p", "scripts.pytest_suite_profile"])
+                env["FEEDBAX_SUITE_PROFILE_RAW"] = str(self.profile)
+            elif leave_out:
+                listed = scratch / "leave-out.json"
+                listed.write_text(json.dumps(sorted(leave_out)), encoding="utf-8")
+                command.extend(["-p", "tests.support.quick_tier", f"--leave-out={listed}"])
+            command.extend(cost_order_arguments(self.costs, root))
         with self.log.open("a", encoding="utf-8") as log:
-            log.write(f"\n$ {' '.join(command)}\n")
-            result = pytest_watch.run(
-                command, cwd=self.path, env=env, output=log, wanted=wanted
-            )
+            while True:
+                log.write(f"\n$ {' '.join(command)}\n")
+                start = Pressure.now()
+                result = pytest_watch.run(command, cwd=self.path, env=env, output=log, wanted=wanted)
+                if result.returncode != ADMIT_REFUSED:
+                    break
+                log.write("develop run: admit refused the run; asking again.\n")
         self.runs.append(
-            PytestRun(
+            SuiteRun(
                 sha, group, None if wanted is None else sorted(wanted), result.returncode, sorted(result.failed),
                 result.did_not_finish, [ending.reason for ending in result.endings], start, Pressure.now(),
+            )
+        )
+        return result
+
+    def studio(self, sha: str, tier: str, wanted: set[str] | None) -> pytest_watch.Result:
+        """Run the Studio browser tests of `tier` at `sha`, only the `wanted` ones when given, and read what they did
+        from the run's duration record (`web/e2e/studio/durations.ts`). A run that left no record did not finish."""
+        self.at(sha)
+        command = ["bun", "scripts/run-browser-tests.ts", "--config", "playwright.studio.config.ts"]
+        if wanted is not None:
+            titles = [nodeid.partition(" › ")[2] for nodeid in sorted(wanted)]
+            command.extend(sorted({_js_pattern(nodeid.partition(" › ")[0]) for nodeid in wanted}))
+            command.extend(["--grep", "|".join(" ".join(map(_js_pattern, title.split(" › "))) for title in titles)])
+        common = Path(_git(self.path, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+        latest = common / "feedbax_test_cache" / "studio-browser" / "latest.json"
+        latest.unlink(missing_ok=True)
+        env = {**os.environ, **NO_BYTECODE, "FEEDBAX_STUDIO_TIER": tier}
+        start = Pressure.now()
+        with self.log.open("a", encoding="utf-8") as log:
+            log.write(f"\n$ FEEDBAX_STUDIO_TIER={tier} {shlex.join(command)}\n")
+            log.flush()
+            returncode = subprocess.run(
+                command, cwd=self.path / "web", env=env, stdout=log, stderr=subprocess.STDOUT, check=False
+            ).returncode
+        if latest.exists():
+            tests = json.loads(latest.read_text(encoding="utf-8"))["tests"]
+            result = pytest_watch.Result(
+                returncode,
+                collected=[f"{test['file']} › {test['title']}" for test in tests],
+                failed={f"{test['file']} › {test['title']}" for test in tests if test["status"] in STUDIO_FAILED},
+            )
+        else:
+            result = pytest_watch.Result(None)
+        self.runs.append(
+            SuiteRun(
+                sha, "studio", None if wanted is None else sorted(wanted), result.returncode, sorted(result.failed), {},
+                [], start, Pressure.now(),
             )
         )
         return result
@@ -408,18 +511,34 @@ class Checkout:
         there; one whose file does not collect does."""
         self.at(sha)
         still = set()
-        for group in GROUPS:
-            wanted = {failure.nodeid for failure in failures if failure.group == group}
-            roots = sorted({nodeid.split("::")[0] for nodeid in wanted if (self.path / nodeid.split("::")[0]).exists()})
-            if not roots:
-                continue
-            result = self.pytest(sha, group, roots, wanted)
-            failed = result.failed | result.did_not_finish.keys()
+        for suite in SUITES["whole"]:
+            wanted = {failure.nodeid for failure in failures if failure.group == suite}
+            if suite == "studio":
+                present = {
+                    nodeid for nodeid in wanted
+                    if (self.path / "web" / "e2e" / "studio" / nodeid.partition(" › ")[0]).exists()
+                }
+                if not present:
+                    continue
+                result = self.studio(sha, STUDIO_TIERS["whole"], present)
+                failed = result.failed
+                wanted = present
+            else:
+                roots = sorted({nodeid.split("::")[0] for nodeid in wanted if (self.path / nodeid.split("::")[0]).exists()})
+                if not roots:
+                    continue
+                result = self.pytest(sha, suite, roots, wanted)
+                failed = result.failed | result.did_not_finish.keys()
             still |= {
-                Failure(group, nodeid) for nodeid in wanted
+                Failure(suite, nodeid) for nodeid in wanted
                 if not result.finished or nodeid in failed or nodeid.split("::")[0] in failed
             }
         return still
+
+
+def _js_pattern(text: str) -> str:
+    """`text` as a JavaScript regular expression that matches it, which Playwright's filters are."""
+    return re.sub(r"[\\^$.*+?()[\]{}|/-]", lambda match: "\\" + match[0], text)
 
 
 @dataclass(frozen=True)
@@ -451,8 +570,16 @@ class OneRun:
     head: str
 
 
-Cause = Merge | Unexplained | Flaky | OneRun
-CAUSES: dict[str, type[Cause]] = {"merge": Merge, "unexplained": Unexplained, "flaky": Flaky, "run": OneRun}
+@dataclass(frozen=True)
+class Unmarked:
+    """The in-process tests that the last whole profile found spending processor time in processes that run Python or
+    JavaScript, and that are marked neither `real_process` nor `timed`."""
+
+
+Cause = Merge | Unexplained | Flaky | OneRun | Unmarked
+CAUSES: dict[str, type[Cause]] = {
+    "merge": Merge, "unexplained": Unexplained, "flaky": Flaky, "run": OneRun, "unmarked": Unmarked,
+}
 
 
 @dataclass
@@ -514,10 +641,27 @@ class Findings:
 
 @dataclass
 class RunRecord:
+    """What one pass did. Records written before there were two passes have no `pass_kind`, and were whole."""
+
     head: str
     outcome: str
     started_at: str
+    pass_kind: Pass = "whole"
+    covers: list[str] = field(default_factory=list)
+    """The first-parent commits since the last pass of this kind, newest first."""
     wall_seconds: float = 0.0
+    cpu_seconds: float = 0.0
+    """Processor seconds of the processes the pass started and waited for."""
+    tests: int = 0
+    """The tests its suites collected, reruns aside."""
+    load: list[float] = field(default_factory=list)
+    """The one-minute load average when it started and when it ended."""
+    not_run: dict[str, str] = field(default_factory=dict)
+    """By suite the pass did not run, why."""
+    over_limit: dict[str, dict[str, float]] = field(default_factory=dict)
+    """By covered merge, the tests it added whose recorded cost is over `test_costs.QUICK_SECONDS`, and that cost."""
+    unmarked: dict[str, float] = field(default_factory=dict)
+    """The in-process tests with processor seconds in a process that runs Python or JavaScript, and those seconds."""
     stands_on: str | None = None
     """The green ancestor whose result a skipped run takes."""
     last_green: str | None = None
@@ -533,14 +677,14 @@ class RunRecord:
     commented: list[str] = field(default_factory=list)
     closed: list[str] = field(default_factory=list)
     sessions: dict[str, str] = field(default_factory=dict)
-    runs: list[PytestRun] = field(default_factory=list)
+    runs: list[SuiteRun] = field(default_factory=list)
     stuck_exits: dict[str, str] = field(default_factory=dict)
     """By group whose tests all finished in a process that then did not exit, its stacks."""
 
 
 @dataclass(frozen=True)
 class Past:
-    """What an earlier run's record says of its tests."""
+    """What an earlier run's record says of its tests; only a whole pass finishes a group."""
 
     finished: frozenset[str]
     failed: frozenset[Failure]
@@ -552,8 +696,11 @@ class Past:
             return frozenset(Failure(item["group"], item["nodeid"]) for item in items)
 
         lists = [data.get(name, []) for name in ("known", "not_reproduced", "intermittent", "unattributed")]
+        whole = data.get("pass_kind", "whole") == "whole"
         return cls(
-            frozenset(group for group, code in data["group_exit_codes"].items() if code in pytest_watch.FINISHED),
+            frozenset(
+                group for group, code in data["group_exit_codes"].items() if whole and code in pytest_watch.FINISHED
+            ),
             tests(item for items in (*lists, *data.get("blamed", {}).values()) for item in items),
             tests(data.get("not_reproduced", [])),
         )
@@ -581,11 +728,11 @@ def _test_lines(failures: Iterable[Failure]) -> str:
     return "\n".join(f"- `{failure.nodeid}` ({failure.group})" for failure in sorted(failures))
 
 
-def _ended(group: Group) -> Failure:
+def _ended(group: Suite) -> Failure:
     return Failure(group, f"<{group} session ended without results>")
 
 
-def _did_not_exit(group: Group) -> Failure:
+def _did_not_exit(group: Suite) -> Failure:
     return Failure(group, f"<{group} session did not exit>")
 
 
@@ -593,7 +740,7 @@ def _is_session(failure: Failure) -> bool:
     return failure.nodeid.startswith("<")
 
 
-def _evidence(tests: Iterable[Failure], runs: Iterable[PytestRun]) -> str:
+def _evidence(tests: Iterable[Failure], runs: Iterable[SuiteRun]) -> str:
     """Each run that ran one of `tests`: its commit, how many failed, and the machine's load and swap; then what each
     test that did not finish was doing when it was last ended."""
     tests = set(tests)
@@ -620,27 +767,116 @@ def _evidence(tests: Iterable[Failure], runs: Iterable[PytestRun]) -> str:
     )
 
 
-def develop_run(
+def machine_load() -> float:
+    return os.getloadavg()[0]
+
+
+def wait_for_quiet(run: Run) -> str | None:
+    """Wait until the load is under `QUIET_LOAD_PER_CORE` per core, for at most `QUIET_WAIT_SECONDS` and only while
+    no merge is waiting; why the machine is not quiet, or None when it is."""
+    limit = round(QUIET_LOAD_PER_CORE * (os.cpu_count() or 1), 1)
+    deadline = time.monotonic() + QUIET_WAIT_SECONDS
+    while (load := machine_load()) >= limit:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return f"the load stayed at {limit} or over for {QUIET_WAIT_SECONDS // 60} minutes; it was {load:.1f}"
+        if run.wait(min(left, QUIET_POLL_SECONDS)) is Wake.REQUEST:
+            return f"a merge arrived while the load was {load:.1f}, over {limit}"
+    return None
+
+
+def last_heads(runs: Path) -> dict[Pass, str]:
+    """The head of the newest recorded pass of each kind."""
+    heads: dict[Pass, str] = {}
+    for path in sorted(runs.glob("*/record.json"), reverse=True):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        heads.setdefault(data.get("pass_kind", "whole"), data["head"])
+        if len(heads) == len(SUITES):
+            break
+    return heads
+
+
+def uncovered(history: Sequence[Commit], since: str | None) -> list[Commit]:
+    """The commits of `history`, newest first, after `since`: all of them when `since` is not among them, and the
+    newest alone when there is no `since`."""
+    if since is None:
+        return list(history[:1])
+    shas = [commit.sha for commit in history]
+    return list(history[: shas.index(since)]) if since in shas else list(history)
+
+
+def whole_pass_due(history: Sequence[Commit], whole: str | None) -> float | None:
+    """When a whole pass at `history`'s head is due, given the head `whole` of the last one: `QUIET_SECONDS` after
+    the newest merge it would cover, or `COVER_SECONDS` after the oldest, whichever is sooner; None when it would
+    cover nothing."""
+    pending = uncovered(history, whole)
+    if not pending:
+        return None
+    return min(pending[0].time + QUIET_SECONDS, pending[-1].time + COVER_SECONDS)
+
+
+def follow(
     run: Run,
     *,
     ledger: Ledger,
     memo_dir: Path | None = None,
     prepare: Prepare = declared_environment,
+    now: Callable[[], float] = time.time,
+    wait: Callable[[float], Wake] | None = None,
+) -> list[RunRecord]:
+    """The passes of `run`'s commit: its first pass, unless a pass has run there, then a whole pass when one is due,
+    waiting for it until a later merge's request arrives."""
+    wait = run.wait if wait is None else wait
+    heads = last_heads(run.job.state / "runs")
+    history = first_parent_history(run.root, run.commit, WALK_LIMIT + 1)
+    records = []
+    if run.commit not in heads.values():
+        records.append(develop_run(run, "first", ledger=ledger, memo_dir=memo_dir, prepare=prepare))
+    while (due := whole_pass_due(history, heads.get("whole"))) is not None:
+        if (left := due - now()) > 0:
+            if wait(left) is Wake.REQUEST:
+                break
+            continue
+        records.append(develop_run(run, "whole", ledger=ledger, memo_dir=memo_dir, prepare=prepare))
+        break
+    return records
+
+
+def _processor_seconds() -> float:
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
+
+
+def develop_run(
+    run: Run,
+    pass_kind: Pass,
+    *,
+    ledger: Ledger,
+    memo_dir: Path | None = None,
+    prepare: Prepare = declared_environment,
 ) -> RunRecord:
-    """Test `run`'s commit whole, and reconcile the findings with what it observed, as the module says.
+    """Run the pass `pass_kind` at `run`'s commit, and reconcile the findings with what it observed, as the module
+    says.
 
     State (the checkout, logs, run records, the findings) lives in the job's state directory; green memos are
-    full_suite's.
+    full_suite's, and only a whole pass that ran every suite and passed writes one.
     """
-    started = time.perf_counter()
+    started, processor = time.perf_counter(), _processor_seconds()
     repo, state_dir, head_sha = run.root, run.job.state, run.commit
+    whole = pass_kind == "whole"
     memo_dir = memo_dir or Path(
         os.environ.get("FEEDBAX_FULL_SUITE_MEMO_DIR", str(shared_cache_root(repo) / "full_suite_memo"))
     )
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    past = past_runs(state_dir / "runs")
-    run_dir = new_run_folder(state_dir / "runs", f"{stamp}-{head_sha[:9]}")
-    record = RunRecord(head=head_sha, outcome="green", started_at=stamp)
+    runs = state_dir / "runs"
+    past = past_runs(runs)
+    history = first_parent_history(repo, head_sha, WALK_LIMIT + 1)
+    covers = uncovered(history, last_heads(runs).get(pass_kind))
+    run_dir = new_run_folder(runs, f"{stamp}-{head_sha[:9]}-{pass_kind}")
+    record = RunRecord(
+        head=head_sha, outcome="green", started_at=stamp, pass_kind=pass_kind, covers=[commit.sha for commit in covers],
+        load=[Pressure.now().load],
+    )
     checkout = Checkout(
         run, state_dir / "checkout", prepare, run_dir / "pytest.log", record.runs, state_dir / test_costs.RECORD.name
     )
@@ -650,42 +886,54 @@ def develop_run(
 
     run.checkout(checkout.path)
     fingerprint = build_fingerprint(checkout.path, suite_profile="core", runner_args=xdist_args())
-    history = first_parent_history(repo, head_sha, WALK_LIMIT + 1)
     green = green_index(history, memo_dir, fingerprint)
     if green is not None:
         record.last_green = history[green].sha
     failures: set[Failure] = set()
-    finished: set[Group]
-    collected: dict[Group, set[str]] = {}
+    ran: dict[Suite, set[str] | None]
+    """By suite that finished, the tests it ran, or None for all of them."""
+    collected: dict[Suite, set[str]] = {}
+    costs: tuple[dict | None, dict] | None = None
     if has_green_memo(memo_dir, fingerprint):
         record.outcome = "skipped"
-        finished = set(GROUPS)
+        ran = dict.fromkeys(SUITES["whole"])
     elif green is not None and _reads_nothing_new(checkout.path, history[green]):
         record.outcome, record.stands_on = "skipped", history[green].sha
-        finished = set(GROUPS)
-        write_green_memo(memo_dir, fingerprint, [])
+        ran = dict.fromkeys(SUITES["whole"])
+        if whole:
+            write_green_memo(memo_dir, fingerprint, [])
     else:
-        finished = set()
-        for group in GROUPS:
-            result = checkout.pytest(head_sha, group, ["tests"], None)
-            record.group_exit_codes[group] = result.returncode
-            found = {Failure(group, nodeid) for nodeid in result.failed | result.did_not_finish.keys()}
+        ran = {}
+        for suite in SUITES[pass_kind]:
+            if suite == "timed" and (reason := wait_for_quiet(run)) is not None:
+                record.not_run[suite] = reason
+                continue
+            if suite == "studio":
+                result = checkout.studio(head_sha, STUDIO_TIERS[pass_kind], None)
+            elif whole:
+                result = checkout.pytest(head_sha, suite, ["tests"], None)
+            else:
+                result = checkout.pytest(head_sha, suite, ["tests"], None, leave_out=_quick_leave_out(repo, checkout.costs, covers))
+            record.group_exit_codes[suite] = result.returncode
+            record.tests += len(result.collected)
+            found = {Failure(suite, nodeid) for nodeid in result.failed | result.did_not_finish.keys()}
             if result.finished:
-                finished.add(group)
-                collected[group] = set(result.collected)
-                if group == "in-process" and not result.endings:
-                    _record_costs(repo, state_dir / test_costs.RECORD.name, checkout.profile, head_sha)
+                ran[suite] = None if whole else set(result.collected)
+                if whole:
+                    collected[suite] = set(result.collected)
+                if whole and suite == "in-process" and not result.endings:
+                    costs = _record_costs(repo, checkout.costs, checkout.profile, head_sha)
             elif result.returncode is None or not found:
-                found.add(_ended(group))
+                found.add(_ended(suite))
             if result.stuck_exit is not None:
-                found.add(_did_not_exit(group))
-                record.stuck_exits[group] = f"{result.stuck_exit.reason}:\n\n```\n{result.stuck_exit.stacks[:STACKS_SHOWN]}\n```"
+                found.add(_did_not_exit(suite))
+                record.stuck_exits[suite] = f"{result.stuck_exit.reason}:\n\n```\n{result.stuck_exit.stacks[:STACKS_SHOWN]}\n```"
             failures |= found
         if failures:
             record.outcome = "red"
-        elif fingerprint.memo_allowed:
+        elif whole and not record.not_run and fingerprint.memo_allowed:
             write_green_memo(memo_dir, fingerprint, [])
-    _leave_passing(findings, failures, finished, head_sha, ledger, record)
+    _leave_passing(findings, failures, ran, head_sha, ledger, record)
     _end_intermittent(findings, failures, past, collected, ledger, record)
     if failures:
         _follow_up(findings, ledger, record)
@@ -694,29 +942,124 @@ def develop_run(
         if unknown:
             attribute(record, history, green, unknown, checkout.failing, past, findings, ledger)
         file_one_run(record, past, findings, ledger)
+    if costs is not None:
+        previous, current = costs
+        _tell_over_limit(repo, covers, previous, current, ledger, record)
+        _report_unmarked(json.loads(checkout.profile.read_text(encoding="utf-8")), findings, head_sha, ledger, record)
+    record.load.append(Pressure.now().load)
+    record.cpu_seconds = round(_processor_seconds() - processor, 1)
     record.wall_seconds = round(time.perf_counter() - started, 1)
     (run_dir / "record.json").write_text(json.dumps(asdict(record), indent=2) + "\n", encoding="utf-8")
     return record
 
 
-def _record_costs(repo: Path, destination: Path, profile: Path, head: str) -> None:
+def _quick_leave_out(repo: Path, costs: Path, covers: Sequence[Commit]) -> list[str]:
+    """The in-process tests the first pass leaves out: those `test_costs.left_out` names, keeping the tests of the
+    files the covered merges changed."""
+    record = test_costs.read(costs)
+    if record is None:
+        return []
+    oldest = covers[-1]
+    changed = _git(repo, "diff", "--name-only", oldest.parents[0], covers[0].sha, "--", "tests").split() if oldest.parents else []
+    return test_costs.left_out(record, changed)
+
+
+def _record_costs(repo: Path, destination: Path, profile: Path, head: str) -> tuple[dict | None, dict] | None:
     """Replace the cost record at `destination` with that of the whole in-process run profiled in `profile`, when
-    the run wrote a complete profile."""
+    the run wrote a complete profile; the record it replaced, and the new one."""
     data = json.loads(profile.read_text(encoding="utf-8")) if profile.exists() else {}
     if not data.get("complete"):
-        return
+        return None
     previous = test_costs.read(destination)
     merges = [] if previous is None else [
         subject for subject in _git(repo, "log", "--first-parent", "--format=%s", f"{previous['head']}..{head}").splitlines()
         if MERGE_SUBJECT.match(subject)
     ]
-    test_costs.write(destination, test_costs.from_profile(data, head=head, previous=previous, merges=merges))
+    current = test_costs.from_profile(data, head=head, previous=previous, merges=merges)
+    test_costs.write(destination, current)
+    return previous, current
+
+
+def _tell_over_limit(
+    repo: Path, covers: Sequence[Commit], previous: dict | None, current: dict, ledger: Ledger, record: RunRecord
+) -> None:
+    """Tell the session of each covered merge which of the tests it added cost more than the quick tier's limit, so
+    that `make test` leaves them out. A test is the merge's when the merge changed its file; with no earlier record,
+    no test is new."""
+    if previous is None:
+        return
+    added = {
+        test: cost for test, cost in current["tests"].items()
+        if cost > test_costs.QUICK_SECONDS and test not in previous["tests"] and test not in current["count"]
+    }
+    for commit in covers:
+        if not added or not commit.parents:
+            continue
+        changed = set(_git(repo, "diff", "--name-only", commit.parents[0], commit.sha, "--", "tests").split())
+        tests = {test: cost for test, cost in added.items() if test.split("::")[0] in changed}
+        if not tests:
+            continue
+        record.over_limit[commit.sha] = tests
+        origin = ledger.origin(commit)
+        if origin is None or origin.request is None:
+            continue
+        lines = "\n".join(f"- `{test}`: {cost} s" for test, cost in sorted(tests.items()))
+        ledger.tell(
+            origin.request,
+            f"For information, not a failure: merge {commit.short} (\"{commit.subject}\") added tests that cost more "
+            f"than the quick tier's {test_costs.QUICK_SECONDS} processor seconds, so `make test` leaves them out and "
+            f"only the develop run's whole pass runs them:\n\n{lines}",
+        )
+
+
+def unmarked_runtime(profile: dict) -> dict[str, float]:
+    """The tests of a profile, not marked `real_process` or `timed`, with processor seconds in a role that runs Python
+    or JavaScript, and those seconds."""
+    seconds = {
+        name: sum(row["cpu_seconds"] for row in test.get("spawned_by_role", {}).values() if row.get("runtime"))
+        for name, test in profile["tests"].items()
+        if name != "external" and not test.get("real_process")
+    }
+    return {name: round(value, 2) for name, value in sorted(seconds.items()) if value > 0}
+
+
+def _report_unmarked(profile: dict, findings: Findings, head: str, ledger: Ledger, record: RunRecord) -> None:
+    """Keep one finding of the in-process tests that start Python or JavaScript: file it, bring its list up to date,
+    or close it when the list is empty."""
+    record.unmarked = unmarked_runtime(profile)
+    tests = [Failure("in-process", name) for name in record.unmarked]
+    lines = "\n".join(f"- `{name}`: {value} s" for name, value in record.unmarked.items())
+    finding = next((finding for finding in findings.open if isinstance(finding.cause, Unmarked)), None)
+    if finding is None:
+        if not tests:
+            return
+        issue = ledger.file_issue(
+            "In-process tests start Python or JavaScript processes",
+            f"The profile of the whole in-process run on {head} shows these tests, marked neither `real_process` nor "
+            "`timed`, spending processor seconds in processes that run Python or JavaScript (a Python interpreter, "
+            "`bun` or `node`). Each takes `real_process` with its sentence, or stops starting the process. The develop "
+            "run brings this list up to date after each whole pass and closes this issue when it is empty.\n\n"
+            + lines,
+            "normal",
+            (),
+        )
+        _file(findings, Finding(Unmarked(), issue, tests), record)
+    elif not tests:
+        ledger.close(finding.issue, f"The whole in-process run on {head} shows no such test.")
+        findings.open.remove(finding)
+        record.closed.append(finding.issue)
+    elif tests != finding.tests:
+        finding.tests = tests
+        ledger.comment(finding.issue, f"The whole in-process run on {head} shows these tests:\n\n{lines}")
+        record.commented.append(finding.issue)
+    findings.save()
 
 
 def _reads_nothing_new(checkout: Path, green: Commit) -> bool:
-    """Whether no Python test reads what changed from `green` to the commit at `checkout`."""
+    """Whether neither a Python test nor the Studio interface tests read what changed from `green` to the commit at
+    `checkout`."""
     gate = python_gate(checkout, green.sha)
-    return gate["scope"] == "none" and not gate["changed"]
+    return gate["scope"] == "none" and not gate["changed"] and not interface_changed(checkout, green.sha)
 
 
 Repeat = Callable[[str, set[Failure]], set[Failure]]
@@ -724,26 +1067,31 @@ Repeat = Callable[[str, set[Failure]], set[Failure]]
 
 
 def new_run_folder(runs: Path, name: str) -> Path:
-    """Make run folder `name`, whose names sort by start time, and remove those past `KEPT_RUNS` of each kind."""
+    """Make run folder `name`, whose names sort by start time and end in their pass, and remove those past
+    `KEPT_RUNS` of each kind: first passes that tested their commit, whole passes that did (and runs from before there
+    were two passes), and runs that did not."""
     folder = runs / name
     folder.mkdir(parents=True, exist_ok=True)
     tested = {path.parent for path in runs.glob("*/pytest.log")}
-    folders = sorted(runs.iterdir(), reverse=True)
-    for kind in ([old for old in folders if old in tested], [old for old in folders if old not in tested]):
+    kinds: dict[tuple[bool, bool], list[Path]] = {}
+    for old in sorted(runs.iterdir(), reverse=True):
+        kinds.setdefault((old in tested, old in tested and old.name.endswith("-first")), []).append(old)
+    for kind in kinds.values():
         for old in kind[KEPT_RUNS:]:
             shutil.rmtree(old)
     return folder
 
 
 def _leave_passing(
-    findings: Findings, failures: set[Failure], finished: set[Group], head: str, ledger: Ledger, record: RunRecord
+    findings: Findings, failures: set[Failure], ran: dict[Suite, set[str] | None], head: str, ledger: Ledger,
+    record: RunRecord,
 ) -> None:
-    """Remove from each finding but an intermittent one the tests that passed in a finished group, and close the
-    findings left with none."""
+    """Remove from each finding of a merge, unexplained cause or run the tests that passed in a suite that finished
+    (`ran` says which tests each ran, None for all), and close the findings left with none."""
     for finding in list(findings.open):
-        if isinstance(finding.cause, Flaky):
+        if isinstance(finding.cause, Flaky | Unmarked):
             continue
-        finding.tests = [test for test in finding.tests if test in failures or test.group not in finished]
+        finding.tests = [test for test in finding.tests if test in failures or not _ran(test, ran)]
         if not finding.tests:
             ledger.close(finding.issue, f"The develop run passed this issue's tests on {head}.")
             findings.open.remove(finding)
@@ -751,8 +1099,15 @@ def _leave_passing(
         findings.save()
 
 
+def _ran(test: Failure, ran: dict[Suite, set[str] | None]) -> bool:
+    if test.group not in ran:
+        return False
+    tests = ran[test.group]
+    return tests is None or test.nodeid in tests
+
+
 def _end_intermittent(
-    findings: Findings, failures: set[Failure], past: Sequence[Past], collected: dict[Group, set[str]],
+    findings: Findings, failures: set[Failure], past: Sequence[Past], collected: dict[Suite, set[str]],
     ledger: Ledger, record: RunRecord,
 ) -> None:
     """Remove from each intermittent finding the tests that have not failed lately or that their group, which finished,
@@ -788,7 +1143,7 @@ def _follow_up(findings: Findings, ledger: Ledger, record: RunRecord) -> None:
     for and whose session did not start when it was filed."""
     for finding in findings.open:
         match finding.cause:
-            case Flaky() | OneRun():
+            case Flaky() | OneRun() | Unmarked():
                 continue
             case _ if finding.session is not None or finding.delivered:
                 pass
@@ -1106,22 +1461,23 @@ def _tell(finding: Finding, cause: Merge, request: str, ledger: Ledger, record: 
 def serve(
     job: Job, root: Path, ledger: Ledger, *, memo_dir: Path | None = None, prepare: Prepare = declared_environment,
 ) -> post_merge.Busy | post_merge.Unrequested | post_merge.Done | post_merge.Failed:
-    """Run the develop run as `job` at develop's head in `root`, unless a run of it is already going."""
-    return post_merge.serve(job, root, lambda run: _report(develop_run(run, ledger=ledger, memo_dir=memo_dir, prepare=prepare)))
+    """Follow develop's head in `root` as `job`, unless a process of it is already going."""
+    return post_merge.serve(job, root, lambda run: _report(follow(run, ledger=ledger, memo_dir=memo_dir, prepare=prepare)))
 
 
-def _report(record: RunRecord) -> None:
-    print(json.dumps(asdict(record), indent=2), flush=True)
+def _report(records: Sequence[RunRecord]) -> None:
+    for record in records:
+        print(json.dumps(asdict(record), indent=2), flush=True)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """`python -m scripts.develop_run trigger|serve [--project feedbax]`, from the repository.
 
     `trigger` is the post-merge entry: on the root checkout at develop it records the merge and starts `serve`.
-    `serve` runs the develop run, printing its record; it exits 2 when pytest would not be admitted, 1 when the
+    `serve` runs the passes due at develop's head, printing their records; it exits 2 when pytest would not be admitted, 1 when the
     run itself failed (filed in the ledger), and 0 otherwise, red tests included, which it reconciles itself.
     """
-    parser = argparse.ArgumentParser(description="Run both test groups whole on the head of develop and attribute failures.")
+    parser = argparse.ArgumentParser(description="Test the heads of develop in two passes and attribute failures.")
     parser.add_argument("command", choices=("trigger", "serve"))
     parser.add_argument("--project", default="feedbax", help="The repository's Mandible project.")
     args = parser.parse_args(argv)
