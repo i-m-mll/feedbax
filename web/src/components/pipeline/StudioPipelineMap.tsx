@@ -7,7 +7,6 @@ import {
   useCallback,
   useEffect,
   useId,
-  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -77,17 +76,18 @@ import {
   type PipelineCardPresentation,
 } from './pipelineMapLayout';
 import {
-  betweenPlacements,
-  mapEdgeEnds,
-  mapEdgePath,
   mapLegibleZoom,
+  readerAnchor,
   unmeasuredFrame,
   type MapCardFrame,
   type MapPlacement,
   type MapPlacementInput,
+  type MapWireStyle,
 } from './pipelineMapPlacement';
+import { directRoute, roundedPath, route, spread, type Box, type Point, type RoutedWire } from '@/components/canvas/cardGeometry';
+import { useAppearance } from '@/appearance/appearance';
 import { placePipelineMap } from './pipelineMapWorker';
-import { everyGroup, isMapGroupId, mapGroupId, mapScene, samePath, stepName, type GroupPath, type MapGroup, type MapScene } from './mapGroups';
+import { everyGroup, isMapGroupId, mapGroupId, mapScene, samePath, stepName, type GroupPath, type MapGroup, type MapSceneEdge } from './mapGroups';
 import { CollapsedGroupCard, groupStep, MapGroupFrame } from './MapGroupCards';
 import { mapInputRowId, mapInputRows } from './mapInputRows';
 import { distinguishingLabels } from '@/features/pipeline/stepOrder';
@@ -566,30 +566,24 @@ function dropTarget(event: PointerEvent<Element>) {
   return card?.dataset.mapStep ?? null;
 }
 
-/** How long cards take to move to a new placement. */
-const placementMotion = 200;
-
-function easeOut(t: number) {
-  return 1 - (1 - t) ** 3;
+function sameFrame(frame: MapCardFrame, other: MapCardFrame | undefined) {
+  return !!other && other.width === frame.width && other.height === frame.height &&
+    other.anchors.size === frame.anchors.size &&
+    [...frame.anchors].every(([anchor, { x, y }]) => other.anchors.get(anchor)?.x === x && other.anchors.get(anchor)?.y === y);
 }
 
 function sameFrames(a: ReadonlyMap<string, MapCardFrame>, b: ReadonlyMap<string, MapCardFrame>) {
-  return a.size === b.size && [...a].every(([id, frame]) => {
-    const other = b.get(id);
-    return !!other && other.width === frame.width && other.height === frame.height &&
-      other.anchors.size === frame.anchors.size &&
-      [...frame.anchors].every(([anchor, { x, y }]) => other.anchors.get(anchor)?.x === x && other.anchors.get(anchor)?.y === y);
-  });
+  return a.size === b.size && [...a].every(([id, frame]) => sameFrame(frame, b.get(id)));
 }
 
 /** The latest placement of these cards; whether it is for the cards as they are now. */
-function useMapPlacement(scene: MapPlacementInput | null, frames: ReadonlyMap<string, MapCardFrame>) {
-  const request = useMemo(() => scene && { scene, frames }, [scene, frames]);
+function useMapPlacement(scene: MapPlacementInput | null, frames: ReadonlyMap<string, MapCardFrame>, style: MapWireStyle) {
+  const request = useMemo(() => scene && { scene, frames, style }, [scene, frames, style]);
   const [placed, setPlaced] = useState<{ request: typeof request; placement: MapPlacement }>();
   useEffect(() => {
     if (!request) return;
     let wanted = true;
-    void placePipelineMap(request.scene, request.frames).then((placement) => {
+    void placePipelineMap(request.scene, request.frames, request.style).then((placement) => {
       if (wanted) setPlaced({ request, placement });
     });
     return () => { wanted = false; };
@@ -597,45 +591,97 @@ function useMapPlacement(scene: MapPlacementInput | null, frames: ReadonlyMap<st
   return { placement: placed?.placement, current: !!request && placed?.request === request };
 }
 
-interface MapEdgesHandle {
-  draw(cards: ReadonlyMap<string, MapPoint>): void;
+/** How the map's router keeps a selected step's own wires from the cards. */
+const ownWiring = { clearance: 12, bend: 40 };
+const ownWireGap = 6;
+
+/**
+ * The edges of `steps` that the placement draws within a wire between groups, each routed by itself from card to card
+ * over the placed cards, and spread where they share a channel.
+ */
+function routeOwnWires(
+  edges: readonly MapSceneEdge[], steps: ReadonlySet<string>, placement: MapPlacement, frames: ReadonlyMap<string, MapCardFrame>,
+): ReadonlyMap<string, readonly Point[]> {
+  const own = edges.filter(({ id, from, to }) => (steps.has(from) || steps.has(to)) && !placement.wires.has(id));
+  if (!own.length) return new Map();
+  const cards: Box[] = [...placement.cards].flatMap(([id, { x, y }]) => {
+    const frame = frames.get(id);
+    return frame ? [{ x, y, width: frame.width, height: frame.height }] : [];
+  });
+  const at = (card: string, anchor: string) => {
+    const place = placement.cards.get(card), offset = frames.get(card)?.anchors.get(anchor);
+    return place && offset && { x: place.x + offset.x, y: place.y + offset.y };
+  };
+  const routed = new Map<string, RoutedWire>();
+  for (const edge of own) {
+    const from = at(edge.from, mapAnchor(edge.from, 'out')), to = at(edge.to, readerAnchor(edge, frames.get(edge.to)));
+    if (!from || !to) continue;
+    const ends = { from, to, leaves: 1, enters: 1 } as const;
+    routed.set(edge.id, { net: edge.from, points: route(cards, ends, ownWiring) ?? directRoute(ends, ownWiring) });
+  }
+  return spread(routed, cards, ownWireGap);
 }
 
-function MapEdges({
-  handle, edges, frames, width, strongEdges, selectedWire, selectWire, wireMenu, wire,
+/** The point halfway along an orthogonal polyline. */
+function halfway(points: readonly Point[]): Point {
+  const lengths = points.slice(1).map((b, index) => Math.abs(b.x - points[index].x) + Math.abs(b.y - points[index].y));
+  let rest = lengths.reduce((sum, length) => sum + length, 0) / 2;
+  for (const [index, length] of lengths.entries()) {
+    if (rest <= length) {
+      const a = points[index], b = points[index + 1], share = length ? rest / length : 0;
+      return { x: a.x + (b.x - a.x) * share, y: a.y + (b.y - a.y) * share };
+    }
+    rest -= length;
+  }
+  return points.at(-1)!;
+}
+
+/**
+ * The map's wires: each wire the placement draws, along its route, and each of `ownSteps`' wires that the placement draws
+ * within a wire between groups, routed by itself. While a step is selected the wires between groups fade.
+ */
+function MapWires({
+  placement, frames, edges, ownSteps, strongEdges, selectedWire, selectWire, wireMenu, wire,
 }: {
-  handle: Ref<MapEdgesHandle>;
-  edges: MapScene['edges'];
+  placement: MapPlacement;
   frames: ReadonlyMap<string, MapCardFrame>;
-  width: number;
+  edges: readonly MapSceneEdge[];
+  ownSteps: ReadonlySet<string>;
   strongEdges: ReadonlySet<string>;
   selectedWire?: MapWire;
   selectWire: (wire: MapWire) => void;
   wireMenu?: (wire: MapWire) => readonly StudioCommand[];
   wire?: { source: string; from: MapPoint; to: MapPoint };
 }) {
-  const [cards, setCards] = useState<ReadonlyMap<string, MapPoint>>(() => new Map());
-  useImperativeHandle(handle, () => ({ draw: setCards }), []);
+  const byId = useMemo(() => new Map(edges.map((edge) => [edge.id, edge])), [edges]);
+  const own = useMemo(() => routeOwnWires(edges, ownSteps, placement, frames), [edges, ownSteps, placement, frames]);
+  const drawn = [
+    ...[...placement.wires.values()].map(({ id, points }) => ({ id, points })),
+    ...[...own].map(([id, points]) => ({ id, points })),
+  ];
   return (
     <svg aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full overflow-visible">
       <defs>
-        <linearGradient id="studio-map-turbo-edge" gradientUnits="userSpaceOnUse" x1={0} x2={width || 1} y1={0} y2={0}>
+        <linearGradient id="studio-map-turbo-edge" gradientUnits="userSpaceOnUse" x1={0} x2={placement.width || 1} y1={0} y2={0}>
           <stop offset="0%" style={{ stopColor: 'var(--turbo-start)' }} />
           <stop offset="100%" style={{ stopColor: 'var(--turbo-end)' }} />
         </linearGradient>
       </defs>
-      {edges.map((edge) => {
-        const d = mapEdgePath(edge, cards, frames);
-        if (!d) return null;
-        const { id, from, to, inputId, count, definition } = edge;
-        if (inputId === null && (count > 1 || isMapGroupId(from) || isMapGroupId(to))) {
-          const { a, b } = mapEdgeEnds(edge, cards, frames)!;
-          return <g key={id} data-map-edge={id} data-map-edge-count={count}>
+      {drawn.map(({ id, points }) => {
+        if (points.length < 2) return null;
+        const d = roundedPath(points);
+        const edge = byId.get(id);
+        if (!edge || edge.inputId === null && (edge.count > 1 || isMapGroupId(edge.from) || isMapGroupId(edge.to))) {
+          const count = edge?.count ?? placement.wires.get(id)!.count;
+          const middle = halfway(points);
+          return <g key={id} data-map-edge={id} data-map-edge-count={count} data-map-emphasis={ownSteps.size ? 'faint' : undefined}
+            className={ownSteps.size ? 'opacity-40' : undefined}>
             <path d={d} stroke="currentColor" fill="none" strokeWidth={1.5 + Math.min(count, 6) * 0.25} className="studio-map-edge text-shell-muted" />
-            <text x={(a.x + b.x) / 2} y={(a.y + b.y) / 2} dy="0.35em" textAnchor="middle" paintOrder="stroke"
+            <text x={middle.x} y={middle.y} dy="0.35em" textAnchor="middle" paintOrder="stroke"
               className="fill-shell-foreground stroke-shell-surface text-xs tabular-nums" strokeWidth={4}>{count}</text>
           </g>;
         }
+        const { from, to, inputId, definition } = edge;
         const shown: MapWire = { source: from, reader: to, inputId };
         const selected = !!selectedWire && sameWire(selectedWire, shown);
         return <g key={id}>
@@ -656,6 +702,8 @@ function MapEdges({
   );
 }
 
+const placeStyle = (at: MapPoint | undefined) => at ? { transform: `translate(${at.x}px, ${at.y}px)` } : { visibility: 'hidden' as const };
+
 function MapDiagram({
   layout,
   groups,
@@ -672,6 +720,7 @@ function MapDiagram({
   wireMenu,
   scene,
   shownStep,
+  ownSteps,
   leave,
 }: {
   layout: MapLayout;
@@ -682,6 +731,8 @@ function MapDiagram({
   scene: string;
   /** The step whose card a change of selection brings on screen; its card is always full. */
   shownStep?: string;
+  /** The steps whose own wires are each drawn by themselves. */
+  ownSteps: ReadonlySet<string>;
   /** The command that leaves an isolated map, drawn on it. */
   leave?: StudioCommand;
   card: (step: PlanStepView, compact: boolean) => ReactNode;
@@ -703,24 +754,24 @@ function MapDiagram({
   const { ref, width, height } = useElementSize<HTMLDivElement>();
   const { getViewport } = useReactFlow();
   const [frames, setFrames] = useState<ReadonlyMap<string, MapCardFrame>>(() => new Map());
-  const [fullHeights, setFullHeights] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const [fullSeen, setFullSeen] = useState<ReadonlyMap<string, MapCardFrame>>(() => new Map());
+  const style = useAppearance('wires');
   const visibleSize = useRef({ width: 0, height: 0 });
   if (width && height) visibleSize.current = { width, height };
   const view = useMemo(() => mapScene(layout, groups), [layout, groups]);
+  // Each card as last drawn full: while every card is, these are the drawn frames, and the two placements are one.
   const fullFrames = useMemo(() => new Map([...view.steps.map(({ id }) => id), ...view.collapsed.map(({ path }) => mapGroupId(path))]
-    .map((id) => [id, { ...unmeasuredFrame, height: fullHeights.get(id) ?? unmeasuredFrame.height }])), [view, fullHeights]);
-  const full = useMapPlacement(view, fullFrames).placement;
+    .map((id) => [id, fullSeen.get(id) ?? unmeasuredFrame])), [view, fullSeen]);
+  const full = useMapPlacement(view, fullFrames, style).placement;
   const compact = !!full && !fullMapFits(full, visibleSize.current.width, visibleSize.current.height);
   const compactCard = (step: PlanStepView) => compact && !fullSteps.has(step.id);
-  const { placement, current } = useMapPlacement(full ? view : null, frames);
-  const edges = useRef<MapEdgesHandle>(null);
-  const drawn = useRef<ReadonlyMap<string, MapPoint>>(new Map());
+  const { placement, current } = useMapPlacement(full ? view : null, frames, style);
   useLayoutEffect(() => {
     if (!grid) return;
     const measure = () => {
       const { zoom } = getViewport();
       const measured = new Map<string, MapCardFrame>();
-      const fullMeasured = new Map<string, number>();
+      const fullMeasured = new Map<string, MapCardFrame>();
       for (const card of grid.querySelectorAll<HTMLElement>('[data-map-card]')) {
         const box = card.getBoundingClientRect();
         const anchors = new Map([...card.querySelectorAll<HTMLElement>('[data-map-anchor]')].map((anchor) => {
@@ -729,11 +780,12 @@ function MapDiagram({
             x: Math.round((bounds.left - box.left) / zoom), y: Math.round((bounds.top - box.top) / zoom),
           }];
         }));
-        measured.set(card.dataset.mapStep!, { width: card.offsetWidth, height: card.offsetHeight, anchors });
-        if (card.dataset.mapDensity === 'full' && card.offsetHeight) fullMeasured.set(card.dataset.mapStep!, card.offsetHeight);
+        const frame = { width: card.offsetWidth, height: card.offsetHeight, anchors };
+        measured.set(card.dataset.mapStep!, frame);
+        if (card.dataset.mapDensity === 'full') fullMeasured.set(card.dataset.mapStep!, frame);
       }
       setFrames((prior) => sameFrames(prior, measured) ? prior : measured);
-      setFullHeights((prior) => [...fullMeasured].every(([id, h]) => prior.get(id) === h)
+      setFullSeen((prior) => [...fullMeasured].every(([id, frame]) => sameFrame(frame, prior.get(id)))
         ? prior : new Map([...prior, ...fullMeasured]));
     };
     measure();
@@ -742,36 +794,6 @@ function MapDiagram({
     for (const card of grid.querySelectorAll('[data-map-card]')) observer.observe(card);
     return () => observer.disconnect();
   }, [grid, view, compact, fullSteps, getViewport]);
-  useLayoutEffect(() => {
-    if (!placement || !grid) return;
-    const from = drawn.current;
-    const to = placement.cards;
-    const draw = (cards: ReadonlyMap<string, MapPoint>) => {
-      drawn.current = cards;
-      for (const place of grid.querySelectorAll<HTMLElement>('[data-map-place]')) {
-        const at = cards.get(place.dataset.mapPlace!);
-        if (at) place.style.transform = `translate(${at.x}px, ${at.y}px)`;
-      }
-      edges.current?.draw(cards);
-    };
-    const moves = [...to].some(([id, end]) => {
-      const start = from.get(id);
-      return start && (start.x !== end.x || start.y !== end.y);
-    });
-    if (!moves || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-      draw(to);
-      return;
-    }
-    const start = performance.now();
-    let frame = 0;
-    const step = (now: number) => {
-      const t = Math.min(1, (now - start) / placementMotion);
-      draw(betweenPlacements(from, to, easeOut(t)));
-      if (t < 1) frame = requestAnimationFrame(step);
-    };
-    step(start);
-    return () => cancelAnimationFrame(frame);
-  }, [placement, grid]);
   const bounds = useMemo(() => placement ? { x: 0, y: 0, width: placement.width, height: placement.height } : null,
     [placement]);
   const shownPoint = shownStep ? placement?.cards.get(shownStep) : undefined;
@@ -826,13 +848,13 @@ function MapDiagram({
               const box = placement?.frames.get(id);
               return box && <MapGroupFrame key={id} group={group} box={box} commands={frameCommands && (() => frameCommands(group))} />;
             })}
-            <MapEdges handle={edges} edges={view.edges} frames={frames} width={placement?.width ?? 0}
-              strongEdges={strongEdges} selectedWire={selectedWire} selectWire={selectWire} wireMenu={wireMenu} wire={wire} />
+            {placement && <MapWires placement={placement} frames={frames} edges={view.edges} ownSteps={ownSteps}
+              strongEdges={strongEdges} selectedWire={selectedWire} selectWire={selectWire} wireMenu={wireMenu} wire={wire} />}
             {view.steps.map((step) => {
               const at = placement?.cards.get(step.id);
               return (
                 <div key={step.id} data-map-place={step.id} data-canvas-column={at && Math.round(at.x)}
-                  className="absolute left-0 top-0" style={at ? undefined : { visibility: 'hidden' }}>
+                  className="absolute left-0 top-0" style={placeStyle(at)}>
                   {card(step, compactCard(step))}
                 </div>
               );
@@ -841,7 +863,7 @@ function MapDiagram({
               const id = mapGroupId(group.path);
               const at = placement?.cards.get(id);
               return (
-                <div key={id} data-map-place={id} className="absolute left-0 top-0" style={at ? undefined : { visibility: 'hidden' }}>
+                <div key={id} data-map-place={id} className="absolute left-0 top-0" style={placeStyle(at)}>
                   {groupCard(group, compact)}
                 </div>
               );
@@ -1234,6 +1256,8 @@ export function StudioPipelineMap({
   const hiddenPrimary = !!primaryStep && !!isolatedPlan && !isolatedPlan.steps.some(({ id }) => id === primaryStep);
   // Choosing a step the isolated map does not draw shows every step, to show it.
   useEffect(() => { if (hiddenPrimary) leaveIsolation?.run(); }, [hiddenPrimary, leaveIsolation]);
+  const ownKey = JSON.stringify(selectedSteps);
+  const ownSteps = useMemo(() => new Set(JSON.parse(ownKey) as string[]), [ownKey]);
   const fullSteps = useMemo(() => new Set([primaryStep, choosing?.step].filter((id): id is string => !!id)),
     [primaryStep, choosing?.step]);
   const firstStep = newStepCommand?.();
@@ -1313,7 +1337,7 @@ export function StudioPipelineMap({
               stepMenu={stepMenu}
             />
           )}
-          <ReactFlowProvider><MapDiagram layout={layout} scene={scene} shownStep={primaryStep} leave={leaveIsolation} groups={drawnGroups} frameCommands={groups?.commands}
+          <ReactFlowProvider><MapDiagram layout={layout} scene={scene} shownStep={primaryStep} ownSteps={ownSteps} leave={leaveIsolation} groups={drawnGroups} frameCommands={groups?.commands}
             groupCard={(group, compact) => <CollapsedGroupCard group={group} compact={compact}
               status={<StatusCounts step={groupStep(group)} />}
               selected={group.allSteps.every(({ id }) => selectedSteps.includes(id))}

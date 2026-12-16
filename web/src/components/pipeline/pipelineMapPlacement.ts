@@ -78,7 +78,7 @@ const frameOptions = {
 };
 
 /** The anchor at which an edge ends on its reader: its input's row when the card draws one, else the card's own. */
-function readerAnchor({ to, row }: MapEdge, frame: MapCardFrame | undefined) {
+export function readerAnchor({ to, row }: MapEdge, frame: MapCardFrame | undefined) {
   const anchor = row === null ? undefined : mapAnchor(to, 'in', row);
   return anchor && frame?.anchors.has(anchor) ? anchor : mapAnchor(to, 'in');
 }
@@ -239,41 +239,6 @@ export function mapPlacer(elk: () => Layouter, remembered = 8) {
     if (kept.size > remembered) kept.delete(kept.keys().next().value!);
     return placement;
   };
-}
-
-/** Where an edge starts, at its source's output anchor, and ends, at its reader's anchor. */
-export function mapEdgeEnds(
-  edge: MapEdge, cards: ReadonlyMap<string, MapPoint>, frames: ReadonlyMap<string, MapCardFrame>,
-): { readonly a: MapPoint; readonly b: MapPoint } | undefined {
-  const at = (stepId: string, anchor: string) => {
-    const card = cards.get(stepId);
-    const offset = frames.get(stepId)?.anchors.get(anchor);
-    return card && offset ? { x: card.x + offset.x, y: card.y + offset.y } : undefined;
-  };
-  const a = at(edge.from, mapAnchor(edge.from, 'out'));
-  const b = at(edge.to, readerAnchor(edge, frames.get(edge.to)));
-  return a && b ? { a, b } : undefined;
-}
-
-/** The path of an edge from its source's output anchor to its reader's anchor. */
-export function mapEdgePath(
-  edge: MapEdge, cards: ReadonlyMap<string, MapPoint>, frames: ReadonlyMap<string, MapCardFrame>,
-): string | undefined {
-  const ends = mapEdgeEnds(edge, cards, frames);
-  if (!ends) return undefined;
-  const { a, b } = ends;
-  const bend = Math.max(16, (b.x - a.x) / 2);
-  return `M ${a.x} ${a.y} C ${a.x + bend} ${a.y}, ${b.x - bend} ${b.y}, ${b.x} ${b.y}`;
-}
-
-/** Card positions part of the way from one placement to the next; a card in only one is at its place there. */
-export function betweenPlacements(
-  from: ReadonlyMap<string, MapPoint>, to: ReadonlyMap<string, MapPoint>, t: number,
-): ReadonlyMap<string, MapPoint> {
-  return new Map([...to].map(([id, end]) => {
-    const start = from.get(id);
-    return [id, start ? { x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t } : end];
-  }));
 }
 
 /** The least scale at which Fit draws the map: there a card's name, set at 12px, is drawn at 9px. */
