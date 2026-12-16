@@ -1102,19 +1102,33 @@ def _task_keyed_collection(path: tuple[str, ...]) -> bool:
     return bool(path) and stored_keyed_collection(STORED_TASK_DOCUMENT_SCHEMA_ID, path[1:])
 
 
+class _TaskEdits(NamedTuple):
+    """An Evaluate's variation with its Task edits made one replacement."""
+
+    variation: JsonValue
+    """None when the variation stands as authored."""
+    origins: Mapping[tuple[str, ...], str]
+    """The authored place of each Task edit, by the member it writes."""
+    task: StoredTaskDocument | None
+    """The Task as authored, with the edits applied."""
+
+    def applied(self, params: dict) -> dict:
+        return params if self.variation is None else params | {"variation": self.variation}
+
+
 def _lower_evaluation_task_edits(
-    raw: dict, settings: RolloutSettings, source: TaskSource,
+    authored_edits: VariationEdits, source: TaskSource,
     stored_source: StoredTaskDocument | None, *, step_seconds: float | UnresolvedValue,
     subject_step_seconds: float | UnresolvedValue,
     selected: StoredTaskDocument | PythonTaskSelection | None = None,
-) -> tuple[dict, dict[tuple[str, ...], str], StoredTaskDocument | None]:
+) -> _TaskEdits:
     """The Task of an Evaluate's variation as one replacement of ``source``, the Task its subject's request states.
 
     The request states ``source`` on the subject's clock; the replacement is laid out on the evaluated Model's."""
-    edits = tuple(authored_variation(settings.variation))
+    edits = tuple(authored_variation(authored_edits))
     task_edits = tuple((origin, edit) for origin, edit in edits if edit.path.partition(".")[0] == "task")
     if not task_edits and selected is None and step_seconds == subject_step_seconds:
-        return raw, {}, stored_source
+        return _TaskEdits(None, {}, stored_source)
     if selected is None and stored_source is None and isinstance(source, TaskDocument):
         for origin, edit in task_edits:
             if edit.path == "task" and edit.op == "replace":
@@ -1124,7 +1138,7 @@ def _lower_evaluation_task_edits(
     authored = selected or stored_source
     if authored is None:
         authored = StoredTaskDocument.from_lowered(source, validation_trials={}) if isinstance(source, TaskDocument) else source
-    resolved = resolve_authored_evaluation_task(authored, settings.variation)
+    resolved = resolve_authored_evaluation_task(authored, authored_edits)
     lowered = resolved.lower().for_execution(step_seconds=step_seconds) if isinstance(resolved, StoredTaskDocument) else resolved
     base = source.for_execution(step_seconds=subject_step_seconds) if isinstance(source, TaskDocument) else source
     if (
@@ -1148,7 +1162,9 @@ def _lower_evaluation_task_edits(
                    if edit.path.partition(".")[0] != "task"]
     if lowered != base:
         graph_edits.insert(0, {"op": "replace", "path": "task", "value": lowered.encoded()})
-    return raw | {"variation": freeze_json(graph_edits)}, origins, resolved if isinstance(resolved, StoredTaskDocument) else None
+    return _TaskEdits(
+        freeze_json(graph_edits), origins, resolved if isinstance(resolved, StoredTaskDocument) else None,
+    )
 
 
 def _restore_evaluation_task_origins(
@@ -1943,6 +1959,23 @@ class _AuthoredInputs:
         return tuple((member, self.stamp("step", member)) for member in step_lineage_reads(self.project.steps, name))
 
 
+@dataclass(frozen=True, eq=False)
+class _SharedEntry[T]:
+    """Work that other work used, and what it read."""
+
+    result: T
+    documents: tuple[tuple[str, Hashable], ...]
+    """Each document the computation read, with the key of its content, in the order read."""
+    reads: tuple[tuple[_FrameRead, _Observed], ...]
+    """What it read through the input readers and the variants' documents and steps."""
+    uses: tuple[_SharedEntry, ...]
+    """The shared work it used, held while it is."""
+
+
+type _Uses = dict[Hashable, _SharedEntry]
+"""The shared work used while something was computed, by its key."""
+
+
 @dataclass(frozen=True)
 class _WorkEntry[T]:
     stamp: tuple[object, ...]
@@ -1967,11 +2000,19 @@ class _StepWork:
     analyze_rows: dict[RunKey, _WorkEntry[_LoweredAnalyzeRow]] = field(default_factory=dict)
     reports: dict[tuple[str, str], _WorkEntry[ReportDocument | tuple[ProjectDiagnostic, ...]]] = field(default_factory=dict)
     initial_rows: dict[RunKey, _WorkEntry[_InitialEvaluate]] = field(default_factory=dict)
+    entry_uses: dict[tuple[_WorkKind, Hashable], tuple[_SharedEntry, ...]] = field(default_factory=dict)
+    """The shared work each entry's computation used, by the entry's kind and key. Not kept on disk: an entry read from
+    there has none."""
+    uses: _Uses = field(default_factory=dict)
+    """The shared work the step's compile used outside its entries. Not kept on disk."""
     computed: int = 0
     """The entries this compile computed rather than took from earlier work. Not kept."""
 
     def copy(self) -> _StepWork:
-        return _StepWork(**{kind: dict(getattr(self, kind)) for kind in WORK_KINDS}, computed=self.computed)
+        return _StepWork(
+            **{kind: dict(getattr(self, kind)) for kind in WORK_KINDS}, entry_uses=dict(self.entry_uses),
+            uses=dict(self.uses), computed=self.computed,
+        )
 
     def kept(self) -> dict[_WorkKind, dict[Hashable, _WorkEntry]]:
         """The entries of each kind that has any, in containers of their own."""
@@ -1979,6 +2020,17 @@ class _StepWork:
 
     def entries(self) -> tuple[_WorkEntry, ...]:
         return tuple(entry for kind in WORK_KINDS for entry in getattr(self, kind).values())
+
+
+@contextmanager
+def _collected(using: list[_Uses], uses: _Uses | None = None) -> Iterator[_Uses]:
+    """Collect in ``uses``, or a new mapping, the shared work used until the block ends."""
+    uses = uses if uses is not None else {}
+    using.append(uses)
+    try:
+        yield uses
+    finally:
+        using.pop()
 
 
 def _work[K: RunKey | tuple[str, str], T](
@@ -1989,12 +2041,14 @@ def _work[K: RunKey | tuple[str, str], T](
     stamp: tuple[object, ...],
     inputs: _AuthoredInputs,
     reads: _PlanReads,
-    compute: Callable[[Callable[[str], Document | None], T | None], T],
+    using: list[_Uses],
+    compute: Callable[[Callable[[str], Document | None]], T],
 ) -> T:
     """The result kept for ``key``, this compile's or else ``previous``'s, while its stamp, every document it read and
     everything it read through the input readers are unchanged; else computed and kept in ``current``, and counted in
-    ``current.computed``. A result is computed at most once per compile, so a stamp that holds it (a composition,
-    compared by identity) matches it in this compile and in the next."""
+    ``current.computed``, with the shared work it used, which ``using`` collects. A result is computed at most once per
+    compile, so a stamp that holds it (a composition, compared by identity) matches it in this compile and in the
+    next."""
     held: dict[K, _WorkEntry[T]] = getattr(current, kind)
     entry = found = held.get(key)
     if entry is None or entry.stamp != stamp:
@@ -2004,6 +2058,9 @@ def _work[K: RunKey | tuple[str, str], T](
     ) and reads.same(entry.reads):
         if entry is not found:
             held[key] = entry
+            assert previous is not None
+            if (used := previous.entry_uses.get((kind, key))) is not None:
+                current.entry_uses[kind, key] = used
         reads.record(entry.reads)
         return entry.result
     dependencies = {}
@@ -2012,9 +2069,10 @@ def _work[K: RunKey | tuple[str, str], T](
         dependencies[name] = inputs.document_stamp(name)
         return inputs.project.documents.get(name)
 
-    with reads.frame() as read:
-        result = compute(read_document, entry.result if entry is not None else None)
+    with reads.frame() as read, _collected(using) as uses:
+        result = compute(read_document)
     held[key] = _WorkEntry(stamp, tuple(dependencies.items()), result, tuple(read.items()))
+    current.entry_uses[kind, key] = tuple(uses.values())
     current.computed += 1
     return result
 
@@ -2032,22 +2090,10 @@ def _row_stamp(row: ExpandedRow, composition: StepComposition) -> bytes:
     ))
 
 
-def _analyze_model_identity(model: PlannedInput) -> Hashable:
-    """What `_Compiler.analyze_model_document` and the request it was evaluated under depend on, within one compile."""
-    reference = model.member.reference
-    if model.producer is not None:
-        return "producer", model.producer, reference.request_id if isinstance(reference, ProductRef) else None
-    if model.model_document is not None:
-        return "document", content_digest(model.model_document)
-    assert isinstance(reference, ContentRef)
-    return "content", reference.sha256
-
-
 @dataclass(frozen=True)
 class _ModelSource:
     document: str | None
     model: ModelDocument
-    stamp: str
     evaluation_problem: ProjectDiagnostic | None = None
     evaluation_graph: GraphSpec | None = None
     evaluation_trial: _TrialInputs | None = field(default=None, compare=False, repr=False)
@@ -2059,13 +2105,14 @@ class _ModelSource:
     stored_task: StoredTaskDocument | None = None
 
     @cached_property
-    def evaluation_stamp(self) -> tuple[str, str | None]:
+    def named(self) -> Hashable:
+        """A key of what the source states that its request does not: its Model and Task as they are named, with the
+        Task's trial rules and bindings."""
         trial = self.trial
-        return self.stamp, sha256_bytes(to_json((
-            trial.task.model_dump(mode="json") if trial is not None and trial.task is not None else None,
-            trial.input_bindings if trial is not None else None,
-            self.stored_task.model_dump(mode="json", exclude_unset=True) if self.stored_task is not None else None,
-        )))
+        return content_key((
+            self.document, self.model, trial.task if trial is not None else None,
+            trial.input_bindings if trial is not None else None, self.stored_task,
+        ))
 
 
 @dataclass
@@ -2491,17 +2538,9 @@ def _integer_subject_task_site(
 
 
 @dataclass(frozen=True)
-class _RowLoweringStamp:
-    kind: StepKind
-    payload_and_sources: str
-    members: bytes
-
-
-@dataclass(frozen=True)
 class _LoweredRow:
     request: EncodedRequest | None
     diagnostics: tuple[ProjectDiagnostic, ...]
-    lowering_stamp: _RowLoweringStamp | None = None
     problems: tuple[RunProblem, ...] = ()
     document_ids: Mapping[str, str] = field(default_factory=dict)
     document_uses: frozenset[str] = frozenset()
@@ -3038,7 +3077,6 @@ def _encode_row(
     kind: StepKind,
     payload: Payload,
     inputs: Mapping[str, PlannedInput],
-    lowering_stamp: _RowLoweringStamp | None,
     document_memo: RequestDocumentMemo,
     read_rollout: Callable[[JsonValue], RolloutParameters],
     prepare_trial: Callable[..., _TrainPreparation | tuple[Problem, ...]],
@@ -3050,7 +3088,6 @@ def _encode_row(
     model_source: _ModelSource | None = None,
     prepared_train: _PreparedTrainRow | None = None,
     remember_train: Callable[[_PreparedTrainRow], None] | None = None,
-    previous: _LoweredRow | None = None,
     document_pointers: Mapping[str, str] = MappingProxyType({}),
     checkpoint_source: _TrainedSource | None = None,
     placed: tuple[ModelDocument, TaskDocument] | None = None,
@@ -3067,7 +3104,7 @@ def _encode_row(
             ResolutionCode.INVALID_PAYLOAD, place, missing_declaration("component", unregistered.type_key), key.step,
             row=key.row, variant=key.variant, document=document, document_path=document_path,
             model_address=unregistered.address, missing_key=unregistered.type_key,
-        ),), lowering_stamp)
+        ),))
     checkpoint_problem = None
     metric_names = frozenset()
     guard_scope = None
@@ -3110,11 +3147,11 @@ def _encode_row(
         except StoredTaskDraftError as error:
             return _LoweredRow(None, (_task_draft_problem(
                 key, error, EVALUATION_TASK, document_ids, document_pointers,
-            ),), lowering_stamp)
+            ),))
         except FamilyProblem as error:
             return _LoweredRow(None, (_objective_family_problem(
                 key, error, "payload.trial_documents.objective", document_ids, document_pointers,
-            ),), lowering_stamp)
+            ),))
         except TrialSlotsInvalid as error:
             return _LoweredRow(None, (
                 *(ProjectDiagnostic(
@@ -3125,12 +3162,12 @@ def _encode_row(
                     ResolutionCode.INVALID_PAYLOAD, failure.path("payload", "trial_documents"), failure.message,
                     key.step, row=key.row, variant=key.variant,
                 ) for failure in error.failures),
-            ), lowering_stamp)
+            ))
         except ValueError as error:
             return _LoweredRow(None, (ProjectDiagnostic(
                 ResolutionCode.INVALID_PAYLOAD, "payload.trial_documents", diagnostic_detail(error), key.step,
                 row=key.row, variant=key.variant,
-            ),), lowering_stamp)
+            ),))
     missing_key = None
     try:
         if kind == "report":
@@ -3162,7 +3199,6 @@ def _encode_row(
                     tuple(ProjectDiagnostic(
                         code, path, detail, key.step, row=key.row, variant=key.variant,
                     ) for code, path, detail in invalid),
-                    lowering_stamp,
                 )
             spec = ReportRequestSpec(
                 document=document, printed_names=printed_names or {},
@@ -3176,10 +3212,7 @@ def _encode_row(
             prepared = prepare_trial(documents)
             evaluation = prepared.evaluation if isinstance(prepared, _TrainPreparation) else None
             product_model = documents.product_documents().model
-            authored = model_source or _ModelSource(
-                document_ids.get("payload.model"), product_model,
-                sha256_bytes(to_json(product_model.model_dump(mode="json"))),
-            )
+            authored = model_source or _ModelSource(document_ids.get("payload.model"), product_model)
             model_source = replace(
                 authored,
                 evaluation_problem=evaluation if isinstance(evaluation, ProjectDiagnostic) else None,
@@ -3288,23 +3321,13 @@ def _encode_row(
         stated, numbers = stated_inputs(
             kind, {**{role: (binding,) for role, binding in inputs.items()}, **repeated},
         )
-        if (
-            previous is not None and previous.request is not None
-            and previous.lowering_stamp is not None and lowering_stamp is not None
-            and previous.lowering_stamp.members == lowering_stamp.members
-            and same_typed_value(spec, previous.encoded_spec)
-        ):
-            encoded = previous.request
-            encoded_spec = previous.encoded_spec
-        else:
-            encoded = request_identity.encode_request(
-                spec,
-                stated,
-                document_memo=document_memo,
-                capture_train_task=kind == "train",
-                params_from=params_from,
-            )
-            encoded_spec = spec if lowering_stamp is not None else None
+        encoded = request_identity.encode_request(
+            spec,
+            stated,
+            document_memo=document_memo,
+            capture_train_task=kind == "train",
+            params_from=params_from,
+        )
     except ValidationError as error:
         problems = tuple((failure.path(), failure.message) for failure in validation_failures(error))
     except _PayloadProblems as error:
@@ -3313,11 +3336,11 @@ def _encode_row(
     except StoredTaskDraftError as error:
         return _LoweredRow(None, (_task_draft_problem(
             key, error, "payload.task", document_ids, document_pointers,
-        ),), lowering_stamp)
+        ),))
     except FamilyProblem as error:
         return _LoweredRow(None, (_objective_family_problem(
             key, error, "payload.objective", document_ids, document_pointers,
-        ),), lowering_stamp)
+        ),))
     except ValueError as error:
         problems = (("", str(error)),)
     else:
@@ -3352,8 +3375,8 @@ def _encode_row(
         else:
             refusals = (checkpoint_problem,) if checkpoint_problem is not None else ()
         return _LoweredRow(
-            encoded, (), lowering_stamp, problems=refusals, numbers=numbers,
-            model_source=model_source, encoded_spec=encoded_spec, metric_names=metric_names,
+            encoded, (), problems=refusals, numbers=numbers,
+            model_source=model_source, encoded_spec=spec, metric_names=metric_names,
             guard_scope=guard_scope,
         )
     return _LoweredRow(
@@ -3367,7 +3390,6 @@ def _encode_row(
             for place in (f"payload.{path}" if path else "payload",)
             for document, document_path in (_payload_document(place, document_ids, document_pointers),)
         ),
-        lowering_stamp,
     )
 
 
@@ -3429,6 +3451,9 @@ class _PlanWork:
     """The steps whose groups their compile may still write: every other group is finished, and shared by copies."""
     inline_origins: OrderedDict[ValueSource, tuple[str, Any]] = field(default_factory=OrderedDict)
     request_documents: RequestDocumentMemo = field(default_factory=RequestDocumentMemo)
+    shared: WeakValueDictionary[Hashable, _SharedEntry] = field(default_factory=WeakValueDictionary)
+    """The work that rows share, by its key (`_Compiler.share`): one table for this work and all that starts from it. An
+    entry lasts while a step's group that used it does."""
 
     def group(self, at: tuple[str, str]) -> _StepWork:
         """The group of ``at``, which its compile writes: a new one if ``at`` has none."""
@@ -3451,6 +3476,7 @@ class _PlanWork:
             groups[at] = groups[at].copy()
         return _PlanWork(
             groups, set(self.open), OrderedDict(self.inline_origins), self.request_documents.fork(),
+            self.shared,
         )
 
 
@@ -4115,6 +4141,7 @@ class _Compiler:
         if previous is not None:
             self.work.inline_origins.update(previous.inline_origins)
             self.work.request_documents = previous.request_documents.fork()
+            self.work.shared = previous.shared
         self.wanted_sources = frozenset(source_runs)
         self.retain_definitions = retain_definitions
         self.shared_maps = shared = shared if shared is not None else CompileShared()
@@ -4155,9 +4182,8 @@ class _Compiler:
         self.terminal_sources = _Terminals(records, self.compiling, shared.edges)
         self.requests: MutableMapping[RequestId, bytes] = _Recorded(shared.requests, self.outputs, "requests")
         self.decoded_specs: dict[RequestId, RequestSpec] = {}
-        self.shared: dict[Hashable, tuple[object, tuple[str, ...], tuple[tuple[_FrameRead, _Observed], ...]]] = {}
-        """Work that rows of this compile share, with the documents it read. Its keys hold the identity of values of
-        this compile, so no other compile shares it."""
+        self.using: list[_Uses] = [{}]
+        """The shared work used by each computation in progress, innermost last, above what no step used."""
         self.documents: MutableMapping[str, bytes] = _Recorded(shared.documents, self.outputs, "documents")
         self.diagnostics: list[ProjectDiagnostic] = _RecordedProblems(self.outputs)
         self.guard_problems: set[ProjectDiagnostic] = set()
@@ -4583,7 +4609,8 @@ class _Compiler:
             output = _StepOutput(shared.requests.step_output(), shared.documents.step_output())
             self.outputs.append(output)
             self.compiling.append(key)
-            with self.plan_reads.frame() as reads:
+            uses = self.work.group(key).uses if self.previous is not None else self.using[0]
+            with self.plan_reads.frame() as reads, _collected(self.using, uses):
                 self.runs[key] = runs = self.compile_step(variant, name, chain)
             self.compiling.pop()
             self.outputs.pop()
@@ -4659,12 +4686,13 @@ class _Compiler:
 
     def kept_work[K: RunKey | tuple[str, str], T](
         self, kind: _WorkKind, at: tuple[str, str], key: K, stamp: tuple[object, ...], inputs: _AuthoredInputs,
-        compute: Callable[[Callable[[str], Document | None], T | None], T],
+        compute: Callable[[Callable[[str], Document | None]], T],
     ) -> T:
         """`_work` for ``key`` of step ``at``, in the step's group."""
         assert self.previous is not None
         return _work(
-            self.previous.groups.get(at), self.work.group(at), kind, key, stamp, inputs, self.plan_reads, compute,
+            self.previous.groups.get(at), self.work.group(at), kind, key, stamp, inputs, self.plan_reads, self.using,
+            compute,
         )
 
     def inline_origin(self, payload: Payload, source: ValueSource) -> Any:
@@ -4684,7 +4712,7 @@ class _Compiler:
     def compose(self, variant: str, name: str) -> StepComposition | ProjectDiagnostic:
         project = self.variants[variant]
 
-        def compose(read_document=None, _previous=None):
+        def compose(read_document=None):
             template = compose_step(
                 project, name, readers=self.readers, read_document=read_document, inline_origin=self.inline_origin,
             )
@@ -4795,7 +4823,7 @@ class _Compiler:
             if producer is not None and producer.train is not None
         )
 
-        def expand(read_document=None, _previous=None):
+        def expand(read_document=None):
             @cache
             def resolved_definition():
                 return self.resolve_row(
@@ -5065,7 +5093,10 @@ class _Compiler:
                 (
                     composition,
                     sweep,
-                    tuple(subject.stamp if subject is not None else None for subject in subjects),
+                    tuple(
+                        content_key((subject.document, subject.model)) if subject is not None else None
+                        for subject in subjects
+                    ),
                     to_json(tuple(
                         (role, tuple(
                             (
@@ -5238,13 +5269,6 @@ class _Compiler:
     ) -> _LoweredRow:
         step_fields = self.set_fields(key.variant, key.step)
 
-        def read_member(binding: PlannedInput) -> tuple[object, ...]:
-            return binding.member, dict(binding.labels), dict(binding.held)
-
-        member = to_json((
-            tuple((role, read_member(binding)) for role, binding in sorted(inputs.items())),
-            tuple((role, tuple(map(read_member, members))) for role, members in sorted(repeated.items())),
-        ))
         subject = inputs.get("subject") if kind == "evaluate" else None
         model_source = self.model_sources.get(subject.producer) if subject is not None and subject.producer else None
         if model_source is None and subject is not None and subject.terminal is not None:
@@ -5261,7 +5285,7 @@ class _Compiler:
                 ) for problem in preparation))
             evaluation = preparation.evaluation
             model_source = _ModelSource(
-                None, documents.model, terminal.request_id,
+                None, documents.model,
                 evaluation_graph=evaluation if isinstance(evaluation, GraphSpec) else None,
                 evaluation_trial=preparation.trial,
                 evaluation_problem=evaluation if isinstance(evaluation, ProjectDiagnostic) else None,
@@ -5271,7 +5295,7 @@ class _Compiler:
             if subject is not None and subject.candidates
             else (model_source,) if model_source is not None else ()
         )
-        source_stamp = tuple(source.evaluation_stamp if source is not None else None for source in source_models)
+        source_stamp = tuple(source.named if source is not None else None for source in source_models)
         source_problem = model_source.evaluation_problem if model_source is not None else None
         checkpoint = inputs.get("checkpoint") if kind == "train" else None
         trained = self.model_sources.get(checkpoint.producer) if checkpoint is not None and checkpoint.producer else None
@@ -5284,16 +5308,16 @@ class _Compiler:
                 self.rows.get, {**{role: (binding,) for role, binding in inputs.items()}, **repeated},
             )
 
-        def lower(reader=None, previous=None):
+        def lower(reader=None):
             resolved = self.resolve_row(
                 composition, key, row, reader,
                 trial_resolution=train_rows.resolution if train_rows is not None else None,
             )
             if isinstance(resolved, ProjectDiagnostic):
                 return _LoweredRow(None, (replace(resolved, variant=key.variant),), resolved=False)
-            return replace(lower_resolved(resolved, reader, previous), set_fields=resolved.set_fields)
+            return replace(lower_resolved(resolved, reader), set_fields=resolved.set_fields)
 
-        def lower_resolved(resolved: ResolvedStep, reader, previous) -> _LoweredRow:
+        def lower_resolved(resolved: ResolvedStep, reader) -> _LoweredRow:
             fields = resolved.set_fields
             payload = freeze_json(resolved.payload)
             self.followed_payloads.setdefault(key, payload)
@@ -5331,22 +5355,6 @@ class _Compiler:
                         row=key.row, variant=key.variant, document=document_ids.get(slot),
                     ),), document_ids=document_ids, document_uses=document_uses)
             bound_inputs = {**inputs, **document_inputs}
-            bound_members = to_json(tuple(
-                (role, binding.member.model_dump(mode="json")) for role, binding in sorted(bound_inputs.items())
-            )) if document_inputs else member
-            lowering_stamp = (
-                _RowLoweringStamp(kind, sha256_bytes(to_json((
-                    payload, tuple(sorted(document_ids.items())), tuple(sorted(document_pointers.items())),
-                    source_stamp, tuple(entry.model_dump(mode="json") for entry in row.task_additions),
-                    objective.authored.model_dump(mode="json") if objective is not None else None,
-                    printed_names,
-                ))), bound_members)
-                if basis is not None and not fields else None
-            )
-            if previous is not None and lowering_stamp is not None and previous.lowering_stamp == lowering_stamp:
-                return replace(
-                    previous, document_ids=document_ids, document_uses=document_uses,
-                )
             if kind == "evaluate" and payload.get("evaluation_type") == ROLLOUT_TYPE:
                 params = payload.get("params")
                 managed_subject = model_source is not None and (
@@ -5355,12 +5363,12 @@ class _Compiler:
                 if managed_subject or (isinstance(params, dict) and "trial_set" in params):
                     if problem := _authored_graph_variation_problem(key, payload):
                         return _LoweredRow(
-                            None, (problem,), lowering_stamp, document_ids=document_ids, document_uses=document_uses,
+                            None, (problem,), document_ids=document_ids, document_uses=document_uses,
                         )
             if source_problem is not None and payload.get("evaluation_type") == ROLLOUT_TYPE:
                 return _LoweredRow(
                     None, (replace(source_problem, step=key.step, row=key.row, variant=key.variant),),
-                    lowering_stamp, document_ids=document_ids, document_uses=document_uses,
+                    document_ids=document_ids, document_uses=document_uses,
                 )
             set_origins = {}
             read = reader or self.variants[key.variant].documents.get
@@ -5394,7 +5402,7 @@ class _Compiler:
                             key, error, "payload.task" if flat else EVALUATION_TASK, document_ids, document_pointers,
                         )
                         return _LoweredRow(
-                            None, (problem,), lowering_stamp, document_ids=document_ids, document_uses=document_uses,
+                            None, (problem,), document_ids=document_ids, document_uses=document_uses,
                             train=train,
                         )
                     except (SetFieldProblem, ValidationError) as error:
@@ -5403,7 +5411,7 @@ class _Compiler:
                         else:
                             problem = RunProblem(refusal_codes.SetNeedsTask(at=_at("/task" if flat else "/trial_documents/task")))
                         return _LoweredRow(
-                            None, (), lowering_stamp, problems=(problem,), document_ids=document_ids,
+                            None, (), problems=(problem,), document_ids=document_ids,
                             document_uses=document_uses, train=train,
                         )
                     placed = model, task
@@ -5427,7 +5435,7 @@ class _Compiler:
             if isinstance(payload, ProjectDiagnostic):
                 payload = self.locate_sweep_problem(payload, composition, key, row)
                 return _LoweredRow(
-                    None, (payload,), lowering_stamp, document_ids=document_ids, document_uses=document_uses,
+                    None, (payload,), document_ids=document_ids, document_uses=document_uses,
                     train=train,
                 )
             refusals: tuple[RunProblem, ...] = ()
@@ -5445,17 +5453,16 @@ class _Compiler:
                 )
                 if payload.payload is None:
                     return _LoweredRow(
-                        None, (), lowering_stamp,
+                        None, (),
                         problems=self.locate_sweep_run_problems(refusals, composition, key, row), document_ids=document_ids,
                         document_uses=document_uses, train=train,
                     )
                 payload = payload.payload
             lowered = _encode_row(
-                key, kind, payload, bound_inputs, lowering_stamp,
+                key, kind, payload, bound_inputs,
                 self.work.request_documents, self.rollout_parameters, self.prepare_train_trial, document_ids,
                 self.registries.python_tasks, self.registries.training_methods, model_source=authored_model, document_pointers=document_pointers,
                 prepared_train=prepared_train, remember_train=remember_train,
-                previous=previous,
                 checkpoint_source=checkpoint_source, components=self.registries.components,
                 synthesis_methods=self.registries.synthesis_methods, placed=placed, printed_names=printed_names,
                 repeated=repeated, repeat_names=repeat_names,
@@ -5612,9 +5619,7 @@ class _Compiler:
                     model, components, lower_model_difference_values(model, components, differences),
                     functions=self.registries.expression_functions,
                 )
-            model_source = _ModelSource(
-                document, model, sha256_bytes(to_json((document, model.model_dump(mode="json")))),
-            )
+            model_source = _ModelSource(document, model)
             if differences:
                 payload = _with_producer_model(payload, model_source, document_ids, document_pointers, components=components)
             return payload, model_source
@@ -5732,10 +5737,10 @@ class _Compiler:
                 if chosen == base:
                     has_task_slot = False
                     stored_task = selected if isinstance(selected, StoredTaskDocument) else None
-            lowered, task_origins, authored_task = _lower_evaluation_task_edits(
-                params, self.rollout_settings(params), inherited, stored_task, step_seconds=step_seconds, subject_step_seconds=subject_step,
-                selected=selected if has_task_slot else None,
+            edits = self.evaluation_task_edits(
+                params, inherited, stored_task, step_seconds, subject_step, selected if has_task_slot else None,
             )
+            lowered, task_origins, authored_task = edits.applied(params), edits.origins, edits.task
             # A Task laid out again for the evaluated Model's clock stands where the Task slot's would.
             has_task_slot = has_task_slot or not task_origins and lowered is not params and lowered != params
         except CannotRun as error:
@@ -5747,6 +5752,23 @@ class _Compiler:
         except ValueError as error:
             return problem(EVALUATION_TASK if has_task_slot else "payload.params.variation", diagnostic_detail(error))
         return payload | {"params": lowered}, model, has_task_slot, task_origins, authored_task
+
+    def evaluation_task_edits(
+        self, params: dict, source: TaskSource, stored_source: StoredTaskDocument | None,
+        step_seconds: float | UnresolvedValue, subject_step_seconds: float | UnresolvedValue,
+        selected: StoredTaskDocument | PythonTaskSelection | None = None,
+    ) -> _TaskEdits:
+        """`_lower_evaluation_task_edits` of the variation ``params`` state, once for the rows that state it."""
+        variation = self.rollout_settings(params).variation
+        return self.share(
+            ("task edits", *map(content_key, (
+                variation, source, stored_source, step_seconds, subject_step_seconds, selected,
+            ))),
+            lambda _: None, lambda _: _lower_evaluation_task_edits(
+                variation, source, stored_source, step_seconds=step_seconds,
+                subject_step_seconds=subject_step_seconds, selected=selected,
+            ),
+        )
 
     def evaluated_step_seconds(
         self, model: ModelDocument, differences: tuple[SetField, ...],
@@ -5816,7 +5838,7 @@ class _Compiler:
     def lower_initial_evaluate(
         self, template: StepComposition, key: RunKey, row: ExpandedRow,
     ) -> tuple[_LoweredRow, dict[str, PlannedInput]]:
-        def lower(reader=None, _previous=None) -> _InitialEvaluate:
+        def lower(reader=None) -> _InitialEvaluate:
             objects: dict[str, bytes] = {}
             documents = self.variants[key.variant].documents
             lowered, inputs = self._lower_initial_evaluate(
@@ -5963,9 +5985,8 @@ class _Compiler:
             stored_task = (
                 read_payload(StoredTaskDocument, task_document.payload) if isinstance(task, TaskDocument) else None
             )
-            raw, task_origins, authored_task = _lower_evaluation_task_edits(
-                raw, self.rollout_settings(raw), task, stored_task, step_seconds=step_seconds, subject_step_seconds=step_seconds,
-            )
+            edits = self.evaluation_task_edits(raw, task, stored_task, step_seconds, step_seconds)
+            raw, task_origins, authored_task = edits.applied(raw), edits.origins, edits.task
             payload = payload | {"params": raw}
             settings = self.rollout_settings(raw)
             runtime_model = complete_model_fields(model, components).with_keyed_root_ports()
@@ -6050,23 +6071,16 @@ class _Compiler:
             payload = payload | {"params": raw}
             inputs = {role: _plan_document_content(value, objects, components=self.registries.components) for role, value in sources.items()}
             narrowed = _encode_row(
-                key, "evaluate", payload, inputs, None, self.work.request_documents,
+                key, "evaluate", payload, inputs, self.work.request_documents,
                 self.rollout_parameters, self.prepare_train_trial, document_ids, self.registries.python_tasks, self.registries.training_methods,
                 self.registries.components, self.registries.synthesis_methods,
             )
             problems = (*refusals, *narrowed.problems) if narrowed.request is not None else narrowed.problems
             labels = {}
             task_document = effective_task if isinstance(effective_task, TaskDocument) else None
-            axis_labels, trial_names, value_names = self.share(
-                ("trial names", key.variant, content_key(authored_task), content_key(task_document),
-                 content_key(fields)),
-                documents.get,
-                lambda read: (
-                    listed_set_axis_labels(task_document, read, fields),
-                    trial_name_parts(authored_task, task_document, read),
-                    trial_value_names(authored_task, task_document, read),
-                ),
-            ) if task_document is not None else ({}, numbered_trial_parts(conditions), {})
+            axis_labels, trial_names, value_names, _ = self.trial_names(
+                key.variant, authored_task, task_document, conditions, fields, documents.get,
+            )
             if not isinstance(paired, tuple) and not paired.problems:
                 labels = _task_variable_labels(paired.task.interface.variables, authored_task) | task_labels.variables
                 labels.update(axis_labels)
@@ -6363,27 +6377,15 @@ class _Compiler:
             update_axis = rollout_update_axis(reference)
             labels = _task_variable_labels(variables, authored_task) | task_labels.variables
             task_document = variant.task if isinstance(variant.task, TaskDocument) else None
-            if task_document is not None:
-                names_key = (
-                    "trial names", key.variant, content_key(authored_task), content_key(task_document),
-                    content_key(fields),
-                )
-                axis_labels, trial_names, value_names = self.share(
-                    names_key,
-                    read,
-                    lambda read: (
-                        listed_set_axis_labels(task_document, read, fields),
-                        trial_name_parts(authored_task, task_document, read),
-                        trial_value_names(authored_task, task_document, read),
-                    ),
-                )
-                labels.update(axis_labels)
-            else:
-                names_key = ("numbered trials", content_key(conditions))
-                trial_names, value_names = numbered_trial_parts(conditions), {}
-            value_labels = self.share(
+            axis_labels, trial_names, value_names, names_key = self.trial_names(
+                key.variant, authored_task, task_document, conditions, fields, read,
+            )
+            labels.update(axis_labels)
+            value_labels, value_labels_key = self.share(
                 ("trial value labels", names_key, trials_key), read,
-                lambda _: trial_coordinate_value_names(value_names, dimension="trial", ids=trials, parts=trial_names),
+                lambda _: (labels := trial_coordinate_value_names(
+                    value_names, dimension="trial", ids=trials, parts=trial_names,
+                ), content_key(labels)),
             )
             replicates = source.training_config.replicates if isinstance(source, DocumentTrainingRequestSpec) else 1
             updates = len(reference.select.updates) if (
@@ -6398,7 +6400,7 @@ class _Compiler:
                 _, evaluation = self.share(
                     ("evaluation port", id(pairing.model), id(pairing.task), content_key(interface_model(pairing.document)),
                      update_axis, content_key(scored), objective is None, trials_key, content_key(variant.task),
-                     to_json(task_labels), content_key(labels), names_key, replicates, updates, model_source.stamp,
+                     to_json(task_labels), content_key(labels), value_labels_key, replicates, updates,
                      content_key(interface_model(shown))),
                     read,
                     lambda _: (pairing, _evaluation_field_port(
@@ -6419,6 +6421,23 @@ class _Compiler:
                 error.reason if isinstance(error, CannotRun) else diagnostic_detail(error), key.step,
                 row=key.row, variant=key.variant,
             )
+
+    def trial_names(
+        self, variant: str, authored_task: StoredTaskDocument | None, task: TaskDocument | None,
+        conditions: tuple[str, ...], fields: Mapping[str, TrialSetField], read: Callable[[str], Document | None],
+    ) -> tuple[Mapping[str, str], TrialNameParts, TrialValueNames, Hashable]:
+        """The labels of the axes the Sets in an Evaluate's trials add, the name of each trial, those of its values, and
+        a key of the last two. The trials of a Python Task, whose ``task`` is None, are its numbered ``conditions``."""
+        def named(read: Callable[[str], Document | None]):
+            parts = trial_name_parts(authored_task, task, read)
+            values = trial_value_names(authored_task, task, read)
+            return listed_set_axis_labels(task, read, fields), parts, values, content_key((parts, values))
+
+        if task is None:
+            return {}, numbered_trial_parts(conditions), {}, content_key(conditions)
+        return self.share(
+            ("trial names", variant, content_key(authored_task), content_key(task), content_key(fields)), read, named,
+        )
 
     def evaluation_source_documents(self, reference: ProductRef) -> TrialDocuments | None:
         source = self.evaluation_source_spec(reference)
@@ -6566,7 +6585,7 @@ class _Compiler:
 
         return self.share(
             ("values place", content_key(graph), content_key(subject), content_key(named), content_key(task), to_json(bindings),
-             content_key(differences)),
+             content_key(differences), prototypes is None),
             read, check,
         )
 
@@ -6659,7 +6678,9 @@ class _Compiler:
                 return stripped, attached.set_origins, settings
             bindings = documents.input_bindings | params.input_bindings
 
-            def check(_read: Callable[[str], Document | None]) -> SchemaValidationIssue | None:
+            def check(
+                _read: Callable[[str], Document | None],
+            ) -> tuple[LoweredEvaluateAttachments, SchemaValidationIssue | None]:
                 effective = resolve_evaluation_variant(
                     attached.before.graph, source_task, settings.variation, components=components,
                 )
@@ -6677,12 +6698,11 @@ class _Compiler:
                     ) if issue.severity == "error"), None)
 
                 # An error's reason can state a number, so only a graph without errors shares its check.
-                return refusal(read) if resolution.errors else self.share(
+                return attached, refusal(read) if resolution.errors else self.share(
                     ("connection schema", interface_resolution_key(part)), read, refusal,
                 )
 
-            # `attached` is kept by the work shared above for the whole compile, so its identity names it.
-            issue = self.share(
+            _, issue = self.share(
                 ("evaluated graph", id(attached), content_key(source_task), content_key(settings.variation),
                  to_json(bindings)),
                 read, check,
@@ -7337,7 +7357,7 @@ class _Compiler:
     ) -> tuple[PlannedRun, ...]:
         document = self.variants[variant].steps[name].base
         document_id = document.document if isinstance(document, DocumentReference) else None
-        def read_report(read_document=None, _previous=None) -> ReportDocument | tuple[ProjectDiagnostic, ...]:
+        def read_report(read_document=None) -> ReportDocument | tuple[ProjectDiagnostic, ...]:
             try:
                 authored = template.bind(self.variants[variant], read_document=read_document).authored_payload()
                 return ReportDocument.model_validate(authored)
@@ -7980,7 +8000,7 @@ class _Compiler:
         self, objective: ObjectiveDocument, pairing: TrialPair,
         read: Callable[[str], Document | None], *, inherited: bool = False,
     ) -> ObjectiveExecutor | tuple[Problem, ...]:
-        """``objective`` compiled in the trials of ``pairing`` and the outputs of its Model, once in a compile;
+        """``objective`` compiled in the trials of ``pairing`` and the outputs of its Model;
         ``inherited`` rebinds the Objective its subject was trained with."""
         from feedbax.compiler.interface_part import interface_model
         from feedbax.compiler.model_signals import model_measure_scope
@@ -7988,7 +8008,6 @@ class _Compiler:
         from feedbax.objectives.document import ObjectiveUse
 
         use = ObjectiveUse.INHERITED if inherited else ObjectiveUse.TRAIN
-        # The share keeps `pairing`, so the identities of its Model and Task name them for the whole compile.
         _, compiled = self.share(
             ("objective in trials", content_key(objective), content_key(interface_model(pairing.document)), id(pairing.model),
              id(pairing.task), use), read,
@@ -8003,27 +8022,33 @@ class _Compiler:
         self, key: Hashable, read_document: Callable[[str], Document | None],
         compute: Callable[[Callable[[str], Document | None]], T],
     ) -> T:
-        """Work that rows of this compile share under ``key``, computed once.
+        """Work that rows share under ``key``, in this compile and in those that start from its work, computed
+        again only where something it read has changed.
 
-        A row that reuses the work reads the documents its computation read, and records what it read through the input
-        readers, so the row's memo stays exact.
+        ``key`` names the content the work depends on beside what it reads. A key that names a value by its ``id`` is
+        one whose result holds that value. A row that reuses the work reads the documents its computation read, and
+        records what it read through the input readers, so the row's memo stays exact.
         """
-        if (entry := self.shared.get(key)) is not None:
-            result, names, inputs = entry
-            for name in names:
-                read_document(name)
-            self.plan_reads.record(inputs)
-            return cast(T, result)
-        reads: dict[str, None] = {}
+        entry = self.work.shared.get(key)
+        # The documents are read in the computation's order up to the first that differs, which it would read too.
+        if entry is None or not self.plan_reads.same(entry.reads) or not all(
+            content_key(read_document(name)) == held for name, held in entry.documents
+        ):
+            documents: dict[str, Hashable] = {}
 
-        def read(name: str) -> Document | None:
-            reads[name] = None
-            return read_document(name)
+            def read(name: str) -> Document | None:
+                document = read_document(name)
+                documents[name] = content_key(document)
+                return document
 
-        with self.plan_reads.frame() as inputs:
-            result = compute(read)
-        self.shared[key] = result, tuple(reads), tuple(inputs.items())
-        return result
+            with self.plan_reads.frame() as reads, _collected(self.using) as uses:
+                result = compute(read)
+            entry = _SharedEntry(result, tuple(documents.items()), tuple(reads.items()), tuple(uses.values()))
+            self.work.shared[key] = entry
+        else:
+            self.plan_reads.record(entry.reads)
+        self.using[-1][key] = entry
+        return cast(T, entry.result)
 
     def kept_evaluation(self, key: RunKey, evaluation: EvaluationFields | None) -> dict[str, Any]:
         """An Evaluate run's port, ``produces`` and output sizes under its step's keep setting, shared by the runs of
@@ -8035,15 +8060,17 @@ class _Compiler:
         keep, marked = step_kept_outputs(self.variants[key.variant].steps, key.step)
         rule = keep, tuple(sorted(marked.items()))
 
-        def kept_outputs(_) -> dict[str, Any]:
+        def kept_outputs(_) -> tuple[EvaluationFields, Mapping[str, bool | None]]:
             kept = partial(EVALUATE_STATES.kept, keep=keep, marked=marked)
-            return {"produces": MappingProxyType(evaluation.produces(kept, marked))}
+            return evaluation, MappingProxyType(evaluation.produces(kept, marked))
 
+        _, items = self.share(
+            ("field items", id(evaluation)), lambda _: None, lambda _: (evaluation, evaluation.items()),
+        )
+        _, produces = self.share(("kept evaluation", id(evaluation), rule), lambda _: None, kept_outputs)
         return {
-            "dataset_port": evaluation.port, "field_items": self.share(("field items", id(evaluation)), lambda _: None,
-                                                                       lambda _: evaluation.items()),
-            "kept_size": evaluation.size, "output_labels": evaluation.labels, "viewed": evaluation.viewed,
-            **self.share(("kept evaluation", id(evaluation), rule), lambda _: None, kept_outputs),
+            "dataset_port": evaluation.port, "field_items": items, "kept_size": evaluation.size,
+            "output_labels": evaluation.labels, "viewed": evaluation.viewed, "produces": produces,
         }
 
     def analyze_source(self, producer: RunKey, request_id: RequestId) -> DatasetStepSource:
@@ -8079,11 +8106,11 @@ class _Compiler:
         return source
 
     def rollout_settings(self, raw: object) -> RolloutSettings:
-        """The rollout settings of an Evaluate's parameters, read once for the rows of this compile that state them."""
+        """The rollout settings of an Evaluate's parameters, read once for the rows that state them."""
         return self.share(("rollout settings", content_key(raw)), lambda _: None, lambda _: authored_rollout_settings(raw))
 
     def rollout_parameters(self, params: JsonValue) -> RolloutParameters:
-        """A rollout request's parameters, read once for the rows of this compile that state them."""
+        """A rollout request's parameters, read once for the rows that state them."""
         return self.share(
             ("rollout parameters", content_key(params)), lambda _: None, lambda _: read_payload(RolloutParameters, params),
         )
@@ -8098,6 +8125,16 @@ class _Compiler:
             lambda _: (edits, self.rollout_parameters(params).condition_id()),
         )
         return condition
+
+    def analyze_model_identity(self, model: PlannedInput) -> Hashable:
+        """What `analyze_pair` depends on of the Model input: its Model as it is named, which a request does not state
+        whole, and the request it was evaluated under, if any."""
+        reference = model.member.reference
+        if model.producer is None and model.model_document is None:
+            assert isinstance(reference, ContentRef)
+            return "content", reference.sha256
+        request = reference.request_id if model.producer is not None and isinstance(reference, ProductRef) else None
+        return "document", content_key(self.analyze_model_document(model)), request
 
     def analyze_model_document(self, model: PlannedInput) -> ModelDocument:
         if model.producer is not None:
@@ -8148,7 +8185,7 @@ class _Compiler:
         project = self.variants[key.variant]
         keep = step_keep(project.steps, key.step)
 
-        def lower(read_document, _previous=None):
+        def lower(read_document):
             return self.lower_analyze_row(
                 template, key, inputs, resolved, read_document, objective_bound=objective_bound, keep=keep,
             )
@@ -8171,7 +8208,7 @@ class _Compiler:
                     named = self.step_labels[key.variant, step] = step_label_name(project.steps[step], step)
                     upstream.append((
                         producer.dataset_port, producer.label, named, producer.names,
-                        model.evaluation_stamp if model is not None else None,
+                        model.named if model is not None else None,
                     ))
         return self.kept_work(
             "analyze_rows", (key.variant, key.step), key,
@@ -8212,7 +8249,7 @@ class _Compiler:
         def pair_key(task: PlannedInput, model: PlannedInput, driver: InputDriver | None) -> Hashable:
             reference = task.member.reference
             assert isinstance(reference, ContentRef)
-            return reference.sha256, _analyze_model_identity(model), driver
+            return reference.sha256, self.analyze_model_identity(model), driver
 
         def pair(task: PlannedInput, model: PlannedInput, driver: InputDriver | None) -> tuple[TrialPair, ModelDocument]:
             return self.share(
@@ -8283,7 +8320,7 @@ class _Compiler:
                 table = paired.model.signals if paired is not None else inspect_model_signals(resolved_model, authority.registry)
                 return operation.signal_choices(setting, display, table, authority)
 
-            paired_with = pair_key(task, model, driver) if task is not None else _analyze_model_identity(model)
+            paired_with = pair_key(task, model, driver) if task is not None else self.analyze_model_identity(model)
             # Of the operation, only the setting's predicate decides which signals it offers.
             predicate = operation.signal_predicates.get(setting) if selector != "model_wires" else None
             return shared("address", role, (paired_with, selector, predicate), compute)
@@ -9298,6 +9335,7 @@ def advance(
     compiler = open_compiler(
         project, readers, base.registries, _PlanWork(
             groups, inline_origins=base.work.inline_origins, request_documents=base.work.request_documents,
+            shared=base.work.shared,
         ),
         retain_definitions=base.retain_definitions, shared=base.shared_maps, packages=base.packages,
     )
