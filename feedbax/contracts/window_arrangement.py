@@ -95,3 +95,6 @@ class WindowArrangement(StrictModel):
     """Present when the Scene's axes are hidden; they are drawn by default."""
     timeUnit: Literal["steps"] | None = None
     """Present when read-only times are shown in steps; they are shown in seconds by default."""
+    groups: dict[str, bool] = Field(default_factory=dict)
+    """Each map group whose open state differs from the default, by its path as a JSON array: true for an open group
+    inside another, false for a closed outer group."""

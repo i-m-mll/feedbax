@@ -349,14 +349,14 @@ def seed_step_rename(home: str, project_id: str):
 
 
 def seed_nested_groups(home: str, project_id: str):
-    """Train in `Study`, two Evaluates in `Study / Test bank`, which is collapsed, and one in `Other`."""
+    """Train in `Study`, two Evaluates in `Study / Test bank`, and one in `Other`."""
     raw = _evaluation_project()
     del raw["steps"]["unsupported"]
     raw["steps"]["train"]["group"] = ["Study"]
     for name in ("baseline", "conditions"):
         raw["steps"][name]["group"] = ["Study", "Test bank"]
     raw["steps"]["finite"]["group"] = ["Other"]
-    return _seed(home, project_id, raw, {"groups": [{"name": "Study", "groups": [{"name": "Test bank", "collapsed": True}]}]})
+    return _seed(home, project_id, raw)
 
 
 def seed_step_names(home: str, project_id: str):
