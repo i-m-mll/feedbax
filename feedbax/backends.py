@@ -53,7 +53,8 @@ def rules_process(origins: Iterable[str]) -> Iterator[str]:
 def end_group(process: subprocess.Popen) -> None:
     """Stop the group leader, and end any children still holding its listeners."""
     stop_process(process)
-    with suppress(ProcessLookupError):
+    # macOS refuses to signal a group that holds only exited processes not yet reaped; those hold no listener.
+    with suppress(ProcessLookupError, PermissionError):
         os.killpg(process.pid, signal.SIGKILL)
         deadline = time.monotonic() + 5
         while True:
