@@ -22,6 +22,7 @@ def test_collection_imports_no_unshared_dependency(request: pytest.FixtureReques
 
 # Catches: the root conftest or one of its plugins importing JAX at module level. The xdist controller loads them before
 # it starts a single worker and never runs a test, so every distributed run starts its workers that much later.
+@pytest.mark.real_process("A fresh interpreter must load the conftest and its plugins without importing JAX.")
 def test_conftest_and_plugins_import_no_jax() -> None:
     probe = "import sys, tests.conftest as c; [__import__(p) for p in c.pytest_plugins]; print('jax' in sys.modules)"
     root = Path(__file__).resolve().parents[1]

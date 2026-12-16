@@ -204,6 +204,7 @@ def test_bundled_cold_cli_preserves_bundle_contents(desktop_package, tmp_path):
         assert after == before, f"{len(additions)} files added to bundled runtime, first ten: {additions[:10]}"
 
 
+@pytest.mark.real_process("The Tauri command line, a Node program, must really draw the app icon from its source.")
 def test_app_icon_keeps_a_margin_around_its_tile_and_its_logo(desktop_package, tmp_path):
     from PIL import Image
 

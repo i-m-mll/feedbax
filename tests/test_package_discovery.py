@@ -46,6 +46,7 @@ def _child_environment(installed_site: Path) -> dict[str, str]:
     return os.environ | {"PYTHONPATH": os.pathsep.join((str(installed_site), *filter(None, paths)))}
 
 
+@pytest.mark.real_process("The fixture package is built by uv, whose build backend runs as a real Python process.")
 def test_installed_package_appears_in_cli_and_studio_catalogs(installed_site, monkeypatch):
     monkeypatch.syspath_prepend(str(installed_site))
     state = load_application()
@@ -181,6 +182,7 @@ def _result(log):
     return next((event["data"] for event in events if event["kind"] == "result"), None)
 
 
+@pytest.mark.real_process("A real managed worker process must run the installed operation.")
 def test_managed_worker_runs_the_installed_operation_and_the_host_commits_only_its_provider(
     installed_site, monkeypatch, tmp_path,
 ):
@@ -210,6 +212,7 @@ def test_managed_worker_runs_the_installed_operation_and_the_host_commits_only_i
         np.testing.assert_array_equal(data.data("value"), [9, 11])
 
 
+@pytest.mark.real_process("A real worker process must refuse a declaration that changed after planning.")
 def test_a_worker_refuses_a_declaration_that_changed_after_planning(installed_site, monkeypatch, tmp_path):
     """Caught: a result computed by code other than the code that planned the step, committed as if it were."""
     monkeypatch.syspath_prepend(str(installed_site))

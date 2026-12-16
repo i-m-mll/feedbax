@@ -8,6 +8,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import optax
+import pytest
 
 from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
@@ -170,6 +171,7 @@ def _resume(root, kind):
 _KINDS = ("graph", "cde")
 
 
+@pytest.mark.real_process("A checkpoint written here must resume training in a fresh Python process.")
 def test_nonlinear_checkpoints_resume_training_in_fresh_process(tmp_path):
     for kind in _KINDS:
         (tmp_path / kind).mkdir()

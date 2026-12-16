@@ -80,8 +80,8 @@ def test_plan_join_does_not_start_an_absent_host(tmp_path, monkeypatch):
     assert not (projects / "empty" / "results").exists()
 
 
-def test_window_map_names_axes_with_problems_before_they_have_values(local_host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
+def test_window_map_names_axes_with_problems_before_they_have_values(private_inline_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(private_inline_host.root))
     data = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     data["documents"]["empty"] = {
         "schema": "feedbax.set_document.v2", "label": "Noise conditions", "payload": {"entries": {}},
@@ -118,10 +118,10 @@ def test_window_map_names_axes_with_problems_before_they_have_values(local_host,
     }
 
 
-def test_saved_train_read_can_include_the_settled_window_map(local_host, tmp_path, monkeypatch):
+def test_saved_train_read_can_include_the_settled_window_map(private_inline_host, tmp_path, monkeypatch):
     projects = tmp_path / "projects"
     root = projects / "reach"
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(private_inline_host.root))
     monkeypatch.setenv("FEEDBAX_ORCHESTRATION_ROOT", str(tmp_path / "orchestration"))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "controller.jsonl"))
     data = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -210,10 +210,10 @@ def test_saved_train_read_can_include_the_settled_window_map(local_host, tmp_pat
     assert not (root / "results").exists()
 
 
-def test_saved_window_map_keeps_both_producers_of_waiting_diagonal_rows(local_host, tmp_path, monkeypatch):
+def test_saved_window_map_keeps_both_producers_of_waiting_diagonal_rows(private_inline_host, tmp_path, monkeypatch):
     projects = tmp_path / "projects"
     root = projects / "diagonal"
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(private_inline_host.root))
     monkeypatch.setenv("FEEDBAX_ORCHESTRATION_ROOT", str(tmp_path / "orchestration"))
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     train = raw["steps"]["train"]
@@ -391,9 +391,9 @@ _PLAN_REPLY_BYTES = 60_000
 
 
 # Catches trial lists returning to the plan reply, whose size would again grow with the project's trials.
-def test_plan_reply_of_forty_steps_does_not_grow_with_its_trials(local_host, tmp_path, monkeypatch):
+def test_plan_reply_of_forty_steps_does_not_grow_with_its_trials(private_inline_host, tmp_path, monkeypatch):
     projects = tmp_path / "projects"
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(private_inline_host.root))
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     raw["steps"] |= {f"evaluate-{index}": managed_evaluation_step("train") for index in range(39)}
     (task,) = [document["payload"] for name, document in raw["documents"].items() if name.endswith("-task")]
