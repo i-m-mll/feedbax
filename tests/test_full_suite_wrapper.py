@@ -448,3 +448,17 @@ def test_only_make_test_of_the_whole_group_runs_the_quick_tier(
     [in_process] = [command for command in commands if any(arg.endswith("not real_process and not timed") for arg in command)]
     # As one argument: a path given apart from its option is read as a test path, which moves pytest's rootdir.
     assert any(arg.startswith("--leave-out=") for arg in in_process) == leaves_out
+
+
+def test_named_tests_keep_ids_whose_parameters_hold_spaces_and_shell_characters_whole(tmp_path: Path) -> None:
+    full_suite = load_full_suite_module()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_journey.py").write_text("", encoding="utf-8")
+    (tmp_path / "tests" / "test_other.py").write_text("", encoding="utf-8")
+    text = "tests/test_journey.py::test_rows[again row > release kept field] tests/test_other.py tests/test_journey.py"
+
+    assert full_suite.named_tests(text, tmp_path) == [
+        "tests/test_journey.py::test_rows[again row > release kept field]",
+        "tests/test_other.py",
+        "tests/test_journey.py",
+    ]

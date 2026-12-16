@@ -503,6 +503,18 @@ def parse_args(argv: Sequence[str] | None) -> tuple[argparse.Namespace, list[str
     return namespace, pytest_args
 
 
+def named_tests(text: str, root: Path) -> list[str]:
+    """The test files and node ids in `text`, as `make test T=` gives them: a new one starts at each word that begins
+    with a path under `root`, so an id whose parameters hold spaces or shell characters needs no quoting."""
+    named: list[str] = []
+    for word in text.split():
+        if not named or (root / word.partition("::")[0]).exists():
+            named.append(word)
+        else:
+            named[-1] += f" {word}"
+    return named
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args, passthrough = parse_args(argv)
     repo_root = repo_root_from(Path.cwd())
@@ -513,7 +525,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     selection = (
         affected_test_selection(repo_root, args.affected_base) if args.affected_base else None
     )
-    named = args.affected_tests or (last_failed(repo_root) if args.failed else None)
+    named = (
+        named_tests(" ".join(args.affected_tests), repo_root)
+        if args.affected_tests
+        else (last_failed(repo_root) if args.failed else None)
+    )
     if args.failed and not named:
         print("No failed tests recorded")
         return 0
