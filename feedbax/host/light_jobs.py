@@ -34,7 +34,8 @@ from feedbax.contracts.model_input import (
     OBJECTIVE_INPUT_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE, DocumentInput, model_port_reference,
 )
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE, SemanticModelEncoding
-from feedbax.contracts.operation import DatasetPort, ModelPort, OperationDefinition, TaskPort
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort, ModelPort, OperationDefinition, TaskPort
+from feedbax.contracts.refusal import Refused, SeveralOutputsNotRun
 from feedbax.contracts.request_identity import DecodedRequest
 from feedbax.contracts.request_refs import ContentRef, ProductRef, RequestId
 from feedbax.contracts.request_specs import (
@@ -220,15 +221,20 @@ def validate_light_requirements(request: DecodedRequest, definition: LightDefini
     if isinstance(definition, SynthesisMethodExecution) or definition is not None and not isinstance(spec, AnalysisRequestSpec):
         raise ValueError("Only managed Analyze accepts operation metadata.")
     objective_input = False
+    family = None
     if isinstance(spec, AnalysisRequestSpec):
         if definition is None or definition.key != spec.analysis_type:
             raise ValueError("Managed Analyze requires metadata for its canonical operation.")
-        roles = set(definition.inputs)
+        fixed = {role for role, port in definition.inputs.items() if not (isinstance(port, DatasetInputPort) and port.family)}
+        family = next((port for port in definition.inputs.values() if isinstance(port, DatasetInputPort) and port.family), None)
+        roles = fixed | (request.inputs.keys() - fixed - {"objective"} if family is not None else set())
         objective_input = (
             definition.objective_requirement is not None and "objective" in request.inputs and "objective" not in roles
         )
         if objective_input:
             roles.add("objective")
+        if len(definition.outputs) > 1:
+            raise Refused(SeveralOutputsNotRun(operation=definition.label))
         (output,) = definition.outputs
     elif isinstance(spec, RenderRequestSpec):
         if isinstance(spec.document, TableDocument):
@@ -256,7 +262,8 @@ def validate_light_requirements(request: DecodedRequest, definition: LightDefini
             ):
                 raise ValueError("Objective input requires one immutable Objective document.")
         elif definition is not None:
-            port = definition.inputs[role]
+            port = definition.inputs.get(role, family)
+            assert port is not None
             if not _typed_operation_input(port, members):
                 raise ValueError(f"Operation input {role!r} differs from its declared {port.kind} port")
         if isinstance(spec, ReportRequestSpec):

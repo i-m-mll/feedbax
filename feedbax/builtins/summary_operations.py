@@ -11,7 +11,7 @@ from feedbax.analysis.operation_inputs import OperationParametersInvalid, datase
 from feedbax.analysis.operations import DatasetOutput, OutputResolver, operation
 from feedbax.contracts.base import StrictModel, ValidationFailure
 from feedbax.contracts.dataset import CoordinateScalar, FieldDescriptor, Name
-from feedbax.contracts.operation import DatasetInputPort, DatasetPort, carried_coordinates
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort, ReadsAcross, carried_coordinates
 from feedbax.contracts.rollout_dataset import is_listed_set_family_key
 from feedbax.dataset import Dataset, Variable
 
@@ -39,13 +39,21 @@ _DIFFERENCE = DatasetPort(
     schema_ids=("feedbax.analysis.difference.v1",),
     variables={"difference": FieldDescriptor(dims=(), dtype="float", label="Difference")},
 )
-_DATASET = DatasetInputPort(
-    label="Dataset", schema_ids="any", replicates="all",
-    selected_variables={"variable": FieldDescriptor(dims=(), dtype="float")},
+_VARIABLE = {"variable": FieldDescriptor(dims=(), dtype="float")}
+_DATASET = DatasetInputPort(label="Dataset", schema_ids="any", selected_variables=_VARIABLE)
+_SUMMARY_INPUT = DatasetInputPort(
+    label="Dataset", schema_ids="any", selected_variables=_VARIABLE,
+    selectors={"over": "dimensions", "by": "coordinates"}, reads_across=ReadsAcross(settings=("over",)),
 )
-_SUMMARY_INPUT = _DATASET.model_copy(update={"selectors": {"over": "dimensions", "by": "coordinates"}})
-_PEAK_INPUT = _DATASET.model_copy(update={"selectors": {"over": "dimension"}})
-_DIFFERENCE_INPUT = _DATASET.model_copy(update={"selectors": {"baseline": "coordinate_value", "pair_by": "coordinates"}})
+_PEAK_INPUT = DatasetInputPort(
+    label="Dataset", schema_ids="any", selected_variables=_VARIABLE,
+    selectors={"over": "dimension"}, reads_across=ReadsAcross(settings=("over",)),
+)
+_DIFFERENCE_INPUT = DatasetInputPort(
+    label="Dataset", schema_ids="any", selected_variables=_VARIABLE,
+    selectors={"baseline": "coordinate_value", "pair_by": "coordinates"},
+    reads_across=ReadsAcross(settings=("baseline", "pair_by")),
+)
 
 
 class VariableParameters(StrictModel):

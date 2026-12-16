@@ -329,9 +329,12 @@ def _compute(
         parameters = operation.value.parameter_model.model_validate(thaw_json(spec.params))
         if parameters.model_dump(mode="json") != spec.params:
             raise ValueError(f"Operation {operation.key!r} settings differ from their validated values")
+        ports = operation.value.input_ports(parameters)
+        if isinstance(ports, tuple):
+            raise OperationParametersInvalid(ports)
         readers = {
             name: OperationReads(port, parameters, operation.value.setting_paths)
-            for name, port in operation.value.definition.inputs.items()
+            for name, port in ports.items()
             if isinstance(port, DatasetInputPort)
         }
         dataset_bindings = {name: bindings[name] for name in readers}

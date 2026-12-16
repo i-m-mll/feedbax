@@ -1,9 +1,9 @@
 """Portable discovery of operations and their typed ports."""
 
 from collections.abc import Collection, Iterable, Mapping
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, Field, JsonValue, field_validator
+from pydantic import BaseModel, Field, JsonValue, field_validator, model_validator
 
 from feedbax.contracts._request_codec import same_typed_value
 
@@ -98,10 +98,10 @@ class DatasetPort(SharedModel):
             "coordinates": {REPLICATE_DIM: coordinate, **self.coordinates},
         })
 
-    def for_dimensions(self, dimensions: Collection[str]) -> "DatasetPort":
+    def for_dimensions(self, dimensions: Collection[str]) -> Self:
         return self._without_dimensions(set(self.optional_dimensions) - set(dimensions))
 
-    def _without_dimensions(self, absent: set[str]) -> "DatasetPort":
+    def _without_dimensions(self, absent: set[str]) -> Self:
         if not absent:
             return self
 
@@ -202,20 +202,50 @@ one of its values, values of one fixed coordinate, or one or several Task variab
 gives them, whether the dataset holds each as a coordinate or a variable."""
 
 
+class ReadsAcross(SharedModel):
+    """The dimensions an operation reads across of one dataset input, from its settings. Along every other dimension
+    it is a map: the result for one member does not depend on the others, so it may be given that dimension whole, in
+    blocks, or one member per request."""
+
+    settings: tuple[SelectorSetting, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """Settings of this input's selectors. One that chooses dimensions reads across them; one that chooses
+    coordinates or variables reads across their dimensions."""
+    dimensions: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """Dimensions it reads across under any settings."""
+    accepts_counts: bool = Field(default=False, exclude_if=lambda value: not value)
+    """Whether it weights members by a counts coordinate along a dimension it reads across, keeping the counts'
+    other dimension. Without, it is run once per draw of the counts, on the members gathered."""
+
+
 class DatasetInputPort(DatasetPort):
     schema_ids: Annotated[tuple[str, ...], Field(min_length=1)] | Literal["any"]
     label: str = Field(pattern=r"\S")
     kind: Literal["dataset"] = "dataset"
+    reads_across: ReadsAcross | None = Field(default=None, exclude_if=lambda value: value is None)
+    """What the operation reads across, stated by an operation that is a map along every other dimension and is
+    given those dimensions whole. Plan takes such an input's stack whole. An input that does not state it is read by
+    a function written for fixed data, fed as ``takes`` and ``replicates`` say."""
     takes: Takes = "all"
     replicates: Literal["map", "all"] = Field(default="map", exclude_if=lambda value: value == "map")
+    family: bool = Field(default=False, exclude_if=lambda value: not value)
+    """Whether the port stands for one input per name its operation's settings give, each a role of its own."""
     selectors: dict[SelectorSetting, DatasetSelector] = Field(
         default_factory=dict, exclude_if=lambda value: not value,
     )
     """Settings that select dimensions, coordinates or a coordinate member of this port."""
 
+    @model_validator(mode="after")
+    def _one_reading(self) -> "DatasetInputPort":
+        if self.reads_across is not None:
+            if self.takes != "all" or self.replicates != "map":
+                raise ValueError("An input that states what it reads across is not fed by takes or replicates.")
+            if unknown := set(self.reads_across.settings) - self.selectors.keys() - self.selected_variables.keys():
+                raise ValueError(f"Reads across settings that select nothing of this input: {sorted(unknown)}")
+        return self
+
     @property
     def uses_replicate_axis(self) -> bool:
-        return self.replicates == "all" or super().uses_replicate_axis
+        return self.reads_across is not None or self.replicates == "all" or super().uses_replicate_axis
 
 
 class DatasetOutputPort(DatasetPort):
