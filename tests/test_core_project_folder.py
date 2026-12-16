@@ -257,7 +257,7 @@ def test_named_files_and_patch_batches_have_core_and_http_parity(tmp_path, model
         ]})
         snapshot = compare("PATCH", "", body, core.patch("project", body))
         body = StudioPresentationWrite(
-            revision=snapshot.presentation_revision, presentation=PresentationDocument(groups=[{"name": "An experiment", "collapsed": True}]),
+            revision=snapshot.presentation_revision, presentation=PresentationDocument(groups=[{"name": "An experiment", "hidden": True}]),
         )
         snapshot = compare("PUT", "/presentation", body, core.write_presentation("project", body))
         rename = StudioProjectRename(revision=snapshot.revision, name="renamed")

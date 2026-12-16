@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 import ELK from 'elkjs/lib/elk.bundled.js';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import { layoutPipelineMap, mapAnchor, type MapPoint } from './pipelineMapLayout';
-import { mapGroupId, mapGroups, mapScene } from './mapGroups';
+import { everyGroup, mapGroupId, mapGroups, mapScene, withGroupsOpen } from './mapGroups';
 import { mapPlacer, type MapCardFrame, type MapPlacement, type MapWireStyle } from './pipelineMapPlacement';
 import everyGroupOpen from './fixtures/map-every-group-open.json';
 import inputRows from './fixtures/map-input-rows.json';
 
-/** A map captured from rlrmp3: its steps in the author's order, the groups drawn closed, and each card's drawn frame. */
+/** A map captured from rlrmp3: its steps in the author's order, the groups drawn closed (every other open), and each card's drawn frame. */
 interface Capture {
   steps: { id: string; group: string[]; inputs: { id: string; source: string; terms?: string[] }[] }[];
   collapsed: string[][];
@@ -19,11 +19,10 @@ function loaded(capture: Capture, without?: string) {
     id, label: id, kind: 'analyze', sweeps: [], runs: [], ...group.length && { group },
     inputs: inputs.map(({ id: input, source, terms }) => ({ id: input, sourceStepId: source, sourceLabel: source, ...terms && { subset: { terms } } })),
   }));
-  const stored = capture.collapsed.map((path) => {
-    if (path.length !== 1) throw new Error('a fixture closes only top-level groups');
-    return { name: path[0], collapsed: true as const };
-  });
-  const scene = mapScene(layoutPipelineMap({ steps, edges: [] }), mapGroups(steps, stored));
+  const closed = new Set(capture.collapsed.map((path) => JSON.stringify(path)));
+  const all = mapGroups(steps);
+  const opened = withGroupsOpen(all, {}, everyGroup(all).map(({ path }) => [path, !closed.has(JSON.stringify(path))] as const));
+  const scene = mapScene(layoutPipelineMap({ steps, edges: [] }), mapGroups(steps, [], opened));
   const frames = new Map<string, MapCardFrame>(Object.entries(capture.frames).map(([id, { width, height, anchors }]) => [id, {
     width, height, anchors: new Map(Object.entries(anchors).map(([anchor, [x, y]]) => [anchor, { x, y }])),
   }]));

@@ -41,8 +41,42 @@ export interface MapGroup<Step extends GroupedStep = PlanStepView> {
   readonly allSteps: readonly Step[];
   /** Its child groups, in the author's order. */
   readonly groups: readonly MapGroup<Step>[];
+  /** Whether the map draws it as one card, by `groupOpen`. */
   readonly collapsed: boolean;
   readonly hidden: boolean;
+}
+
+/**
+ * The groups a window opened or closed against the default, each by its `groupKey`: true for open, false for closed.
+ * The window keeps it in Studio's own folder; the project never stores it.
+ */
+export type OpenedGroups = Readonly<Record<string, boolean>>;
+
+export const groupKey = (path: GroupPath) => JSON.stringify(path);
+
+/** Whether the group at `path` is open: a group inside another is closed until opened, an outer group open until closed. */
+export function groupOpen(opened: OpenedGroups, path: GroupPath) {
+  return opened[groupKey(path)] ?? path.length === 1;
+}
+
+/** `opened` with each group of `changes` opened or closed, holding only groups of `groups` whose state is not the default. */
+export function withGroupsOpen(
+  groups: readonly MapGroup<GroupedStep>[], opened: OpenedGroups, changes: Iterable<readonly [GroupPath, boolean]>,
+): OpenedGroups {
+  const state = new Map(Object.entries(opened));
+  for (const [path, open] of changes) state.set(groupKey(path), open);
+  const result: Record<string, boolean> = {};
+  for (const { path } of everyGroup(groups)) {
+    const key = groupKey(path);
+    const open = state.get(key);
+    if (open !== undefined && open !== (path.length === 1)) result[key] = open;
+  }
+  return result;
+}
+
+/** Close Other Groups: the group at `path` and every group holding it open, every other group closed. */
+export function closedOtherGroups(groups: readonly MapGroup<GroupedStep>[], opened: OpenedGroups, path: GroupPath): OpenedGroups {
+  return withGroupsOpen(groups, opened, everyGroup(groups).map((group) => [group.path, pathWithin(path, group.path)] as const));
 }
 
 type GroupedStep = Pick<PlanStepView, 'id' | 'group'>;
@@ -50,7 +84,6 @@ type GroupedStep = Pick<PlanStepView, 'id' | 'group'>;
 /** The state a group is shown in, and its child groups': what the presentation stores. */
 export interface ShownGroup {
   readonly name: string;
-  readonly collapsed: boolean;
   readonly hidden: boolean;
   readonly groups: readonly ShownGroup[];
 }
@@ -88,9 +121,11 @@ function siblingOrder(children: ReadonlyMap<string, unknown>, stored: readonly {
 /**
  * The project's top-level groups, each holding its child groups, in the author's order: at each level those the
  * presentation lists, in its order, then the others in the order of their first step. A listed group that no step is
- * in is not shown.
+ * in is not shown. Each is open or closed by `opened`.
  */
-export function mapGroups<Step extends GroupedStep>(steps: readonly Step[], stored: readonly GroupPresentation[] = []): MapGroup<Step>[] {
+export function mapGroups<Step extends GroupedStep>(
+  steps: readonly Step[], stored: readonly GroupPresentation[] = [], opened: OpenedGroups = {},
+): MapGroup<Step>[] {
   const level = (children: ReadonlyMap<string, Branch<Step>>, entries: readonly GroupPresentation[]): MapGroup<Step>[] => {
     const listed = new Map(entries.map((entry) => [entry.name, entry]));
     return siblingOrder(children, entries).map((name) => {
@@ -98,7 +133,7 @@ export function mapGroups<Step extends GroupedStep>(steps: readonly Step[], stor
       const entry = listed.get(name);
       return {
         name, path: branch.path, steps: branch.steps, allSteps: branch.all, groups: level(branch.children, entry?.groups ?? []),
-        collapsed: !!entry?.collapsed, hidden: !!entry?.hidden,
+        collapsed: !groupOpen(opened, branch.path), hidden: !!entry?.hidden,
       };
     });
   };
@@ -130,12 +165,12 @@ export function groupAt<Group extends { readonly name: string; readonly groups: 
 export function storedGroups(groups: readonly ShownGroup[], steps: readonly GroupedStep[]) {
   const level = (shown: readonly ShownGroup[], children: ReadonlyMap<string, Branch<GroupedStep>>): GroupPresentation[] => {
     const present = shown.filter(({ name }) => children.has(name));
-    const written = present.map(({ name, collapsed, hidden, groups: inner }): GroupPresentation => {
+    const written = present.map(({ name, hidden, groups: inner }): GroupPresentation => {
       const stored = level(inner, children.get(name)!.children);
-      return { name, ...collapsed && { collapsed: true }, ...hidden && { hidden: true }, ...stored.length && { groups: stored } };
+      return { name, ...hidden && { hidden: true }, ...stored.length && { groups: stored } };
     });
     const unlisted = [...children.keys()];
-    const plain = (entry: GroupPresentation) => !entry.collapsed && !entry.hidden && !entry.groups;
+    const plain = (entry: GroupPresentation) => !entry.hidden && !entry.groups;
     let start = written.length;
     while (start > 0 && plain(written[start - 1])) {
       const rest = present.slice(start - 1).map(({ name }) => name);
@@ -185,10 +220,10 @@ function withPaths<Step extends GroupedStep>(steps: readonly Step[], paths: Read
   return steps.map((step) => paths.has(step.id) ? { ...step, group: [...paths.get(step.id)!] } : step);
 }
 
-/** The presentation's tree after a change to one group's state. */
+/** The presentation's tree after a change to one group's stored state. */
 export function changedGroup(
   groups: readonly MapGroup<GroupedStep>[], steps: readonly GroupedStep[], path: GroupPath,
-  change: Partial<Pick<MapGroup, 'collapsed' | 'hidden'>>,
+  change: Partial<Pick<ShownGroup, 'hidden'>>,
 ) {
   const name = path[path.length - 1];
   return storedGroups(withSiblings(groups, path.slice(0, -1), (siblings) =>

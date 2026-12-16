@@ -1415,7 +1415,6 @@ export type GroupComponents = {
 
 export type GroupPresentation = {
   "name": string;
-  "collapsed"?: true | null;
   "hidden"?: true | null;
   "groups"?: Array<GroupPresentation>;
 };
@@ -8264,6 +8263,7 @@ export type WindowArrangement = {
   "clock"?: TrialClock | null;
   "sceneAxes"?: false | null;
   "timeUnit"?: "steps" | null;
+  "groups"?: Record<string, boolean>;
 };
 
 export type WindowEpoch = {
@@ -12406,7 +12406,6 @@ export const GroupComponentsSchema: z.ZodType<GroupComponents> = z.lazy(() =>
 export const GroupPresentationSchema: z.ZodType<GroupPresentation> = z.lazy(() =>
   z.object({
     "name": z.string().min(1),
-    "collapsed": z.union([z.literal(true), z.null()]).optional(),
     "hidden": z.union([z.literal(true), z.null()]).optional(),
     "groups": z.array(GroupPresentationSchema).optional(),
   }).strict()
@@ -21457,6 +21456,7 @@ export const WindowArrangementSchema: z.ZodType<WindowArrangement> = z.lazy(() =
     "clock": z.union([TrialClockSchema, z.null()]).optional(),
     "sceneAxes": z.union([z.literal(false), z.null()]).optional(),
     "timeUnit": z.union([z.literal("steps"), z.null()]).optional(),
+    "groups": z.record(z.string(), z.boolean()).optional(),
   }).strict()
 );
 
