@@ -133,8 +133,8 @@ it('a checked step is drawn Done on its card from its event alone', async () => 
 }, 60_000);
 
 // The page draws what it is sent ([issue:3274399]): one step's check renders that step's card and no other, at any size
-// of project. Today every card renders several times over (444 renders at 111 steps); design B removes the mark.
-it.fails('one checked step renders one card, at 111 steps and at three times as many', async () => {
+// of project.
+it('one checked step renders one card, at 111 steps and at three times as many', async () => {
   const small = await checkOneStep(111);
   cleanup();
   const large = await checkOneStep(333);

@@ -6,7 +6,8 @@ import { RuleField, type RuleFieldCommand, type RuleFieldProblem } from '@/compo
 import type { PlanInputView, PlanStepView } from '@/features/pipeline/planView';
 import type { ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import type { StudioRunRuleRequest, SubsetTerms } from '@/generated/studioContracts';
-import { clauseRuns, clauseText, pinnedSelectionLabels, savedRunId, selectedRowTerms, unvalued, type SourceRows } from './projectWindowPlan';
+import { clauseRuns, clauseText, pinnedSelectionLabels, selectedRowTerms, unvalued, type SourceRows } from './projectWindowPlan';
+import { savedRunId } from './planShares';
 import { replacedAxisValue, type RuleProblem } from './selectionEdits';
 import { studioLabel } from '@/help/StudioName';
 

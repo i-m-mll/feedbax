@@ -8,7 +8,8 @@ import { addressKey, applyAuthoredEdits, declarationAddress, presentationAddress
 import { ProjectEditConflictError, ProjectEditController, type ProjectEditTransport, type StoredEdit } from './projectEditController';
 import { createCheckpointTrain } from './createCheckpointTrain';
 import { createSynthesize, createTrain } from './createModelStep';
-import { projectWindowPlan, savedRunId } from './projectWindowPlan';
+import { projectWindowPlan } from './projectWindowPlan';
+import { savedRunId } from './planShares';
 import { documentPayload } from './documentPayload';
 import { modelDocumentSchemaId, objectiveDocumentSchemaId, taskDocumentSchemaId } from '@/generated/studioContracts';
 

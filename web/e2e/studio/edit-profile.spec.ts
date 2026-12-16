@@ -10,8 +10,12 @@ type Measured = Record<'counts' | 'wall' | 'page', Record<string, number>>;
 
 /** What the page has read of one revision. */
 type Read = { order?: string[]; started: number; compiled: Set<string>; checked: Map<string, number>; replies: number; at: number };
+/** The rows read, how many times one was checked against its contract, and the runs whose row or mark was drawn again. */
+type Counted = { read: number; checked: number; runsRead: number; runsDrawn: number; drawnUnread: string[] };
 type Profile = {
   revisions: Map<string, Read>; parsing: number; bytes: number; structureRows: number; statusRows: number; mutated: number;
+  /** Counts what each row read and each run drawn costs from now on; returns those counted since it was last called. */
+  count(): Counted;
   /** Resolves once the page has drawn the revision after `before` whole: its name and the times it was read and drawn. */
   drawn(before: string | undefined): Promise<{ revision: string; firstReply: number; read: number; drawn: number; mutated: number }>;
 };
@@ -24,7 +28,13 @@ declare global { interface Window { editProfile: Profile } }
 function instrument() {
   const id = ({ variant, step_id }: Address) => `${variant}/${step_id}`;
   const revisions = new Map<string, Read>();
+  let counting: { read: number; checked: number; runs: Set<string>; drawn: Set<string> } | undefined;
   const state: Profile = {
+    count: () => {
+      const { read, checked, runs, drawn } = counting ?? { read: 0, checked: 0, runs: new Set<string>(), drawn: new Set<string>() };
+      counting = { read: 0, checked: 0, runs: new Set(), drawn: new Set() };
+      return { read, checked, runsRead: runs.size, runsDrawn: drawn.size, drawnUnread: [...drawn].filter((run) => !runs.has(run)) };
+    },
     revisions, parsing: 0, bytes: 0, structureRows: 0, statusRows: 0, mutated: 0,
     drawn: async (before) => {
       const now = () => performance.timeOrigin + performance.now();
@@ -53,6 +63,34 @@ function instrument() {
     if (!read) revisions.set(revision, read = { started: 0, compiled: new Set(), checked: new Map(), replies: 0, at: 0 });
     return read;
   };
+  /** Counts each row of `map` as read, and each time its key is, which the check of a value reads once. */
+  const countRows = (map: any) => {
+    const counted = counting!;
+    for (const row of map.rows) {
+      const { key } = row;
+      counted.read += 1;
+      counted.runs.add(JSON.stringify([key.variant, key.step, key.row]));
+      Object.defineProperty(row, 'key', { enumerable: true, configurable: true, get: () => { counted.checked += 1; return key; } });
+    }
+  };
+  // React tells its development tools of each commit. An element drawn again has new props.
+  const props = new WeakMap<Element, object>();
+  const committed = (_: number, { current }: { current: any }) => {
+    if (!counting) return;
+    const waiting = [current];
+    for (let fiber = waiting.pop(); fiber; fiber = waiting.pop()) {
+      if (fiber.sibling) waiting.push(fiber.sibling);
+      if (fiber.child) waiting.push(fiber.child);
+      const run = fiber.stateNode instanceof Element ? fiber.memoizedProps?.['data-result-run'] : undefined;
+      if (run === undefined) continue;
+      const before = props.get(fiber.stateNode);
+      props.set(fiber.stateNode, fiber.memoizedProps);
+      if (before && before !== fiber.memoizedProps) counting.drawn.add(run);
+    }
+  };
+  Object.assign(window, { __REACT_DEVTOOLS_GLOBAL_HOOK__: {
+    supportsFiber: true, inject: () => 1, onCommitFiberRoot: committed, onCommitFiberUnmount: () => {}, onPostCommitFiberRoot: () => {},
+  } });
   const note = (value: any) => {
     const arrived = performance.timeOrigin + performance.now();
     if (value?.structure?.revision && value.step) {
@@ -75,6 +113,7 @@ function instrument() {
         read.started = value.started_check;
       }
     } else return;
+    if (counting) countRows((value.structure ?? value.runs ?? value).window_map);
     lastRead = arrived;
   };
   JSON.parse = (text: string, reviver?: Parameters<typeof JSON.parse>[1]) => {
@@ -171,6 +210,24 @@ test('times a saved edit from the save to the last row drawn @responsiveness', a
     }
   }
   await session.detach();
+  // What counting costs stays out of the times above: one more edit of each kind is counted alone.
+  const rounds = Number(process.env.FEEDBAX_EDIT_PROFILE_ROUNDS ?? 1);
+  for (const [name, save] of saves) {
+    await page.waitForTimeout(pause);
+    await page.evaluate(() => {
+      window.editProfile.count();
+      // The props each run is drawn with now are known after one commit, which a resize of the window causes.
+      window.dispatchEvent(new Event('resize'));
+    });
+    await save(rounds + 1);
+    ({ revision } = await next(revision));
+    const { read, checked, runsRead, runsDrawn, drawnUnread } = await page.evaluate(() => window.editProfile.count());
+    for (const { counts } of measured[name]) {
+      Object.assign(counts, { 'rows read': read, 'rows checked': checked, 'runs read': runsRead, 'runs drawn again': runsDrawn });
+    }
+    expect(checked, `${name}: a row is checked once, where it arrives`).toBe(read);
+    expect(drawnUnread, `${name}: a run that was not sent is not drawn again`).toEqual([]);
+  }
   // An open page's shown names are checked, which reads the trials of every step of the project.
   await page.close();
   await info.attach('edit-profile', { body: JSON.stringify(measured, null, 2), contentType: 'application/json' });

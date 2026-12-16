@@ -53,7 +53,8 @@ import {
 } from './followedBindings';
 import { ProjectEditConflictError, type ProjectEditController, type ProjectEditSnapshot } from './projectEditController';
 import type { ChangeMark, FieldModel } from '@/components/values/fieldModel';
-import { savedRunId, savedRunKey, stepSourceRows } from './projectWindowPlan';
+import { savedRunKey, stepSourceRows } from './projectWindowPlan';
+import { savedRunId } from './planShares';
 import { placeElement, placedField, type Reveal } from './projectWindowProblems';
 import { ProblemRow } from '@/features/projectWindow/StudioProblems';
 import { SavedFigureResult } from './SavedLightProducts';

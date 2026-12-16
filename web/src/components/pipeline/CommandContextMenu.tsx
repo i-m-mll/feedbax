@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent, type ReactElement, type SyntheticEvent } from 'react';
+import { createContext, useContext, useRef, type KeyboardEvent, type ReactElement, type SyntheticEvent } from 'react';
 import { studioName } from '@/components/activity/studioVocabulary';
 import {
   ContextMenu, ContextMenuContent, ContextMenuTrigger, MenuItem, MenuSubmenu, openContextMenu, opensContextMenu,
@@ -21,10 +21,17 @@ export interface StepRename {
 }
 
 /**
+ * A new value each time the region of a menu is drawn. An open menu reads its commands again then, though the thing it
+ * is of is not drawn again.
+ */
+export const MenuRegion = createContext<object | undefined>(undefined);
+
+/**
  * A menu's items, read when the menu draws them. Several commands of one id, such as Group into each group, are one
  * item whose menu lists their subjects, or the name of one without a subject.
  */
 export function CommandMenuItems({ commands }: { commands: () => readonly StudioCommand[] }) {
+  useContext(MenuRegion);
   const byId = new Map<StudioCommand['id'], StudioCommand[]>();
   for (const command of commands()) (byId.get(command.id) ?? byId.set(command.id, []).get(command.id)!).push(command);
   return [...byId.values()].map(([command, ...others]) => !others.length ? (

@@ -9,7 +9,7 @@ import { studioAccessibleName, studioFormat, studioName, type StudioNameId } fro
 import type { AppearanceCommandId } from '@/appearance/appearance';
 import { studioLabel } from '@/help/StudioName';
 import { helpAttributes } from '@/help/studioHelp';
-import { bindGesture, invokeGesture, type HeldTarget } from './heldGestures';
+import { bindGesture, invokeGesture, rebindGesture, type HeldTarget } from './heldGestures';
 import { projectWindowViews, type ProjectWindowView } from './projectWindowState';
 
 const primary = (key: string, modifiers: Omit<Shortcut, 'key' | 'primary'> = {}): Shortcut => ({
@@ -193,6 +193,15 @@ export function bindStudioCommand<Id extends StudioCommandId>(
 /** A command shown where nothing binds it; it never applies, and a held gesture never resolves to it. */
 export function unboundStudioCommand<Id extends StudioCommandId>(id: Id): StudioCommand & { readonly id: Id } {
   return studioCommand(id, () => {}, { enabled: false }, false);
+}
+
+/** `latest`, or `held` made to do what `latest` does when every control draws the two the same. */
+export function keptCommand<C extends StudioCommand>(held: C | undefined, latest: C): C {
+  const names = Object.keys(latest) as (keyof C)[];
+  if (!held || names.length !== Object.keys(held).length ||
+      names.some((name) => name !== 'run' && held[name] !== latest[name])) return latest;
+  rebindGesture(held, latest);
+  return held;
 }
 
 /** A command's tip: its name, with its reason when it does not apply. */

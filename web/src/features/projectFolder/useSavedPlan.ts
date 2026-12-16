@@ -12,10 +12,11 @@ import {
   checkedStep, compiledStep, failedCheck, joinedReply, PlanParts, withStepChecked, withStepCompiled,
   type CompiledStep, type HeldPlan, type StepChecked,
 } from './planParts';
-import { failedSteps, stepAddressId, withCheckedSteps } from './planSteps';
+import { planOf, sharesOf, type ShownShare } from './planShares';
+import { failedSteps, stepAddressId } from './planSteps';
 import type { DrawnPlan, PendingStep, PlanSource } from './projectWindowPlan';
 import { useRunDetails } from './runDetails';
-import { planWithKeptResults, planWithLastSeen, planWithUnchecked, type ShownPlan } from './shownPlan';
+import { planWithKeptResults, planWithLastSeen, planWithUnchecked, withCheckedSteps, type LastResults, type ShownPlan } from './shownPlan';
 import type { StepCheck } from './runReadiness';
 
 const planKey = (project: string, revision: string) => ['saved-train-runs', project, revision] as const;
@@ -66,13 +67,23 @@ function withCheckProblems(plan: ShownPlan, runs: StudioSavedTrainRuns): ShownPl
     ...checkRefusals(runs).placed,
     ...defects.map(({ variant, step_id }) => ({ code: checkFailed, at: { step: step_id, variant } })),
   ];
-  if (!problems.length || !plan.window_map) return plan;
-  return { ...plan, window_map: { ...plan.window_map, problems: [...plan.window_map.problems, ...problems] } };
+  if (!problems.length) return plan;
+  const { header, steps } = sharesOf(plan);
+  const on = new Map(steps);
+  const loose: Refusal[] = [];
+  for (const problem of problems) {
+    const { variant, step } = problem.at ?? {};
+    const id = variant != null && step != null ? stepAddressId(variant, step) : undefined;
+    const share = id !== undefined ? on.get(id) : undefined;
+    if (share) on.set(id!, { ...share, map: { ...share.map, problems: [...share.map.problems, problem] } } satisfies ShownShare);
+    else loose.push(problem);
+  }
+  return planOf(plan.revision, { header: loose.length ? { ...header, problems: [...header.problems, ...loose] } : header, steps: on });
 }
 
 /** Whether `plan` holds `id`, a step's `stepAddressId`, compiled. */
 const holds = (plan: ShownPlan | undefined, id: string) =>
-  !!plan?.window_map?.steps.some(({ variant, step_id }) => stepAddressId(variant, step_id) === id);
+  !!plan && !!sharesOf(plan).steps.get(id)?.map.steps.length;
 
 /** Whether `names` has every variant and step `structure` draws; another version may have expanded the project otherwise. */
 function namesAll(names: VariantNames, { window_map: { variants, steps } }: StudioPlanStructure) {
@@ -260,9 +271,17 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
   }, [editor, queries, projectId, held, stepCompiled]);
   const full = query.error || !query.data ? undefined : joinedReply(query.data);
   const planned = structure.data && joinedReply(structure.data);
-  /** The latest reply of another revision, whose results a run keeps while its requests are the same. */
-  const other = useRef<StudioSavedTrainRuns>(undefined);
-  if (full && full.revision !== revision) other.current = full;
+  /** The latest structure held of each kept revision, and the latest reply of another revision with its structure: a run keeps its results while its requests are the same. */
+  const structures = useRef<{ readonly latest?: StudioPlanStructure; readonly before?: StudioPlanStructure }>({});
+  if (planned && planned !== structures.current.latest) {
+    const { latest, before } = structures.current;
+    structures.current = { latest: planned, before: latest?.revision === planned.revision ? before : latest };
+  }
+  const last = useRef<LastResults>(undefined);
+  if (full && full.revision !== revision && last.current?.runs !== full) {
+    const { latest, before } = structures.current;
+    last.current = { runs: full, structure: [latest, before].find((held) => held?.revision === full.revision) };
+  }
   const checked = full?.revision === revision ? full : undefined;
   const complete = !!checked && checkedWhole(checked);
   const stepCheck = useCallback((variant: string, step: string): StepCheck => {
@@ -275,7 +294,7 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
   const results = useMemo(() => {
     if (complete) return full;
     if (!planned) return undefined;
-    const kept = planWithKeptResults(planned, checked ? other.current : full);
+    const kept = planWithKeptResults(planned, full && last.current);
     return checked ? withCheckProblems(withCheckedSteps(kept, checked), checked) : kept;
   }, [complete, full, checked, planned]);
   const { detailed: now, show: showDetails } = useRunDetails(projectId, results);
@@ -310,7 +329,7 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
     }
     const failed = failedSteps(checked);
     const plan = failed.size && earlier?.plan?.revision === revision
-      ? planWithUnchecked(now, (variant, step) => failed.has(stepAddressId(variant, step)), earlier.plan, Date.now())
+      ? planWithUnchecked(now, (step) => failed.has(step), earlier.plan, Date.now())
       : now;
     if (!pending.length) return { plan: marked(plan), project, names, pending: nonePending };
     let recorded: PlanSource | undefined;

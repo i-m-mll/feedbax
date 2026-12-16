@@ -1,5 +1,6 @@
 import clsx from 'clsx';
 import { ChevronRight, ChevronsDownUp, ChevronsUpDown, Eye, EyeOff, Layers, ListPlus, Plus } from 'lucide-react';
+import { replaceEqualDeep } from '@tanstack/react-query';
 import { ReactFlowProvider, ViewportPortal, useReactFlow } from '@xyflow/react';
 import {
   memo,
@@ -35,7 +36,7 @@ import {
   type StudioResultState,
 } from '@/components/activity/studioVocabulary';
 import { useCommandSource } from '@/features/projectWindow/heldGestures';
-import { commandAttributes, unboundStudioCommand, type StudioCommand } from '@/features/projectWindow/studioCommands';
+import { commandAttributes, keptCommand, unboundStudioCommand, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import { rulePickSurface, type ReferencePick, type RuleChoice } from '@/features/projectWindow/elementSelection';
 import { StudioCanvas, type CanvasViewport } from '@/components/canvas/StudioCanvas';
 import { Button, IconButton } from '@/components/ui/Button';
@@ -44,6 +45,7 @@ import { ListRow } from '@/components/ui/ListRow';
 import { Tree, type TreeHandle, type TreeNode } from '@/components/ui/Tree';
 import { Menu, MenuContent, MenuTrigger } from '@/components/ui/Menu';
 import { useElementSize } from '@/hooks/useElementSize';
+import { useLatest } from '@/hooks/useLatest';
 import { sharedSeen, type PlanStepView, type PlanView, type RunAddress } from '@/features/pipeline/planView';
 import {
   extendsSelection,
@@ -59,7 +61,7 @@ import {
   type RunSetsByStep,
 } from '@/features/pipeline/selection';
 import { PipelineRunMarks, type ApplyMapSelection, type AxisMenu, type PickRuns } from './PipelineRunMarks';
-import { CommandContextMenu, CommandMenuItems, type RunMenu, type StepMenu } from './CommandContextMenu';
+import { CommandContextMenu, CommandMenuItems, MenuRegion, type RunMenu, type StepMenu } from './CommandContextMenu';
 import {
   compactMapCardWidth,
   focusedMapEdgePairs,
@@ -146,6 +148,8 @@ export interface StudioPipelineMapProps {
   viewportRef?: Ref<CanvasViewport>;
   runMenu?: RunMenu;
   axisMenu?: AxisMenu;
+  /** Why an axis of a step cannot be used, which its label on the card marks. */
+  axisRefusal?: (stepId: string, axis: string) => string | undefined;
   stepMenu?: StepMenu;
   /** An armed reference pick: a card it accepts fills the reference when its head is chosen. */
   pick?: ReferencePick | null;
@@ -353,8 +357,8 @@ export const StepCard = memo(function StepCard({
   presentation,
   applySelection,
   chooseStep,
-  documentScope,
-  reached,
+  level,
+  documentView,
   onPresentationChange,
   newStep,
   menuCommands,
@@ -368,6 +372,7 @@ export const StepCard = memo(function StepCard({
   pickRuns,
   runMenu,
   axisMenu,
+  axisRefusals,
   stepMenu,
   rename,
   pick,
@@ -380,8 +385,9 @@ export const StepCard = memo(function StepCard({
   presentation: PipelineCardPresentation;
   applySelection: ApplyMapSelection;
   chooseStep: ChooseStep;
-  documentScope?: MapDocumentScope;
-  reached?: boolean;
+  level?: ReturnType<typeof documentLevel>;
+  /** Whether the map shows a document's users, which its cards choose among. */
+  documentView?: boolean;
   onPresentationChange?: StudioPipelineMapProps['onPresentationChange'];
   newStep?: StudioCommand;
   menuCommands?: readonly CardMenuCommand[];
@@ -395,6 +401,7 @@ export const StepCard = memo(function StepCard({
   pickRuns?: PickRuns;
   runMenu?: RunMenu;
   axisMenu?: AxisMenu;
+  axisRefusals?: Readonly<Record<string, string>>;
   stepMenu?: StepMenu;
   rename?: MapStepRename;
   pick?: ReferencePick | null;
@@ -416,7 +423,6 @@ export const StepCard = memo(function StepCard({
   const arrange = useMemo(() => onPresentationChange &&
     ((order: string[]) => onPresentationChange(step.id, { ...presentation, sweepOrder: order })),
   [onPresentationChange, step.id, presentation]);
-  const level = documentLevel(documentScope, step.id, reached);
   const selected = useMemo(() => new Set(
     (compact ? [] : level === 'lit' ? step.runs : selectedRuns(step, selection)).map(({ id }) => id),
   ), [step, selection, level, compact]);
@@ -475,7 +481,7 @@ export const StepCard = memo(function StepCard({
           aria-label={studioAccessibleName('select', stepLabel(step))}
           aria-describedby={[`${id}-summary`, compact ? `${id}-status` : '', related ? `${id}-related` : ''].filter(Boolean).join(' ')}
           aria-current={selection?.kind === 'steps' ? 'step' : undefined}
-          aria-pressed={documentScope ? level === 'lit' : selection?.kind === 'steps'}
+          aria-pressed={documentView ? level === 'lit' : selection?.kind === 'steps'}
           {...headSelection}
           {...stepGestures(rename, pick ? undefined : enterStep, step.id, 'card', headSelection.onKeyDown)}
         >
@@ -500,7 +506,8 @@ export const StepCard = memo(function StepCard({
           <CannotRunMark count={step.statusCounts?.cannot_run ?? 0} reason={step.refusal?.reason} onProblems={problem} />
         </div>}
         <PipelineRunMarks
-          step={step}
+          stepId={step.id}
+          runs={step.runs}
           sweeps={sweeps}
           selection={selection}
           selected={selected}
@@ -511,6 +518,7 @@ export const StepCard = memo(function StepCard({
           applySelection={applySelection}
           runMenu={runMenu}
           axisMenu={axisMenu}
+          axisRefusals={axisRefusals}
           arrange={arrange}
         />
       </div>
@@ -1101,38 +1109,83 @@ function MapLine({
   );
 }
 
+/** What a card draws of the commands and refusals the window states of its step. */
+interface CardCommands {
+  readonly newStep?: StudioCommand;
+  readonly menuCommands?: readonly CardMenuCommand[];
+  readonly axisRefusals?: Readonly<Record<string, string>>;
+}
+
 export function StudioPipelineMap({
   plan,
   state,
-  onSelectionChange,
-  onChooseStep,
+  onSelectionChange: selectionChanged,
+  onChooseStep: stepChosen,
   documentScope,
   reached,
   mode = 'map',
   drawerOpen = false,
   presentation,
-  onPresentationChange,
+  onPresentationChange: presentationChanged,
   newStepCommand,
   cardMenuCommands,
   cardMenu,
   problemSteps,
-  onProblems,
+  onProblems: problemsOpened,
   activeStepId,
   viewportRef,
-  runMenu,
-  axisMenu,
-  stepMenu,
+  runMenu: runCommands,
+  axisMenu: axisCommands,
+  axisRefusal,
+  stepMenu: stepCommands,
   rename,
   pick,
   choosing,
   connect,
   wireMenu,
-  onEnterStep,
+  onEnterStep: stepEntered,
   pending,
   groups,
   isolation,
 }: StudioPipelineMapProps) {
   const region = useRegionPending(pending);
+  // A card is drawn again when what it shows changes, not when what its gestures do is stated anew.
+  const onSelectionChange = useLatest(selectionChanged)!;
+  const onChooseStep = useLatest(stepChosen);
+  const onPresentationChange = useLatest(presentationChanged);
+  const onProblems = useLatest(problemsOpened);
+  const runMenu = useLatest(runCommands);
+  const axisMenu = useLatest(axisCommands);
+  const stepMenu = useLatest(stepCommands);
+  const onEnterStep = useLatest(stepEntered);
+  const setEditing = useLatest(rename?.setEditing);
+  const commitName = useLatest(rename?.commit);
+  const nameFocused = useLatest(rename?.focused);
+  const cardRename = useMemo((): MapStepRename | undefined => setEditing && commitName && nameFocused && {
+    editing: null, setEditing, commit: commitName, focus: null, focused: nameFocused,
+  }, [setEditing, commitName, nameFocused]);
+  const heldCommands = useRef(new Map<string, CardCommands>());
+  useEffect(() => {
+    const shown = new Set(plan.steps.map(({ id }) => id));
+    for (const id of heldCommands.current.keys()) if (!shown.has(id)) heldCommands.current.delete(id);
+  }, [plan.steps]);
+  const cardCommands = (step: PlanStepView): CardCommands => {
+    const held = heldCommands.current.get(step.id);
+    const newStep = newStepCommand?.({ stepId: step.id, selection: stepRunSelection(state.selection, step.id) }, stepName(step));
+    const menu = cardMenuCommands?.(step.id, stepName(step))?.map((command, at) => keptCommand(held?.menuCommands?.[at], command));
+    const refusals = axisRefusal && Object.fromEntries(step.sweeps.flatMap(({ id }) => {
+      const reason = axisRefusal(step.id, id);
+      return reason === undefined ? [] : [[id, reason] as const];
+    }));
+    const commands = {
+      newStep: newStep && keptCommand(held?.newStep, newStep),
+      menuCommands: menu && menu.length === held?.menuCommands?.length && menu.every((command, at) => command === held.menuCommands![at])
+        ? held.menuCommands : menu,
+      axisRefusals: replaceEqualDeep(held?.axisRefusals, refusals),
+    };
+    heldCommands.current.set(step.id, commands);
+    return commands;
+  };
   const [wiringFrom, setWiringFrom] = useState<string | null>(null);
   const wirePick = useMemo<ReferencePick | null>(() => wiringFrom && connect ? {
     accepts: (target) => target.kind === 'step' && connect.accepts(wiringFrom, target.step),
@@ -1150,7 +1203,7 @@ export function StudioPipelineMap({
   const applySelection = useCallback<ApplyMapSelection>((change) => {
     onSelectionChange(change(current.current));
   }, [onSelectionChange]);
-  const chooseStep = chooseMapStep(applySelection, onChooseStep);
+  const chooseStep = useMemo(() => chooseMapStep(applySelection, onChooseStep), [applySelection, onChooseStep]);
   const clearFocus = useCallback(() => {
     if (current.current.focus) onSelectionChange({ ...current.current, focus: null });
   }, [onSelectionChange]);
@@ -1209,14 +1262,16 @@ export function StudioPipelineMap({
     () => focus && upstream && downstream ? focusedMapEdgePairs(plan.edges, roots, upstream, downstream) : null,
     [focus, roots, upstream, downstream, plan.edges],
   );
-  const hiddenSteps = useMemo(() => new Set(everyGroup(drawnGroups).filter(({ hidden }) => hidden)
-    .flatMap((group) => group.allSteps.map(({ id }) => id))), [drawnGroups]);
+  const hiddenKey = JSON.stringify([...new Set(everyGroup(drawnGroups).filter(({ hidden }) => hidden)
+    .flatMap((group) => group.allSteps.map(({ id }) => id)))].sort());
+  const hiddenSteps = useMemo(() => new Set(JSON.parse(hiddenKey) as string[]), [hiddenKey]);
   const strongEdges = new Set(layout.edges.filter(({ from, to }) =>
     focusPairs ? focusPairs.has(mapEdgePair(from, to)) : !documentScope &&
       (ancestry.upstream.has(from) && ancestry.upstream.has(to) ||
         ancestry.downstream.has(from) && ancestry.downstream.has(to)),
   ).map(({ id }) => id));
   return (
+    <MenuRegion value={{}}>
     <section
       ref={root}
       aria-label={studioName('pipelineMap')}
@@ -1278,8 +1333,8 @@ export function StudioPipelineMap({
                 presentation={presentation?.[step.id] ?? emptyPresentation}
                 applySelection={applySelection}
                 chooseStep={chooseStep}
-                documentScope={documentScope}
-                reached={reached?.has(step.id)}
+                level={documentLevel(documentScope, step.id, reached?.has(step.id))}
+                documentView={!!documentScope}
                 compact={compact}
                 dimmed={!documentScope && selectedSteps.length > 0 &&
                   !ancestry.upstream.has(step.id) && !ancestry.downstream.has(step.id)}
@@ -1288,14 +1343,13 @@ export function StudioPipelineMap({
                 boxed={choosing?.step === step.id ? choosing.runs : undefined}
                 pickRuns={choosing?.step === step.id ? choosing.toggle : undefined}
                 onPresentationChange={onPresentationChange}
-                newStep={newStepCommand?.({ stepId: step.id, selection: stepRunSelection(state.selection, step.id) }, stepName(step))}
-                menuCommands={cardMenuCommands?.(step.id, stepName(step))}
+                {...cardCommands(step)}
                 cardMenu={cardMenu?.stepId === step.id ? cardMenu : undefined}
                 onProblems={problemSteps?.has(step.id) ? onProblems : undefined}
                 runMenu={runMenu}
                 axisMenu={axisMenu}
                 stepMenu={stepMenu}
-                rename={rename}
+                rename={renamingStep(rename, step.id, 'card') ? rename : cardRename}
                 pick={wirePick ?? pick}
                 connectable={!!connect && !pick && !compact}
                 enterStep={onEnterStep}
@@ -1305,5 +1359,6 @@ export function StudioPipelineMap({
         </>
       )}
     </section>
+    </MenuRegion>
   );
 }
