@@ -175,11 +175,19 @@ export type AmbiguousRun = {
 
 export type AnalysisDocument = {
   "inputs"?: AnalysisInputs;
-  "operations"?: Record<string, OperationElement>;
+  "operations"?: Record<string, OperationElement | CompositeElement>;
+  "outputs"?: Record<string, OperationDataset>;
   "views"?: Record<string, FigureElement | TableElement>;
 };
 
 export type AnalysisInputs = Record<string, AnalyzeDatasetInput | AnalyzeModelInput | AnalyzeTaskInput | AnalyzeDefinitionInput>;
+
+export type AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__ = {
+  "inputs"?: AnalysisInputs;
+  "operations"?: Record<string, OperationElement | CompositeElement>;
+  "outputs"?: Record<string, OperationDataset>;
+  "views"?: Record<string, FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__ | TableElement>;
+};
 
 export type AnalyzeDatasetInput = {
   "kind": "dataset";
@@ -661,6 +669,14 @@ export type CompositeComponent = {
   "exposed"?: MemberExposed;
 };
 
+export type CompositeElement = {
+  "base": InlineAnalysis | DocumentReference;
+  "differences"?: Differences;
+  "inputs"?: Record<string, StepInput | OperationDataset>;
+  "label"?: string | null;
+  "keep"?: boolean | null;
+};
+
 export type ComputeSlots = number;
 
 export type ConnectPhysical = {
@@ -787,6 +803,7 @@ export type DatasetInputPort = {
   "replicates"?: "map" | "all";
   "family"?: boolean;
   "selectors"?: Record<string, DatasetSelector>;
+  "every_variable"?: Array<SelectorSetting>;
 };
 
 export type DatasetOutputPort = {
@@ -1241,6 +1258,12 @@ export type FigureElement = {
   "inputs": Record<string, StepInput | OperationDataset>;
 };
 
+export type FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__ = {
+  "figure": StoredFigureDocument | FigureTemplateRef | DocumentReference;
+  "label": string;
+  "inputs": Record<string, StepInput | OperationDataset>;
+};
+
 export type FigureLayoutMeta = {
   "panels": Record<string, FigurePanelMeta>;
 };
@@ -1489,6 +1512,10 @@ export type InitialModelReference_DocumentReference_ = {
   "kind": "initial_model";
   "source": DocumentReference;
   "seed"?: number;
+};
+
+export type InlineAnalysis = {
+  "inline": AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__;
 };
 
 export type InlineBase = {
@@ -10714,13 +10741,23 @@ export const AmbiguousRunSchema: z.ZodType<AmbiguousRun> = z.lazy(() =>
 export const AnalysisDocumentSchema: z.ZodType<AnalysisDocument> = z.lazy(() =>
   z.object({
     "inputs": AnalysisInputsSchema.optional(),
-    "operations": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), OperationElementSchema).optional(),
+    "operations": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([OperationElementSchema, CompositeElementSchema])).optional(),
+    "outputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), OperationDatasetSchema).optional(),
     "views": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([FigureElementSchema, TableElementSchema])).optional(),
   }).strict()
 );
 
 export const AnalysisInputsSchema: z.ZodType<AnalysisInputs> = z.lazy(() =>
   z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([AnalyzeDatasetInputSchema, AnalyzeModelInputSchema, AnalyzeTaskInputSchema, AnalyzeDefinitionInputSchema]))
+);
+
+export const AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__Schema: z.ZodType<AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__> = z.lazy(() =>
+  z.object({
+    "inputs": AnalysisInputsSchema.optional(),
+    "operations": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([OperationElementSchema, CompositeElementSchema])).optional(),
+    "outputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), OperationDatasetSchema).optional(),
+    "views": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__Schema, TableElementSchema])).optional(),
+  }).strict()
 );
 
 export const AnalyzeDatasetInputSchema: z.ZodType<AnalyzeDatasetInput> = z.lazy(() =>
@@ -11369,6 +11406,16 @@ export const CompositeComponentSchema: z.ZodType<CompositeComponent> = z.lazy(()
   }).strict().superRefine((input, ctx) => { const value = { ...{"substeps": 1, "attachments": {"sources": {}, "sinks": {}}, "exposed": false}, ...input }; if (value.interior.physical_domain == null && Object.keys(value.ports.physical ?? {}).length > 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "physical ports require an Equations or Mechanics interior" }); })
 );
 
+export const CompositeElementSchema: z.ZodType<CompositeElement> = z.lazy(() =>
+  z.object({
+    "base": z.union([InlineAnalysisSchema, DocumentReferenceSchema]),
+    "differences": DifferencesSchema.optional(),
+    "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([StepInputSchema, OperationDatasetSchema])).optional(),
+    "label": z.union([z.string().min(1), z.null()]).optional(),
+    "keep": z.union([z.boolean(), z.null()]).optional(),
+  }).strict()
+);
+
 export const ComputeSlotsSchema: z.ZodType<ComputeSlots> = z.lazy(() =>
   z.number().int().safe().min(1).max(64)
 );
@@ -11532,6 +11579,7 @@ export const DatasetInputPortSchema: z.ZodType<DatasetInputPort> = z.lazy(() =>
     "replicates": z.union([z.literal("map"), z.literal("all")]).optional(),
     "family": z.boolean().optional(),
     "selectors": z.record(SelectorSettingSchema, DatasetSelectorSchema).optional(),
+    "every_variable": z.array(SelectorSettingSchema).optional(),
   }).strict()
 );
 
@@ -12145,6 +12193,14 @@ export const FigureElementSchema: z.ZodType<FigureElement> = z.lazy(() =>
   }).strict()
 );
 
+export const FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__Schema: z.ZodType<FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__> = z.lazy(() =>
+  z.object({
+    "figure": z.union([StoredFigureDocumentSchema, FigureTemplateRefSchema, DocumentReferenceSchema]),
+    "label": z.string().min(1),
+    "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([StepInputSchema, OperationDatasetSchema])),
+  }).strict()
+);
+
 export const FigureLayoutMetaSchema: z.ZodType<FigureLayoutMeta> = z.lazy(() =>
   z.object({
     "panels": z.record(z.string(), FigurePanelMetaSchema),
@@ -12474,6 +12530,12 @@ export const InitialModelReference_DocumentReference_Schema: z.ZodType<InitialMo
     "kind": z.literal("initial_model"),
     "source": DocumentReferenceSchema,
     "seed": z.number().int().safe().min(0).lt(4294967296).optional(),
+  }).strict()
+);
+
+export const InlineAnalysisSchema: z.ZodType<InlineAnalysis> = z.lazy(() =>
+  z.object({
+    "inline": AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__Schema,
   }).strict()
 );
 
@@ -21500,6 +21562,7 @@ export interface ContractTypeMap {
   AmbiguousRun: AmbiguousRun;
   AnalysisDocument: AnalysisDocument;
   AnalysisInputs: AnalysisInputs;
+  AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__: AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__;
   AnalyzeDatasetInput: AnalyzeDatasetInput;
   AnalyzeDefinitionInput: AnalyzeDefinitionInput;
   AnalyzeModelInput: AnalyzeModelInput;
@@ -21583,6 +21646,7 @@ export interface ContractTypeMap {
   ComponentSpec: ComponentSpec;
   ComponentToPlace: ComponentToPlace;
   CompositeComponent: CompositeComponent;
+  CompositeElement: CompositeElement;
   ComputeSlots: ComputeSlots;
   ConnectPhysical: ConnectPhysical;
   ConnectSignal: ConnectSignal;
@@ -21681,6 +21745,7 @@ export interface ContractTypeMap {
   FieldValue: FieldValue;
   FigureDocumentView: FigureDocumentView;
   FigureElement: FigureElement;
+  FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__: FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__;
   FigureLayoutMeta: FigureLayoutMeta;
   FigureMarginParams: FigureMarginParams;
   FigurePanelMeta: FigurePanelMeta;
@@ -21720,6 +21785,7 @@ export interface ContractTypeMap {
   IndexSelection: IndexSelection;
   InitialModelOrigin: InitialModelOrigin;
   InitialModelReference_DocumentReference_: InitialModelReference_DocumentReference_;
+  InlineAnalysis: InlineAnalysis;
   InlineBase: InlineBase;
   InlineSet: InlineSet;
   InputAxis: InputAxis;
@@ -22812,6 +22878,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   AmbiguousRun: AmbiguousRunSchema,
   AnalysisDocument: AnalysisDocumentSchema,
   AnalysisInputs: AnalysisInputsSchema,
+  AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__: AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__Schema,
   AnalyzeDatasetInput: AnalyzeDatasetInputSchema,
   AnalyzeDefinitionInput: AnalyzeDefinitionInputSchema,
   AnalyzeModelInput: AnalyzeModelInputSchema,
@@ -22895,6 +22962,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ComponentSpec: ComponentSpecSchema,
   ComponentToPlace: ComponentToPlaceSchema,
   CompositeComponent: CompositeComponentSchema,
+  CompositeElement: CompositeElementSchema,
   ComputeSlots: ComputeSlotsSchema,
   ConnectPhysical: ConnectPhysicalSchema,
   ConnectSignal: ConnectSignalSchema,
@@ -22993,6 +23061,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   FieldValue: FieldValueSchema,
   FigureDocumentView: FigureDocumentViewSchema,
   FigureElement: FigureElementSchema,
+  FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__: FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__Schema,
   FigureLayoutMeta: FigureLayoutMetaSchema,
   FigureMarginParams: FigureMarginParamsSchema,
   FigurePanelMeta: FigurePanelMetaSchema,
@@ -23032,6 +23101,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   IndexSelection: IndexSelectionSchema,
   InitialModelOrigin: InitialModelOriginSchema,
   InitialModelReference_DocumentReference_: InitialModelReference_DocumentReference_Schema,
+  InlineAnalysis: InlineAnalysisSchema,
   InlineBase: InlineBaseSchema,
   InlineSet: InlineSetSchema,
   InputAxis: InputAxisSchema,

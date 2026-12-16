@@ -3,7 +3,7 @@ import type { Locator } from '@playwright/test';
 import type { StudioProjectDocument, StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { pick } from './fixtures/controls';
 import { appendManagedFiles, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
-import { analysisCanvasLayoutAnalyze } from './fixtures/seeds/analysisCanvasLayout';
+import { analysisCanvasLayoutAnalyze, analysisCompositeAnalyze } from './fixtures/seeds/analysisCanvasLayout';
 import { studioName } from '../../src/components/activity/studioVocabulary';
 import { detailsDrawer, tab, windowInspector } from './fixtures/page';
 
@@ -99,3 +99,29 @@ test('keeps every Analysis card clear of the others and every wire clear of the 
   await page.screenshot({ path: test.info().outputPath('canvas.png') });
 });
 
+
+// Catches a placed Analysis that cannot be opened, or that is drawn as the operations inside it rather than as one card
+// with the inputs it reads and the outputs it gives.
+test('draws a placed Analysis as one closed card wired to its inputs', async ({ page, request, studio }) => {
+  const project: string = JSON.parse(await runProjectFixture(
+    'web.e2e.studio.fixtures.canonical_evaluate', 'seed', studio.home, 'analysis-composite',
+  ));
+  const opened = await request.get('/api/projects/' + project + '/open');
+  expect(opened.ok(), await opened.text()).toBe(true);
+  const { snapshot } = await opened.json() as StudioProjectDocument;
+  await appendManagedFiles(request, snapshot, await analysisCompositeAnalyze());
+
+  await page.goto('/?project=' + encodeURIComponent(project));
+  await mapStep(page, 'analyze').click();
+  await tab(page, 'analysis').click();
+  const analysis = page.getByRole('tabpanel', { name: studioName('analysis'), exact: true });
+  const frame = analysis.getByRole('group', { name: 'Select Reach frame', exact: true });
+  await expect(frame).toBeVisible();
+  await expect(analysis.locator('.react-flow__node')).toHaveCount(2);
+  await expect(frame.locator('.studio-analysis-port')).toHaveText(['States', 'Summary']);
+  await expect(analysis.locator('.react-flow__edge')).toHaveCount(1);
+  await frame.click();
+  const inspector = windowInspector(page);
+  if (!await inspector.isVisible()) await page.getByRole('button', { name: studioName('showInspector'), exact: true }).click();
+  await expect(inspector).toContainText('Reach frame');
+});
