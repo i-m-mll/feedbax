@@ -6015,3 +6015,24 @@ def test_asking_whether_runs_are_long_reads_each_other_run_of_their_step_once(tm
     }.items():
         counts, made = reads(name, **sizes)
         assert counts == Counter(made) and len(made) == sizes["classes"] - 2, (name, counts)
+
+
+def test_printing_a_refusal_names_its_runs_from_the_plan_and_compiles_nothing(first_compile):
+    """Caught: naming the runs a refusal names lowers or compiles a step again, or names a run the plan no longer has by
+    its request digest."""
+    from feedbax.bin.project_plan import run_namer
+    from feedbax.contracts.model_origin import ModelProductKey
+    from feedbax.contracts.refusal import LongReason, Place, RunsUnconfirmed
+    from feedbax.planner.project_plan import compile_project
+    from tests.support.compile_projects import listed_subjects
+
+    for rows in (1, 4):
+        first_compile()
+        plan = compile_project(listed_subjects(rows), application_registries())
+        gone = ModelProductKey(variant="default", step="ensemble", row="seed==" + "0" * 64)
+        runs = (*(ModelProductKey(variant=run.key.variant, step=run.key.step, row=run.key.row) for run in plan.runs), gone)
+        refusal = RunsUnconfirmed(runs=runs, reasons=(LongReason(cause="train"),) * len(runs), at=Place(path="/runs"))
+        with _compiled() as work, counting(*_MODEL_WORK, _STEP_COMPILES) as counts:
+            line = refusal.line(run_namer(plan))
+        assert dict(work) == {} and not any(count.calls for count in counts.derivations.values()), (work, counts)
+        assert line.splitlines()[-1] == "  ensemble: a Train", line
