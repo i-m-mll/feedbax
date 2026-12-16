@@ -269,7 +269,12 @@ class DatasetInputPort(DatasetPort):
 
 class DatasetOutputPort(DatasetPort):
     schema_ids: Annotated[tuple[str, ...], Field(min_length=1)] | Literal["input"]
-    """An unresolved restriction inherits the concrete schema of its carried dataset."""
+    """``"input"``: the output has the concrete schema of its carried dataset, once resolved."""
+    fields: Literal["declared", "input", "resolved"] = Field(
+        default="declared", exclude_if=lambda value: value == "declared",
+    )
+    """Where the output's fields come from: the names declared here, which a resolver may fit; its carried input's,
+    with fewer members; or wholly its resolver."""
     label: str = Field(pattern=r"\S")
     carries: str | None = Field(default=None, exclude_if=lambda value: value is None)
     """The input role whose surviving coordinates and labelled entries this output carries."""
@@ -277,6 +282,12 @@ class DatasetOutputPort(DatasetPort):
     """The output dimension that indexes a carried Task's trials."""
     model_state_dimension: str | None = Field(default=None, exclude_if=lambda value: value is None)
     """The output dimension partitioned by the bound Model's independent state fields."""
+
+    @model_validator(mode="after")
+    def _schema_follows_fields(self) -> "DatasetOutputPort":
+        if self.schema_ids == "input" and (self.fields == "declared" or self.carries is None):
+            raise ValueError("An output in its input's schema carries that input, and its fields are not declared.")
+        return self
 
 
 type ModelSelector = Literal["model_states", "model_signals", "model_wires"]
