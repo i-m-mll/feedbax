@@ -283,7 +283,7 @@ _ENDED_WITHOUT_CHECKPOINTS = frozenset({"no_resumable_checkpoint", "checkpoints_
 def _worker_failure(error: object, during: str) -> dict:
     """A failure a worker reported, as its record; one that is not a declared failure is the worker's defect."""
     try:
-        return _FAILURE.dump_python(_FAILURE.validate_python(error), mode="json")
+        return _FAILURE.dump_python(_FAILURE.validate_python(error), mode="json", by_alias=True)
     except ValueError as invalid:
         return host_defect(invalid, during)
 

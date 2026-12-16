@@ -225,6 +225,15 @@ def _claim_memory(
     return need
 
 
+def _states_its_sentence(exc: Exception) -> bool:
+    """Whether ``exc`` is a ``ValueError`` raised with a sentence of Feedbax's own, not a validator's or a library's."""
+    from pydantic import ValidationError
+
+    return isinstance(exc, ValueError) and not isinstance(exc, ValidationError) and (
+        type(exc) is ValueError or type(exc).__module__.startswith("feedbax.")
+    )
+
+
 def _error(exc: Exception, phase: str) -> dict:
     """The job's failure for ``exc``: its declared refusal, or a defect logged with its traceback in the job's log."""
     from feedbax.contracts.jobs import (
@@ -239,14 +248,14 @@ def _error(exc: Exception, phase: str) -> dict:
     if isinstance(exc, Refused | Unreadable):
         return refused_error(exc)
     if isinstance(exc, GuardViolated):
-        return GuardNotMet(guard=exc.violation).model_dump(mode="json")
+        return GuardNotMet(guard=exc.violation).model_dump(mode="json", by_alias=True)
     if isinstance(exc, CompletionFileError):
         refusal = InputDamaged()
     elif isinstance(exc, FloatingPointError):
         refusal = NumericalFailure()
     elif isinstance(exc, OSError) and phase in {"binding", "running", "finalizing"}:
         refusal = PublicationFailed()
-    elif type(exc) is ValueError and phase in PHASE_REFUSALS:
+    elif _states_its_sentence(exc) and phase in PHASE_REFUSALS:
         refusal = PHASE_REFUSALS[phase](detail=str(exc))
     else:
         return job_defect(exc, f"phase {phase}")

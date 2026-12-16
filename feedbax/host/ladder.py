@@ -933,7 +933,7 @@ def _failure(error: object) -> dict:
             record["detail"] = message
         try:
             adapter: TypeAdapter[JobFailure] = TypeAdapter(JobFailure)
-            return adapter.dump_python(adapter.validate_python(record), mode="json")
+            return adapter.dump_python(adapter.validate_python(record), mode="json", by_alias=True)
         except ValidationError:
             pass
     return FailedBeforeConversion(detail=message if isinstance(message, str) and message else str(code)).model_dump(mode="json")
