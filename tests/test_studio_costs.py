@@ -70,6 +70,7 @@ from tests.support.object_memo import forget_read_objects, in_host_process
 from tests.support.checked_runs import whole_train_runs
 from tests.support.compile_projects import analyzed_model, kept_runs, repeated_report, shared_rows
 from tests.support.device_number import boot
+from tests.support.kept_values import kept_groups
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.populated_project import NAME, SMALL
 from tests.support.project_files import changing
@@ -3195,15 +3196,60 @@ def test_kept_work_is_not_used_for_a_step_whose_document_changed(kept_code, tmp_
     assert composed == Counter({"wide": 1})
 
 
-def test_a_damaged_kept_step_is_compiled_again_and_written_again(kept_code, tmp_path):
+def test_damaged_kept_work_is_compiled_again_and_written_again(kept_code, tmp_path):
     """Caught: a damaged cache file fails the plan read, or stays damaged so that every later process pays for it."""
     first, compiled = _kept_read(kept_code, tmp_path / "cache")
     (kept,) = (tmp_path / "cache").glob("*/*")
-    damaged = sorted(kept.iterdir())[0]
-    damaged.write_bytes(damaged.read_bytes()[:40])
-    again, composed = _kept_read(kept_code, tmp_path / "cache")
-    assert again == first and 0 < composed.total() < compiled.total()
+    for damaged in kept.iterdir():
+        damaged.write_bytes(b"damaged" * 1000)
+    assert _kept_read(kept_code, tmp_path / "cache") == (first, compiled)
     assert _kept_read(kept_code, tmp_path / "cache")[1] == Counter()
+
+
+def test_kept_work_is_that_of_the_revision_written_however_many_edits_came_before(kept_code, tmp_path):
+    """Caught: the cache grows with each edit, rename or deletion, by entries no revision on disk has."""
+    from tests.support.compile_projects import branching
+
+    def edited(number: int) -> Project:
+        project = branching()
+        alone = project.steps.pop("alone")
+        if number % 3:
+            project.steps[f"alone-{number}"] = alone
+        project.steps["wide"].label = f"Wide {number}"
+        return project
+
+    for edits in (4, 8):
+        cache = tmp_path / f"after-{edits}"
+        folders = ProjectFolder(kept_code, application_registries(), compile_cache=cache)
+        for number in range(edits):
+            _save_steps(kept_code / "branching", edited(number))
+            folders.read_plan("branching", revision=folders.read("branching").revision)
+        folders.close()
+        _kept_read(kept_code, tmp_path / f"once-{edits}")
+        assert kept_groups(cache) == kept_groups(tmp_path / f"once-{edits}")
+
+
+def test_a_start_that_computes_nothing_writes_nothing_whatever_the_projects_size(kept_code, tmp_path, monkeypatch):
+    """Caught: a new process writes again what it read, at a cost that grows with the project."""
+    from feedbax import kept_values
+    from tests.support.compile_projects import many_models
+
+    written, writes = kept_values._written, []
+
+    def noted(db, known, encoded, families):
+        writes.append((sum(len(group.added) for group in encoded.groups.values()), len(encoded.shared)))
+        return written(db, known, encoded, families)
+
+    monkeypatch.setattr(kept_values, "_written", noted)
+    for steps in (1, 3):
+        save_project(kept_code / f"sized-{steps}", many_models(steps, 1, 2, 2))
+        for start in ("first", "later"):
+            writes.clear()
+            _, missed = _kept_misses(kept_code, tmp_path / "cache", application_registries(), f"sized-{steps}")
+            if start == "first":
+                assert missed and sum(map(sum, writes))
+            else:
+                assert not missed and not sum(map(sum, writes)), writes
 
 
 def test_kept_work_is_not_used_once_a_store_object_it_read_reads_differently(kept_code, tmp_path):
@@ -3331,8 +3377,7 @@ def test_a_changed_external_file_compiles_only_the_steps_that_read_it_and_a_warm
         file.write_bytes(b"{}")
     assert computed() == reading
     folders.close()
-    (kept,) = cache.glob("*/*")
-    assert len(list(kept.iterdir())) == len(plan.parts)
+    assert kept_groups(cache).keys() == {repr(at) for at in plan.parts}
 
 
 def _recorded_project(rows: int, others: int) -> Project:
@@ -3373,8 +3418,7 @@ def test_a_new_process_misses_no_kept_entry_of_a_plugin_method_whose_metric_pick
     _, first = _kept_misses(kept_code, tmp_path / "cache", array_metric_bundle)
     assert first.keys() == set(project.steps)
     assert _kept_misses(kept_code, tmp_path / "cache", array_metric_bundle)[1] == Counter()
-    (kept,) = (tmp_path / "cache").glob("*/*")
-    assert len(list(kept.iterdir())) == len(project.steps), "one file per step"
+    assert kept_groups(tmp_path / "cache").keys() == {repr(("default", step)) for step in project.steps}
     assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
 
 
@@ -3395,9 +3439,9 @@ def test_a_step_that_cannot_be_kept_is_a_logged_error_and_loses_no_other_step(
 ):
     """Caught: a step whose work cannot be written is dropped without a word, and takes with it the steps written in
     the same batch."""
-    from feedbax import keeping
+    from feedbax import kept_values
 
-    reduce = keeping._Pickler.reducer_override
+    reduce = kept_values._Pickler.reducer_override
 
     def refused_train(self, obj):
         if (scope := getattr(obj, "guard_scope", None)) is not None and scope[0].key == "array_metric_probe.recorded":
@@ -3407,7 +3451,7 @@ def test_a_step_that_cannot_be_kept_is_a_logged_error_and_loses_no_other_step(
     project = _recorded_project(1, 1)
     save_project(kept_code / "recorded", project)
     with monkeypatch.context() as patch:
-        patch.setattr(keeping._Pickler, "reducer_override", refused_train)
+        patch.setattr(kept_values._Pickler, "reducer_override", refused_train)
         _kept_misses(kept_code, tmp_path / "cache", array_metric_bundle)
     refused = [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]
     assert len(refused) == 1 and "'recorded'" in refused[0], refused
