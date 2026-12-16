@@ -196,7 +196,11 @@ def run_operation(
                 coordinates = selected_coordinates(port, choices, operation.value.setting_paths) if choices else ()
                 if output.fields == "resolved" and output.carries == name:
                     coordinates = tuple(value.descriptor.coords)
-                ports[name] = dataset_port(value, selected=selected, selected_coordinates=coordinates)
+                reader = operation.value.reader(name, parameters)
+                read = (*value.descriptor.variables, *value.descriptor.coords) if reader is None else tuple(
+                    reader.settings_read,
+                )
+                ports[name] = dataset_port(value, selected=(*selected, *read), selected_coordinates=(*coordinates, *read))
         fitted = operation.value.resolve_output(ports, parameters, output_role)
         if isinstance(fitted, tuple):
             raise OperationParametersInvalid(fitted)

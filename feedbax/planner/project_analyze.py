@@ -32,7 +32,7 @@ from feedbax.contracts.analysis_document import (
 )
 from feedbax.contracts.base import diagnostic_detail, validation_failures
 from feedbax.contracts.dataset_readers import (
-    DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads, omitted_field_errors, reader_fields,
+    DatasetInputNames, DatasetReader, OmittedDatasetField, omitted_field_errors, reader_fields,
 )
 from feedbax.contracts.figure_document import (
     STORED_FIGURE_DOCUMENT_SCHEMA_ID,
@@ -1194,8 +1194,7 @@ class _Lowerer:
                 raise OperationParametersInvalid(roles)
             self._check_roles(element.inputs, set(roles))
             readers = {
-                role: OperationReads(expected, params, registered.value.setting_paths)
-                if isinstance(expected, DatasetInputPort) else None
+                role: registered.value.reader(role, params) if isinstance(expected, DatasetInputPort) else None
                 for role, expected in roles.items() if isinstance(expected, DatasetPort)
             }
             datasets = {}
@@ -1224,8 +1223,9 @@ class _Lowerer:
 
             def omits(invocations: Iterable[Mapping[str, _DatasetInput]]) -> bool:
                 return self._refuse_omitted_reads(name, path, (
-                    (OperationReads(ports[role], params, registered.value.setting_paths), role, source)
+                    (reader, role, source)
                     for invocation in invocations for role, source in invocation.items()
+                    if (reader := readers[role]) is not None
                 ))
 
             if not groups:

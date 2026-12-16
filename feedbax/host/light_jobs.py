@@ -34,7 +34,7 @@ from feedbax.contracts.model_input import (
     OBJECTIVE_INPUT_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE, DocumentInput, model_port_reference,
 )
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE, SemanticModelEncoding
-from feedbax.contracts.operation import DatasetInputPort, DatasetOutputPort, ModelPort, OperationDefinition, TaskPort
+from feedbax.contracts.operation import DatasetInputPort, DatasetOutputPort, DatasetPort, ModelPort, OperationDefinition, TaskPort
 from feedbax.contracts.refusal import Refused, SeveralOutputsNotRun
 from feedbax.contracts.request_identity import DecodedRequest
 from feedbax.contracts.request_refs import ContentRef, ProductRef, RequestId
@@ -384,19 +384,21 @@ def draft_products(products: object) -> Products:
 
 
 def _verify_dataset_output(
-    store: ImmutableArtifactBlobProvider, product: ReceiptProduct, port: DatasetOutputPort, *,
+    store: ImmutableArtifactBlobProvider, product: ReceiptProduct, port: DatasetPort, *,
     carried: Dataset | None = None,
 ) -> None:
-    """Check an operation's dataset against its declared output: a restriction against the ``carried`` input it
-    narrows, a resolved output for its schema and the type of every field, a declared one for its fields."""
+    """Check a dataset against its declared output: an operation's restriction against the ``carried`` input it
+    narrows, its resolved output for its schema and the type of every field, and declared fields, which every
+    Synthesize output has, for those fields."""
     # Opening a dataset loads JAX; the Host admits light jobs and must not pay for it.
     from feedbax.analysis.operation_inputs import dataset_port, require_dtype, verify_dataset
     from feedbax.contracts.operation import require_restricted_output
     from feedbax.dataset_replicates import replicate_ids, select_replicate
     from feedbax.persistence.dataset import dataset_member, open_stored_dataset
 
+    fields = port.fields if isinstance(port, DatasetOutputPort) else "declared"
     with open_stored_dataset(store, dataset_member(product)) as dataset:
-        if port.fields == "input":
+        if fields == "input":
             assert carried is not None
             source = dataset_port(carried)
             require_restricted_output(source, dataset_port(dataset))
@@ -408,7 +410,7 @@ def _verify_dataset_output(
             ):
                 raise ValueError("The operation's restricted output must narrow its input dimensions.")
             return
-        if port.fields == "resolved":
+        if fields == "resolved":
             descriptor = dataset.descriptor
             schema = (descriptor.schema_id or descriptor.schema_version)
             expected = port.schema_ids if carried is None else (
@@ -498,9 +500,9 @@ def _verify_staged_product(
 
 def _verify_operation_output(
     store: ImmutableArtifactBlobProvider, output: ImmutableArtifactBlobProvider, request: DecodedRequest, bindings: Bindings, product: ReceiptProduct,
-    definition: LightDefinition, port: DatasetOutputPort, held: ImmutableArtifactBlobProvider | None,
+    definition: LightDefinition, port: DatasetPort, held: ImmutableArtifactBlobProvider | None,
 ) -> None:
-    if port.schema_ids == "input":
+    if isinstance(port, DatasetOutputPort) and port.schema_ids == "input":
         from contextlib import ExitStack
         from feedbax.host.light_worker import _dataset_inputs
 

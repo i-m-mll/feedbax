@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from math import prod
 from typing import Annotated, Literal
@@ -146,6 +147,14 @@ def without_stack_kind(variables: dict[str, FieldDescriptor]) -> dict[str, Field
 def element_axes(key: str, shape: tuple[int, ...]) -> tuple[str, ...]:
     """The element dimensions of the field ``key`` holding values of ``shape``: ``{key}:axis{i}`` for each axis."""
     return tuple(f"{key}:axis{index}" for index in range(len(shape)))
+
+
+def is_element_dimension(dim: str) -> bool:
+    """Whether ``dim`` indexes the elements of one value, as ``xy`` and a field's own ``{key}:axis{i}`` do."""
+    return dim == "xy" or _ELEMENT_AXIS.search(dim) is not None
+
+
+_ELEMENT_AXIS = re.compile(r":axis\d+$")
 
 
 def replicate_axis_index(dims: tuple[str, ...], after: str | None) -> int:
