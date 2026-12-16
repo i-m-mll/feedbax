@@ -3,14 +3,16 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-quer
 import { fetchPlanStep, fetchPlanStructure, fetchSavedTrainRuns } from '@/api/jobs';
 import { ApiRequestError, refusalMessage } from '@/api/request';
 import type {
-  Project, Refusal, StudioPlanCheckFailed, StudioPlanStepAddress, StudioPlanStepChecked, StudioPlanStepCompiled, StudioPlanStructure, StudioSavedTrainRuns,
+  Project, Refusal, StudioPlanStepAddress, StudioPlanStepCompiled, StudioPlanStructure, StudioSavedTrainRuns,
 } from '@/generated/studioContracts';
 import type { ProjectEditController } from './projectEditController';
 import { useLastSeen } from './lastSeen';
 import type { VariantNames } from './memberLabels';
 import {
-  failedSteps, stepAddressId, withCheckFailed, withCheckedSteps, withStepChecked, withStepCompiled,
-} from './planSteps';
+  checkedStep, compiledStep, failedCheck, joinedReply, PlanParts, withStepChecked, withStepCompiled,
+  type CompiledStep, type HeldPlan, type StepChecked,
+} from './planParts';
+import { failedSteps, stepAddressId, withCheckedSteps } from './planSteps';
 import type { DrawnPlan, PendingStep, PlanSource } from './projectWindowPlan';
 import { useRunDetails } from './runDetails';
 import { planWithKeptResults, planWithLastSeen, planWithUnchecked, type ShownPlan } from './shownPlan';
@@ -23,14 +25,23 @@ const keptRevisions = 2;
 const noSteps: readonly StudioPlanStepAddress[] = [];
 const nonePending: ReadonlyMap<string, PendingStep> = new Map();
 
-/** A step's check as an event gives it: its share, or the failure of a check of it and others. */
-type PlanCheck = StudioPlanStepChecked | StudioPlanCheckFailed;
+/** Adds `item` to what `log` keeps of `revision`, by step, and drops the revisions before the last `keptRevisions`. */
+function logStep<T>(log: Map<string, Map<string, T>>, revision: string, id: string, item: T) {
+  const steps = log.get(revision) ?? new Map<string, T>();
+  log.delete(revision);
+  log.set(revision, steps.set(id, item));
+  while (log.size > keptRevisions) log.delete(log.keys().next().value!);
+}
 
-const withCheck = (runs: StudioSavedTrainRuns, event: PlanCheck) =>
-  'steps' in event ? withCheckFailed(runs, event) : withStepChecked(runs, event);
+/** Notes that an event of `revision` could not be read, and forgets the revisions before the last `keptRevisions`. */
+function noteUnread(revisions: Set<string>, revision: string) {
+  revisions.delete(revision);
+  revisions.add(revision);
+  while (revisions.size > keptRevisions) revisions.delete(revisions.values().next().value!);
+}
 
 /** Whether every step of `runs` is checked: none is pending, and no step's latest check failed. */
-const checkedWhole = (runs: StudioSavedTrainRuns) => !runs.pending?.length && !runs.failed?.length;
+const checkedWhole = (runs: Pick<StudioSavedTrainRuns, 'pending' | 'failed'>) => !runs.pending?.length && !runs.failed?.length;
 
 /** The Problem of a step whose check failed for a defect of Studio's backend, which the log holds under its ref. */
 const checkFailed = 'check_failed' as const;
@@ -70,6 +81,10 @@ function namesAll(names: VariantNames, { window_map: { variants, steps } }: Stud
 
 /**
  * The plan of a project window, read as two replies: the structure, then the full reply with every result.
+ *
+ * Each step's share of a reply is a numbered part. A request names the latest part held of each step, and a reply or an
+ * event states only the runs that differ from a part held, which `PlanParts` completes; the others keep their objects.
+ * An event that completes a part this window does not hold, because it missed the one before, has the reply read again.
  *
  * The structure reply holds the steps compiled when it was read and names the others `pending`. Each of those arrives
  * as a `plan_step` event and is merged into the same reply, so a step's runs appear when it compiles. Until then the
@@ -146,85 +161,105 @@ export interface SavedPlan {
 export function useSavedPlan(editor: ProjectEditController): SavedPlan {
   const { saved } = useSyncExternalStore(editor.subscribe, editor.getSnapshot);
   const queries = useQueryClient();
+  const { project_id: projectId, revision, project, variant_names: names } = saved;
+  const held = useMemo(() => ({
+    project: projectId, structure: new PlanParts<StudioPlanStructure>(), runs: new PlanParts<StudioSavedTrainRuns>(),
+  }), [projectId]);
   /**
    * Each kept revision's latest check of each step that arrived as an event, a share or a failure, by `stepAddressId`.
    * A reply read after some of them keeps those from a later check than its own.
    */
-  const checks = useRef(new Map<string, Map<string, PlanCheck>>());
-  const readChecked = useCallback(async (project: string, revision: string, signal: AbortSignal) => {
-    const reply = await fetchSavedTrainRuns(project, revision, signal);
-    return [...checks.current.get(revision)?.values() ?? []].reduce(withCheck, reply);
-  }, []);
+  const checks = useRef(new Map<string, Map<string, StepChecked>>());
+  /** The revisions of which an event, since their last request, completes a part not held: the next reply holds its step. */
+  const unread = useRef({ steps: new Set<string>(), checks: new Set<string>() });
+  const readChecked = useCallback(async (revision: string, signal: AbortSignal) => {
+    const read = queries.getQueryData(planKey(held.project, revision)) !== undefined;
+    for (let again = false; ; again = true) {
+      // A reply read for a check whose event could not be read starts no other check.
+      const start = !unread.current.checks.delete(revision) || !read && !again;
+      const parts = held.runs.latest();
+      const reply = held.runs.read(await fetchSavedTrainRuns(held.project, revision, { held: parts.keys(), start }, signal), parts);
+      if (!unread.current.checks.has(revision)) return [...checks.current.get(revision)?.values() ?? []].reduce(withStepChecked, reply);
+    }
+  }, [queries, held]);
   const query = useQuery({
-    queryKey: planKey(saved.project_id, saved.revision),
-    queryFn: ({ signal }) => readChecked(saved.project_id, saved.revision, signal),
+    queryKey: planKey(projectId, revision),
+    queryFn: ({ signal }) => readChecked(revision, signal),
     placeholderData: keepPreviousData,
+    structuralSharing: false,
     gcTime: 0,
   });
-  const { project_id: projectId, revision, project, variant_names: names } = saved;
   /** How many times the event connection has opened. */
   const connections = useRef(0);
   /** Each kept revision's compiled steps, as they arrived; a reply read after some of them is merged with them. */
-  const compiled = useRef(new Map<string, StudioPlanStepCompiled[]>());
+  const compiled = useRef(new Map<string, Map<string, CompiledStep>>());
   const structure = useQuery({
     queryKey: structureKey(projectId, revision),
     queryFn: async ({ signal }) => {
-      const read = async () => {
-        const reply = await fetchPlanStructure(projectId, revision, signal);
-        return (compiled.current.get(revision) ?? []).reduce(withStepCompiled, reply);
-      };
-      const since = connections.current;
-      const reply = await read();
-      // A reply built before the event connection opened can name steps whose events were sent before it did.
-      return connections.current !== since && reply.pending?.length ? read() : reply;
+      for (let first = true; ; first = false) {
+        const since = connections.current;
+        unread.current.steps.delete(revision);
+        const parts = held.structure.latest();
+        const reply = held.structure.read(await fetchPlanStructure(projectId, revision, parts.keys(), signal), parts);
+        const read = [...compiled.current.get(revision)?.values() ?? []].reduce(withStepCompiled, reply);
+        // A reply built before the event connection opened can name steps whose events were sent before it did.
+        const missed = unread.current.steps.has(revision) || first && connections.current !== since;
+        if (!missed || !read.reply.pending?.length) return read;
+      }
     },
+    structuralSharing: false,
     staleTime: Infinity,
     gcTime: 0,
   });
   /** Keeps `event`, a step's share of its revision's structure, and merges it into the structure held of that revision. */
   const stepCompiled = useCallback((event: StudioPlanStepCompiled) => {
-    const log = compiled.current;
     const { revision: of } = event.structure;
-    const events = log.get(of);
-    if (events) events.push(event);
-    else log.set(of, [event]);
-    while (log.size > keptRevisions) log.delete(log.keys().next().value!);
-    queries.setQueryData<StudioPlanStructure>(structureKey(projectId, of), (held) => held && withStepCompiled(held, event));
-  }, [queries, projectId]);
+    const key = structureKey(projectId, of);
+    const id = stepAddressId(event.step.variant, event.step.step_id);
+    const step = compiledStep(held.structure, event);
+    if (!step) {
+      noteUnread(unread.current.steps, of);
+      void queries.refetchQueries({ queryKey: key, exact: true }, { cancelRefetch: false });
+      return;
+    }
+    logStep(compiled.current, of, id, step);
+    queries.setQueryData<HeldPlan<StudioPlanStructure>>(key, (read) => read && withStepCompiled(read, step));
+  }, [queries, projectId, held]);
   const demand = useCallback((variant: string, step: string, signal: AbortSignal) => {
     void fetchPlanStep(projectId, revision, variant, step, signal).then(stepCompiled, () => undefined);
   }, [projectId, revision, stepCompiled]);
   useEffect(() => {
-    /** Logs `event`, a check of `steps`, and merges it into the reply held of its revision. */
-    const checked = (event: PlanCheck, steps: readonly StudioPlanStepAddress[]) => {
-      const log = checks.current;
-      const events = log.get(event.revision) ?? new Map<string, PlanCheck>();
-      log.delete(event.revision);
-      log.set(event.revision, events);
-      while (log.size > keptRevisions) log.delete(log.keys().next().value!);
-      for (const { variant, step_id } of steps) {
-        const id = stepAddressId(variant, step_id);
-        if ((events.get(id)?.check ?? 0) < event.check) events.set(id, event);
-      }
-      queries.setQueryData<StudioSavedTrainRuns>(planKey(projectId, event.revision), (held) => held && withCheck(held, event));
+    /** Logs `check`, and merges it into the reply held of its revision. */
+    const checked = (check: StepChecked) => {
+      const id = stepAddressId(check.step.variant, check.step.step_id);
+      if ((checks.current.get(check.revision)?.get(id)?.check ?? 0) < check.check) logStep(checks.current, check.revision, id, check);
+      queries.setQueryData<HeldPlan<StudioSavedTrainRuns>>(planKey(projectId, check.revision), (read) => read && withStepChecked(read, check));
     };
     return editor.subscribePlanSteps({
     step: stepCompiled,
-    checked: (event) => checked(event, [event.step]),
-    failed: (event) => checked(event, event.steps),
+    checked: (event) => {
+      const check = checkedStep(held.runs, event);
+      if (check) checked(check);
+      else {
+        noteUnread(unread.current.checks, event.revision);
+        void queries.refetchQueries({ queryKey: planKey(projectId, event.revision), exact: true }, { cancelRefetch: false });
+      }
+    },
+    failed: (event) => failedCheck(event).forEach(checked),
     connected: () => {
       connections.current += 1;
       const { revision: shown } = editor.getSnapshot().saved;
       const key = structureKey(projectId, shown);
-      if (queries.getQueryData<StudioPlanStructure>(key)?.pending?.length) void queries.refetchQueries({ queryKey: key, exact: true });
+      if (queries.getQueryData<HeldPlan<StudioPlanStructure>>(key)?.reply.pending?.length) void queries.refetchQueries({ queryKey: key, exact: true });
       // The check numbers belong to the backend process the connection reached; its checks' events start now.
       checks.current.clear();
+      unread.current.checks.clear();
       void queries.refetchQueries({ queryKey: planKey(projectId, shown), exact: true });
     },
     });
-  }, [editor, queries, projectId, stepCompiled]);
-  const full = query.error ? undefined : query.data;
-  const planned = structure.data;
+  }, [editor, queries, projectId, held, stepCompiled]);
+  const full = query.error || !query.data ? undefined : joinedReply(query.data);
+  const planned = structure.data && joinedReply(structure.data);
   /** The latest reply of another revision, whose results a run keeps while its requests are the same. */
   const other = useRef<StudioSavedTrainRuns>(undefined);
   if (full && full.revision !== revision) other.current = full;
@@ -300,35 +335,35 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
     const { project_id: project, revision } = editor.getSnapshot().saved;
     const key = planKey(project, revision);
     const read = await queries.fetchQuery({
-      queryKey: key, queryFn: ({ signal }) => readChecked(project, revision, signal), staleTime: Infinity,
+      queryKey: key, queryFn: ({ signal }) => readChecked(revision, signal), staleTime: Infinity, structuralSharing: false,
     });
-    const whole = (held: StudioSavedTrainRuns | undefined) => held && checkedWhole(held) ? held : undefined;
+    const whole = (held: HeldPlan<StudioSavedTrainRuns> | undefined) => held && checkedWhole(held.reply) ? joinedReply(held) : undefined;
     return whole(read) ?? new Promise<StudioSavedTrainRuns>((resolve) => {
       const stop = queries.getQueryCache().subscribe(() => {
-        const held = whole(queries.getQueryData<StudioSavedTrainRuns>(key));
-        if (held) {
+        const runs = whole(queries.getQueryData<HeldPlan<StudioSavedTrainRuns>>(key));
+        if (runs) {
           stop();
-          resolve(held);
+          resolve(runs);
         }
       });
     });
   }, [editor, queries, readChecked]);
   const current = !!now;
-  const held = useRef<{ gesture: () => void; step?: string }[]>([]);
+  const gestures = useRef<{ gesture: () => void; step?: string }[]>([]);
   const pendingIds = useMemo(() => new Set(pending.map(({ step_id }) => step_id)), [pending]);
   const ready = useRef<(step?: string) => boolean>(undefined);
   ready.current = (step) => current && (step === undefined || !pendingIds.has(step));
   const whenCurrent = useCallback((gesture: () => void, step?: string) => {
-    if (ready.current!(step) && !held.current.length) gesture();
-    else held.current.push({ gesture, step });
+    if (ready.current!(step) && !gestures.current.length) gesture();
+    else gestures.current.push({ gesture, step });
   }, []);
   const inTurn = useCallback((change: () => void) => {
-    if (held.current.length) held.current.push({ gesture: change });
+    if (gestures.current.length) gestures.current.push({ gesture: change });
     else change();
   }, []);
   useEffect(() => {
-    const waiting = held.current.findIndex(({ step }) => !ready.current!(step));
-    const due = held.current.splice(0, waiting < 0 ? held.current.length : waiting);
+    const waiting = gestures.current.findIndex(({ step }) => !ready.current!(step));
+    const due = gestures.current.splice(0, waiting < 0 ? gestures.current.length : waiting);
     due.forEach(({ gesture }) => gesture());
   });
   const { refetch: refetchFull } = query;

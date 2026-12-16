@@ -803,6 +803,18 @@ it('reads nothing for a change at or before the cursor of its own save', async (
   editor.dispose();
 });
 
+// Catches: a window that, once the stream told it of one change, never takes a change made while it had no connection.
+it('takes a change made while the stream was away, after one the stream told of', async () => {
+  const { editor, external } = fixture();
+  const told = external(task, [value(7)]);
+  editor.documentsChanged(...changeOf(initial, told, task, 10_000));
+  await vi.waitFor(() => expect(editor.getSnapshot().saved.revision).toBe(told.revision));
+  const untold = external(task, [value(8)]);
+  await editor.readAgain();
+  expect(editor.getSnapshot().saved.revision).toBe(untold.revision);
+  editor.dispose();
+});
+
 it('gets a current saved revision for a clean flush before the next folder notice', async () => {
   const { editor, external, read, write } = fixture();
   const latest = external(model, [value(8)]);

@@ -7,6 +7,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
+from dataclasses import replace
 from functools import partial, wraps
 import gc
 import io
@@ -19,6 +20,7 @@ import sys
 import threading
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -32,10 +34,13 @@ from feedbax.compiler.model_document import COMPLETED
 from feedbax.compiler.model_signals import model_wire_paths
 from feedbax.contracts._request_codec import encode
 from feedbax.contracts.request_specs import TrialDocuments
+from feedbax.contracts.jobs import JobStatus
 from feedbax.contracts.model_address import _address_text
 from feedbax.contracts.model_document import ModelDocument
+from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.expression_check import CHECKED
 from feedbax.contracts.expression_text import _parsed_stored_text, parse_stored_expression
+from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.project import Project
 from feedbax.contracts.studio_project import StudioProjectFilePatch, StudioProjectPatchBatch
 from feedbax.contracts.train_guard import Guard
@@ -46,14 +51,19 @@ from feedbax.execution.trial_resolution import PAIRED_TASKS, PAIRS
 from feedbax.expression_compile import COMPILED
 from feedbax.home import WEB_DATA_VARIABLE
 from feedbax.host.client import HostClient
+from feedbax.jobs import PlanJobAttempt, PlanJobAttempts
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.compile_counts import UNDIGESTED, Derivation, Target, counting, distinct_arguments
 from feedbax.planner.project_analyze import lower_analyze
 from feedbax.planner.project_plan import ProjectPlan, compile_project, row_inputs
+from feedbax.planner.trial_names import trial_labels
 from feedbax.project_folder import _SAVED_PLAN_CACHE_SIZE, ProjectFolder
+from feedbax.result_accounts import EvaluationDetail
 from feedbax.web.app import create_app
+from feedbax.web.services.figure_choices import figure_port
 from feedbax.web.services.project_folder import ProjectFolderService
+from feedbax.web.services.project_plan import step_trials
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import job_row, wait_until, stream_start
 from tests.support.object_memo import forget_read_objects, in_host_process
@@ -2106,7 +2116,7 @@ def test_a_publication_checks_again_the_step_that_holds_it_and_the_steps_that_re
 def _host_event(client: TestClient, project: str, request: str, kind: str, *, address: str | None = None) -> None:
     """Append a Host event of ``kind`` for ``request`` to the backend's journal, as the job activity does; with
     ``address``, of a job made at that address, whose Activity row the event carries."""
-    from feedbax.contracts.jobs import JobStatus, StudioActivityJob
+    from feedbax.contracts.jobs import StudioActivityJob
     from feedbax.feeds import Cursor
     from feedbax.jobs import ActivityEntry
     from feedbax.web.services.job_activity import HostEvent
@@ -2317,7 +2327,7 @@ def test_a_machines_change_reads_only_the_statuses_of_the_request_it_changed_wha
     catalog). An opening's progress reads only its own request."""
     from uuid import uuid4
 
-    from feedbax.contracts.jobs import JobStatus, RemoteOpening, RemoteOpeningRow, StudioSavedTrainKey
+    from feedbax.contracts.jobs import RemoteOpening, RemoteOpeningRow, StudioSavedTrainKey
     from tests.support.checked_runs import requested_train_runs
 
     for name, (steps, edits) in {"small": (SMALL, 0), "rest of the project": (LARGE, 0), "edits": (SMALL, 2)}.items():
@@ -4347,6 +4357,64 @@ def _shown_detail_decodes(
     return reads, answered
 
 
+class _CountedId(str):
+    """A trial id that counts the comparisons made with it."""
+
+    compared = 0
+    __hash__ = str.__hash__
+
+    def __eq__(self, other: object) -> bool:
+        _CountedId.compared += 1
+        return str.__eq__(self, other)
+
+
+def test_a_steps_trials_are_compared_and_named_once_whatever_the_runs_and_results_that_state_them():
+    """Caught: a read of a step's trials that searches each run's list for each trial, or names a list once a result."""
+    registries = application_registries()
+
+    def read(trials: int, runs: int) -> tuple[int, int]:
+        plan = compile_project(shared_rows(runs), registries)
+        ids = [f"trial-{number}" for number in range(trials)]
+        first, others = ({_CountedId(id): (id,) for id in stated} for stated in (ids, ids[:-1]))
+        evaluates = [row for row in plan.rows if row.key.step == "evaluate"]
+        rows = [replace(row, trial_names=others if number else first) for number, row in enumerate(evaluates)]
+        assert len({row.request_id for row in rows}) == runs
+        attempts = {row.request_id: (PlanJobAttempt(
+            f"job-{number}", JobStatus.SUCCEEDED, None, None, None, object(), output_size_bytes=1,
+            detail=SimpleNamespace(read=lambda: EvaluationDetail(None, "ordinary", trials=tuple(ids[:-1]))),
+        ),) for number, row in enumerate(rows)}
+        _CountedId.compared = 0
+        with counting(trial_labels) as counts:
+            answer = step_trials(plan, rows, PlanJobAttempts(attempts, True), registries.python_tasks)
+        compared = _CountedId.compared
+        assert [trial.id for trial in answer.conditions] == ids[:-1]
+        assert [[trial.id for trial in recorded] for recorded in answer.recorded] == [ids[:-1]]
+        assert answer.results == {f"job-{number}": 0 for number in range(runs)}
+        return compared, counts["trial_labels"].calls
+
+    small, more_runs, more_trials = read(50, 3), read(50, 6), read(100, 3)
+    assert small == more_runs, (small, more_runs)
+    assert 0 < more_trials[0] <= 2.1 * small[0] and more_trials[1] == small[1], (small, more_trials)
+
+
+def test_a_figures_listed_values_are_compared_once_whatever_their_number():
+    """Caught: a port's choices that search the values already listed for each value of a coordinate, as a trial's id."""
+    def compared(trials: int) -> int:
+        ids = tuple(_CountedId(f"trial-{number}") for number in range(trials))
+        field = FieldDescriptor(dtype="text", dims=("trial",), label="Trial").model_copy(update={"inline_values": ids * 2})
+        port = DatasetPort(
+            schema_ids=("feedbax.test",), coordinates={"trial": field}, value_labels={"trial": {str(id): str(id) for id in ids}},
+        )
+        _CountedId.compared = 0
+        (choice,) = figure_port(port).selection
+        found = _CountedId.compared
+        assert [each.value for each in choice.values.values] == list(ids)
+        return found
+
+    small, large = compared(50), compared(100)
+    assert large <= 2.1 * small + 10, (small, large)
+
+
 def test_a_window_reads_the_detail_of_the_evaluate_runs_it_shows_and_no_others(tmp_path, monkeypatch, inline_host):
     """Caught: a window map that reads the detail of every Evaluate run it maps (its manifest, resolved binding and
     states descriptor), so a window showing a step of 240 runs for the first time reads 240 results; or a detail read
@@ -5054,18 +5122,19 @@ def test_a_step_with_parts_is_sent_its_new_status_when_its_last_parts_job_ends(t
         assert client.get("/api/jobs", params={"project": project}).status_code == 200
         requested_train_runs(client, project, revision)
         wait_until(lambda: _drained(client))
-        sent: list[tuple[str, str]] = []
+        sent: list[tuple[str, str | None]] = []
+        held: dict[str, str] = {}
+        """Each step's status of its own run, which an event leaves out when it has not changed."""
         with subscribed_steps(client.app.state.project_folders.step_events, [project]) as events:
 
-            def received() -> list[tuple[str, str]]:
+            def received() -> list[tuple[str, str | None]]:
                 """Each step's status of its own run in the checks sent since the last clear, in order."""
                 for event in events():
                     assert not isinstance(event, StudioPlanCheckFailed), event
                     if isinstance(event, StudioPlanStepChecked):
-                        sent.extend(
-                            (row.key.step, row.status) for row in event.runs.window_map.rows
-                            if row.key.step == event.step.step_id
-                        )
+                        step = event.step.step_id
+                        held.update((step, row.status) for row in event.runs.window_map.rows if row.key.step == step)
+                        sent.append((step, held.get(step)))
                 return sent
 
             def analyze() -> str | None:

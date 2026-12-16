@@ -15,8 +15,9 @@ from lark import Lark, Token, Tree, UnexpectedInput
 
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.expression_sequence import range_refusal, sequence_definition
-from feedbax.contracts.expression_units import UNITS
+from feedbax.contracts.expression_units import UNIT_SPELLINGS
 from feedbax.contracts.expression_values import (
+    CONSTANTS,
     RESERVED_NAMES,
     CallValue,
     DrawValue,
@@ -137,7 +138,7 @@ _KEYWORDS = frozenset({"true", "false", "and", "or", "not"})
 def _parser(start: Literal["field", "rule", "expr", "sequence_item"] = "field") -> Lark:
     """The parser of a field's text, or of a run rule's, where terms are separated by spaces and so take no units, and
     names are project names, which take hyphens."""
-    units = sorted(filter(None, UNITS), key=len, reverse=True)
+    units = sorted(UNIT_SPELLINGS, key=len, reverse=True)
     unit_pattern = (
         "(?:" + "|".join(re.escape(unit).replace("/", r"\/") for unit in units) + r")(?=\.\.|[^\w.]|$)"
         if start != "rule" else "(?!)_"
@@ -177,7 +178,7 @@ def _fail(node: Tree | Token, code: ProblemCode, reason: str, path: NodePath) ->
 class _Reader:
     def __init__(
         self, names: Mapping[str, str] | None, functions: FunctionRegistry | None, *,
-        stored: bool = False, keep_unknown_names: bool = False,
+        stored: bool = False, keep_unknown_names: bool = False, constants: frozenset[str] = CONSTANTS,
     ):
         """``names`` maps the names in scope to their references; ``None`` takes every name as its own reference."""
         self.names = names
@@ -185,6 +186,7 @@ class _Reader:
         self.functions = functions
         self.stored = stored
         self.keep_unknown_names = keep_unknown_names
+        self.constants = constants
 
     def field(self, node: Tree) -> FieldValue:
         self.spans[()] = _span(node)
@@ -249,7 +251,7 @@ class _Reader:
                 value = float(number) if any(c in number for c in ".eE") else int(number)
                 if isinstance(value, float) and not isfinite(value):
                     _fail(node, ProblemCode.PARSE, "A number must be finite.", path)
-                return LiteralValue(value=_stored_number(value) if self.stored else value, unit=str(units[0]) if units else None)
+                return LiteralValue(value=_stored_number(value) if self.stored else value, unit=UNIT_SPELLINGS[units[0]] if units else None)
             case "true" | "false":
                 return LiteralValue(value=node.data == "true")
             case "name" | "quoted_name" | "single_quoted_name":
@@ -260,6 +262,8 @@ class _Reader:
                     name = re.sub(r"\\(['\\])", r"\1", spelling[1:-1])
                 else:
                     name = spelling
+                    if name in self.constants:
+                        return CallValue(function=name)
                 if self.names is None:
                     return NameValue(reference=name)
                 if name not in self.names:
@@ -585,7 +589,7 @@ def parse_rule(text: str) -> tuple[RuleTerm, ...] | Problem:
     """Parse a run rule: terms separated by spaces or ``and``, every one of which a chosen run meets."""
     try:
         tree = _parser("rule").parse(text)
-        reader = _Reader(None, None)
+        reader = _Reader(None, None, constants=frozenset())
         return tuple(term for node in tree.children for term in _rule_terms(reader, node))
     except _ReadError as error:
         return error.problem
@@ -642,7 +646,7 @@ def _printed(node: Expression, names: Mapping[str, str] | None, expected: ValueB
             return text, _UNARY if text.startswith("-") else _ATOM
         case NameValue(reference=reference):
             name = reference if names is None else names.get(reference, reference)
-            if _IDENTIFIER.fullmatch(name) and name not in _KEYWORDS:
+            if _IDENTIFIER.fullmatch(name) and name not in _KEYWORDS | CONSTANTS:
                 return name, _ATOM
             if names is None:
                 escaped = name.replace("\\", "\\\\").replace("'", r"\'")
@@ -661,6 +665,8 @@ def _printed(node: Expression, names: Mapping[str, str] | None, expected: ValueB
                 text = ", ".join(_literal_text(_stored_number(weight), None, None) for weight in weights)
                 parts.append(f"weights=[{text}]")
             return f"{_DRAW_SPELLINGS.get(family, family)}({', '.join(parts)})", _ATOM
+        case CallValue(function=function, args=(), kwargs=kwargs) if function in CONSTANTS and not kwargs:
+            return function, _ATOM
         case CallValue(function="pow", args=(base, exponent), kwargs=kwargs) if not kwargs:
             return f"{_print(base, names, _INDEXED)} ** {_print(exponent, names, _UNARY)}", _POWER
         case CallValue(function=function, args=(left, right), kwargs=kwargs) if function in _INFIX and not kwargs:

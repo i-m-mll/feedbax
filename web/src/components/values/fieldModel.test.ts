@@ -20,6 +20,12 @@ it('offers names and functions where an identifier can stand', () => {
   expect(offered('x2 + sq')).toEqual(['sqrt']);
 });
 
+// Catches a constant completed as a call, whose text the user would have to repair.
+it('completes a function of no argument as its name', () => {
+  const constant = { names: [], functions: [{ id: 'pi', signature: 'pi', max_args: 0 }] } as unknown as FieldModel;
+  expect(completions(constant, '2 * p').items.map(({ insert }) => insert)).toEqual(['pi']);
+});
+
 it('reads a sequence rule at the field root as a Sweep and a choice over one as a Draw', () => {
   const rule = { kind: 'sequence', rule: 'linspace', first: { kind: 'literal', value: 0 }, last: { kind: 'literal', value: 1 },
     count: { kind: 'literal', value: 5 } } as const;

@@ -366,7 +366,8 @@ class _Transport:
             answered = (content if content is not None else perf_counter()) - arrived
             if answered > _SLOW_SECONDS and not events:
                 _LOG.info(
-                    "Slow request %s %s: answered in %.2f s, started after %s, %d of %d handler threads busy on arrival.",
+                    "Slow request %s %s: answered in %.2f s, its handler's work and waits included; the answer began after %s; "
+                    "%d of %d handler threads busy on arrival.",
                     scope["method"], scope["path"], answered,
                     f"{started - arrived:.2f} s" if started is not None else "never",
                     busy, threads.total_tokens,

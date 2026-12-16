@@ -476,7 +476,7 @@ def _checker(
                 {name: item.type for name, item in keywords.items()},
             )
             if isinstance(inferred, SignatureError):
-                problem(node, inferred.code, inferred.reason, at)
+                problem(node, inferred.code, inferred.reason, (*at, *inferred.path))
                 return None
             if key == "vector" and inferred.shape[0] != member_count:
                 inferred = inferred.model_copy(update={"shape": (member_count, *inferred.shape[1:])})

@@ -45,9 +45,15 @@ function savedTrainRunsPath(project: string) {
   return `/api/projects/${encodeURIComponent(project)}/train-runs`;
 }
 
-/** A revision's plan before its results are read. */
-export function fetchPlanStructure(project: string, revision: string, signal?: AbortSignal) {
-  const query = new URLSearchParams({ revision });
+/** What a plan's reply is asked for: a revision, and the parts the window holds, which it is sent what differs from. */
+function heldQuery(revision: string, held: Iterable<number>) {
+  const numbers = [...held].join();
+  return numbers ? `revision=${revision}&held=${numbers}` : `revision=${revision}`;
+}
+
+/** A revision's plan before its results are read, with what differs from the parts numbered `held`. */
+export function fetchPlanStructure(project: string, revision: string, held: Iterable<number>, signal?: AbortSignal) {
+  const query = heldQuery(revision, held);
   return readContract(`/api/projects/${encodeURIComponent(project)}/plan-structure?${query}`, 'StudioPlanStructure', { signal });
 }
 
@@ -63,10 +69,15 @@ export function fetchRunFollowed(project: string, revision: string, variant: str
   return readContract(`/api/projects/${encodeURIComponent(project)}/run-followed?${query}`, 'StudioRunFollowed', { signal });
 }
 
-/** A revision's statuses: each step checked so far, and the others pending, which arrive as `plan_step_checked` events. */
-export function fetchSavedTrainRuns(project: string, revision: string, signal?: AbortSignal) {
-  const query = new URLSearchParams({ revision });
-  return readContract(`${savedTrainRunsPath(project)}?${query}`, 'StudioSavedTrainRuns', { signal });
+/**
+ * A revision's statuses, with what differs from the parts numbered `held`: each step checked so far, and the others
+ * pending, which arrive as `plan_step_checked` events. Starts a check of every step, or with `start` false none.
+ */
+export function fetchSavedTrainRuns(
+  project: string, revision: string, { held, start }: { held: Iterable<number>; start: boolean }, signal?: AbortSignal,
+) {
+  const query = heldQuery(revision, held);
+  return readContract(`${savedTrainRunsPath(project)}?${query}${start ? '' : '&start=false'}`, 'StudioSavedTrainRuns', { signal });
 }
 
 /** The detail of the saved results of the runs `keys`, which the window reads for the runs it shows. */

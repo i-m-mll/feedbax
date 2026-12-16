@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { StudioLogo } from '../../components/StudioLogo';
 import {
-  createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState,
+  createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
   type CSSProperties, type Dispatch, type ReactNode, type SetStateAction,
 } from 'react';
 import { appTip } from '@window-shell/browser/tooltip';
@@ -65,6 +65,8 @@ export interface SlotPinning {
 
 export interface ProjectWindowProps {
   state: ProjectWindowState;
+  /** Whether a gesture in this window has changed `state`: false while it is the default or the saved arrangement. */
+  stateEdited?: boolean;
   onStateChange: Dispatch<SetStateAction<ProjectWindowState>>;
   projectName: string;
   saveStatus?: ReactNode;
@@ -149,24 +151,35 @@ function focusRegion(root: HTMLElement | null, region: WindowRegion) {
 
 type PaletteScope = 'project' | 'activity';
 
-const PaletteState = createContext<[PaletteScope | null, Dispatch<SetStateAction<PaletteScope | null>>] | null>(null);
-
-/**
- * Whether the command palette is open, and for which scope. It is held above the windows of a page, so a palette opened
- * in the window drawn while the project loads stays open in the window that replaces it.
- */
-export function ProjectWindowPalette({ children }: { children: ReactNode }) {
-  return <PaletteState.Provider value={useState<PaletteScope | null>(null)}>{children}</PaletteState.Provider>;
+interface PageState {
+  /** The scope the command palette is open for; null while it is closed. */
+  readonly paletteScope: PaletteScope | null;
+  readonly setPaletteScope: Dispatch<SetStateAction<PaletteScope | null>>;
+  readonly settingsOpen: boolean;
+  readonly setSettingsOpen: Dispatch<SetStateAction<boolean>>;
 }
 
-function usePaletteState() {
-  const state = useContext(PaletteState);
-  if (!state) throw new Error('A ProjectWindow is drawn outside ProjectWindowPalette.');
+const PageStateContext = createContext<PageState | null>(null);
+
+/**
+ * Whether the command palette and Settings are open. It is held above the windows of a page, so either one opened in
+ * the window drawn while the project loads stays open in the window that replaces it.
+ */
+export function ProjectWindowPage({ children }: { children: ReactNode }) {
+  const [paletteScope, setPaletteScope] = useState<PaletteScope | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const state = useMemo(() => ({ paletteScope, setPaletteScope, settingsOpen, setSettingsOpen }), [paletteScope, settingsOpen]);
+  return <PageStateContext.Provider value={state}>{children}</PageStateContext.Provider>;
+}
+
+function usePageState() {
+  const state = useContext(PageStateContext);
+  if (!state) throw new Error('A ProjectWindow is drawn outside ProjectWindowPage.');
   return state;
 }
 
 export function ProjectWindow({
-  state, onStateChange, projectName, saveStatus, views, pins, renderView, map, mapDrawer, compactMap,
+  state, stateEdited = true, onStateChange, projectName, saveStatus, views, pins, renderView, map, mapDrawer, compactMap,
   onBack, onForward, commands, mapCommands, focusRequest, variant, overlay, clock, shelf, failure, problems, activity,
   projectSettings,
 }: ProjectWindowProps) {
@@ -184,8 +197,9 @@ export function ProjectWindow({
   const { ref: panel, width, height } = useElementSize<HTMLElement>();
   const { ref: shelfBox, height: shelfHeight } = useElementSize<HTMLDivElement>();
   const [preview, setPreview] = useState<ProjectWindowSizePreview>({});
-  const [requestedFocus, setRequestedFocus] = useState<{ region: WindowRegion }>();
-  const [paletteScope, setPaletteScope] = usePaletteState();
+  const { paletteScope, setPaletteScope, settingsOpen, setSettingsOpen } = usePageState();
+  const [requestedFocus, setRequestedFocus] = useState<{ region: WindowRegion } | undefined>(
+    settingsOpen && paletteScope === null ? { region: 'settings' } : undefined);
   const settingsRegion = useRef<HTMLElement>(null);
   const mapSection = useRef<HTMLElement>(null);
   const divider = useRef<HTMLDivElement>(null);
@@ -236,12 +250,16 @@ export function ProjectWindow({
     ? (slot === focusedSlot ? fit.primarySize : fit.secondary.size)
     : slot === 'primary' ? fit.primarySize : fit.secondary.size;
 
-  // Settings covers what the main area showed when it opened, and closes once a gesture shows something else there.
-  const shown = JSON.stringify([mode, primaryView, secondaryView, focusedSlot,
+  // Settings closes once a gesture shows something else in the main area. What loading changes there, the saved
+  // arrangement or the views a plan offers, leaves it open.
+  const shown = JSON.stringify([state.stepId, state.mode, state.primaryView, state.secondaryView, state.focusedSlot,
     state.mapDrawerOpen, state.detailsDrawerOpen, state.inspectorOpen]);
-  const [settingsOver, setSettingsOver] = useState<string | null>(null);
-  if (settingsOver !== null && settingsOver !== shown) setSettingsOver(null);
-  const settingsOpen = settingsOver !== null;
+  const lastShown = useRef(shown);
+  useLayoutEffect(() => {
+    if (lastShown.current === shown) return;
+    lastShown.current = shown;
+    if (stateEdited) setSettingsOpen(false);
+  }, [shown, stateEdited, setSettingsOpen]);
 
   useLayoutEffect(() => {
     [mapSection, divider, detailsSection].forEach(({ current }) => { current!.inert = settingsOpen; });
@@ -249,7 +267,7 @@ export function ProjectWindow({
 
   function toggleSettings() {
     if (!settingsOpen) {
-      setSettingsOver(shown);
+      setSettingsOpen(true);
       moveFocus('settings');
       return;
     }
@@ -258,7 +276,7 @@ export function ProjectWindow({
 
   function closeSettings() {
     if (settingsRegion.current?.contains(document.activeElement)) moveFocus(detailsVisible ? focusedSlot : 'map');
-    setSettingsOver(null);
+    setSettingsOpen(false);
   }
 
   useLayoutEffect(() => {
@@ -301,7 +319,7 @@ export function ProjectWindow({
   }, [onStateChange]);
 
   function activateView(view: ProjectWindowView) {
-    setSettingsOver(null);
+    setSettingsOpen(false);
     onStateChange((previous) => showProjectWindowView(previous, view, focusedSlot));
     moveFocus(focusedSlot);
   }
@@ -353,8 +371,8 @@ export function ProjectWindow({
       moveFocus(target === 'details' ? focusedSlot : 'map');
     }, { enabled: target === 'map' || availableViews.length > 0 }),
   }));
-  const back = bindStudioCommand('back', () => { setSettingsOver(null); onBack?.(); }, { enabled: !!onBack });
-  const forward = bindStudioCommand('forward', () => { setSettingsOver(null); onForward?.(); }, { enabled: !!onForward });
+  const back = bindStudioCommand('back', () => { setSettingsOpen(false); onBack?.(); }, { enabled: !!onBack });
+  const forward = bindStudioCommand('forward', () => { setSettingsOpen(false); onForward?.(); }, { enabled: !!onForward });
   const steps = bindStudioCommand('showSteps', () => {
     onStateChange((previous) => ({
       ...previous, mode: previous.mode === 'details' ? 'both' : previous.mode, mapDrawerOpen: !mapDrawerVisible,

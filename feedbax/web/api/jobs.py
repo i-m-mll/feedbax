@@ -139,13 +139,24 @@ class _Sent(Response):
         return sent_json(content).encode()
 
 
+type _HeldParts = Annotated[str | None, Query(pattern=r"^[0-9]+(,[0-9]+)*$")]
+"""The numbers of the parts the reader holds (``StudioPlanStepPart.part``), which it is sent what differs from."""
+
+
+def _held(parts: str | None) -> frozenset[int]:
+    return frozenset(map(int, parts.split(","))) if parts is not None else frozenset()
+
+
 @router.get("/projects/{project_id}/train-runs", response_model=StudioSavedTrainRuns)
-def saved_train_runs(project_id: ProjectName, revision: Sha256, request: Request, response: Response) -> _Sent:
+def saved_train_runs(
+    project_id: ProjectName, revision: Sha256, request: Request, response: Response, held: _HeldParts = None,
+    start: bool = True,
+) -> _Sent:
     """At once, each step's latest checked statuses and the others pending; starts a check whose steps arrive as
-    ``plan_step_checked`` events."""
-    return _Sent(_project_response(
-        response, lambda: request.app.state.project_plan.check(project_id, revision=revision),
-    ), headers=dict(response.headers))
+    ``plan_step_checked`` events, unless one has been and ``start`` is false."""
+    return _Sent(_project_response(response, lambda: request.app.state.project_plan.check(
+        project_id, revision=revision, held=_held(held), start=start,
+    )), headers=dict(response.headers))
 
 
 @router.get("/projects/{project_id}/jobs/{job_id}/stopped-checkpoint")
@@ -158,9 +169,11 @@ def stopped_checkpoint(
 
 
 @router.get("/projects/{project_id}/plan-structure", response_model=StudioPlanStructure)
-def plan_structure(project_id: ProjectName, revision: Sha256, request: Request, response: Response) -> _Sent:
+def plan_structure(
+    project_id: ProjectName, revision: Sha256, request: Request, response: Response, held: _HeldParts = None,
+) -> _Sent:
     return _Sent(_project_response(
-        response, lambda: request.app.state.project_plan.structure(project_id, revision=revision),
+        response, lambda: request.app.state.project_plan.structure(project_id, revision=revision, held=_held(held)),
     ), headers=dict(response.headers))
 
 

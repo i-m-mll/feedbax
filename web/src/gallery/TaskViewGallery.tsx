@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Shelf, type ShelfRow } from '@/components/timeline/Shelf';
 import { batchRows, nominalRows, trialRows, type ShelfTask } from '@/features/projectFolder/task/shelfRows';
-import { ProjectWindow, ProjectWindowPalette } from '@/features/projectWindow/ProjectWindow';
+import { ProjectWindow, ProjectWindowPage } from '@/features/projectWindow/ProjectWindow';
 import { useDrawerSections } from '@/features/projectWindow/DrawerForms';
 import { defaultProjectWindowState, type ProjectWindowState } from '@/features/projectWindow/projectWindowState';
 import { TaskInspector } from '@/features/projectFolder/task/TaskInspector';
@@ -148,7 +148,7 @@ function TaskWindow() {
     duplicate: async () => key,
     rename: () => undefined,
   };
-  return <ProjectWindowPalette>
+  return <ProjectWindowPage>
     <div className="h-screen">
       <ProjectWindow state={state} onStateChange={setState} projectName="Reaching"
         views={{ available: ['runs', 'model', 'task', 'objective', 'training'], absent: {} }}
@@ -185,7 +185,7 @@ function TaskWindow() {
           inspector: view.kind === 'document' ? <TaskInspector view={view} selected={selected} /> : undefined,
         }} />
     </div>
-  </ProjectWindowPalette>;
+  </ProjectWindowPage>;
 }
 
 function Frame({ name, children, className }: { name: string; children: ReactNode; className?: string }) {

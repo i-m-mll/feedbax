@@ -264,7 +264,10 @@ def scope_problems(site: Site, path: NodePath = ()) -> tuple[Problem, ...]:
     return tuple(problems)
 
 
-RESERVED_NAMES = frozenset({"time", "t", "T", "u", "i"})
+CONSTANTS = frozenset({"pi"})
+"""The functions of no argument that are written as a bare name. No document declares one of these names, and a name
+spelled like one, such as a Model output's, is written quoted."""
+RESERVED_NAMES = frozenset({"time", "t", "T", "u", "i"}) | CONSTANTS
 
 
 def children(node: Expression) -> tuple[tuple[NodePath, Expression], ...]:

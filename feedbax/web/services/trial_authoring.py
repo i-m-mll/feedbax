@@ -333,14 +333,16 @@ def _unpaired_objective_sites(documents, signals, *, variables=None) -> dict[tup
         *variables,
         *signals,
     )
-    weight_names = (*names, *(
+    t, *progress = (
         ScopedValue(id=name, name=name, type=ValueType(base=ValueBase.REAL), level=Level.STEP)
         for name in ("t", "T", "u")
-    ))
+    )
+    measure_names = (*names, t)
+    weight_names = (*measure_names, *progress)
     sites: dict[tuple[str | int, ...], Site] = {}
     for term in documents.objective.terms:
         path = ("objective", "terms", term.id)
-        sites[(*path, "measure")] = Site(expected=term.measure_type, names=names, finest=Level.STEP)
+        sites[(*path, "measure")] = Site(expected=term.measure_type, names=measure_names, finest=Level.STEP)
         sites[(*path, "weight")] = Site(expected=ValueType(base=ValueBase.REAL), names=weight_names, finest=Level.STEP)
         sites.update({(*path, "window", *at): site for at, site in window_offset_sites(term.window, names).items()})
     return sites
