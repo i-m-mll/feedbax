@@ -24,6 +24,7 @@ from tests.support.hang import HANG_SECONDS
 import pytest
 
 from tests.support.host import HELD_UNTIL_STOPPED, run_job, stream_start, wait_until
+from tests.support.host_rows import job_rows
 
 
 class _ReplacedJobs:
@@ -41,8 +42,7 @@ class _ReplacedJobs:
             store = Store(self.path)
             with store.db:
                 for job in jobs:
-                    store.db.execute(
-                        "INSERT INTO jobs(id, project, request, launch, slot, data) VALUES (?, 'p', ?, '{}', 'compute', '{}')",
+                    job_rows(store.db).execute("INSERT INTO job_rows(id, project, request, launch, slot, data) VALUES (?, 'p', ?, '{}', 'compute', '{}')",
                         (job, f"train:{job}"),
                     )
                     store.db.execute(
@@ -203,7 +203,7 @@ def test_an_unreadable_record_is_listed_only_for_its_own_project(local_host, tmp
     sleep = HELD_UNTIL_STOPPED
     with TestClient(create_app(projects_dir=tmp_path / "projects")) as studio:
         client = studio.app.state.job_service.host
-        invalid = replace(_studio_job("invalid", "a", sleep), request="unknown-kind")
+        invalid = replace(_studio_job("invalid", "a", sleep), requests={"unknown-kind": "kept"})
         _admit(client, "invalid", invalid, _studio_job("readable", "a", sleep), _studio_job("first", "b", sleep))
 
         def read(project):

@@ -11,6 +11,7 @@ from typing import Any, NamedTuple
 from feedbax.host.store import Store
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from tests.support.host import vm_steps
+from tests.support.host_rows import job_rows
 
 PROJECT = "probe"
 PRODUCER = "evaluate:producer"
@@ -51,8 +52,7 @@ def open_requests(directory: Path, *, readers: int, ended: int, held: int = 20) 
     jobs += [(f"ended-{n}", f"evaluate:ended-{n}", "succeeded") for n in range(ended)]
     store = Store(directory / "host.sqlite")
     with store.db as db:
-        db.executemany(
-            """INSERT INTO jobs(id, project, request, launch, slot, data, state, store_id, submitted_at_ms, ended_at_ms, outcome)
+        job_rows(db).executemany("""INSERT INTO job_rows(id, project, request, launch, slot, data, state, store_id, submitted_at_ms, ended_at_ms, outcome)
                VALUES (?, ?, ?, ?, 'compute', ?, ?, ?, 1, ?, ?)""",
             [
                 (

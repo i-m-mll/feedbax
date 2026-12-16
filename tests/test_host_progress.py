@@ -182,6 +182,7 @@ def test_the_ladder_reads_a_trains_progress_in_updates_as_the_one_record(tmp_pat
     path = tmp_path / "host.sqlite"
     old = json.dumps({"completed_updates": 3, "total_updates": 12, "metrics": {"loss": 1.0}})
     store = Store(path)
+    store.db.execute("ALTER TABLE jobs ADD COLUMN request TEXT")
     store.db.execute(
         "INSERT INTO jobs (id, project, request, launch, slot, data, state, progress) VALUES (?,?,?,?,?,?,?,?)",
         ("stopped", "project", "train:request", "{}", "compute", "{}", "stopped", old),

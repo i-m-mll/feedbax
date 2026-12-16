@@ -31,6 +31,7 @@ from tests.support.saved_project import save_project
 from tests.support.host import evaluation_points, job_row, restart, token, wait_until, stream_start
 from tests.support.saved_update_series import definition
 from tests.support.host import no_guards, resume
+from tests.support.host_rows import job_rows
 
 
 @pytest.mark.real_process(
@@ -308,8 +309,7 @@ def test_lost_pinned_continuation_does_not_wait_for_a_sibling(tmp_path, monkeypa
             ("sibling", "train:request", resume_launch, "queued", "parent", None),
             ("evaluate", "evaluate:request", evaluate_launch, "queued", None, None),
         ):
-            store.db.execute(
-                """INSERT INTO jobs(id,project,request,launch,slot,data,state,continues,checkpoint,delivery)
+            job_rows(store.db).execute("""INSERT INTO job_rows(id,project,request,launch,slot,data,state,continues,checkpoint,delivery)
                    VALUES (?, 'project', ?, ?, 'compute', ?, ?, ?, ?, ?)""",
                 (job, request, dump(launch), dump({"placement": "live"} if job == "evaluate" else {}),
                  state, parent, dump(pointer) if pointer else None, int(state != "queued")),

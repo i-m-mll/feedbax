@@ -4,7 +4,7 @@ import json
 import re
 import sqlite3
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple, assert_never
@@ -20,7 +20,7 @@ from feedbax.contracts.effective_success import (
 )
 from feedbax.contracts.jobs import (
     CheckpointsNotSaved, DependencyEnded, InputDamaged, JobFailure, MetricMissing, NoResumableCheckpoint,
-    ProducerUnassigned, PublicationFailed, ServiceStopped, host_defect, job_failed,
+    ProducerUnassigned, PublicationFailed, RequestOutcome, ServiceStopped, Unanswered, host_defect, job_failed,
 )
 from feedbax.contracts.refusal import (
     AdmissionChanged, AdmittedElsewhere, AttemptAlreadyRunning, CheckpointUnavailable, CheckpointUnreadable, CollectedAttemptUnreadable,
@@ -35,6 +35,7 @@ from feedbax.contracts.request_refs import (
 )
 from feedbax.contracts.validation_placement import ValidationPlacement
 from feedbax.host import ladder, live_evaluate
+from feedbax.host.job_requests import JOB, requests_column, sole_request
 from feedbax.persistence.best_selection import Ranked, Waiting, rank_best
 from feedbax.persistence.checkpoint_selection import CheckpointSelection, selector_sha256, verify_selected_publication
 from feedbax.persistence.outputs import launch_checkpoint
@@ -62,6 +63,7 @@ from feedbax.host.records import HeldTotals, TerminalReuse
 from feedbax.persistence.store_damage import Unreadable, inspect_without_recording, opening
 
 if TYPE_CHECKING:
+    from feedbax.host.light_jobs import LightOperation
     from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
     from feedbax.contracts.effective_success import Success
 
@@ -95,7 +97,6 @@ CREATE TABLE jobs (
     seq INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
     project TEXT NOT NULL,
-    request TEXT NOT NULL,
     launch TEXT NOT NULL,
     slot TEXT NOT NULL,
     continues TEXT REFERENCES jobs(id),
@@ -129,15 +130,10 @@ CREATE INDEX jobs_by_state ON jobs(state, slot, seq);
 CREATE INDEX jobs_by_continues ON jobs(continues, seq);
 CREATE INDEX jobs_by_collected_resume ON jobs(json_extract(launch, '$.payload.collected_resume'))
 WHERE json_extract(launch, '$.payload.collected_resume') IS NOT NULL;
-CREATE INDEX jobs_by_request ON jobs(request, seq);
 CREATE INDEX jobs_by_run_key ON jobs(json_extract(data, '$.run_key'));
-CREATE INDEX jobs_by_store ON jobs(store_id, request, state, seq);
 CREATE INDEX jobs_by_store_state ON jobs(store_id, state);
 CREATE INDEX jobs_ready ON jobs(slot, seq) WHERE state='queued' AND unsatisfied_edges=0;
-CREATE UNIQUE INDEX one_live_job_by_store ON jobs(store_id, request)
-WHERE state IN {LIVE} AND store_id IS NOT NULL AND NOT preexisting_collision;
-CREATE UNIQUE INDEX one_live_job_by_project ON jobs(project, request)
-WHERE state IN {LIVE} AND store_id IS NULL;
+{ladder.JOB_REQUESTS.strip()}
 CREATE TABLE edges (
     job TEXT NOT NULL REFERENCES jobs(id),
     parent TEXT NOT NULL,
@@ -269,6 +265,7 @@ def dependency_ended(prerequisite: str) -> dict:
 
 
 _FAILURE: TypeAdapter[JobFailure] = TypeAdapter(JobFailure)
+_REQUEST_OUTCOME: TypeAdapter[RequestOutcome] = TypeAdapter(RequestOutcome)
 _ENDED_WITHOUT_CHECKPOINTS = frozenset({"no_resumable_checkpoint", "checkpoints_not_saved"})
 """The failures of a live Evaluate whose Train ended without what it reads, which interrupt it rather than block it."""
 
@@ -322,7 +319,8 @@ def jobs_written_to_store(database: Path, store_id: str, *, since: float | None,
     try:
         ladder.require_current(connection)
         rows = connection.execute(
-            "SELECT id, request, state, submitted_at_ms FROM jobs WHERE store_id=? ORDER BY seq",
+            """SELECT jobs.id, r.request, jobs.state, jobs.submitted_at_ms FROM jobs JOIN job_requests r ON r.job = jobs.id
+               WHERE jobs.store_id=? ORDER BY jobs.seq, r.request""",
             (store_id,),
         ).fetchall()
     finally:
@@ -411,6 +409,24 @@ def _checkpoint_source(attempt: str, request: str, completed_updates: int) -> di
     return {"job_id": attempt, "request_id": request, "completed_updates": completed_updates}
 
 
+def _makes_not_kept(payload: str) -> bool:
+    """SQL: whether the launch payload ``payload`` makes an output it does not keep, in any of its operations."""
+    decoded = json.loads(payload)
+    return any(
+        makes_not_kept(produces) for produces in (
+            [operation["produces"] for operation in decoded["operations"]] if "operations" in decoded
+            else [decoded.get("produces") or {}]
+        )
+    )
+
+
+def _light_operation(payload: dict, request: str) -> "LightOperation":
+    """The operation of the light launch ``payload`` that answers ``request``."""
+    from feedbax.host.light_jobs import LightDelivery
+
+    return LightDelivery.model_validate(payload).operation(request)
+
+
 def _train_launch(row: sqlite3.Row) -> "BoundStudioTrainingJobInput":
     from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
 
@@ -460,7 +476,7 @@ def _pending_checkpoint(attempt: sqlite3.Row, boundary: dict | None, absent: Seq
     next_update = min((update for update in absent if update > published and update in saved), default=None)
     return {
         "producer_job_id": attempt["id"],
-        "producer_request_id": attempt["request"],
+        "producer_request_id": sole_request(attempt),
         "state": "resumable" if recovering else state,
         "next_update": next_update,
         "recovery_update": recovery_update if recovering else None,
@@ -481,10 +497,7 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("PRAGMA foreign_keys=ON")
-        self.db.create_function(
-            "makes_not_kept", 1, lambda produces: produces is not None and makes_not_kept(json.loads(produces)),
-            deterministic=True,
-        )
+        self.db.create_function("makes_not_kept", 1, _makes_not_kept, deterministic=True)
         ladder.prepare(self.db, SCHEMA)
         self.deferred = DeferredAdmissions(self)
         self.held = HeldOutputs(self.db, path.parent / HELD_DIRECTORY)
@@ -602,8 +615,8 @@ class Store:
                FROM json_each(?) c CROSS JOIN jobs j INDEXED BY jobs_by_run_key
                  ON json_extract(j.data, '$.run_key') = json_extract(c.value, '$[0]')
                WHERE j.project=? AND json_extract(j.data, '$.manifest_root')=?
-                 AND (coalesce(json_extract(c.value, '$[1]'), j.request) = j.request)
-                     != (json_extract(c.value, '$[2]') = j.request)
+                 AND (json_extract(c.value, '$[1]') IS NULL OR EXISTS (SELECT 1 FROM job_requests r WHERE r.job = j.id AND r.request = json_extract(c.value, '$[1]')))
+                     != EXISTS (SELECT 1 FROM job_requests r WHERE r.job = j.id AND r.request = json_extract(c.value, '$[2]'))
                ORDER BY j.seq""",
             (dump([list(row) for row in changed]), project, root),
         ).fetchall()
@@ -639,7 +652,8 @@ class Store:
             """INSERT OR IGNORE INTO attempt_addresses(project, root, address, job)
                SELECT ?, ?, json_extract(c.value, '$[0]'), j.id
                FROM json_each(?) c JOIN jobs j ON j.id = json_extract(c.value, '$[1]')
-               WHERE j.project=? AND j.request = json_extract(c.value, '$[2]') AND json_extract(j.data, '$.manifest_root')=?""",
+               WHERE j.project=? AND EXISTS (SELECT 1 FROM job_requests r WHERE r.job = j.id AND r.request = json_extract(c.value, '$[2]'))
+                 AND json_extract(j.data, '$.manifest_root')=?""",
             (project, root, dump(candidates), project, root),
         )
 
@@ -673,12 +687,18 @@ class Store:
             else ("store_id IS NULL AND project=?", project)
         )
         return self.db.execute(
-            f"SELECT * FROM jobs WHERE {scope} AND request=? AND state IN {LIVE} ORDER BY seq LIMIT 1",
-            (identity, request),
+            f"""SELECT {JOB} FROM job_requests r INDEXED BY job_requests_by_request CROSS JOIN jobs ON jobs.id = r.job
+                WHERE r.request=? AND {scope} AND state IN {LIVE} ORDER BY seq LIMIT 1""",
+            (request, identity),
         ).fetchone()
 
     def get(self, job_id: str) -> sqlite3.Row | None:
-        return self.db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        """The row of the job ``job_id``, with the requests it answers."""
+        return self.db.execute(f"SELECT {JOB} FROM jobs WHERE id=?", (job_id,)).fetchone()
+
+    def requests(self, job_id: str) -> dict[str, sqlite3.Row]:
+        """What the job ``job_id`` answers: each request's row of `job_requests`."""
+        return {row["request"]: row for row in self.db.execute("SELECT * FROM job_requests WHERE job=?", (job_id,))}
 
     def append(self, row: sqlite3.Row, kind: str, data: dict, now: float | None = None) -> int:
         """Append an event of `kind` about the job of `row`, and return its cursor."""
@@ -687,10 +707,13 @@ class Store:
             (row["id"], row["project"], kind, dump(data), time.time() if now is None else now),
         ).lastrowid
 
-    def finished(self, row: sqlite3.Row, outcome: dict, *, settled: bool = False) -> None:
-        """End the job of `row` with `outcome`, unless it has ended, and block the queued jobs it can no longer
-        satisfy. `settled` when its worker reported the outcome, having written what it leaves in the Store."""
-        if self._finish(row, outcome, settled=settled):
+    def finished(
+        self, row: sqlite3.Row, outcome: dict, *, settled: bool = False, answers: Mapping[str, dict] = {},
+    ) -> None:
+        """End the job of `row` with `outcome`, and each request in ``answers`` with its own, unless the job has ended,
+        and block the queued jobs it can no longer satisfy. `settled` when its worker reported the outcome, having
+        written what it leaves in the Store."""
+        if self._finish(row, outcome, settled=settled, answers=answers):
             self._block_dependents(row["id"], completions=False)
 
     def _block_dependents(self, ended: str, *, completions: bool) -> None:
@@ -701,14 +724,16 @@ class Store:
         while pending:
             parent, through_completions = pending.pop()
             waiting = self.db.execute(
-                f"""SELECT DISTINCT jobs.* FROM edges JOIN jobs ON jobs.id=edges.job
+                f"""SELECT DISTINCT {JOB} FROM edges JOIN jobs ON jobs.id=edges.job
                     WHERE edges.parent=? AND NOT edges.satisfied AND jobs.state='queued'
                     {"" if through_completions else "AND NOT edges.authenticated_completion"}""",
                 (parent,),
             ).fetchall()
             pending.extend((row["id"], True) for row in waiting if self._finish(row, dependency_ended(parent)))
 
-    def _finish(self, row: sqlite3.Row, outcome: dict, *, settled: bool = False) -> bool:
+    def _finish(
+        self, row: sqlite3.Row, outcome: dict, *, settled: bool = False, answers: Mapping[str, dict] = {},
+    ) -> bool:
         if "error" in outcome:
             _FAILURE.validate_python(outcome["error"])
         checkpoint = outcome.get("checkpoint")
@@ -729,6 +754,10 @@ class Store:
         )
         if not updated.rowcount:
             return False
+        self.db.executemany(
+            "UPDATE job_requests SET outcome=? WHERE job=? AND request=?",
+            [(dump(answer), row["id"], request) for request, answer in answers.items()],
+        )
         self.held.changed = True
         if isinstance(error := outcome.get("error"), dict) and error.get("code") == "output_not_kept":
             self.held.drop_gone(row["store_id"], error["producer"], error["outputs"])
@@ -823,9 +852,9 @@ class Store:
             outcome = dict(data)
             settled = "signal" not in outcome and "exit" not in outcome
             published = self._publishes(row)
-            if not published:
-                outcome.pop("store_success", None)
-                outcome.pop("differs", None)
+            reported = outcome.pop("requests", None)
+            bound = outcome.pop("bound_inputs_sha256", None)
+            answers: dict[str, dict] = {}
             if "error" in outcome:
                 outcome["error"] = _worker_failure(outcome["error"], f"the end of job {row['id']}")
             if row["event_error"] and outcome["outcome"] == "succeeded":
@@ -835,16 +864,21 @@ class Store:
                 outcome.pop("error", None)
             elif row["stop_mode"] == "interrupt" and outcome["outcome"] == "interrupted":
                 outcome["error"] = ServiceStopped().model_dump(mode="json")
-            if outcome["outcome"] == "succeeded" and published:
+            if published and reported is not None and outcome["outcome"] in ("succeeded", "failed"):
                 try:
-                    outcome = self._accept_published(row, outcome)
+                    answers = self._accept_published(row, outcome, reported, bound)
                 except (ValueError, KeyError, TypeError, OSError) as error:
                     outcome = {
                         "outcome": "failed", "receipt": outcome.get("receipt"),
                         "error": _publication_failure(error, f"accepting the result of job {job_id}"),
-                    }
-            self.finished(row, outcome, settled=settled)
-            if "store_success" in outcome and self._is_managed_launch(row, TRAINING_ENTRYPOINT):
+                    } if outcome["outcome"] == "succeeded" else outcome
+                else:
+                    if outcome["outcome"] == "succeeded" and (
+                        failed := next((answer["error"] for answer in answers.values() if "error" in answer), None)
+                    ) is not None:
+                        outcome |= {"outcome": "failed", "error": failed}
+            self.finished(row, outcome, settled=settled, answers=answers)
+            if outcome["outcome"] == "succeeded" and answers and self._is_managed_launch(row, TRAINING_ENTRYPOINT):
                 # The receipt's metric history holds what these rows copied, up to its last update. A venue's Host
                 # publishes to the venue's Store, which the page reads only after collection, and its database ends
                 # with its machine: its rows are the only live record until then.
@@ -863,21 +897,34 @@ class Store:
             or json.loads(row["launch"])["warm_entrypoint"] == LIGHT_ENTRYPOINT
         )
 
-    def _accept_published(self, row: sqlite3.Row, outcome: dict) -> dict:
-        """The outcome of a success its worker wrote to the Store, once it names the inputs the Host bound for it, with
-        the outputs the Store does not keep held from the job's scratch. It reads nothing of the Store."""
-        ContentObjectRef.model_validate(outcome["store_success"])
-        if outcome.pop("bound_inputs_sha256", None) != row["bound_inputs_sha256"]:
+    def _accept_published(self, row: sqlite3.Row, outcome: dict, reported: object, bound: object) -> dict[str, dict]:
+        """The outcome of each request of a job whose worker wrote its result to the Store, as `job_requests` records
+        it, once the result names an outcome for exactly the requests the job answers and the inputs the Host bound for
+        it, with the outputs the Store does not keep held from the job's scratch. It reads nothing of the Store."""
+        if bound != row["bound_inputs_sha256"]:
             raise ValueError("The job's result names inputs other than those the Host bound for it.")
-        if self._is_managed_launch(row, TRAINING_ENTRYPOINT):
+        if not isinstance(reported, dict) or set(reported) != set(self.requests(row["id"])):
+            raise ValueError("The job's result does not state an outcome for each request it answers.")
+        outcomes = {request: _REQUEST_OUTCOME.validate_python(value) for request, value in reported.items()}
+        if outcome["outcome"] == "succeeded" and self._is_managed_launch(row, TRAINING_ENTRYPOINT):
             self._completion_matches(row, outcome)
-        for held in outcome.pop("held", ()):
-            assert self.scratch is not None
-            self.held.install(
-                row["store_id"], row["request"], held["role"], held["name"], row["id"],
-                self.scratch(row) / content_object_relative_path(held["sha256"]), held["sha256"], held["size"],
-            )
-        return outcome
+        answers = {}
+        for request, answer in outcomes.items():
+            if isinstance(answer, Unanswered):
+                answers[request] = {"error": _FAILURE.dump_python(answer.error, mode="json", by_alias=True)}
+                continue
+            for held in answer.held:
+                assert self.scratch is not None
+                self.held.install(
+                    row["store_id"], request, held.role, held.name, row["id"],
+                    self.scratch(row) / content_object_relative_path(held.sha256), held.sha256, held.size,
+                )
+            answers[request] = {
+                **({"receipt": answer.receipt.model_dump(mode="json")} if answer.receipt is not None else {}),
+                **({"held": [f"{held.role}/{held.name}" for held in answer.held]} if answer.held else {}),
+                **({"differs": list(answer.differs)} if answer.differs else {}),
+            }
+        return answers
 
     def _settle_train(self, row: sqlite3.Row, *, succeeded: bool) -> None:
         """What a Train's worker leaves in the Store when it reports its end, for one that did not: its staged evidence
@@ -903,11 +950,8 @@ class Store:
         from feedbax.host.light_jobs import LightDelivery
 
         delivery = LightDelivery.model_validate(launch["payload"])
-        root, request = delivery.manifest_root, delivery.request
-        if (
-            delivery.project_id != project or request.id != request_id
-            or not root.is_absolute() or root.resolve() != root
-        ):
+        root, request = delivery.manifest_root, delivery.operation(request_id).request
+        if delivery.project_id != project or not root.is_absolute() or root.resolve() != root:
             raise ValueError("Light launch differs from its admitted project, Store or request.")
         view = Store._success_view(root)
         decoded = view.read_request(request)
@@ -923,9 +967,9 @@ class Store:
             parent = aliases.get(edge["job_id"], edge["job_id"])
             source = self.get(parent)
             rows.append(EdgeRow(
-                parent, source["request"] if source is not None else parent, edge.get("authenticated_completion", False),
+                parent, sole_request(source) if source is not None else parent, edge.get("authenticated_completion", False),
             ))
-        return inputs_of(job["request"], job["launch"], rows)
+        return inputs_of(sole_request(job), job["launch"], rows)
 
     def _authenticate_pins(self, inputs: JobInputs, payload: dict) -> "Success | None":
         """Authenticate each pin by what it selects, and each exclusion, against the job's Store; returns the
@@ -1084,11 +1128,11 @@ class Store:
         store_id = self._success_view(root).store.read_store_id()
         for parent_id in parents:
             source = self.get(parent_id)
-            if source is None or source["request"] in seen:
+            if source is None or sole_request(source) in seen:
                 raise ValueError("Light dependency is missing or repeated.")
-            if not self._shares_scope(source, project, store_id) or source["request"] not in expected:
+            if not self._shares_scope(source, project, store_id) or sole_request(source) not in expected:
                 raise ValueError("Light dependency differs from its canonical producer or Store.")
-            seen.add(source["request"])
+            seen.add(sole_request(source))
             rows.append(source)
         if seen != expected:
             raise ValueError("Light dependencies do not cover exactly the canonical producer requests.")
@@ -1101,29 +1145,32 @@ class Store:
 
         return SuccessView(ImmutableArtifactBlobProvider(root))
 
-    def _light_receipt(self, view, source: sqlite3.Row) -> list[str | int]:
+    def _light_receipt(self, view, source: sqlite3.Row, request: str) -> list[str | int]:
         if source["state"] != "succeeded":
             raise ValueError("The exact light producer did not succeed.")
         self._require_completion_store(source, view.store.root)
-        outcome = json.loads(source["outcome"])
-        ref = ContentObjectRef.model_validate(outcome.get("store_success"))
+        answer = self.requests(source["id"]).get(request)
+        if answer is None or answer["outcome"] is None:
+            raise ValueError("The exact light producer did not answer the request its reader names.")
+        ref = ContentObjectRef.model_validate(json.loads(answer["outcome"]).get("receipt"))
         receipt = view.read_receipt(ref)
-        if receipt.attempt != source["id"] or receipt.request.id != source["request"]:
+        if receipt.attempt != source["id"] or receipt.request.id != request:
             raise ValueError("Accepted origin differs from its exact Store receipt.")
         return ref.model_dump(mode="json")
 
-    def _light_result(self, view, source: sqlite3.Row) -> list[str | int]:
-        """The receipt of the result `source` stands for: a reservation's when it was reused, else its own."""
+    def _light_result(self, view, source: sqlite3.Row, request: str) -> list[str | int]:
+        """The receipt of the result of ``request`` that the job `source` stands for: a reservation's when it was
+        reused, else its own."""
         if (ref := self.deferred.retained_receipt(source)) is None:
-            return self._light_receipt(view, source)
-        if view.read_receipt(ref).request.id != source["request"]:
+            return self._light_receipt(view, source, request)
+        if view.read_receipt(ref).request.id != request:
             raise ValueError("The retained receipt names a different request.")
         return ref.model_dump(mode="json")
 
     def inputs(self, row: sqlite3.Row) -> JobInputs:
         """The job's inputs, from its launch and its edges."""
         try:
-            return job_inputs(self.db, row["id"], row["request"], json.loads(row["launch"]))
+            return job_inputs(self.db, row["id"], sole_request(row), json.loads(row["launch"]))
         except (ValueError, TypeError, KeyError) as error:
             raise CompletionFileError(str(error)) from error
 
@@ -1158,7 +1205,7 @@ class Store:
                     raise ValueError("An input's producer is missing or in another Store.")
                 if source["state"] == "not_chosen":
                     return ExcludedProduct.model_validate(json.loads(source["outcome"])["excluded_product"])
-                return ContentObjectRef.model_validate(self._light_result(view, source))
+                return ContentObjectRef.model_validate(self._light_result(view, source, producer))
             case _:
                 return pinned_origin(item)
 
@@ -1193,14 +1240,14 @@ class Store:
                             return Pinned(producer, Start(store_train_start(view, selection.subject, reference)))
                     return Pinned(producer, selection)
                 case Edge(producer, job) if inputs.kind == "evaluate":
-                    synthesized = self._synthesized(row, job)
+                    synthesized = self._synthesized(row, job, producer)
                     return Pinned(producer, Synthesized(synthesized.receipt, synthesized.key))
                 case Edge(producer, job):
                     source = self.get(job)
                     view = self._success_view(payload["manifest_root"])
                     if source is None or not self._shares_scope(source, row["project"], view.store.read_store_id()):
                         raise ValueError("The job's Model input's producer is missing or in another Store.")
-                    return Pinned(producer, Synthesized(ContentObjectRef.model_validate(self._light_result(view, source))))
+                    return Pinned(producer, Synthesized(ContentObjectRef.model_validate(self._light_result(view, source, producer))))
                 case RankedInput(edges):
                     bound = [edge.bound for edge in edges if edge.bound is not None]
                     if len(bound) != 1:
@@ -1220,7 +1267,7 @@ class Store:
         except (ValueError, TypeError, KeyError, OSError) as error:
             raise CompletionFileError(str(error)) from error
 
-    def _synthesized(self, row: sqlite3.Row, job: str) -> SynthesizedSubjectBinding:
+    def _synthesized(self, row: sqlite3.Row, job: str, producer: str) -> SynthesizedSubjectBinding:
         """The Model an Evaluate reads from the Synthesize job ``job``: its result's receipt and the Model's key."""
         from feedbax.contracts.model_origin import ModelProductKey
 
@@ -1232,7 +1279,7 @@ class Store:
                 raise ValueError("The Synthesize is missing or in another Store.")
             variant, step, run = json.loads(json.loads(source["data"])["run_key"])
             return SynthesizedSubjectBinding(
-                receipt=ContentObjectRef.model_validate(self._light_result(view, source)), key=ModelProductKey(variant=variant, step=step, row=run),
+                receipt=ContentObjectRef.model_validate(self._light_result(view, source, producer)), key=ModelProductKey(variant=variant, step=step, row=run),
             )
         except (ValueError, TypeError, KeyError, OSError) as error:
             raise CompletionFileError(str(error)) from error
@@ -1246,8 +1293,8 @@ class Store:
         payload = launch["payload"]
         reads: dict[str, tuple[str, set[str]]] = {}
         if launch["warm_entrypoint"] == LIGHT_ENTRYPOINT:
-            items = payload.get("items", {})
-            for role, members in self._light_request(launch, row["project"], row["request"]).inputs.items():
+            items = _light_operation(payload, sole_request(row)).items
+            for role, members in self._light_request(launch, row["project"], sole_request(row)).inputs.items():
                 for member in members:
                     if (named := items.get(role, {}).get(member.key)) and isinstance(member.reference, ProductRef):
                         reads.setdefault(member.reference.request_id, (member.reference.role, set()))[1].update(named)
@@ -1279,13 +1326,13 @@ class Store:
         launch = json.loads(row["launch"])
         payload = launch["payload"]
         try:
-            decoded = self._light_request(launch, row["project"], row["request"])
+            decoded = self._light_request(launch, row["project"], sole_request(row))
             excluded = excluded_inputs(decoded, origins)
             for role, proofs in excluded.items():
                 members = decoded.inputs[role]
                 if len(members) != len(proofs):
                     continue
-                request = RequestObject.model_validate(payload["request"])
+                request = _light_operation(payload, sole_request(row)).request
                 proof = ExcludedProduct(request=request, cause=EmptyInputExclusion(role=role, members=proofs))
                 store = self._success_view(payload["manifest_root"]).store
                 exclusion_objects(store, proof, request.id)
@@ -1303,7 +1350,12 @@ class Store:
         if not JOB_ID.fullmatch(require_text(job.get("id"), "job id")):
             raise MalformedCall("Job id is not safe for a host path.")
         require_text(job.get("project"), "project")
-        require_text(job.get("request"), "request")
+        requests = job.get("requests")
+        if not isinstance(requests, dict) or not requests or any(
+            not isinstance(request, str) or not request or custody not in ("kept", "held", "drawn")
+            for request, custody in requests.items()
+        ):
+            raise MalformedCall("A job answers one or more requests, each with its custody.")
         if job.get("slot") not in ("light", "compute"):
             raise MalformedCall("Invalid slot.")
         launch = job["launch"]
@@ -1410,20 +1462,20 @@ class Store:
                             "reason": f"The exact upstream attempt {refused_parents[0]} was rejected.",
                         })
                         continue
-                    evaluate = job["request"].startswith("evaluate:") and canonical_request is not None
+                    evaluate = sole_request(job).startswith("evaluate:") and canonical_request is not None
                     input_path = "/inputs/subject" if evaluate else "/inputs/checkpoint"
                     if canonical_request is not None and not isinstance(canonical_request, dict):
                         raise MalformedCall("Invalid canonical request binding.")
                     if canonical_request is not None and (
                         payload.get("project_id"), payload.get("request_id")
-                    ) != (job["project"], job["request"]):
+                    ) != (job["project"], sole_request(job)):
                         raise MalformedCall("Canonical launch identity differs from its job.")
                     for edge in job["edges"]:
                         completion = edge.get("authenticated_completion", False)
                         if type(completion) is not bool or (completion and edge["publication"] is not None):
                             raise MalformedCall("Invalid authenticated completion edge.")
                     try:
-                        reader = launch_checkpoint(job["request"], payload)
+                        reader = launch_checkpoint(sole_request(job), payload)
                         selected = CheckpointSelection.of(reader[1], reader[0]) if reader is not None else None
                     except (OSError, ValueError, KeyError, TypeError) as exc:
                         raise Refused(unreadable(exc)) from exc
@@ -1468,7 +1520,7 @@ class Store:
                         source_payload = json.loads(source["launch"])["payload"]
                         if (
                             not self._shares_scope(source, job["project"], store_id)
-                            or source["request"] != checkpoint.get("request_id")
+                            or sole_request(source) != checkpoint.get("request_id")
                             or (store_id is None and source_payload.get("manifest_root") != payload.get("manifest_root"))
                             or source_payload.get("canonical_request") is None
                         ):
@@ -1515,7 +1567,7 @@ class Store:
                     ):
                         if self.continuation(attempt=continues) is not None:
                             raise Refused(RunAlreadyResumed())
-                    live = self._live_job(job["project"], job["request"], store_id)
+                    live = self._live_job(job["project"], sole_request(job), store_id)
                     matching = by_id if by_id is not None else live
                     different_target = matching is not None and (
                         attempt_target(json.loads(matching["data"]).get("target")) != target
@@ -1529,7 +1581,7 @@ class Store:
                     )
                     if by_id is not None:
                         if (
-                            (by_id["project"], by_id["request"]) != (job["project"], job["request"])
+                            (by_id["project"], sole_request(by_id)) != (job["project"], sole_request(job))
                             or not self._shares_scope(by_id, job["project"], store_id)
                         ):
                             raise MalformedCall("Job id already names a different request.")
@@ -1565,7 +1617,9 @@ class Store:
                         if force_execution:
                             self.deferred.execute(self.get(job_id), occupied=live_drivers)
                     else:
-                        self._require_admission_current(job, item["checked_through"])
+                        self._require_admission_current(
+                            job["project"], store_id, job["requests"], item["checked_through"],
+                        )
                         placement = None
                         followed = self._followed(inputs) if evaluate else None
                         if deferred_reuse is None and followed is not None and evaluate and selected is not None and selected.allows_gaps:
@@ -1604,8 +1658,8 @@ class Store:
                 self._bind_best(job_id, binding)
                 self.append(self.get(job_id), "dependency_bound", binding)
             for job in inserted:
-                record_reads(self.db, job["id"], job["request"], job["launch"])
-                forget_superseded(self.db, job["store_id"], job["request"])
+                record_reads(self.db, job["id"], sole_request(job), job["launch"])
+                forget_superseded(self.db, job["store_id"], sole_request(job))
             for job in inserted:
                 self._block_if_dependency_ended(job["id"])
             response = {"id": uuid4().hex, "token": token, "record": record, "items": results}
@@ -1618,11 +1672,15 @@ class Store:
     def insert_queued(self, job: dict) -> sqlite3.Row:
         now = time.time()
         self.db.execute(
-            "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, submitted_at_ms) VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT INTO jobs(id, project, store_id, launch, slot, data, submitted_at_ms) VALUES (?,?,?,?,?,?,?)",
             (
-                job["id"], job["project"], job["store_id"], job["request"], dump(job["launch"]), job["slot"],
+                job["id"], job["project"], job["store_id"], dump(job["launch"]), job["slot"],
                 dump(job["data"]), int(now * 1000),
             ),
+        )
+        self.db.executemany(
+            "INSERT INTO job_requests(job, request, custody) VALUES (?,?,?)",
+            [(job["id"], request, custody) for request, custody in sorted(job["requests"].items())],
         )
         row = self.get(job["id"])
         assert row is not None
@@ -1674,7 +1732,7 @@ class Store:
     def _requests_changed_after(self, cursor: int, project: str, store_id: str | None) -> frozenset[str]:
         """The requests of this project's or Store's jobs that have an event after `cursor`."""
         return frozenset(row[0] for row in self.db.execute(
-            """SELECT DISTINCT j.request FROM events e JOIN jobs j ON j.id=e.job
+            """SELECT DISTINCT r.request FROM events e CROSS JOIN jobs j ON j.id=e.job CROSS JOIN job_requests r ON r.job=j.id
                WHERE e.cursor>? AND (e.project=? OR j.store_id=?)""",
             (cursor, project, store_id),
         ))
@@ -1715,7 +1773,7 @@ class Store:
             difference = CurrentCheckpoints(self, view, project).compare(receipt, json.loads(row["launch"]))
             if difference is not None:
                 raise Refused(AdmissionChanged(detail=difference.detail))
-        self._require_admission_current({"project": project, "request": request, "store_id": store_id}, cursor)
+        self._require_admission_current(project, store_id, (request,), cursor)
 
     def _recheck_terminal_reuse(self, receipt, project: str, view, root: str, expected: TerminalReuse) -> None:
         from feedbax.contracts.effective_success import EvaluationSubjectValue
@@ -1743,19 +1801,23 @@ class Store:
             raise Refused(AdmissionChanged(detail="The Host's event stream is not the one the admission read."))
         return position
 
-    def _require_admission_current(self, job: dict | sqlite3.Row, checked_through: HostCursor | None) -> None:
+    def _require_admission_current(
+        self, project: str, store_id: str | None, requests: Iterable[str], checked_through: HostCursor | None,
+    ) -> None:
+        """Refuse an admission when a job answering one of ``requests`` succeeded after the cursor it was decided at."""
         if checked_through is None:
             return
         checked_through = self._admission_position(checked_through)
         settled = self.db.execute(
-            """SELECT 1 FROM events e JOIN jobs j ON j.id=e.job
-               WHERE (j.store_id=? OR (j.store_id IS NULL AND e.project=?))
-               AND e.cursor>? AND e.kind='terminal'
-               AND j.request=? AND j.state='succeeded' LIMIT 1""",
-            (job["store_id"], job["project"], checked_through, job["request"]),
+            """SELECT r.request FROM json_each(?) asked
+               JOIN job_requests r INDEXED BY job_requests_by_request ON r.request = asked.value
+               JOIN jobs j ON j.id = r.job
+               JOIN events e ON e.job = j.id AND e.kind='terminal' AND e.cursor>?
+               WHERE (j.store_id=? OR (j.store_id IS NULL AND e.project=?)) AND j.state='succeeded' LIMIT 1""",
+            (dump(sorted(requests)), checked_through, store_id, project),
         ).fetchone()
         if settled:
-            raise Refused(AdmissionChanged(detail=f"Request {job['request']} succeeded during admission."))
+            raise Refused(AdmissionChanged(detail=f"Request {settled[0]} succeeded during admission."))
 
     def _parents(
         self, job_id: str, pending: Mapping[str, tuple[tuple[str, bool], ...]], *, completion: bool = False,
@@ -1792,9 +1854,9 @@ class Store:
             if parent is None:
                 admitted = False
                 continue
-            if not self._shares_scope(parent, job["project"], job["store_id"]) or parent["request"] not in expected:
+            if not self._shares_scope(parent, job["project"], job["store_id"]) or sole_request(parent) not in expected:
                 raise MalformedCall(f"{path}: Best candidate edge differs from its canonical input.")
-            expected.remove(parent["request"])
+            expected.remove(sole_request(parent))
         return admitted
 
     def _best_ranking(self, project: str, payload: dict) -> Ranked | Waiting | Refusal:
@@ -1840,7 +1902,7 @@ class Store:
                 raise MalformedCall("Collected recovery must name the continued Train attempt.")
             try:
                 recovery = read_train_job(self._success_view(payload["manifest_root"]).store, collected)
-                if recovery.request.id != job["request"]:
+                if recovery.request.id != sole_request(job):
                     raise ValueError("Collected recovery differs from the original Train request")
             except (OSError, ValueError, KeyError, TypeError) as error:
                 raise Refused(CollectedAttemptUnreadable(detail=str(error))) from error
@@ -1849,7 +1911,7 @@ class Store:
             if (
                 source is None
                 or source["state"] not in TERMINAL_STATES
-                or (source["project"], source["request"]) != (job["project"], job["request"])
+                or (source["project"], sole_request(source)) != (job["project"], sole_request(job))
             ):
                 raise MalformedCall("The earlier job must be settled at the same request.")
             self.db.execute("UPDATE jobs SET continues=? WHERE id=?", (continues, job_id))
@@ -1862,15 +1924,15 @@ class Store:
                     """INSERT INTO edges(job, parent, publication, satisfied, authenticated_completion, binding)
                        SELECT ?, parent, publication, satisfied, authenticated_completion, binding
                        FROM edges WHERE job=? AND authenticated_completion <> ?""",
-                    (job_id, continues, job["request"].startswith("train:")),
+                    (job_id, continues, sole_request(job).startswith("train:")),
                 )
         if job["launch"]["warm_entrypoint"] == LIGHT_ENTRYPOINT:
             from feedbax.host.light_jobs import LightDelivery, validate_light_requirements
 
             payload = job["launch"]["payload"]
             try:
-                decoded = self._light_request(job["launch"], job["project"], job["request"])
-                declaration = LightDelivery.model_validate(payload).declaration
+                decoded = self._light_request(job["launch"], job["project"], sole_request(job))
+                declaration = LightDelivery.model_validate(payload).operation(sole_request(job)).declaration
                 definition = declaration.definition if declaration is not None else None
                 validate_light_requirements(decoded, definition)
                 numerical = definition.numerical if definition is not None else None
@@ -1954,11 +2016,14 @@ class Store:
         requests: list[str] | None = None,
         states: list[str] | None = None,
     ) -> list[dict]:
-        """Read job rows and their lifecycle times. A job's `continues` is the attempt it continues: its row's, or for a
-        continuation of an attempt collected from another Host, which has no row here, the one its launch names.
+        """Read what jobs answer, with their lifecycle times: one row for each job and request it answers, which
+        states the job and, as ``request``, ``custody`` and ``answer``, that request, its custody and its own outcome
+        (`job_requests`), none until the job ends or when it reads as the job's. A job's `continues` is the attempt it
+        continues: its row's, or for a continuation of an attempt collected from another Host, which has no row here,
+        the one its launch names.
 
-        With ``requests``, reads only the jobs made for those requests, through ``jobs_by_request``, as SQLite may
-        otherwise walk every live job; with ``states``, only the jobs in those states."""
+        With ``requests``, reads only the jobs that answer those requests, through ``job_requests_by_request``, as
+        SQLite may otherwise walk every live job; with ``states``, only the jobs in those states."""
         conditions: list[str] = []
         params: list = []
         if project is not None:
@@ -1969,8 +2034,7 @@ class Store:
                 conditions.append(f"(jobs.project=? OR (jobs.store_id=? AND jobs.state IN {LIVE}))")
                 params += [project, live_store_id]
         if request is not None:
-            conditions.append("jobs.request=?")
-            params.append(request)
+            requests = [request] if requests is None else sorted(set(requests) & {request})
         ids = set(job_ids) if job_ids else None
         if job_id is not None:
             ids = {job_id} if ids is None else ids & {job_id}
@@ -1978,17 +2042,21 @@ class Store:
             conditions.append("jobs.id IN (" + ",".join("?" * len(ids)) + ")")
             params += sorted(ids)
         if requests is not None:
-            conditions.append("jobs.request IN (SELECT value FROM json_each(?))")
+            conditions.append("r.request IN (SELECT value FROM json_each(?))")
             params.append(dump(requests))
         if states is not None:
             conditions.append("jobs.state IN (" + ",".join("?" * len(states)) + ")")
             params += states
         where = "WHERE " + " AND ".join(conditions) if conditions else ""
         rows = self.db.execute(
-            f"""SELECT jobs.*, {_STUDIO_CONTINUATION} AS continued, {_unpublished("jobs")} AS unpublished,
+            f"""SELECT jobs.*, r.request, r.custody, r.outcome AS answer,
+                       {_STUDIO_CONTINUATION} AS continued, {_unpublished("jobs")} AS unpublished,
                        COALESCE(jobs.continues, json_extract(jobs.launch, '$.payload.collected_resume')) AS resumes
-                FROM jobs {"INDEXED BY jobs_by_request" if requests is not None and ids is None else ""} {where}
-                ORDER BY jobs.seq""",
+                FROM {
+                    "job_requests r INDEXED BY job_requests_by_request CROSS JOIN jobs ON jobs.id = r.job"
+                    if requests is not None and ids is None else "jobs JOIN job_requests r ON r.job = jobs.id"
+                } {where}
+                ORDER BY jobs.seq, r.request""",
             params,
         )
         result = []
@@ -2000,6 +2068,7 @@ class Store:
                     "project",
                     "store_id",
                     "request",
+                    "custody",
                     "slot",
                     "state",
                     "stop_mode",
@@ -2015,6 +2084,7 @@ class Store:
                     for key in JSON_COLUMNS
                 }
             )
+            view["answer"] = json.loads(row["answer"]) if row["answer"] is not None else None
             view["continues"] = row["resumes"]
             view["continued"] = bool(row["continued"])
             view["resumable"] = bool(row["resumable"])
@@ -2053,8 +2123,8 @@ class Store:
             "AND e.project IN (" + ",".join("?" * len(projects)) + ")" if projects else ""
         )
         rows = self.db.execute(
-            f"""SELECT e.cursor, e.job AS job_id, e.project, j.request, e.kind, e.data, e.time
-                FROM events e JOIN jobs j ON j.id=e.job
+            f"""SELECT e.cursor, e.job AS job_id, e.project, {requests_column("e.job")}, e.kind, e.data, e.time
+                FROM events e
                 WHERE cursor>? {project_filter} ORDER BY cursor LIMIT ?""",
             (position, *projects, limit + 1),
         )
@@ -2064,7 +2134,7 @@ class Store:
             if len(events) == limit or (remaining < 0 and events):
                 reached = events[-1]["cursor"]
                 break
-            events.append({**row, "data": json.loads(row["data"])})
+            events.append({**row, "requests": json.loads(row["requests"]), "data": json.loads(row["data"])})
         else:
             reached = self.event_head
         return {
@@ -2075,8 +2145,8 @@ class Store:
         """One job's events after position ``after``, at most ``limit`` and about 8 MiB of them; ``more`` says whether
         later ones remain. A position is an event's identity, not a cursor of the stream."""
         rows = self.db.execute(
-            """SELECT e.cursor, e.job AS job_id, e.project, j.request, e.kind, e.data, e.time
-               FROM events e JOIN jobs j ON j.id=e.job WHERE e.job=? AND e.cursor>? ORDER BY e.cursor LIMIT ?""",
+            f"""SELECT e.cursor, e.job AS job_id, e.project, {requests_column("e.job")}, e.kind, e.data, e.time
+               FROM events e WHERE e.job=? AND e.cursor>? ORDER BY e.cursor LIMIT ?""",
             (job, after, limit + 1),
         )
         events, remaining, more = [], 8 * 1024 * 1024, False
@@ -2085,7 +2155,7 @@ class Store:
             if len(events) == limit or (remaining < 0 and events):
                 more = True
                 break
-            events.append({**row, "data": json.loads(row["data"])})
+            events.append({**row, "requests": json.loads(row["requests"]), "data": json.loads(row["data"])})
         return {"events": events, "more": more}
 
     @inspect_without_recording()
@@ -2243,10 +2313,10 @@ class Store:
         if attempt_addresses is not None and filters.get("project") is not None:
             _, addresses = attempt_addresses
             wanted.update(request for (request,) in self.db.execute(
-                f"""SELECT request FROM jobs WHERE id IN (SELECT value FROM json_each(?))
-                   UNION SELECT request FROM jobs
-                   WHERE json_extract(data, '$.run_key') IN (SELECT value FROM json_each(?))
-                     AND (project=? OR (store_id=? AND state IN {LIVE})) AND NOT before_conversion""",
+                f"""SELECT request FROM job_requests WHERE job IN (SELECT value FROM json_each(?))
+                   UNION SELECT r.request FROM jobs JOIN job_requests r ON r.job = jobs.id
+                   WHERE json_extract(jobs.data, '$.run_key') IN (SELECT value FROM json_each(?))
+                     AND (jobs.project=? OR (jobs.store_id=? AND jobs.state IN {LIVE})) AND NOT jobs.before_conversion""",
                 (dump(sorted(addressed or ())), dump(addresses), filters["project"], filters.get("live_store_id")),
             ))
         if standing_root is None:
@@ -2264,7 +2334,7 @@ class Store:
     def _jobs_reading(self, requests: list[str]) -> list[str]:
         """The jobs of ``requests``, and the jobs that may still run and read one of them."""
         return sorted(job for (job,) in self.db.execute(
-            f"""SELECT id FROM jobs WHERE request IN (SELECT value FROM json_each(?1))
+            f"""SELECT job FROM job_requests WHERE request IN (SELECT value FROM json_each(?1))
                UNION SELECT reader.id FROM json_each(?1) asked JOIN {readers('asked.value')}""",
             (dump(sorted(requests)),),
         ))
@@ -2278,8 +2348,10 @@ class Store:
         """The last job admitted for each of ``requests``, whose outcome is the request's status when it did not
         succeed."""
         return {job for (job,) in self.db.execute(
-            """SELECT (SELECT id FROM jobs WHERE request=asked.value ORDER BY seq DESC LIMIT 1)
-               FROM json_each(?) AS asked""",
+            """SELECT (
+                   SELECT jobs.id FROM job_requests r INDEXED BY job_requests_by_request CROSS JOIN jobs ON jobs.id = r.job
+                   WHERE r.request=asked.value ORDER BY jobs.seq DESC LIMIT 1
+               ) FROM json_each(?) AS asked""",
             (dump(sorted(requests)),),
         ) if job is not None}
 
@@ -2292,8 +2364,10 @@ class Store:
         return {job for (job,) in self.db.execute(
             """SELECT jobs.id FROM json_each(?1) AS asked JOIN jobs ON jobs.seq=(
                    SELECT max(seq) FROM (
-                       SELECT (SELECT max(seq) FROM jobs WHERE store_id=?2 AND request=asked.value AND state=ended.value)
-                              AS seq
+                       SELECT (
+                           SELECT max(jobs.seq) FROM job_requests r INDEXED BY job_requests_by_request CROSS JOIN jobs ON jobs.id = r.job
+                           WHERE r.request=asked.value AND jobs.store_id=?2 AND jobs.state=ended.value
+                       ) AS seq
                        FROM json_each('["succeeded","failed","interrupted","stopped"]') AS ended
                    )
                )""",
@@ -2320,7 +2394,7 @@ class Store:
         }
         return {
             job for job, request in self.db.execute(
-                "SELECT id, request FROM jobs WHERE request IN (SELECT value FROM json_each(?))",
+                "SELECT job, request FROM job_requests WHERE request IN (SELECT value FROM json_each(?))",
                 (dump(sorted(current)),),
             )
             if view.attempt_ref(job) == current[request]
@@ -2343,15 +2417,15 @@ class Store:
         if position is None:
             return self.read_again()
         changed = {request: bool(reaches) for request, reaches in self.db.execute(
-            f"""SELECT j.request, max(e.kind NOT IN ({",".join("?" * len(OWN_JOB_EVENTS))}))
-                FROM events e JOIN jobs j ON j.id=e.job
-                WHERE e.cursor>? AND (e.project=? OR j.store_id=?) GROUP BY j.request""",
+            f"""SELECT r.request, max(e.kind NOT IN ({",".join("?" * len(OWN_JOB_EVENTS))}))
+                FROM events e CROSS JOIN jobs j ON j.id=e.job CROSS JOIN job_requests r ON r.job=j.id
+                WHERE e.cursor>? AND (e.project=? OR j.store_id=?) GROUP BY r.request""",
             (*sorted(OWN_JOB_EVENTS), position, project, live_store_id),
         )}
         reaching = sorted(request for request, reaches in changed.items() if reaches)
         readers = {row[0] for row in self.db.execute(
-            """SELECT DISTINCT child.request FROM jobs parent
-               JOIN edges e ON e.parent=parent.id JOIN jobs child ON child.id=e.job
+            """SELECT DISTINCT child.request FROM job_requests parent INDEXED BY job_requests_by_request
+               CROSS JOIN edges e ON e.parent=parent.job CROSS JOIN job_requests child ON child.job=e.job
                WHERE parent.request IN (SELECT value FROM json_each(?))""",
             (dump(reaching),),
         )} if reaching else set()
@@ -2488,11 +2562,11 @@ class Store:
         from feedbax.persistence.outputs import Bound, Read, Updates, resolve
 
         job = self.db.execute(
-            "SELECT request, data, outcome FROM jobs WHERE id=? AND project=? AND state='stopped'",
+            f"SELECT data, outcome, {requests_column()} FROM jobs WHERE id=? AND project=? AND state='stopped'",
             (job_id, project),
         ).fetchone()
         if (
-            job is None or not job["outcome"] or not job["request"].startswith("train:")
+            job is None or not job["outcome"] or not sole_request(job).startswith("train:")
             or json.loads(job["data"]).get("manifest_root") != manifest_root
         ):
             return None
@@ -2503,8 +2577,8 @@ class Store:
         view = self._success_view(manifest_root)
         try:
             (result,) = resolve(
-                Read(job["request"], "checkpoint", Updates((update,))), view,
-                CurrentCheckpoints(self, view, project).host_facts(job["request"]),
+                Read(sole_request(job), "checkpoint", Updates((update,))), view,
+                CurrentCheckpoints(self, view, project).host_facts(sole_request(job)),
             )
         except (OSError, KeyError, ValueError):
             return None
@@ -2554,20 +2628,31 @@ class Store:
         ref = ContentObjectRef.model_validate(receipt)
         root = json.loads(row["launch"])["payload"]["manifest_root"]
         self._require_completion_store(row, root)
-        published = ContentObjectRef.model_validate(outcome["store_success"])
-        if ref == published:
+        answers = {
+            request: json.loads(answer["outcome"]) for request, answer in self.requests(job).items()
+            if answer["outcome"] is not None
+        }
+        if any(answer.get("receipt") == ref.model_dump(mode="json") for answer in answers.values()):
             return
         reading = read_result(self._success_view(root), ref)
-        if reading.ref != ref or reading.receipt.attempt != job or published not in reading.custody:
+        request = reading.receipt.request.id
+        published = answers.get(request, {}).get("receipt")
+        if (
+            reading.ref != ref or reading.receipt.attempt != job or published is None
+            or ContentObjectRef.model_validate(published) not in reading.custody
+        ):
             raise MalformedCall(f"Receipt {ref.sha256} does not keep the success of job {job}.")
-        success = {"store_success": ref.model_dump(mode="json")}
         with self.db:
             self.db.execute(
+                "UPDATE job_requests SET outcome=? WHERE job=? AND request=?",
+                (dump(answers[request] | {"receipt": ref.model_dump(mode="json")}), job, request),
+            )
+            self.db.execute(
                 "UPDATE jobs SET outcome=? WHERE id=?",
-                (dump(outcome | success | {"receipt": outcome["receipt"] | {"manifest_sha256": ref.sha256}}), job),
+                (dump(outcome | {"receipt": outcome["receipt"] | {"manifest_sha256": ref.sha256}}), job),
             )
             self.append(row, "kept", {})
-            self.held.end_hold(row["store_id"], row["request"])
+            self.held.end_hold(row["store_id"], request)
 
     def record_put(self, key: str, value: dict) -> None:
         with self.db:
@@ -2702,7 +2787,7 @@ class Store:
             or binding_sha256 is None
             or completion.get("binding_sha256") != binding_sha256
             or completion.get("producer_job_id") != attempt["id"]
-            or completion.get("request_id") != attempt["request"]
+            or completion.get("request_id") != sole_request(attempt)
             or completion.get("receipt") != outcome.get("receipt")
             or completion.get("checkpoint") != checkpoint
             or not completion.get("receipt")
@@ -2765,7 +2850,7 @@ class Store:
                 verified_attempts.add(attempt["id"])
             member = verify_selected_publication(
                 publication,
-                attempt=attempt["id"], request=attempt["request"],
+                attempt=attempt["id"], request=sole_request(attempt),
                 root=Path(launch["manifest_root"]), binding_sha256=digest,
             )
             members.append(member | {"publication_cursor": cursor})
@@ -2790,7 +2875,7 @@ class Store:
         coordinates = finite_coordinates((update,))
         attempt = self.get(job_id)
         if (
-            attempt is None or attempt["project"] != project or not attempt["request"].startswith("train:")
+            attempt is None or attempt["project"] != project or not sole_request(attempt).startswith("train:")
             or json.loads(attempt["data"]).get("manifest_root") != manifest_root
         ):
             return None
@@ -2801,7 +2886,7 @@ class Store:
         path = [attempt]
         while path[-1]["continues"] is not None:
             ancestor = self.get(path[-1]["continues"])
-            if ancestor is None or (ancestor["project"], ancestor["request"]) != (project, attempt["request"]):
+            if ancestor is None or (ancestor["project"], sole_request(ancestor)) != (project, sole_request(attempt)):
                 raise Refused(CheckpointUnavailable())
             path.append(ancestor)
         read = self._completion_candidate(
@@ -2866,7 +2951,7 @@ class Store:
                     at=Place(path=f"/inputs/{selection.role}/checkpoint"),
                 ).model_dump(mode="json"), rejections)
             if path and (
-                (attempt["project"], attempt["request"]) != (lineage[0]["project"], lineage[0]["request"])
+                (attempt["project"], sole_request(attempt)) != (lineage[0]["project"], sole_request(lineage[0]))
                 or dump(resume, sort_keys=True) != previous_boundary
             ):
                 rejections.append(_CompletionRejection(
@@ -3018,8 +3103,8 @@ class Store:
         if raw := job["data"].pop("validation_qualification", None):
             qualification = ValidationQualification.model_validate(raw)
             if (
-                qualification.train_request != producer["request"]
-                or qualification.evaluate_request != job["request"]
+                qualification.train_request != sole_request(producer)
+                or qualification.evaluate_request != sole_request(job)
             ):
                 raise MalformedCall("Validation qualification differs from the admitted requests.")
             if qualification.runtime != validation_runtime(source):
@@ -3075,8 +3160,8 @@ class Store:
             resolve, series_gaps,
         )
 
-        evaluate = job["request"].startswith("evaluate:")
-        train = job["request"].startswith("train:")
+        evaluate = sole_request(job).startswith("evaluate:")
+        train = sole_request(job).startswith("train:")
         path = "/inputs/subject"
         try:
             view = self._success_view(payload["manifest_root"])
@@ -3090,7 +3175,7 @@ class Store:
                 reference = ProductRef.model_validate(payload["canonical_request"]["checkpoint"])
                 read = Read(reference.request_id, "checkpoint", Last())
             else:
-                exact = exact_model_checkpoint_input(view.read_request(RequestObject.model_validate(payload["request"])))
+                exact = exact_model_checkpoint_input(view.read_request(_light_operation(payload, sole_request(job)).request))
                 if exact is None:
                     raise ValueError("The Analyze's waiting input names no Train checkpoint")
                 role, member, reference = exact
@@ -3176,7 +3261,7 @@ class Store:
         canonical = payload["canonical_request"]
         proof = ExcludedProduct(
             request=RequestObject.model_validate({
-                "id": job["request"], "object": canonical["request"], "documents": canonical.get("documents", ()),
+                "id": sole_request(job), "object": canonical["request"], "documents": canonical.get("documents", ()),
             }),
             cause=MetricExclusion(train=pin.receipt),
         )
@@ -3200,13 +3285,16 @@ class Store:
                    ORDER BY j.seq, e.parent"""
             ).fetchall() if woken is None else self.db.execute(
                 """WITH woken(id) AS (SELECT value FROM json_each(?)),
-                        producers(request) AS (SELECT DISTINCT jobs.request FROM woken JOIN jobs USING (id)),
+                        producers(request) AS (
+                            SELECT DISTINCT r.request FROM woken JOIN job_requests r ON r.job = woken.id
+                        ),
                         touched(job, parent) AS (
                             SELECT e.job, e.parent FROM woken CROSS JOIN edges e ON e.job=woken.id
                             UNION
                             SELECT e.job, e.parent FROM producers
-                            CROSS JOIN jobs parent INDEXED BY jobs_by_request ON parent.request=producers.request
-                            CROSS JOIN edges e INDEXED BY edges_by_parent ON e.parent=parent.id
+                            CROSS JOIN job_requests parent INDEXED BY job_requests_by_request
+                                ON parent.request=producers.request
+                            CROSS JOIN edges e INDEXED BY edges_by_parent ON e.parent=parent.job
                         )
                    SELECT DISTINCT e.job, e.parent FROM touched t
                    CROSS JOIN edges e ON e.job=t.job AND e.parent=t.parent
@@ -3223,8 +3311,8 @@ class Store:
                     continue
                 anchor = edge["parent"]
                 launch = json.loads(job["launch"])
-                evaluate = job["request"].startswith("evaluate:")
-                reader = launch_checkpoint(job["request"], launch["payload"]) if evaluate else None
+                evaluate = sole_request(job).startswith("evaluate:")
+                reader = launch_checkpoint(sole_request(job), launch["payload"]) if evaluate else None
                 if reader is not None and isinstance(reader[1], BestRank):
                     if job["id"] not in best_processed:
                         self._resolve_best(job, launch["payload"])
@@ -3278,7 +3366,7 @@ class Store:
         from feedbax.host.current_checkpoints import CurrentCheckpoints
         from feedbax.persistence.outputs import checkpoint_pin, checkpoint_read, resolve, series_gaps
 
-        reference = launch_checkpoint(job["request"], payload)[1]
+        reference = launch_checkpoint(sole_request(job), payload)[1]
         read = checkpoint_read(reference)
         view = self._success_view(payload["manifest_root"])
         facts = CurrentCheckpoints(self, view, job["project"]).host_facts(read.producer)
@@ -3359,7 +3447,7 @@ class Store:
                                ON held.store_id=jobs.store_id AND held.request=job_reads.request
                            WHERE job_reads.job=jobs.id
                        ) THEN 0
-                       WHEN makes_not_kept(json_extract(jobs.launch, '$.payload.produces')) THEN 2
+                       WHEN makes_not_kept(json_extract(jobs.launch, '$.payload')) THEN 2
                        ELSE 1
                    END AS preference
                    FROM free JOIN jobs INDEXED BY jobs_ready ON jobs.slot=free.slot
@@ -3369,12 +3457,12 @@ class Store:
                    SELECT seq, slot, preference, row_number() OVER (PARTITION BY slot ORDER BY preference, seq) AS position
                    FROM waiting
                )
-               SELECT jobs.* FROM ranked JOIN free USING (slot) JOIN jobs USING (seq)
+               SELECT {JOB} FROM ranked JOIN free USING (slot) JOIN jobs USING (seq)
                WHERE position <= free.free
                ORDER BY preference, seq"""
         ).fetchall()
 
     def active(self) -> list[sqlite3.Row]:
         return self.db.execute(
-            f"SELECT * FROM jobs WHERE state IN {ACTIVE} ORDER BY seq"
+            f"SELECT {JOB} FROM jobs WHERE state IN {ACTIVE} ORDER BY seq"
         ).fetchall()

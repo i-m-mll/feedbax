@@ -269,7 +269,7 @@ def test_held_outputs_are_emptied_and_an_evaluate_queued_under_the_earlier_launc
         assert host.db.execute("SELECT count(*) FROM held_outputs").fetchone()[0] == 0
         # The ended Evaluate may run again, so the ladder records the Train it reads; a succeeded job reads nothing.
         assert host.db.execute("SELECT request FROM job_reads WHERE job='queued-evaluate'").fetchall() == host.db.execute(
-            "SELECT producer.request FROM edges JOIN jobs producer ON producer.id=edges.parent WHERE edges.job=?",
+            "SELECT producer.request FROM edges JOIN job_requests producer ON producer.job=edges.parent WHERE edges.job=?",
             (ORDINARY_EVALUATE,),
         ).fetchall()
         assert host.db.execute("SELECT count(*) FROM job_reads WHERE job=?", (ORDINARY_EVALUATE,)).fetchone()[0] == 0
@@ -301,3 +301,29 @@ def test_step_19_deletes_the_rows_from_before_a_conversion_and_states_each_failu
             failure.validate_python(error)
             assert "message" not in error, job
         failure.validate_json(rows["s_events"]["event_error"])
+
+
+def test_step_19_states_what_each_job_answers_with_the_receipt_its_outcome_named(tmp_path):
+    database = restored_v18(tmp_path)
+    with closing(sqlite3.connect(database)) as db:
+        before = {
+            job: (request, json.loads(outcome) if outcome is not None else None)
+            for job, request, outcome in db.execute("SELECT id, request, outcome FROM jobs WHERE NOT before_conversion")
+        }
+    host = Store(database)
+    with closing(host.db):
+        answers = {
+            row["job"]: (row["request"], row["custody"], json.loads(row["outcome"]) if row["outcome"] else None)
+            for row in host.db.execute("SELECT * FROM job_requests")
+        }
+        outcomes = {job: json.loads(outcome) if outcome else None for job, outcome in host.db.execute("SELECT id, outcome FROM jobs")}
+    assert answers.keys() == before.keys()
+    receipts = 0
+    for job, (request, outcome) in before.items():
+        answered, custody, answer = answers[job]
+        assert (answered, custody) == (request, "kept")
+        receipt = (outcome or {}).get("store_success")
+        assert (answer or {}).get("receipt") == receipt, job
+        assert "store_success" not in (outcomes[job] or {})
+        receipts += receipt is not None
+    assert receipts

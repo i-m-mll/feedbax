@@ -488,29 +488,30 @@ def main(_argv: list[str]) -> int:
     log = current.event_log
     payload = current.input.read_bytes()
     delivery = LightDelivery.model_validate(strict_json_loads(payload))
+    step = delivery.only()
     inputs = read_bound_inputs()
     store = ImmutableArtifactBlobProvider(delivery.manifest_root)
     view = SuccessView(store)
-    request = view.read_request(delivery.request)
+    request = view.read_request(step.request)
     role, operation = validate_light_request(
         request, registry=operation_application(), read_document=lambda content: read_document_input(content, store),
     )
-    if (operation is None) != (delivery.declaration is None):
+    if (operation is None) != (step.declaration is None):
         raise ValueError("The delivery's admitted declaration does not match its request.")
     if operation is not None:
-        assert delivery.declaration is not None
-        delivery.declaration.require_resolved(operation)
+        assert step.declaration is not None
+        step.declaration.require_resolved(operation)
     try:
         checkpoints, closure = checkpoint_input(inputs)
         _, bindings, _ = bind_managed_inputs(
-            view, delivery.request, origins=inputs.origins, checkpoints=checkpoints, closure=closure,
-            items=delivery.items,
+            view, step.request, origins=inputs.origins, checkpoints=checkpoints, closure=closure,
+            items=step.items,
         )
         progress.phase("running")
         write = _compute_products(
-            store, request, bindings, role, operation, delivery.input_names,
+            store, request, bindings, role, operation, step.input_names,
             held=ImmutableArtifactBlobProvider(current.held) if current.held is not None else None,
-            output=None if custody(delivery.produces, role) is Custody.KEPT else ImmutableArtifactBlobProvider(current.scratch),
+            output=None if custody(step.produces, role) is Custody.KEPT else ImmutableArtifactBlobProvider(current.scratch),
         )
     except OperationStopped:
         append(log, "result", {"outcome": "stopped"}, sync=True)

@@ -251,7 +251,7 @@ def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(inline_host, p
     def summary(step, name):
         (element,) = _card(plan, step).requests(name)
         job = by_request[element.request_id]
-        receipt = SuccessView(store).read_success(ContentObjectRef.model_validate(job["outcome"]["store_success"])).receipt
+        receipt = SuccessView(store).read_success(ContentObjectRef.model_validate(job["answer"]["receipt"])).receipt
         with open_stored_dataset(store, dataset_member(receipt.products["summary"][0])) as data:
             coords = data.descriptor.coords
             stacking = coords["member"].dims
@@ -286,7 +286,7 @@ def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(inline_host, p
     decoded = decode_request(plan.requests[align.request_id], plan.documents.__getitem__)
     assert len(decoded.inputs["states"]) == 8
     receipt = SuccessView(store).read_success(
-        ContentObjectRef.model_validate(by_request[align.request_id]["outcome"]["store_success"]),
+        ContentObjectRef.model_validate(by_request[align.request_id]["answer"]["receipt"]),
     ).receipt
     with open_stored_dataset(store, dataset_member(receipt.products["velocity"][0])) as data:
         stacked = data.descriptor.variables["parallel_velocity"].dims

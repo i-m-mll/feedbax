@@ -166,7 +166,8 @@ class HeldOutputs:
         lapsed = self.clock() - HOLD_SECONDS
         self.db.execute(
             f"""DELETE FROM viewer_holds WHERE renewed <= ? AND NOT EXISTS (
-                SELECT 1 FROM jobs WHERE jobs.store_id = viewer_holds.store_id AND jobs.request = viewer_holds.request
+                SELECT 1 FROM job_requests r INDEXED BY job_requests_by_request CROSS JOIN jobs ON jobs.id = r.job
+                WHERE r.request = viewer_holds.request AND jobs.store_id = viewer_holds.store_id
                 AND jobs.state IN {LIVE}
             )""",
             (lapsed,),

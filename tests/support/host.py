@@ -366,7 +366,7 @@ def run_job(name, source, *, project=None, request=None, edges=(), slot="compute
     return Job(
         f"{_namespace}{name}",
         project or f"{_namespace}project",
-        request or name,
+        {request or name: "kept"},
         Launch((sys.executable, "-c", source)),
         edges=edges,
         slot=slot,
@@ -877,3 +877,9 @@ def pytest_make_collect_report(collector: pytest.Collector) -> Iterator[pytest.C
             report.outcome = "failed"
             report.longrepr = "\n".join(refusals)
     return report
+
+
+def request_of(job: Job) -> str:
+    """The one request ``job`` answers."""
+    (request,) = job.requests
+    return request

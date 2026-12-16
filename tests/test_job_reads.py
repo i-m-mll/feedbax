@@ -14,6 +14,7 @@ from feedbax.host.bindings import bindings, forget_superseded, record_reads
 from feedbax.host.protocol import LIGHT_ENTRYPOINT
 from feedbax.host.store import Store
 from tests.support.job_inputs_table import EXCLUDED, OTHER, OWN, ROWS, Row, evaluate_request, payload_of
+from tests.support.host_rows import job_rows
 
 
 def _reader(row: Row) -> tuple[str, dict]:
@@ -37,8 +38,7 @@ def test_a_waiting_job_is_recorded_as_reading_each_producer_until_it_succeeds(tm
     launch["payload"]["manifest_root"] = str(tmp_path / "results")
 
     def job(job_id: str, request: str, launch: dict, state: str) -> None:
-        store.db.execute(
-            "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
+        job_rows(store.db).execute("INSERT INTO job_rows(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
             (job_id, "p", "store", request, json.dumps(launch), "light", "{}", state),
         )
 
@@ -67,9 +67,8 @@ def _attempt(store: Store, job_id: str) -> None:
     """Admit a queued attempt of the reader request, as admission records it."""
     request = {"id": READER, "object": ["a" * 64, 10], "documents": []}
     with store.db:
-        store.db.execute(
-            "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
-            (job_id, "p", "store", READER, json.dumps({"warm_entrypoint": "x", "payload": {"request": request}}), "compute", "{}", "queued"),
+        job_rows(store.db).execute("INSERT INTO job_rows(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
+            (job_id, "p", "store", READER, json.dumps({"warm_entrypoint": "x", "payload": {"operations": [{"request": request, "produces": {}}]}}), "compute", "{}", "queued"),
         )
         store.db.execute("INSERT INTO job_reads(job, request, store_id) VALUES (?, 'producer-request', 'store')", (job_id,))
         forget_superseded(store.db, "store", READER)
@@ -121,13 +120,12 @@ def test_a_failed_reader_of_an_exclusion_alone_holds_what_the_exclusion_names(tm
     request, launch = "analyze:" + "e" * 64, {
         "warm_entrypoint": LIGHT_ENTRYPOINT,
         "payload": {
-            "request": {"id": "analyze:" + "e" * 64, "object": ["e" * 64, 3], "documents": []},
+            "operations": [{"request": {"id": "analyze:" + "e" * 64, "object": ["e" * 64, 3], "documents": []}, "produces": {}}],
             "manifest_root": str(tmp_path / "results"),
         } | encode("light", JobInputs("light", None, {OTHER: Excluded(OTHER, EXCLUDED)})).fields,
     }
     with store.db:
-        store.db.execute(
-            "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
+        job_rows(store.db).execute("INSERT INTO job_rows(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
             ("reader", "p", "store", request, json.dumps(launch), "light", "{}", "queued"),
         )
         record_reads(store.db, "reader", request, launch)

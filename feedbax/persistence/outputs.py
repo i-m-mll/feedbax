@@ -490,11 +490,13 @@ def launch_checkpoint(request: RequestId, payload: Mapping[str, Any]) -> tuple[N
 
         reference = EvaluationRequestBinding.model_validate(payload["canonical_request"]).checkpoint
         return ("subject", reference) if reference is not None else None
-    if request.startswith("analyze:") and "request" in payload:
+    if request.startswith("analyze:") and "operations" in payload:
         from feedbax.contracts.effective_success import exact_model_checkpoint_input
         from feedbax.persistence.stored_request import read_stored_request
 
-        stored = RequestObject.model_validate(payload["request"])
+        from feedbax.host.job_requests import operation_of
+
+        stored = RequestObject.model_validate(operation_of(payload, request)["request"])
         if stored.id != request:
             raise ValueError("Analyze checkpoint request differs from its admitted request")
         exact = exact_model_checkpoint_input(

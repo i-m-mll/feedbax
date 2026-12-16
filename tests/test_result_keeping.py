@@ -28,6 +28,7 @@ from tests.support.host import wait_until
 from tests.support.held_outputs import PRODUCER, READER, _definition, _session
 from tests.support.saved_project import save_project
 from tests.support.train_dataset_inputs import _ARMS, budget_project
+from tests.support.host_rows import job_rows
 
 pytest_plugins = ["tests.support.held_outputs"]
 
@@ -48,8 +49,7 @@ def _host_store(tmp_path: Path) -> tuple[Store, _Clock]:
 
 
 def _job(store: Store, job_id: str, request: str, state: str, payload: dict | None = None) -> None:
-    store.db.execute(
-        "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
+    job_rows(store.db).execute("INSERT INTO job_rows(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
         (job_id, "p", "store", request, json.dumps({"payload": payload or {}}), "light", "{}", state),
     )
 

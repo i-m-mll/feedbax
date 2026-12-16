@@ -126,7 +126,7 @@ def _extra(store, checkpoint):
 
 
 def _success(store, row):
-    ref = ContentObjectRef.model_validate(row["outcome"]["store_success"])
+    ref = ContentObjectRef.model_validate(row["answer"]["receipt"])
     return SuccessView(store).read_owned_success(ref)
 
 

@@ -138,7 +138,7 @@ def test_saved_model_differences_evaluate_the_document_train_model(inline_host, 
         completions[run] = terminal
     for run in (baseline, condition, curl):
         (edge,) = completions[run]["edges"]
-        assert edge["binding"]["terminal"]["receipt"] == completions[train]["outcome"]["store_success"]
+        assert edge["binding"]["terminal"]["receipt"] == completions[train]["answer"]["receipt"]
     published = PublishedTrainingCheckpoint.model_validate(completions[train]["checkpoint"])
     slot = read_method_checkpoint(
         published.checkpoint_root, published.pointer, components=registry.components,
@@ -343,7 +343,7 @@ def test_saved_source_field_rebuilds_derived_owner(inline_host, tmp_path, author
         ("condition", varied_force, varied_activation),
     ):
         (edge,) = completions[step]["edges"]
-        assert edge["binding"]["terminal"]["receipt"] == completions["train"]["outcome"]["store_success"]
+        assert edge["binding"]["terminal"]["receipt"] == completions["train"]["answer"]["receipt"]
         result = jobs.read_evaluation_result(
             store=snapshot.store_path, job_id=admissions[step].job_id,
         )

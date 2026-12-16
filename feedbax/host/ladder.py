@@ -830,7 +830,19 @@ def _step_15(db: sqlite3.Connection) -> None:
     which the held-output release, the order of ready jobs and the readers of a request read in place of the job's
     edges and launch. A job may still run when it is live, or ended without success with no later success of its
     request and was not dismissed. One that cannot run again, is blocked, or has a later attempt reads nothing."""
-    from feedbax.host.bindings import inputs
+    from feedbax.contracts.job_inputs import EdgeRow
+    from feedbax.host.bindings import job_inputs
+
+    def inputs(job: str, request: str, launch: dict):
+        return job_inputs(request, launch, [
+            EdgeRow(parent, producer, bool(completion), json.loads(binding) if binding is not None else None)
+            for parent, producer, completion, binding in db.execute(
+                """SELECT edges.parent, producer.request, edges.authenticated_completion,
+                          CASE WHEN edges.satisfied THEN edges.binding END
+                   FROM edges JOIN jobs producer ON producer.id = edges.parent WHERE edges.job=? ORDER BY edges.parent""",
+                (job,),
+            )
+        ])
 
     run_script(db, _STEP_15)
     jobs = db.execute(
@@ -846,7 +858,7 @@ def _step_15(db: sqlite3.Connection) -> None:
     for job, request, launch in jobs:
         db.executemany(
             "INSERT INTO job_reads(job, request) VALUES (?, ?)",
-            [(job, read) for read in sorted(inputs(db, job, request, json.loads(launch)).named)],
+            [(job, read) for read in sorted(inputs(job, request, json.loads(launch)).named)],
         )
     _log.info("Host database: recorded what %d jobs that may still run read.", len(jobs))
 
@@ -905,6 +917,51 @@ DROP TABLE temp.converted;
 DROP TABLE completion_rejections;
 """
 
+JOB_REQUESTS = f"""
+CREATE TABLE job_requests (
+    job TEXT NOT NULL REFERENCES jobs(id),
+    request TEXT NOT NULL,
+    custody TEXT NOT NULL CHECK (custody IN ('kept','held','drawn')),
+    outcome TEXT,
+    PRIMARY KEY (job, request)
+) WITHOUT ROWID;
+CREATE INDEX job_requests_by_request ON job_requests(request, job);
+CREATE TRIGGER one_live_job_by_request BEFORE INSERT ON job_requests WHEN EXISTS (
+    SELECT 1 FROM jobs new, job_requests other INDEXED BY job_requests_by_request CROSS JOIN jobs live ON live.id = other.job
+    WHERE other.request = NEW.request AND new.id = NEW.job AND live.id <> new.id AND live.state IN {_LIVE} AND CASE
+        WHEN new.store_id IS NOT NULL THEN live.store_id = new.store_id
+            AND NOT live.preexisting_collision AND NOT new.preexisting_collision
+        ELSE live.store_id IS NULL AND live.project = new.project
+    END
+) BEGIN
+    SELECT RAISE(ABORT, 'A live job already answers this request.');
+END;
+"""
+"""What a job answers: one row per request, with how the job keeps its outputs (`custody`: in the Store, held by the
+Host, or drawn) and, once the job has ended, that request's own outcome; a request with none reads as its job's. A
+request has at most one live job in its Store, or in its project when it has no Store."""
+
+_STEP_19_JOB_REQUESTS = f"""
+{JOB_REQUESTS}
+INSERT INTO job_requests(job, request, custody, outcome)
+SELECT id, request, 'kept', CASE WHEN json_type(outcome, '$.store_success') IS NOT NULL THEN json_object(
+    'receipt', json_extract(outcome, '$.store_success'),
+    'differs', json_extract(outcome, '$.differs')
+) END FROM jobs;
+UPDATE job_requests SET outcome = json_remove(outcome, '$.differs') WHERE json_type(outcome, '$.differs') = 'null';
+UPDATE jobs SET outcome = json_remove(outcome, '$.store_success', '$.differs')
+WHERE json_type(outcome, '$.store_success') IS NOT NULL OR json_type(outcome, '$.differs') IS NOT NULL;
+DROP INDEX jobs_by_request;
+DROP INDEX jobs_by_store;
+DROP INDEX one_live_job_by_store;
+DROP INDEX one_live_job_by_project;
+ALTER TABLE jobs DROP COLUMN request;
+"""
+
+
+_LIGHT_OPERATION = ("request", "declaration", "input_names", "items", "produces")
+"""The members of a light launch's payload that state its one operation (`feedbax.host.light_jobs.LightOperation`)."""
+
 _UNDECLARED = frozenset({"worker_exception", "executor_failed"})
 """The codes of failures that were defects; each is read as a failure recorded before the conversion."""
 
@@ -943,7 +1000,9 @@ def _step_19(db: sqlite3.Connection) -> None:
     """Delete the rows from before a Store's conversion, which every read hides, with every row that names them; then
     state each stored failure as a declared refusal or a defect (`_failure`), drop the record of rejected
     completions, which nothing read, and the failure of the Host's write of a Train's checkpoints, which the worker
-    now writes; and record the digest of each delivery's bound inputs."""
+    now writes; record the digest of each delivery's bound inputs; and state what each job answers in `job_requests`,
+    with the receipt its job's outcome named as that request's outcome, and each light launch's request and what
+    computes it as the one operation of its launch."""
     (deleted,) = db.execute("SELECT count(*) FROM jobs WHERE before_conversion").fetchone()
     run_script(db, _STEP_19_BEFORE_CONVERSION)
     failures = db.execute(
@@ -959,6 +1018,15 @@ def _step_19(db: sqlite3.Connection) -> None:
     # the digest of the inputs it bound for each delivery, which the worker's result names.
     db.execute("ALTER TABLE jobs DROP COLUMN train_entry_error")
     db.execute("ALTER TABLE jobs ADD COLUMN bound_inputs_sha256 TEXT")
+    run_script(db, _STEP_19_JOB_REQUESTS)
+    light = db.execute(
+        "SELECT id, launch FROM jobs WHERE json_extract(launch, '$.warm_entrypoint') = ?", (LIGHT_ENTRYPOINT,),
+    ).fetchall()
+    for job, launch in light:
+        decoded = json.loads(launch)
+        payload = decoded["payload"]
+        payload["operations"] = [{key: payload.pop(key) for key in _LIGHT_OPERATION if key in payload}]
+        db.execute("UPDATE jobs SET launch=? WHERE id=?", (_dump(decoded), job))
     _log.info("Host database: deleted %d rows from before a conversion and restated %d failures.", deleted, len(failures))
 
 

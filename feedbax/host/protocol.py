@@ -1,5 +1,6 @@
 """Local Host wire vocabulary available to the isolated worker bootstrap."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal, NotRequired, TypedDict
 
@@ -194,11 +195,17 @@ class Edge:
     authenticated_completion: bool = False
 
 
+type Custody = Literal["kept", "held", "drawn"]
+"""How a job keeps the outputs of one request it answers: in the Store under a receipt, held by the Host without one,
+or drawn for a view and not kept."""
+
+
 @dataclass(frozen=True, slots=True)
 class Job:
     id: str
     project: str
-    request: str
+    requests: Mapping[str, Custody]
+    """The requests the job answers, each with its custody."""
     launch: Launch
     slot: Slot = "compute"
     continues: str | None = None
@@ -226,7 +233,8 @@ class Event(TypedDict):
     """The event's position in its database's stream."""
     job_id: str
     project: str
-    request: str
+    requests: list[str]
+    """The requests the event's job answers."""
     kind: str
     data: JsonObject
     time: float

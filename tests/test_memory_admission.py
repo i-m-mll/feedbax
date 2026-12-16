@@ -24,7 +24,7 @@ pytestmark = pytest.mark.real_process(
 
 def _start(host, control, *names):
     """Admit one job per name and return each one's claim: its whole need and its least, with what it holds."""
-    jobs = [Job(name, "project", name, memory_worker.launch(control, REPLICATES, TRIALS)) for name in names]
+    jobs = [Job(name, "project", {name: "kept"}, memory_worker.launch(control, REPLICATES, TRIALS)) for name in names]
     admit(host, "-".join(names), *jobs)
     claims = {}
     for name in names:

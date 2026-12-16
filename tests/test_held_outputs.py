@@ -24,6 +24,7 @@ from tests.support.saved_project import save_project
 from tests.support.held_outputs import LAST, PRODUCER, READER, Session, _definition, _session
 from feedbax.contracts.effective_success import NotKeptProduct
 from tests.support.refusals import placed
+from tests.support.host_rows import job_rows
 
 pytest_plugins = ["tests.support.held_outputs"]
 
@@ -447,8 +448,7 @@ def test_a_held_output_is_released_when_no_reader_needs_it(tmp_path, reader, lat
     store, held = _held_store(tmp_path)
 
     def job(job_id: str, request: str, state: str) -> None:
-        store.db.execute(
-            "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
+        job_rows(store.db).execute("INSERT INTO job_rows(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
             (job_id, "p", "store", request, json.dumps({"payload": {}}), "light", "{}", state),
         )
         if state != "succeeded" and job_id != "producer":
@@ -498,8 +498,7 @@ def test_a_held_object_a_later_run_of_its_output_replaces_is_removed_while_the_n
     store, held = _held_store(tmp_path)
     with store.db:
         for job, state in (("first", "succeeded"), ("second", "succeeded"), ("reader", "queued")):
-            store.db.execute(
-                "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
+            job_rows(store.db).execute("INSERT INTO job_rows(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
                 (job, "p", "store", "analyze:r" if job == "reader" else "analyze:p", '{"payload": {}}', "light", "{}", state),
             )
         _reading(store, "reader", "analyze:p")
@@ -520,8 +519,7 @@ def test_a_reader_of_a_held_output_starts_before_a_producer_of_one(tmp_path):
     store, held = _held_store(tmp_path)
 
     def job(job_id: str, request: str, state: str = "queued", payload: dict | None = None) -> None:
-        store.db.execute(
-            "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
+        job_rows(store.db).execute("INSERT INTO job_rows(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
             (job_id, "p", "store", request, json.dumps({"payload": payload or {}}), "light", "{}", state),
         )
 

@@ -332,7 +332,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(private_h
         assert resumed.continues == cut, "the continuation names the collected attempt, which has no row here"
         (row,) = wait_until(lambda: (rows := private_host.jobs(job_id=resumed.job_id)) and rows[0]["outcome"] and rows)
         assert row["state"] == "succeeded", row["outcome"]
-        result = SuccessView(destination).read_owned_success(ContentObjectRef.model_validate(row["outcome"]["store_success"])).receipt
+        result = SuccessView(destination).read_owned_success(ContentObjectRef.model_validate(row["answer"]["receipt"])).receipt
         assert read_result_evidence(destination, result) is not None
         exact = read_train_job(destination, cut)
         assert result.request == exact.request and result.inputs == exact.inputs

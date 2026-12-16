@@ -48,8 +48,8 @@ def _succeeded(store: ImmutableArtifactBlobProvider, job: str) -> dict:
         "phase": {"phase": "finalizing", "at_ms": 2}, "data": {"run_key": f"row-{job}", "label": job, "stage_id": "train", "scenario_id": "s", "coordinates": {}},
         "outcome": {
             "outcome": "succeeded", "receipt": {"manifest_id": job, "manifest_sha256": receipt.sha256},
-            "store_success": receipt.model_dump(mode="json"),
         },
+        "answer": {"receipt": receipt.model_dump(mode="json")},
     }
 
 
@@ -68,7 +68,7 @@ def test_an_off_machine_reads_a_collected_success_as_succeeded_and_an_uncollecte
         )
         snapshot = {"cursor": {"instance": "stream", "position": 2}, "jobs": [collected, lost]}
         db.execute("INSERT INTO session_observations VALUES (?, 'stream', 2, ?)", (str(SESSION), json.dumps(snapshot)))
-    history.record_custody(SESSION, collected, store=store.root, sha256=collected["outcome"]["store_success"][0])
+    history.record_custody(SESSION, collected, store=store.root, sha256=collected["answer"]["receipt"][0])
 
     remote = object.__new__(StudioRemoteRuns)
     remote._composed, remote._lock, remote._version = SimpleNamespace(history={TARGET: history}), Lock(), 0

@@ -384,8 +384,10 @@ def test_analyze_reads_a_declared_synthesis_dataset(tmp_path, monkeypatch):
         products = light_worker._compute_products(store, source, {}, role, provider)()
     published = light_jobs.publish_light_success(
         light_jobs.LightDelivery(
-            project_id="test", manifest_root=store.root, request=source_object,
-            declaration=light_jobs.AdmittedDeclaration.of(provider), produces={"model": True, "diagnostic": True},
+            project_id="test", manifest_root=store.root,
+            operations=(light_jobs.LightOperation(
+                request=source_object, declaration=light_jobs.AdmittedDeclaration.of(provider), produces={"model": True, "diagnostic": True},
+            ),),
         ),
         "synthesized", delivered({"kind": "light", "model": None, "origins": {}}), products,
         provider=asdict(provider.source),

@@ -30,6 +30,7 @@ from feedbax.process_state import ProjectUses
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import vm_steps, wait_until
 from tests.support.inline_host import inline_host_at
+from tests.support.host_rows import job_rows
 
 pytestmark = pytest.mark.count
 
@@ -104,8 +105,7 @@ def _add(database: Path, state: str, *, count: int, studio: bool = True, events:
     terminal = state in {"succeeded", "failed", "stopped"}
     with store.db:
         for job in ids:
-            store.db.execute(
-                "INSERT INTO jobs(id, project, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?)",
+            job_rows(store.db).execute("INSERT INTO job_rows(id, project, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?)",
                 (job, "probe", f"train:{job}", "{}", "compute", json.dumps(data), state),
             )
             for index in range(events):

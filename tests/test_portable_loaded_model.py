@@ -161,7 +161,7 @@ def test_copied_project_runs_loaded_evaluate_and_train_from_exact_portable_asset
         for item in started:
             job = ended(inline_host, item["job_id"])
             assert job["state"] == "succeeded", job["outcome"]
-            outcome = ContentObjectRef.model_validate(job["outcome"]["store_success"])
+            outcome = ContentObjectRef.model_validate(job["answer"]["receipt"])
             receipt = SuccessView(store).read_success(outcome).receipt
             assert receipt.request.id in rebuilt.plan.requests
         (cold / asset).unlink()

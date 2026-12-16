@@ -278,9 +278,10 @@ def test_a_synthesize_step_reads_an_upstream_analyze_dataset_its_method_declares
             products = light_worker._compute_products(store, decoded, bindings, role, provider)()
         published = light_jobs.publish_light_success(
             light_jobs.LightDelivery(
-                project_id="test", manifest_root=store.root, request=request,
-                declaration=light_jobs.AdmittedDeclaration.of(provider),
-                produces=dict.fromkeys(products, True),
+                project_id="test", manifest_root=store.root,
+                operations=(light_jobs.LightOperation(
+                    request=request, declaration=light_jobs.AdmittedDeclaration.of(provider), produces=dict.fromkeys(products, True),
+                ),),
             ),
             request_id, delivered({"kind": "light", "model": None, "origins": origins}), products,
             provider=asdict(provider.source),

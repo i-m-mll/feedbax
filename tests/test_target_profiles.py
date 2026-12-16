@@ -105,7 +105,7 @@ def test_target_catalog_and_default_saved_submission_share_one_contract(tmp_path
         assert activity[0]["target"] == submission["target"]
 
     store = ImmutableArtifactBlobProvider(before.store_path)
-    ref = ContentObjectRef.model_validate(job["outcome"]["store_success"])
+    ref = ContentObjectRef.model_validate(job["answer"]["receipt"])
     receipt = SuccessView(store).read_receipt(ref)
     assert receipt.target == LOCAL_TARGET and receipt.request.id == original
     other = ImmutableArtifactBlobProvider(tmp_path / "wrong-collection")

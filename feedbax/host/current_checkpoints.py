@@ -58,10 +58,11 @@ class CurrentCheckpoints:
                 else ("store_id IS NULL AND project=?", self.project)
             )
             for row in self.host.db.execute(
-                f"SELECT * FROM jobs WHERE {scope} AND request=? AND state != 'reused' ORDER BY seq DESC",
-                (identity, request),
+                f"""SELECT jobs.* FROM job_requests r INDEXED BY job_requests_by_request CROSS JOIN jobs ON jobs.id = r.job
+                    WHERE r.request=? AND {scope} AND state != 'reused' ORDER BY seq DESC""",
+                (request, identity),
             ):
-                if not self._belongs(row, request):
+                if not self._belongs(row):
                     continue
                 attempts.setdefault(request, row["id"])
                 if row["state"] in ("stopped", "interrupted") and row["resumable"]:
@@ -74,10 +75,11 @@ class CurrentCheckpoints:
                 break
             receipts = {}
             for row in self.host.db.execute(
-                f"SELECT * FROM jobs WHERE {scope} AND request=? AND state='succeeded'",
-                (identity, request),
+                f"""SELECT jobs.* FROM job_requests r INDEXED BY job_requests_by_request CROSS JOIN jobs ON jobs.id = r.job
+                    WHERE r.request=? AND {scope} AND state='succeeded'""",
+                (request, identity),
             ):
-                if self._belongs(row, request) and (
+                if self._belongs(row) and (
                     recorded := (json.loads(row["outcome"]) or {}).get("receipt")
                 ) is not None:
                     receipts[row["id"]] = recorded["manifest_sha256"]
@@ -94,10 +96,9 @@ class CurrentCheckpoints:
     def publications(self, request: RequestId) -> Publications:
         return train_publications(self.view, request, self.host_facts(request).attempts.get(request))
 
-    def _belongs(self, row: Row, request: RequestId) -> bool:
+    def _belongs(self, row: Row) -> bool:
         return (
-            row["request"] == request
-            and self.host._shares_scope(row, self.project, self.store_id)
+            self.host._shares_scope(row, self.project, self.store_id)
             and (self.store_id is not None or json.loads(row["data"]).get("manifest_root") == self.root)
         )
 

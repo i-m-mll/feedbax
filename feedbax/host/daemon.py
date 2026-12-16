@@ -36,6 +36,7 @@ from feedbax.contracts.refusal import (
     RuntimeOwnedElsewhere, RuntimeStopping, VenueBusy, VenueExpired, VenueFenceUnreadable, VenueUninitialized,
 )
 from feedbax.host.errors import defect_reply, refused_reply
+from feedbax.host.job_requests import requests_column, sole_request
 from feedbax.host import conversions, frames, jax_cache, live_evaluate, logs, memory
 from feedbax.persistence.checkpoint_selection import CheckpointSelection
 from feedbax.persistence.outputs import launch_checkpoint
@@ -829,10 +830,10 @@ class Host:
             bound_inputs_sha256 = hashlib.sha256(encode(bound_inputs)).hexdigest()
             write_json(paths["bound_inputs"], bound_inputs)
         live_evaluate_sha256 = None
-        owner = live_evaluate.choose_evaluation(self.store.db, row) if row["request"].startswith("train:") else None
+        owner = live_evaluate.choose_evaluation(self.store.db, row) if sole_request(row).startswith("train:") else None
         if owner is not None:
             evaluation_launch = json.loads(owner["launch"])
-            reader = launch_checkpoint(owner["request"], evaluation_launch["payload"])
+            reader = launch_checkpoint(sole_request(owner), evaluation_launch["payload"])
             selection = CheckpointSelection.of(reader[1]) if reader is not None else None
             assert selection is not None
             assignment = {
@@ -879,6 +880,7 @@ class Host:
                 "project_root": launch.get("project_root"),
                 "environment_root": launch.get("environment_root"),
                 "entrypoint": launch["warm_entrypoint"],
+                "requests": {request: answer["custody"] for request, answer in self.store.requests(row["id"]).items()},
                 "bound_inputs_sha256": bound_inputs_sha256,
                 "live_evaluate_sha256": live_evaluate_sha256,
                 "attempt": {name: data[name] for name in ("target", "predecessor") if data.get(name) is not None},
@@ -1039,7 +1041,7 @@ class Host:
     def _tick(self, *, recovering: bool = False) -> None:
         self._settle_reached(self.store.db, self.queued_stores.roots())
         for stopped in self.store.db.execute(
-            """SELECT DISTINCT j.* FROM jobs j JOIN live_evaluations d ON j.id=d.evaluation
+            f"""SELECT DISTINCT j.*, {requests_column("j.id")} FROM jobs j JOIN live_evaluations d ON j.id=d.evaluation
                JOIN jobs p ON p.id=d.producer WHERE j.stop_mode IS NOT NULL
                AND p.state IN ('assigned','running','stopping')"""
         ):
@@ -1234,8 +1236,9 @@ class Host:
     @staticmethod
     def _collection_receipts(store: Store, job_id: str | None = None) -> dict[str, str]:
         """Each terminal attempt's evidence: its success receipt, or else its Train entry."""
-        query = f"""SELECT id, CASE WHEN state='succeeded' THEN json_extract(outcome, '$.store_success')
-                          ELSE train_entry END AS evidence
+        query = f"""SELECT id, CASE WHEN state='succeeded' THEN (
+                              SELECT json_extract(r.outcome, '$.receipt') FROM job_requests r WHERE r.job = jobs.id
+                          ) ELSE train_entry END AS evidence
                    FROM jobs WHERE state IN {TERMINAL} AND evidence IS NOT NULL"""
         rows = (
             store.db.execute(query + " ORDER BY seq") if job_id is None

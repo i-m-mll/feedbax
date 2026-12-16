@@ -59,7 +59,7 @@ def test_a_record_is_saved_with_its_dimensions_and_left_out_of_live_progress_and
     row = wait_until(finished)
     assert row["state"] == "succeeded", row["outcome"]
     store = ImmutableArtifactBlobProvider(plan.store_path)
-    success = SuccessView(store).read_owned_success(ContentObjectRef.model_validate(row["outcome"]["store_success"]))
+    success = SuccessView(store).read_owned_success(ContentObjectRef.model_validate(row["answer"]["receipt"]))
 
     history = read_metric_prefix(store, train_metrics_ref(success.receipt), completed=_UPDATES, origin=0)
     described = metric_descriptions(store, history)
@@ -151,7 +151,7 @@ def test_an_analyze_draws_train_metrics_against_update_and_overlays_two_train_st
             item.job_id == row["id"] and item.run_key.split("/")[0] == f'["default","{step}","default"]'
             for item in result.items
         ))
-        receipt = SuccessView(store).read_success(ContentObjectRef.model_validate(row["outcome"]["store_success"]))
+        receipt = SuccessView(store).read_success(ContentObjectRef.model_validate(row["answer"]["receipt"]))
         (product,) = receipt.receipt.products["figure"]
         return json.loads(store.get_object(success_content_ref(product.content)))["data"]
 

@@ -234,7 +234,7 @@ def test_a_long_failed_attempt_or_another_long_run_of_the_step_needs_confirming(
             with closing(sqlite3.connect(root / "host.sqlite")) as database, database:
                 for request in requests:
                     database.execute(
-                        "UPDATE jobs SET state=? WHERE seq=(SELECT max(seq) FROM jobs WHERE request=?)", (state, request),
+                        "UPDATE jobs SET state=? WHERE seq=(SELECT max(seq) FROM jobs JOIN job_requests ON job=id WHERE request=?)", (state, request),
                     )
 
         assert run_budgets(host, folders, review, "source")[0]["state"] == "succeeded"
@@ -253,7 +253,7 @@ def test_a_long_failed_attempt_or_another_long_run_of_the_step_needs_confirming(
         assert {job["state"] for job in ask("named", first, threshold=long).values()} == {"succeeded"}
         with closing(sqlite3.connect(root / "host.sqlite")) as database, database:
             database.execute(
-                "UPDATE jobs SET state='stopped' WHERE request=?",
+                "UPDATE jobs SET state='stopped' WHERE id IN (SELECT job FROM job_requests WHERE request=?)",
                 (next(request for request, key in requests.items() if key == last),),
             )
         assert refused("other-run") == {last.row: "other_run"}

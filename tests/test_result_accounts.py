@@ -126,9 +126,8 @@ class _SavedReports:
             "project": "reports", "continues": None, "continued": False, "unpublished": False,
             "edges": [], "progress": None, "phase": None,
             "data": {"manifest_root": str(self.store.root)},
-            "outcome": {
-                "receipt": receipt.model_dump(mode="json"), "store_success": result.ref.model_dump(mode="json"),
-            },
+            "outcome": {"receipt": receipt.model_dump(mode="json")},
+            "answer": {"receipt": result.ref.model_dump(mode="json")},
         }
 
     def backend(self, kept: Path | None = None, *, code: str = "code") -> PlanJobReader:
@@ -663,7 +662,7 @@ def test_a_restarted_backend_walks_no_evidence_for_files_and_hashes_no_unchanged
         view = SuccessView(reports.store)
         own = {
             reports.store.object_path(view.read_receipt(ContentObjectRef.model_validate(
-                job["outcome"]["store_success"],
+                job["answer"]["receipt"],
             )).evidence).name
             for job in reports.jobs
         }
@@ -736,7 +735,7 @@ def test_a_figure_read_and_a_run_read_only_the_results_they_need(inline_host, tm
     def committed():
         """The receipts of this Store's jobs, on a Host that other tests also use."""
         return [
-            ContentObjectRef.model_validate(job["outcome"]["store_success"])
+            ContentObjectRef.model_validate(job["answer"]["receipt"])
             for job in inline_host.jobs() if job["data"].get("manifest_root") == str(store.root)
         ]
 

@@ -21,7 +21,7 @@ from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import InputMember, ProductRef
 from feedbax.contracts.request_specs import AnalysisRequestSpec
 from feedbax.dataset import Dataset, Variable
-from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery, publish_light_success
+from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery, LightOperation, publish_light_success
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset, publish_dataset
 from feedbax.persistence.effective_success import SuccessView, store_request
@@ -136,8 +136,10 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
     }))
     declaration = declaration or AdmittedDeclaration.of(load_application().bundle.operations.resolve(_ANALYSIS))
     delivery = LightDelivery(
-        project_id="fixture", manifest_root=store.root, request=request, declaration=declaration,
-        produces=dict.fromkeys(declaration.definition.outputs, True),
+        project_id="fixture", manifest_root=store.root,
+        operations=(LightOperation(
+            request=request, declaration=declaration, produces=dict.fromkeys(declaration.definition.outputs, True),
+        ),),
     )
     payload = tmp_path / "delivery.json"
     payload.write_text(delivery.model_dump_json())

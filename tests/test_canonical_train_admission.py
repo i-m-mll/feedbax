@@ -227,7 +227,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
             }
         )
     )
-    foreign = Job("foreign", project, request_id, foreign_launch)
+    foreign = Job("foreign", project, {request_id: "kept"}, foreign_launch)
     (foreign_item,) = admit(inline_host, "foreign-store", foreign)["items"]
     assert (foreign_item["disposition"], foreign_item["job_id"]) == ("admitted", foreign.id)
     assert job_row(inline_host, foreign.id)["store_id"] == foreign_store_id != job_row(inline_host, attempt)["store_id"]
@@ -250,7 +250,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
 
         def interrupt(self, row, outcome, **settled):
             marker = Path({str(marker)!r})
-            if {damage_committed_state!r} and row['id'] == {attempt!r} and 'store_success' in outcome and not marker.exists():
+            if {damage_committed_state!r} and row['id'] == {attempt!r} and any('receipt' in answer for answer in settled.get('answers', {{}}).values()) and not marker.exists():
                 store = ImmutableArtifactBlobProvider(Path({str(reviewed.store_path)!r}))
                 receipt = SuccessView(store).read_attempt(row['id']).receipt
                 store.object_path(receipt.continuation.state.extra.object).unlink()
@@ -348,7 +348,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     tree = model.provider.get_tree(model.tree)
     success = SuccessView(store).read_attempt(attempt)
     assert success == committed
-    assert success.ref.model_dump(mode="json") == finished["outcome"]["store_success"]
+    assert success.ref.model_dump(mode="json") == finished["answer"]["receipt"]
     assert success.receipt.products["checkpoint"] == (product,)
     metrics = train_metrics_ref(success.receipt)
     history = read_metric_prefix(store, metrics, completed=2, origin=0)

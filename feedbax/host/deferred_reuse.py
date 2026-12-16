@@ -23,6 +23,7 @@ from feedbax.contracts.job_inputs import Edge, Pinned, subject_binding
 from feedbax.persistence.checkpoint_selection import CheckpointSelection
 from feedbax.persistence.outputs import HostFacts, launch_checkpoint, read_result, unmade
 from feedbax.host.bindings import readers
+from feedbax.host.job_requests import JOB, produces_of, sole_request
 from feedbax.host.live_evaluate import PLACEMENT_EVENT
 from feedbax.contracts.jobs import ExplicitRunRequired, RunNotConfirmed, host_defect, job_failed
 from feedbax.contracts.refusal import Refusal, Refused, RetainedAttemptElsewhere
@@ -80,7 +81,7 @@ class DeferredAdmissions:
                 raise ValueError("Deferred reuse must name a successful attempt of the same request.")
             payload = job["launch"]["payload"]
             if not job["edges"] and unmade(
-                payload.get("produces") or {}, read_result(self.store._success_view(payload["manifest_root"]), pending.receipt),
+                produces_of(payload, sole_request(row)), read_result(self.store._success_view(payload["manifest_root"]), pending.receipt),
             ) is None:
                 raise ValueError("Deferred reuse requires exact producer edges or a result that may lack what it makes.")
         except (*_UNAVAILABLE, OverflowError) as error:
@@ -97,8 +98,8 @@ class DeferredAdmissions:
     @staticmethod
     def _same_request(row: sqlite3.Row, source: sqlite3.Row | None) -> bool:
         return source is not None and (
-            source["project"], source["request"], json.loads(source["data"]).get("manifest_root"),
-        ) == (row["project"], row["request"], json.loads(row["data"]).get("manifest_root"))
+            source["project"], sole_request(source), json.loads(source["data"]).get("manifest_root"),
+        ) == (row["project"], sole_request(row), json.loads(row["data"]).get("manifest_root"))
 
     def _standing_reservation(self, row: sqlite3.Row) -> sqlite3.Row | None:
         """The reservation whose result `row` stands for: a reused row's, or a confirmed one of a queued row; None for
@@ -136,19 +137,25 @@ class DeferredAdmissions:
         if (
             not self._same_request(row, source) or source["state"] != "succeeded"
             or view.attempt_ref(pending["attempt"]) != ref
-            or ContentObjectRef.model_validate(json.loads(source["outcome"])["store_success"]) != ref
+            or self._receipt(source) != ref
         ):
             raise ValueError("The retained admission no longer has its exact successful attempt.")
         return source
 
+    def _receipt(self, source: sqlite3.Row) -> ContentObjectRef | None:
+        """The receipt the succeeded attempt `source` wrote for its request."""
+        answer = self.store.requests(source["id"])[sole_request(source)]["outcome"]
+        receipt = json.loads(answer).get("receipt") if answer is not None else None
+        return ContentObjectRef.model_validate(receipt) if receipt is not None else None
+
     def _published(self, row: sqlite3.Row, pending: sqlite3.Row, view: SuccessView) -> PublishedSuccess:
         source = self._source(row, pending, view)
         ref = ContentObjectRef.model_validate_json(pending["receipt"])
-        if view.authored_ref(row["request"]) != ref:
+        if view.authored_ref(sole_request(row)) != ref:
             raise ValueError("The retained receipt is no longer the authored success.")
         success = view.read_owned_success(ref)
         if (success.receipt.attempt, success.receipt.request.id, success.receipt.target) != (
-            source["id"], source["request"], attempt_target(json.loads(source["data"]).get("target")),
+            source["id"], sole_request(source), attempt_target(json.loads(source["data"]).get("target")),
         ):
             raise ValueError("The retained receipt names a different attempt.")
         return success
@@ -163,13 +170,13 @@ class DeferredAdmissions:
         if not self.discard(row["id"]):
             return
         launch = json.loads(row["launch"])
-        reader = launch_checkpoint(row["request"], launch["payload"]) if row["request"].startswith("evaluate:") else None
+        reader = launch_checkpoint(sole_request(row), launch["payload"]) if sole_request(row).startswith("evaluate:") else None
         selection = CheckpointSelection.of(reader[1]) if reader is not None else None
         if selection is not None and selection.allows_gaps:
             if (source := self.store._followed(self.store.inputs(row))) is None:
                 return
             data = json.loads(row["data"])
-            job = {"launch": launch, "data": data, "request": row["request"]}
+            job = {"id": row["id"], "launch": launch, "data": data, "requests": json.loads(row["requests"])}
             placement = self.store._place_evaluation(job, source, selection, occupied if occupied is not None else set())
             data.update(placement=placement["location"], placement_detail=placement)
             self.db.execute("UPDATE jobs SET data=? WHERE id=?", (json.dumps(data), row["id"]))
@@ -208,9 +215,9 @@ class DeferredAdmissions:
         what its readers name: one the Store does not keep and the Host does not hold, or one it does not state."""
         # The whole of `produces`, not the items the queued readers name: `job_reads` states which request a job
         # reads, not which of its items, so the Host cannot ask the per-item question here ([issue:ac1bcff]).
-        produces = json.loads(row["launch"])["payload"].get("produces") or {}
+        produces = produces_of(json.loads(row["launch"])["payload"], sole_request(row))
         held = HostFacts(scratch=frozenset(digest for (digest,) in self.db.execute(
-            "SELECT sha256 FROM held_outputs WHERE store_id=? AND request=?", (row["store_id"], row["request"]),
+            "SELECT sha256 FROM held_outputs WHERE store_id=? AND request=?", (row["store_id"], sole_request(row)),
         )))
         return unmade(produces, read_result(view, published.ref, held)) is not None
 
@@ -220,7 +227,7 @@ class DeferredAdmissions:
         reading = self.db.execute(
             f"""SELECT reader.state, reader.stop_mode, EXISTS (SELECT 1 FROM deferred_reuses WHERE job=reader.id)
                FROM {readers('?1')} WHERE reader.store_id IS ?2""",
-            (row["request"], row["store_id"]),
+            (sole_request(row), row["store_id"]),
         ).fetchall()
         if any(
             state in ("assigned", "running", "stopping")
@@ -312,7 +319,7 @@ class DeferredAdmissions:
         row: sqlite3.Row, published: PublishedSuccess, view: SuccessView,
         origins: LightOrigins, bindings: list[dict],
     ) -> bool:
-        if bindings and row["request"].startswith(("analyze:", "evaluate:")):
+        if bindings and sole_request(row).startswith(("analyze:", "evaluate:")):
             from feedbax.host.current_checkpoints import compare_pinned_checkpoint
 
             (binding,) = bindings
@@ -362,10 +369,10 @@ _CONFIRMED = """d.confirmed AND state='queued' AND delivery=0 AND stop_mode IS N
 def _reservations(where: str, near: str, woken: list[str] | None) -> tuple[str, tuple]:
     """A query of the reservations ``where`` selects: every one, or only those ``near`` the ``woken`` jobs."""
     if woken is None:
-        return f"SELECT jobs.* FROM jobs JOIN deferred_reuses d ON d.job=jobs.id WHERE {where}", ()
+        return f"SELECT {JOB} FROM jobs JOIN deferred_reuses d ON d.job=jobs.id WHERE {where}", ()
     return (
         f"""{near}
-        SELECT jobs.* FROM near CROSS JOIN deferred_reuses d ON d.job=near.id CROSS JOIN jobs ON jobs.id=near.id
+        SELECT {JOB} FROM near CROSS JOIN deferred_reuses d ON d.job=near.id CROSS JOIN jobs ON jobs.id=near.id
         WHERE {where}""",
         (json.dumps(woken),),
     )

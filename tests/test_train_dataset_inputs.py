@@ -98,7 +98,7 @@ def test_each_train_run_trains_with_its_own_calibration_made_by_this_or_an_earli
     for job in jobs:
         if not job["request"].startswith("train:"):
             continue
-        receipt = view.read_success(ContentObjectRef.model_validate(job["outcome"]["store_success"])).receipt
+        receipt = view.read_success(ContentObjectRef.model_validate(job["answer"]["receipt"])).receipt
         (bound,) = receipt.inputs["budget"]
         producer = view.read_receipt(bound.selection.receipt)
         arm = _trained_arm(review, job)
@@ -135,7 +135,7 @@ def test_an_edited_calibration_makes_only_the_train_that_reads_its_changed_produ
     stale = {
         arm: [
             difference.role for difference in current_input_differences(
-                view, view.read_success(ContentObjectRef.model_validate(job["outcome"]["store_success"])).receipt,
+                view, view.read_success(ContentObjectRef.model_validate(job["answer"]["receipt"])).receipt,
             )
         ]
         for arm, job in trained.items()

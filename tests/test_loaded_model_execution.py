@@ -90,7 +90,7 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(inline_ho
 
     def receipt(project, job):
         store = ImmutableArtifactBlobProvider(projects / project / "results")
-        return store, SuccessView(store).read_success(ContentObjectRef.model_validate(job["outcome"]["store_success"])).receipt
+        return store, SuccessView(store).read_success(ContentObjectRef.model_validate(job["answer"]["receipt"])).receipt
 
     jobs = JobService(inline_host, application_registries())
 

@@ -77,7 +77,9 @@ def settle_conversion(db: sqlite3.Connection, root: str | Path, *, recorded: boo
         db.execute(
             """UPDATE jobs SET before_conversion=1 WHERE store_id=? AND NOT before_conversion
                 AND (submitted_at_ms IS NULL OR submitted_at_ms < ?)
-                AND request NOT IN (SELECT value FROM json_each(?))""",
+                AND EXISTS (
+                    SELECT 1 FROM job_requests r WHERE r.job = jobs.id AND r.request NOT IN (SELECT value FROM json_each(?))
+                )""",
             (key, at_ms, json.dumps(unchanged)),
         )
         db.execute(

@@ -375,7 +375,7 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     completed = terminal(resumed.job_id, "succeeded")
     final = terminal(last.job_id, "succeeded")
     bound_terminal = final["edges"][0]["binding"]["terminal"]
-    assert bound_terminal["receipt"] == completed["outcome"]["store_success"]
+    assert bound_terminal["receipt"] == completed["answer"]["receipt"]
     last_result = jobs.read_evaluation_result(store=plan.store_path, job_id=last.job_id)
     with last_result.open() as states:
         assert states.data("checkpoint").tolist() == [6]
@@ -419,7 +419,7 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     (tmp_path / "resume-model-factor").write_text("1.25")
     [first_resume] = host.jobs(job_id=resumed.job_id, include_launch=True)
     sibling = Job(
-        id=token("current-sibling"), project=plan.project_id, request=first_resume["request"],
+        id=token("current-sibling"), project=plan.project_id, requests={first_resume["request"]: "kept"},
         launch=Launch(**first_resume["launch"]), continues=producer.job_id,
         data={key: value for key, value in first_resume["data"].items() if key != "run_key"},
     )

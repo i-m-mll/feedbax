@@ -25,7 +25,7 @@ def train(
     *, entrypoint: str | None = TRAINING_ENTRYPOINT,
 ) -> Job:
     return Job(
-        id=attempt, project=project, request=REQUEST,
+        id=attempt, project=project, requests={REQUEST: "kept"},
         launch=Launch(
             (sys.executable,), project_root=str(folder), warm_entrypoint=entrypoint,
             payload={
@@ -87,7 +87,7 @@ def test_upgrade_keeps_existing_activity_and_fences_preexisting_live_collisions(
             launch = AdmissionItem(job.id, job).to_payload()["job"]["launch"]
             before.execute(
                 "INSERT INTO jobs(id, project, request, launch, slot, data) VALUES (?,?,?,?,?,?)",
-                (job.id, job.project, job.request, dump(launch), "compute", "{}"),
+                (job.id, job.project, next(iter(job.requests)), dump(launch), "compute", "{}"),
             )
             before.execute(
                 "INSERT INTO events(job, project, kind, data, time) VALUES (?,?,'queued','{}',0)", (job.id, job.project),
@@ -146,6 +146,11 @@ def test_a_job_admitted_before_the_store_key_authenticates_its_store_after_it(tm
         db.execute("ALTER TABLE session_stream DROP COLUMN root")
         db.execute("DROP TABLE job_reads")
         db.execute("ALTER TABLE jobs DROP COLUMN resumable")
+        db.execute("ALTER TABLE jobs ADD COLUMN request TEXT")
+        db.execute("UPDATE jobs SET request=(SELECT request FROM job_requests WHERE job=jobs.id)")
+        db.execute("DROP TABLE job_requests")
+        db.execute("CREATE INDEX jobs_by_request ON jobs(project, request, seq)")
+        db.execute("CREATE INDEX jobs_by_store ON jobs(store_id, request, seq)")
         db.execute(f"PRAGMA user_version={ladder.STEPS.index(ladder._step_13)}")
 
     host = Store(database)

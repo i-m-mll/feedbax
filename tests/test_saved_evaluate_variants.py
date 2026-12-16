@@ -294,7 +294,7 @@ def test_saved_task_field_and_timed_intervention_use_each_selected_train(inline_
         row = ended(inline_host, item.job_id)
         assert row["state"] == "succeeded", row["outcome"]
         producer = run.inputs["subject"].producer
-        assert row["edges"][0]["binding"]["terminal"]["receipt"] == trains[producer]["outcome"]["store_success"]
+        assert row["edges"][0]["binding"]["terminal"]["receipt"] == trains[producer]["answer"]["receipt"]
         settled[run.key.step, producer.row] = jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id)
     targets = []
     for run in selected:
@@ -402,7 +402,7 @@ def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(inlin
     data, descriptors, results = {}, {}, {}
     for name, item in zip(cases, started.items, strict=True):
         row = settled(item.job_id)
-        assert row["edges"][0]["binding"]["terminal"]["receipt"] == trained["outcome"]["store_success"]
+        assert row["edges"][0]["binding"]["terminal"]["receipt"] == trained["answer"]["receipt"]
         assert row["state"] == "succeeded", row["outcome"]
         result = jobs.read_evaluation_result(store=reviewed.store_path, job_id=item.job_id)
         results[name] = result

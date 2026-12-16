@@ -88,7 +88,7 @@ def test_a_resumed_collected_chain_is_read_at_its_last_update_from_the_store(inl
     row = _evaluate(jobs, folders, plan)
     assert row["edges"] == []
     terminal = row["launch"]["payload"]["canonical_request"]["terminal"]
-    assert terminal["receipt"] == list(attempts[-1]["outcome"]["store_success"])
+    assert terminal["receipt"] == list(attempts[-1]["answer"]["receipt"])
     wait_until(lambda: job_row(inline_host, row["id"], "succeeded"))
 
 
@@ -115,7 +115,7 @@ def test_an_evaluate_of_a_host_run_resumed_chain_reads_its_terminal_model(inline
     row = _evaluate(jobs, folders, plan)
     assert row["edges"] == []
     terminal = row["launch"]["payload"]["canonical_request"]["terminal"]
-    assert terminal["receipt"] == resumed["outcome"]["store_success"]
+    assert terminal["receipt"] == resumed["answer"]["receipt"]
     wait_until(lambda: job_row(inline_host, row["id"], "succeeded"))
 
 

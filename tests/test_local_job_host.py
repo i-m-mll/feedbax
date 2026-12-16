@@ -67,7 +67,7 @@ print("live", flush=True)
 {held_until_released(release)}print("completed", flush=True)
 """
     main = run_job("main", source)
-    alias = run_job("alias", source, request=main.request)
+    alias = run_job("alias", source, request=next(iter(main.requests)))
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(admit, local_host, "same-token", main)
         second = pool.submit(admit, local_host, "same-token", main)
@@ -184,7 +184,7 @@ def test_completion_edges_are_bound_to_one_attempt(local_host, tmp_path, stop_fi
     """Exercise real daemon scheduling with controlled worker events."""
     deliveries = tmp_path / "deliveries"
     launch = minimal_worker.launch(tmp_path)
-    prefix = Job("prefix", "project", "prefix-request", launch)
+    prefix = Job("prefix", "project", {"prefix-request": "kept"}, launch)
     successor = run_job(
         "successor",
         f"from pathlib import Path; Path({str(deliveries)!r}).open('a').write('started\\n')",
@@ -200,7 +200,7 @@ def test_completion_edges_are_bound_to_one_attempt(local_host, tmp_path, stop_fi
         assert wait_until(lambda: job_row(local_host, prefix.id, "stopped"))["checkpoint"]
         blocked = wait_until(lambda: job_row(local_host, successor.id, "blocked"))
         assert blocked["outcome"]["error"]["code"] == "dependency_ended"
-        continued = Job("continued", prefix.project, prefix.request, launch, continues=prefix.id)
+        continued = Job("continued", prefix.project, prefix.requests, launch, continues=prefix.id)
         admit(local_host, "continuation", continued)
         minimal_worker.release(tmp_path, continued.id)
         wait_until(lambda: job_row(local_host, continued.id, "succeeded"))
@@ -217,14 +217,14 @@ def test_completion_edges_are_bound_to_one_attempt(local_host, tmp_path, stop_fi
 @pytest.mark.real_process("A real warm worker must report a checkpoint stop and a typed error.")
 def test_warm_entrypoint_reports_checkpoint_stop_and_typed_error(local_host, tmp_path):
     local_host.warm(minimal_worker.launch(tmp_path))
-    first = Job("first", "project", "request", minimal_worker.launch(tmp_path))
+    first = Job("first", "project", {"request": "kept"}, minimal_worker.launch(tmp_path))
     admit(local_host, "stop", first)
     wait_until(lambda: job_row(local_host, first.id, "running"))
     assert local_host.stop([first.id], "checkpoint")[0]["state"] == "stopping"
     stopped = wait_until(lambda: job_row(local_host, first.id, "stopped"))
     assert stopped["checkpoint"] == minimal_worker.CHECKPOINT
-    continued = Job("continued", "project", "request", minimal_worker.launch(tmp_path, fail=True), continues=first.id)
-    independent = Job("independent", "project", "request", minimal_worker.launch(tmp_path))
+    continued = Job("continued", "project", {"request": "kept"}, minimal_worker.launch(tmp_path, fail=True), continues=first.id)
+    independent = Job("independent", "project", {"request": "kept"}, minimal_worker.launch(tmp_path))
     admit(local_host, "rerun", independent)
     wait_until(lambda: job_row(local_host, independent.id, "running"))
     with pytest.raises(Refused) as refusal:
@@ -271,7 +271,7 @@ with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a") as log:
     )
     run = ResumedRun(
         project=job.project, key=ModelProductKey(variant="base", step="train", row="run"),
-        request=job.request, store=tmp_path, project_root=tmp_path,
+        request=next(iter(job.requests)), store=tmp_path, project_root=tmp_path,
         data={key: value for key, value in job.data.items() if key != "manifest_root"},
     )
     admit(local_host, "first", job)
@@ -352,7 +352,7 @@ Path({str(child_pid)!r}).write_text(str(os.getpid()))
 def test_host_that_dies_committing_a_terminal_commits_it_on_the_next_host(local_host, tmp_path, monkeypatch):
     from feedbax.host.store import Store
 
-    job = Job("attempt", "project", "request", minimal_worker.launch(tmp_path))
+    job = Job("attempt", "project", {"request": "kept"}, minimal_worker.launch(tmp_path))
     finished = Store.finished
     died = []
 
@@ -429,7 +429,7 @@ def test_a_defect_observing_one_job_ends_that_job_and_the_host_goes_on(local_hos
 @pytest.mark.real_process("A job must succeed in a real worker before admission rechecks it against an earlier snapshot.")
 def test_admit_rechecks_success_after_service_snapshot(local_host):
     first = run_job("first", "", request="request")
-    followup = run_job("followup", "", request=first.request)
+    followup = run_job("followup", "", request=next(iter(first.requests)))
     initial_cursor = local_host.jobs_snapshot()["cursor"]
     admit(local_host, "first", first)
     wait_until(lambda: job_row(local_host, first.id, "succeeded"))

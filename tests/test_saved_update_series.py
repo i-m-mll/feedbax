@@ -19,6 +19,7 @@ from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_refs import UpdateSeriesMember
 from feedbax.contracts.refusal import JobMissing, Refused
 from feedbax.host import progress
+from feedbax.host.job_requests import sole_request
 from feedbax.host.store import Store
 from feedbax.jobs import JobService
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -192,7 +193,7 @@ def test_saved_series_settles_late_partial_and_all_gap_results(inline_host, trai
         assert manifest.metadata["placement"] == "ordinary"
         store = ImmutableArtifactBlobProvider(plan.store_path)
         success = SuccessView(store).read_attempt(item.job_id)
-        assert success.ref.model_dump(mode="json") == row["outcome"]["store_success"]
+        assert success.ref.model_dump(mode="json") == row["answer"]["receipt"]
         bound, = success.receipt.inputs["subject"]
         value = EvaluationSubjectValue.model_validate(bound.descriptor)
         assert value.requested == tuple(expected)
@@ -299,7 +300,7 @@ def test_a_train_publishes_each_saved_update_before_it_reports_passing_it(inline
 
     def read(store, row, kind, data):
         """Record what the Host reads of the worker's event log, in the order the worker wrote it."""
-        if row["request"].startswith("train:"):
+        if sole_request(row).startswith("train:"):
             if kind == "progress":
                 reported.append((kind, data["completed"]))
             elif kind == "publication":
