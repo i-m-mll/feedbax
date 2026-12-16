@@ -10,6 +10,14 @@ DEFAULT_TOLERANCE = 1e-9
 """The relative difference at or below which two outputs agree: both sides computed in float64 from the same float32
 values."""
 
+BOUNDS_K = 6.0
+"""How many times `1 / sqrt(draws)` a bound of a resampled interval may differ between two outputs, in widths of the
+interval. For a percentile interval from ``B`` independent draws of a roughly normal spread, the standard deviation of
+one bound is the standard error of a quantile, ``sqrt(p (1 - p) / B) / f(q)``, which is between 1.0 and 1.4 widths over
+``sqrt(B)`` for confidences from 0.68 to 0.99. The difference of two independent runs has root-two times that, at most
+2.0 widths over ``sqrt(B)``; 6 is three of those standard deviations. At 20,000 draws it is 4.2% of the width.
+Provisional: set from the largest difference seen in the composed equalities."""
+
 
 class DimensionMatch(StrictModel):
     """How the members of a dimension both outputs have were matched."""
@@ -43,7 +51,14 @@ class FieldComparison(StrictModel):
     scale: float | None = None
     """The largest absolute value over those cells, of either output."""
     relative: float | None = None
-    """``max_absolute`` over ``scale``; zero when both are zero."""
+    """``max_absolute`` over ``scale``; zero when both are zero. For a bound or spread, the largest over the cells of the
+    absolute difference over that cell's width or value, and ``scale`` is the width or value at that cell."""
+    tolerance: float | None = None
+    """The largest ``relative`` at which the field passes: the comparison's tolerance, or for a bound or spread, the
+    limit from its draws."""
+    scaled_by: str | None = None
+    """What the difference was divided by: the largest value of either output, the width of an interval between two
+    named fields, or a spread's own value."""
     cell: dict[str, int] = {}
     """The position in the first output, along each dimension, of the cell of the largest difference; for an exact
     field, of its first difference."""
