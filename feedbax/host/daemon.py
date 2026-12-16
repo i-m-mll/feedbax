@@ -442,13 +442,24 @@ class Host:
             job.rmdir()
 
     def _settle_custody(self, store: Store) -> None:
-        """At start, on the writer thread: delete the worker files of every terminal job and make the held outputs
-        equal to their records."""
-        terminal = {row["id"] for row in store.db.execute(f"SELECT id FROM jobs WHERE state IN {TERMINAL}")}
+        """At start, on the writer thread: delete the deliveries of every job the Host no longer holds and the worker
+        files of every terminal job, and make the held outputs equal to their records."""
+        held = {row["id"]: row["state"] in TERMINAL_STATES for row in store.db.execute("SELECT id, state FROM jobs")}
         for directory in self.deliveries.iterdir():
-            if directory.name in terminal:
+            if (terminal := held.get(directory.name)) is None:
+                _remove(directory)
+            elif terminal:
                 self._delete_worker_files(directory.name)
         store.held.reconcile()
+
+    def _forget(self, store_id: str, attempts: list[str]) -> dict:
+        """Forget the jobs whose results left the Store (`Store.forget`), and delete their deliveries and frames."""
+        result = self.store.forget(store_id, attempts)
+        for job in result["forgotten"]:
+            _remove(self.deliveries / job)
+            frames.path(self.frames, job).unlink(missing_ok=True)
+        self._notify()
+        return result
 
     def _profile(self, launch: dict, slot: str, runtime_owner: str | None = None) -> tuple[str, dict]:
         interpreter = launch["argv"][0] if launch["warm_entrypoint"] else sys.executable
@@ -1572,6 +1583,7 @@ _WRITERS: dict[str, _Writer] = {
         host._acknowledge_collection, _fenced(fence), **message,
     ),
     "retire_runtime": lambda host, message, fence: partial(host._retire_runtime, **message),
+    "forget": lambda host, message, fence: partial(host._forget, **message),
     "warm": lambda host, message, fence: partial(host.warm, **message),
     "admit": lambda host, message, fence: partial(
         host._admit, message, session_id=fence.state.session_id if fence is not None else None,

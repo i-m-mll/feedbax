@@ -9,20 +9,17 @@ import shutil
 import threading
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionTarget, ContentTreeRef
 from feedbax.contracts.effective_success import CheckpointPublicationSource, Product, RequestObject
 from feedbax.contracts.store_closure import read_store_closure_ref
 from feedbax.contracts.store_collection import COLLECTION_PLANS
-from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
 from feedbax.contracts.job_bindings import JobBinding
 from feedbax.contracts.project import RootDocument
 from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import ContentRef
 from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE
-from feedbax.dataset import Dataset, Variable
 from feedbax.jobs import JobService, held_activity
 from feedbax.contracts.jobs import JobStatus
 import feedbax.project_folder
@@ -32,7 +29,6 @@ from feedbax.persistence.collection import (
     Applied, RetirementRefused, apply_collection, keep_plan, read_plan, removals, restore,
 )
 from feedbax.persistence.committed import CommittedResults, run_ref_name
-from feedbax.persistence.dataset import publish_dataset
 from feedbax.persistence.effective_success import SuccessView, store_request
 from feedbax.persistence.evidence import release_staged, stage_outputs
 from feedbax.persistence.outputs import _publication
@@ -66,6 +62,7 @@ from tests.support.host import ended, job_row, resume, run_rows, token
 from feedbax.contracts.refusal import ObjectInTrash, Place, Refused
 from tests.support.project_analyze_plan import FIXTURES, _project
 from tests.support.saved_project import save_project
+from tests.support.store_results import publish_result
 
 
 @dataclass(frozen=True)
@@ -318,32 +315,18 @@ def test_a_checkpoint_a_queued_job_reads_stays_with_its_ref(written):
     assert gap.unreferenced == ()
 
 
-def _dataset(gain: float) -> Dataset:
-    return Dataset.from_arrays({"gain": Variable(np.full((2, 3), gain), ("trial", "state"))})
-
-
-def _result(store: ImmutableArtifactBlobProvider, title: str, attempt: str, gain: float) -> None:
-    ref = publish_dataset(store, _dataset(gain))
-    product = Product(
-        name="output", content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
-        descriptor={"descriptor_sha256": ref.descriptor_sha256},
-    )
-    request = store_request(store, encode_request(report_request(title), {}))
-    SuccessView(store).publish(request, attempt=attempt, products={"output": (product,)})
-
-
 def _counts(tmp_path: Path, monkeypatch, results: int, collections: int) -> tuple[int, int, int]:
     """Receipts the record has that planning after one rerun opens, its object `stat`s, and its candidates."""
     store = ImmutableArtifactBlobProvider(tmp_path / f"store-{results}-{collections}")
     for index in range(results):
-        _result(store, f"result-{index}", f"result-{index:04}", float(index))
+        publish_result(store, f"result-{index}", f"result-{index:04}", float(index))
     for index in range(collections):
-        _result(store, f"retired-{index}", f"retired-{index:02}", 1e6 + index)
+        publish_result(store, f"retired-{index}", f"retired-{index:02}", 1e6 + index)
         planned = plan_retirement(store, select_attempts(store, attempts=[f"retired-{index:02}"], selectors=("test",)))
         apply_retirement(planned, planned.plan.id, reason="history", source="test", keep_removed=Days(14))
     summaries = ReceiptSummaries(tmp_path / f"cache-{results}-{collections}")
     plan_collection(store, stated=None, summaries=summaries)
-    _result(store, "result-0", "rerun-0000", -1.0)
+    publish_result(store, "result-0", "rerun-0000", -1.0)
     store.store_object(b"named by nothing")
 
     objects = store.root / "artifacts" / "sha256"
@@ -490,8 +473,8 @@ def test_an_applied_collection_removes_what_it_planned_and_a_restore_puts_it_bac
 def _small(root: Path) -> ImmutableArtifactBlobProvider:
     """A Store with one result of each of two requests."""
     store = ImmutableArtifactBlobProvider(root)
-    _result(store, "kept", "kept-1", 1.0)
-    _result(store, "dropped", "dropped-1", 2.0)
+    publish_result(store, "kept", "kept-1", 1.0)
+    publish_result(store, "dropped", "dropped-1", 2.0)
     return store
 
 
@@ -544,7 +527,7 @@ def test_an_apply_removes_the_reviewed_list_and_nothing_that_became_removable_si
 
     def change():
         _aged(store, young.sha256, 2)
-        _result(store, "late", "late-1", 3.0)
+        publish_result(store, "late", "late-1", 3.0)
 
     plan, applied, wrong = _reviewed(store, change)
     assert not wrong and applied.left == ()
@@ -711,7 +694,7 @@ def test_a_restore_leaves_a_ref_that_changed_after_the_removal(tmp_path):
     store = _small(tmp_path / "store")
     applied = _drop(store, keep_removed=Days(14))
     request = applied.record.plan.attempts[0].request
-    _result(store, "dropped", "dropped-2", 4.0)
+    publish_result(store, "dropped", "dropped-2", 4.0)
     current = store.read_ref(run_ref_name(request))
     restored = restore(store, applied.record.id)
     assert restored.moved == (run_ref_name(request),)
@@ -772,9 +755,9 @@ def _delivered(root: Path, earlier: int, others: int) -> int:
     """The objects a delivery of a result names, after ``earlier`` runs of its request and ``others`` other results."""
     store = ImmutableArtifactBlobProvider(root / "store")
     for index in range(others):
-        _result(store, f"other-{index}", f"other-{index}", 1e3 + index)
+        publish_result(store, f"other-{index}", f"other-{index}", 1e3 + index)
     for index in range(earlier + 1):
-        _result(store, "delivered", f"run-{index}", float(index))
+        publish_result(store, "delivered", f"run-{index}", float(index))
     result = SuccessView(store).read_attempt(f"run-{earlier}")
     session = ImmutableArtifactBlobProvider(root / "session")
     collect_success(store, session, result.ref, attempt=result.receipt.attempt, request_id=result.receipt.request.id)
@@ -796,7 +779,7 @@ def test_a_session_sent_runs_of_a_result_without_their_predecessors_plans_a_coll
     collection once a later run supersedes that one, or recording the run it never held as damage."""
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
     for index in range(3):
-        _result(store, "delivered", f"run-{index}", float(index))
+        publish_result(store, "delivered", f"run-{index}", float(index))
     session = ImmutableArtifactBlobProvider(tmp_path / "session")
     for attempt in ("run-1", "run-2"):
         result = SuccessView(store).read_attempt(attempt)

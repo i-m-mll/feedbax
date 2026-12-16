@@ -668,6 +668,16 @@ class HostClient:
             for item in cast(list[JsonObject], self._call("bindings", store_id=store_id, root=root))
         ]
 
+    def ended_attempts(self, store_id: str) -> list[tuple[str, int, list[tuple[str, bool]]]]:
+        """Each ended, seen job of the Store ``store_id``: its id, when it ended, and each of its attempts with whether
+        it made a result (`Store.ended_attempts`)."""
+        rows = cast(list[list], self._call("ended_attempts", store_id=store_id))
+        return [(job, ended, [(attempt, made) for attempt, made in attempts]) for job, ended, attempts in rows]
+
+    def forget(self, store_id: str, attempts: Sequence[str]) -> JsonObject:
+        """Forget the jobs of ``attempts``, whose results left the Store ``store_id`` (`Store.forget`)."""
+        return cast(JsonObject, self._call("forget", store_id=store_id, attempts=list(attempts)))
+
     def record_put(self, key: str, value: JsonObject) -> None:
         self._call("record_put", key=key, value=value)
 

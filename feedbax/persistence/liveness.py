@@ -447,6 +447,39 @@ def job_bindings(host: BindingSource, store: ImmutableArtifactBlobProvider) -> t
         return (), (f"Host job bindings unavailable: {error}",)
 
 
+class HostRecord(Protocol):
+    def ended_attempts(self, store_id: str) -> Sequence[tuple[str, int, Sequence[tuple[str, bool]]]]: ...
+
+    def forget(self, store_id: str, attempts: Sequence[str]) -> object: ...
+
+
+def forget_on_host(
+    host: HostRecord, store: ImmutableArtifactBlobProvider, removed: Iterable[str], *,
+    keep: Days | None = None, now: datetime | None = None,
+) -> None:
+    """Name to the Host the attempts whose results left ``store``, so that it forgets their jobs: ``removed``, and for
+    a collection, which passes its ``keep`` period, also each attempt of an ended, seen job whose result the Store no
+    longer has, and each that made no result and whose job ended ``keep`` ago. The Host keeps the jobs it must
+    (`feedbax.host.store.Store.forget`). A Host that does not answer is told by the next collection."""
+    if (store_id := store.read_store_id()) is None:
+        return
+    named = dict.fromkeys(removed)
+    try:
+        if keep is not None:
+            now = datetime.now(UTC) if now is None else now
+            committed = CommittedResults(store)
+            for _, ended_ms, attempts in host.ended_attempts(store_id):
+                ended = datetime.fromtimestamp(ended_ms / 1000, UTC)
+                for attempt, made in attempts:
+                    gone = committed.attempt_ref(attempt) is None if made else due(ended, keep, now)
+                    if gone:
+                        named[attempt] = None
+        if named:
+            host.forget(store_id, list(named))
+    except Refused:
+        return
+
+
 # The plan
 
 

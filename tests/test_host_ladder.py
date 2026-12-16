@@ -27,8 +27,10 @@ from feedbax.contracts.jobs import JobFailure
 from feedbax.contracts.refusal import Refused
 from feedbax.host import frames, ladder, logs
 from feedbax.host.store import Store, jobs_written_to_store
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.store_format import STORE_FORMAT
 from tests.support.host_v18 import restored as restored_v18
+from tests.support.store_results import publish_result
 
 FIXTURE = Path(__file__).parent / "fixtures" / "host_ladder"
 HOST = Path("local-home", "state", "host")
@@ -78,6 +80,7 @@ def _schema(db: sqlite3.Connection) -> dict:
 
 
 def test_a_database_written_before_the_ladder_converts_to_the_schema_of_a_new_one_and_keeps_its_jobs(tmp_path):
+    """Caught: a job that writes to a Store lost, or one that writes to none kept, which no collection could name."""
     database = _restored(tmp_path)
     host = Store(database)
     with closing(host.db):
@@ -89,7 +92,6 @@ def test_a_database_written_before_the_ladder_converts_to_the_schema_of_a_new_on
             LIVE_EVALUATE: ("succeeded", 1796962660350, 1796962675848),
             ORDINARY_EVALUATE: ("succeeded", 1796962660351, 1796962676694),
             RESUMED: ("succeeded", 1796962666887, 1796962671694),
-            FAILING: ("failed", 1796962676698, 1796962676782),
         }
         for update, root in ((6, PRODUCER), (8, RESUMED)):
             exported = host.checkpoint_for_export(
@@ -311,7 +313,7 @@ def test_step_19_states_what_each_job_answers_with_the_receipt_its_outcome_named
         before = {
             job: (request, json.loads(outcome) if outcome is not None else None, waits)
             for job, request, outcome, waits in db.execute(
-                "SELECT id, request, outcome, unsatisfied_edges FROM jobs WHERE NOT before_conversion"
+                "SELECT id, request, outcome, unsatisfied_edges FROM jobs WHERE NOT before_conversion AND store_id IS NOT NULL"
             )
         }
         edges = sorted(db.execute("SELECT job, parent, publication, satisfied FROM edges").fetchall())
@@ -349,7 +351,7 @@ def test_step_19_states_in_each_ended_job_whether_it_was_seen_and_lists_the_rest
         live = {job for (job,) in db.execute(
             "SELECT id FROM jobs WHERE state IN ('queued', 'assigned', 'running', 'stopping') AND NOT before_conversion"
         )}
-        kept = {job for (job,) in db.execute("SELECT id FROM jobs WHERE NOT before_conversion")}
+        kept = {job for (job,) in db.execute("SELECT id FROM jobs WHERE NOT before_conversion AND store_id IS NOT NULL")}
     host = Store(database)
     with closing(host.db):
         marked = {job for (job,) in host.db.execute("SELECT id FROM jobs WHERE seen_at_ms IS NOT NULL")}
@@ -360,3 +362,34 @@ def test_step_19_states_in_each_ended_job_whether_it_was_seen_and_lists_the_rest
     assert unended == live
     assert records == len(seen - kept)
     assert {job["id"] for job in listed["jobs"]} == kept - marked
+
+
+def test_step_19_forgets_what_names_no_store_or_attempt_and_the_progress_of_ended_jobs(tmp_path):
+    """Caught: an ended job that names no Store kept though no collection can name it, or deleted though its launch
+    writes to a Store that holds its result; an address's request kept with no attempt at it, or deleted with one; or
+    progress events kept for an ended job, or deleted for a Train that did not succeed."""
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    publish_result(store, "stored", "stored", 1.0)
+    database = restored_v18(tmp_path)
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute(
+            """INSERT INTO jobs(id, project, request, launch, slot, data, state, outcome)
+               SELECT 'stored', project, request, json_set(launch, '$.payload.manifest_root', ?), slot, data, state, outcome
+               FROM jobs WHERE id='bare'""",
+            (str(store.root),),
+        )
+        addressed = {row for row in db.execute(
+            "SELECT DISTINCT project, root, address FROM attempt_addresses WHERE job IN (SELECT id FROM jobs WHERE NOT before_conversion)"
+        )}
+        assert {row for row in db.execute("SELECT project, root, address FROM address_requests")} - addressed
+    host = Store(database)
+    with closing(host.db):
+        db = host.db
+        assert not db.execute("SELECT 1 FROM jobs WHERE id='bare'").fetchall()
+        assert not db.execute("SELECT 1 FROM job_requests WHERE job='bare' UNION ALL SELECT 1 FROM events WHERE job='bare'").fetchall()
+        assert db.execute("SELECT store_id FROM jobs WHERE id='stored'").fetchone()[0] == store.read_store_id()
+        assert {tuple(row) for row in db.execute("SELECT project, root, address FROM address_requests")} == addressed
+        progress = {job for (job,) in db.execute("SELECT DISTINCT job FROM events WHERE kind='progress'")}
+        assert {"t1", "t2", "t3", "t4", "t5"} <= progress
+        assert not progress & {"e1", "e1b", "e1c", "e2", "l1", "t1b"}
+
