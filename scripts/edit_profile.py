@@ -51,7 +51,7 @@ from time import perf_counter, process_time, thread_time
 from typing import Any
 
 from scripts.compile_memory import number_edit, project_copy
-from scripts.compile_profile import FIXTURE, _collections, _instructions, _interpreter
+from scripts.compile_profile import FIXTURE, _collections, _interpreter
 
 _CHECKOUT = Path(__file__).resolve().parents[1]
 _QUIET = 120
@@ -259,6 +259,7 @@ def _backend(source: Path | None, edits: Path | None, rounds: int) -> dict[str, 
     from feedbax.desktop.release import AppPaths
     from feedbax.host import HostClient
     from feedbax.planner.compile_counts import Derivation, counting
+    from feedbax.process_usage import instructions_retired
     from feedbax.web.app import create_app
     from feedbax.web.services import project_plan as service
     from tests.support.inline_host import InlineHost
@@ -297,10 +298,10 @@ def _backend(source: Path | None, edits: Path | None, rounds: int) -> dict[str, 
                 for name, save in saves.items():
                     save(number)
                     parts.spent.clear(), asked.clear()
-                    retired, cpu = _instructions(), process_time()
+                    retired, cpu = instructions_retired(), process_time()
                     with _collections() as collecting:
                         found = window.read()
-                    whole = _instructions() - retired, process_time() - cpu
+                    whole = instructions_retired() - retired, process_time() - cpu
                     spent = {part: tuple(parts.spent[part]) for part in PARTS}
                     spent[REST] = tuple(all - sum(each[at] for each in spent.values()) for at, all in enumerate(whole))
                     after = _request_ids(found["plan"])
