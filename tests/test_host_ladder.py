@@ -303,27 +303,38 @@ def test_step_19_deletes_the_rows_from_before_a_conversion_and_states_each_failu
         failure.validate_json(rows["s_events"]["event_error"])
 
 
-def test_step_19_states_what_each_job_answers_with_the_receipt_its_outcome_named(tmp_path):
+def test_step_19_states_what_each_job_answers_with_the_receipt_its_outcome_named_and_each_edge_its_request(tmp_path):
+    """Caught: a request's receipt left on its job's outcome as well, an answer known by an attempt other than its
+    job's, or an edge that names no request of its parent or whose job's count of unsatisfied edges changes."""
     database = restored_v18(tmp_path)
     with closing(sqlite3.connect(database)) as db:
         before = {
-            job: (request, json.loads(outcome) if outcome is not None else None)
-            for job, request, outcome in db.execute("SELECT id, request, outcome FROM jobs WHERE NOT before_conversion")
+            job: (request, json.loads(outcome) if outcome is not None else None, waits)
+            for job, request, outcome, waits in db.execute(
+                "SELECT id, request, outcome, unsatisfied_edges FROM jobs WHERE NOT before_conversion"
+            )
         }
+        edges = sorted(db.execute("SELECT job, parent, publication, satisfied FROM edges").fetchall())
     host = Store(database)
     with closing(host.db):
         answers = {
-            row["job"]: (row["request"], row["custody"], json.loads(row["outcome"]) if row["outcome"] else None)
+            row["job"]: (row["request"], row["custody"], row["attempt"], json.loads(row["outcome"]) if row["outcome"] else None)
             for row in host.db.execute("SELECT * FROM job_requests")
         }
-        outcomes = {job: json.loads(outcome) if outcome else None for job, outcome in host.db.execute("SELECT id, outcome FROM jobs")}
+        outcomes = {
+            job: (json.loads(outcome) if outcome else None, waits)
+            for job, outcome, waits in host.db.execute("SELECT id, outcome, unsatisfied_edges FROM jobs")
+        }
+        converted = sorted(map(tuple, host.db.execute("SELECT job, parent, publication, satisfied, request FROM edges")))
     assert answers.keys() == before.keys()
     receipts = 0
-    for job, (request, outcome) in before.items():
-        answered, custody, answer = answers[job]
-        assert (answered, custody) == (request, "kept")
+    for job, (request, outcome, waits) in before.items():
+        answered, custody, attempt, answer = answers[job]
+        assert (answered, custody, attempt) == (request, "kept", job)
         receipt = (outcome or {}).get("store_success")
         assert (answer or {}).get("receipt") == receipt, job
-        assert "store_success" not in (outcomes[job] or {})
+        assert not {"store_success", "receipt"} & (outcomes[job][0] or {}).keys(), job
+        assert outcomes[job][1] == waits, job
         receipts += receipt is not None
     assert receipts
+    assert edges and converted == [(*edge, before[edge[1]][0]) for edge in edges]

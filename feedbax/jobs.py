@@ -244,7 +244,7 @@ class HostRows:
             request_id = row["request"]
             reused = row["state"] == "reused"
             source = self._retained.get(row["outcome"]["retained_attempt"]) if reused else row
-            receipt = source["outcome"]["receipt"] if reused and source is not None else None
+            receipt = answered_receipt(source) if reused and source is not None else None
             if source is None:
                 found = recorded_result(view(row), row, _collected_result)
                 intact, receipt = (found, None) if isinstance(found, ResultNotKnown) else found
@@ -3078,7 +3078,10 @@ class _Candidate:
         job = self.build(self)
         assert job.id == self.id
         launch = replace(job.launch, project_root=str(self.project_root)) if self.project_root is not None else job.launch
-        edges = tuple(Edge(row.parent, authenticated_completion=row.completion) for row in encode(self.kind, self.inputs).edges)
+        edges = tuple(
+            Edge(row.parent, authenticated_completion=row.completion, request=row.producer)
+            for row in encode(self.kind, self.inputs).edges
+        )
         return replace(job, launch=launch, edges=edges, data=job.data | self.data)
 
 
@@ -3397,15 +3400,22 @@ def attempt_evidence(attempt: Mapping[str, Any], *, project: str) -> tuple[str, 
     raise JobConflict("Only a successful Train or Evaluate, or a Train with a published checkpoint, can be collected.")
 
 
-def _verify_evaluate_receipt(attempt: Mapping[str, Any], success: Success) -> None:
-    from feedbax.persistence.canonical_evaluate import evaluation_manifest_id
+def answered_receipt(job: Mapping[str, Any]) -> dict | None:
+    """The receipt the request of the Host's row ``job`` was answered with, as a run's results name it: a Train's by
+    the manifest its completion names, any other by its attempt and the receipt's digest; none when it was not
+    answered with one."""
+    if (completed := ((job.get("outcome") or {}).get("completion") or {}).get("receipt")) is not None:
+        return completed
+    receipt = (job.get("answer") or {}).get("receipt")
+    if receipt is None:
+        return None
+    return {"manifest_id": job["attempt"], "manifest_sha256": ContentObjectRef.model_validate(receipt).sha256}
 
-    observed = JobReceipt.model_validate(attempt["outcome"]["receipt"])
-    manifest = success.evaluation_manifest
+
+def _verify_evaluate_receipt(attempt: Mapping[str, Any], success: Success) -> None:
     if (
-        success.attempt != attempt["id"] or success.request.id != attempt["request"] or manifest is None
-        or (observed.manifest_id, observed.manifest_sha256)
-        != (evaluation_manifest_id(attempt["id"]), manifest.sha256)
+        success.attempt != attempt["attempt"] or success.request.id != attempt["request"]
+        or success.evaluation_manifest is None
     ):
         raise JobConflict("Evaluate observation differs from its exact Store receipt.")
 
@@ -3767,6 +3777,8 @@ def _project_activity(
         outcome = None
     else:
         status, reason = job_status(job, result=result)
+        if outcome is not None and (receipt := answered_receipt(job)) is not None:
+            outcome = outcome | {"receipt": receipt}
     return StudioActivityJob(
         job_id=job["id"],
         project_id=job["project"],

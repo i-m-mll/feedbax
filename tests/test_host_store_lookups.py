@@ -128,7 +128,7 @@ def with_bindings(path, *, may_run: int, terminal: int, ended: int, others: int)
             reading + [job(n, "s", "succeeded") for n in range(10**6, 10**6 + terminal)],
         )
         host.db.executemany(
-            "INSERT INTO edges(job, parent, publication, satisfied) VALUES (?, 'producer', '', 1)",
+            "INSERT INTO edges(job, parent, request, publication, satisfied) VALUES (?, 'producer', 'analyze:producer', '', 1)",
             [(row[0],) for row in reading],
         )
         for row in reading:

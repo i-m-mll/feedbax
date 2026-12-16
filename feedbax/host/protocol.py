@@ -190,9 +190,13 @@ class Launch:
 
 @dataclass(frozen=True, slots=True)
 class Edge:
+    """What a job waits for: the request ``request`` of the job ``job_id`` answered, or published as ``publication``.
+    ``request`` may be left out when that job answers one request."""
+
     job_id: str
     publication: str | None = None
     authenticated_completion: bool = False
+    request: str | None = None
 
 
 type Custody = Literal["kept", "held", "drawn"]

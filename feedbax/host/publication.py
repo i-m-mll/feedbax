@@ -15,18 +15,32 @@ if TYPE_CHECKING:
     from feedbax.persistence.effective_success import PublishedSuccess
 
 
-def publish_result[T](store: ImmutableArtifactBlobProvider, write: Callable[[ContentObjectRef | None], T]) -> T:
-    """Compute the delivery's execution evidence, then, in one hold of the Store's lock, archive the sources it names,
-    store it, and run ``write`` with its reference: None outside a recorded delivery."""
+type Evidence = Callable[[str], "ContentObjectRef | None"]
+"""The execution evidence of the delivery as one attempt states it, stored when first asked for; None outside a
+recorded delivery."""
+
+
+def publish_result[T](store: ImmutableArtifactBlobProvider, write: Callable[[Evidence], T]) -> T:
+    """Compute the delivery's execution evidence, then, in one hold of the Store's lock, archive the sources it names
+    and run ``write`` with its `Evidence`. Each attempt's evidence differs from another's only in its attempt, so each
+    further attempt adds one object; the sources and the roster are shared by content."""
     from feedbax.persistence.evidence import store_execution_evidence
     from feedbax.validity.recording import prepare_execution
 
     prepared = prepare_execution(store)
-    with store._exclusive_lock():
+    stored: dict[str, ContentObjectRef] = {}
+
+    def evidence(attempt: str) -> ContentObjectRef | None:
         if prepared is None:
-            return write(None)
-        prepared.archive()
-        return write(store_execution_evidence(store, prepared.evidence))
+            return None
+        if attempt not in stored:
+            stored[attempt] = store_execution_evidence(store, prepared.evidence.model_copy(update={"attempt": attempt}))
+        return stored[attempt]
+
+    with store._exclusive_lock():
+        if prepared is not None:
+            prepared.archive()
+        return write(evidence)
 
 
 def answered(success: PublishedSuccess, made: Products) -> Answered:

@@ -39,9 +39,9 @@ class Delivery:
     live_evaluate: Pinned | None = None
     held: Path | None = None
     """The Host's held outputs, which a light job reads where its input is not kept."""
-    requests: dict[str, str] = field(default_factory=dict, hash=False)
-    """The requests the job answers, each with its custody (`feedbax.contracts.jobs.Custody`); its result states an
-    outcome for each (`feedbax.host.publication.result`)."""
+    requests: dict[str, dict[str, str]] = field(default_factory=dict, hash=False)
+    """The requests the job answers, each with its `custody` (`feedbax.contracts.jobs.Custody`) and the `attempt` its
+    receipt names; its result states an outcome for each (`feedbax.host.publication.result`)."""
     attempt: dict = field(default_factory=dict, hash=False)
     """What the job's receipt states of the attempt beyond its inputs: its `target` and the `predecessor` it
     supersedes, as the job's data names them."""

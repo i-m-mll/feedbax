@@ -80,7 +80,7 @@ class CurrentCheckpoints:
                 (request, identity),
             ):
                 if self._belongs(row) and (
-                    recorded := (json.loads(row["outcome"]) or {}).get("receipt")
+                    recorded := ((json.loads(row["outcome"]) or {}).get("completion") or {}).get("receipt")
                 ) is not None:
                     receipts[row["id"]] = recorded["manifest_sha256"]
             held = frozenset(

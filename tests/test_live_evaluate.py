@@ -314,7 +314,7 @@ def test_lost_pinned_continuation_does_not_wait_for_a_sibling(tmp_path, monkeypa
                 (job, request, dump(launch), dump({"placement": "live"} if job == "evaluate" else {}),
                  state, parent, dump(pointer) if pointer else None, int(state != "queued")),
             )
-        store.db.execute("INSERT INTO edges(job,parent,publication,authenticated_completion) VALUES ('evaluate','parent','',1)")
+        store.db.execute("INSERT INTO edges(job,parent,request,publication,authenticated_completion) VALUES ('evaluate','parent','train:request','',1)")
         store.db.executemany("INSERT INTO live_evaluations VALUES ('evaluate',?,1)", [("parent",), ("resumed",)])
 
     assert choose_evaluation(store.db, store.get("sibling")) is None

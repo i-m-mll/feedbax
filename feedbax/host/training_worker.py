@@ -54,7 +54,6 @@ def prewarm() -> None:
 @dataclass(frozen=True)
 class _Result:
     outcome: Literal["succeeded", "stopped", "failed"]
-    receipt: Mapping[str, str] | None = None
     error: Mapping[str, str] | None = None
     completion: Mapping[str, Any] | None = None
     store_publication_error: Mapping[str, str] | None = None
@@ -143,8 +142,6 @@ class _Events:
         }
         if self.checkpoint is not None and result.completion is None:
             data["checkpoint"] = self.checkpoint.model_dump(mode="json")
-        if result.receipt is not None:
-            data["receipt"] = result.receipt
         if result.error is not None:
             data["error"] = result.error
         if result.completion is not None:
@@ -1043,7 +1040,8 @@ def _run(
         if violation is not None:
             raise GuardViolated(violation)
         if driven.stopped:
-            return _Result("stopped", receipt=finish_manifest("cancelled"))
+            finish_manifest("cancelled")
+            return _Result("stopped")
 
         receipt = finish_manifest("completed")
         completion = verify_training_completion(
@@ -1056,16 +1054,16 @@ def _run(
             manifest_root, job_id, launch.request_id, payload,
             {"completion": completion, "model_product": product.model_dump(mode="json")},
             train_start(bound) if collected is None else None, collected=collected,
-            target=delivered.target, predecessor=delivered.predecessor, execution_evidence=evidence,
+            target=delivered.target, predecessor=delivered.predecessor, execution_evidence=evidence(job_id),
             origins=train_origins(bound) if collected is None else None,
         ))
-        return _Result("succeeded", receipt=receipt, completion=completion, published=published(success, {}))
+        return _Result("succeeded", completion=completion, published=published(success, {}))
     except Exception as exc:
         error = _error(exc, events.current_phase)
         try:
-            receipt = finish_manifest("failed", error=error) if not manifest_path.exists() else None
+            if not manifest_path.exists():
+                finish_manifest("failed", error=error)
         except Exception:
             traceback.print_exc()
-            receipt = None
-        return _Result("failed", receipt=receipt, error=error)
+        return _Result("failed", error=error)
 

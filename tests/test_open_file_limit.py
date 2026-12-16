@@ -86,7 +86,7 @@ def test_an_analyze_over_more_members_than_the_inherited_open_file_limit_succeed
         assert receive(control, MAX_RPC_BYTES)["kind"] == "ready"
         control.sendall(encode({
             "job_id": "attempt", "argv": ["python"], "startup_log": str(startup),
-            "requests": {json.loads(payload.read_text())["operations"][0]["request"]["id"]: "kept"},
+            "requests": {json.loads(payload.read_text())["operations"][0]["request"]["id"]: {"custody": "kept", "attempt": "attempt"}},
             "paths": paths | {"input": str(payload), "bound_inputs": str(bindings)},
             "bound_inputs_sha256": sha256(bindings.read_bytes()).hexdigest(),
         }))

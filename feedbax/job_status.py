@@ -100,9 +100,10 @@ def result_intact(view: ResultView, job: dict[str, Any]) -> bool | ResultRemoved
 def verified_training_receipt(
     job: dict[str, Any], view: ResultView,
 ) -> tuple[JobReceipt, tuple[str, ...]] | None:
-    """Authenticate the successful manifest named by this exact Host attempt, and name its numeric summary metrics."""
+    """Authenticate the successful manifest the completion of this exact Host attempt names, and name its numeric
+    summary metrics."""
     try:
-        receipt = JobReceipt.model_validate((job.get("outcome") or {}).get("receipt"))
+        receipt = JobReceipt.model_validate(((job.get("outcome") or {}).get("completion") or {}).get("receipt"))
         job_id = job["id"]
         if receipt.manifest_id != training_run_manifest_id(job_id):
             return None

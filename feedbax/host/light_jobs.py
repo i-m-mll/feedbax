@@ -518,7 +518,7 @@ def _verify_operation_output(
 def publish_light_success(
     delivery: LightDelivery,
     request_id: RequestId,
-    job_id: str,
+    attempt: str,
     inputs: JobInputs,
     products: Products,
     *,
@@ -528,8 +528,8 @@ def publish_light_success(
     scratch: Path | None = None,
     held: ImmutableArtifactBlobProvider | None = None,
 ) -> PublishedSuccess:
-    """Check ``products``, which the light job ``job_id`` made for ``request_id``, against that request and the
-    delivered ``inputs``, and commit its receipt; the caller holds the Store's lock.
+    """Check ``products``, which a light job made for ``request_id``, against that request and the delivered
+    ``inputs``, and commit its receipt as ``attempt``'s; the caller holds the Store's lock.
 
     A product not kept is verified in the delivery's `scratch`; `held` holds the not-kept outputs the job reads."""
     from feedbax.host.model_checkpoint_input import bind_managed_inputs
@@ -561,14 +561,14 @@ def publish_light_success(
             view, step.request, origins=inputs.origins, checkpoints=checkpoints, closure=closure,
             items=step.items,
         )
-        if view.attempt_ref(job_id) is None:
+        if view.attempt_ref(attempt) is None:
             for product in ordered:
                 _verify_product(
                     store, request, bindings, product, definition,
                     scratch=ImmutableArtifactBlobProvider(scratch) if scratch is not None else None, held=held,
                 )
         return view.publish_bound(
-            step.request, attempt=job_id, products=result, bindings=bindings,
+            step.request, attempt=attempt, products=result, bindings=bindings,
             provider=provider_trace, target=target,
             execution_evidence=execution_evidence, excluded=excluded,
         )

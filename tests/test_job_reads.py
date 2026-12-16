@@ -48,8 +48,8 @@ def test_a_waiting_job_is_recorded_as_reading_each_producer_until_it_succeeds(tm
         job("reader", request, launch, "queued")
         for edge in encode(row.kind, row.inputs).edges:
             store.db.execute(
-                "INSERT INTO edges(job, parent, publication, satisfied, authenticated_completion, binding) VALUES (?,?,'',1,?,?)",
-                ("reader", edge.parent, edge.completion, json.dumps(edge.binding) if edge.binding is not None else None),
+                "INSERT INTO edges(job, parent, request, publication, satisfied, authenticated_completion, binding) VALUES (?,?,?,'',1,?,?)",
+                ("reader", edge.parent, edge.producer, edge.completion, json.dumps(edge.binding) if edge.binding is not None else None),
             )
         record_reads(store.db, "reader", request, launch)
     excluded = {producer for producer, origin in row.origins.items() if isinstance(origin, ExcludedProduct)}

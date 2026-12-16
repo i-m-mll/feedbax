@@ -170,4 +170,4 @@ def test_live_evaluate_refuses_tampered_assignment_without_failing_train(inline_
     assert evaluation_points(host, evaluation) == []
     succeeded = terminal(host, producer, "succeeded")
     assert succeeded["checkpoint"]["completed_updates"] == 2
-    assert succeeded["outcome"].get("receipt") is not None
+    assert succeeded["outcome"]["completion"]["receipt"] is not None

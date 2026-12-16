@@ -68,11 +68,11 @@ def forget_superseded(db: sqlite3.Connection, store_id: str, request: str) -> No
     )
 
 
-_EDGES = """SELECT edges.job, edges.parent, producer.request, edges.authenticated_completion,
+_EDGES = """SELECT edges.job, edges.parent, edges.request, edges.authenticated_completion,
        CASE WHEN edges.satisfied THEN edges.binding END, producer.outcome
-    FROM edges JOIN job_requests producer ON producer.job = edges.parent"""
-"""SQL: each edge of a job, with each request its producer answers and that request's outcome, and the binding the
-Host wrote once it was satisfied."""
+    FROM edges JOIN job_requests producer ON producer.job = edges.parent AND producer.request = edges.request"""
+"""SQL: each edge of a job, with the request of its producer it waits for and that request's outcome, and the binding
+the Host wrote once it was satisfied."""
 
 
 def _edge_row(parent: str, producer: str, completion: int, binding: str | None) -> EdgeRow:

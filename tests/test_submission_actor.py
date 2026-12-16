@@ -120,7 +120,7 @@ def test_saved_cli_actor_and_studio_activity_survive_restart(inline_host, tmp_pa
 
         release.touch()
         finished = wait_until(lambda: job_row(inline_host, origin.job_id, "succeeded"))
-        receipt = finished["outcome"]["receipt"]
+        receipt = finished["outcome"]["completion"]["receipt"]
         manifest = canonical_manifest_path(
             "TrainingRunManifest", receipt["manifest_id"], root=reviewed.store_path,
         ).read_bytes()

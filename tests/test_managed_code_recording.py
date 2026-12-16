@@ -344,7 +344,7 @@ def test_warm_job_retains_observed_source_registry_and_file_identity(tmp_path, m
 
             def run_and_publish(argv):
                 status = module.run(argv)
-                written.append(publish_result(store, lambda evidence: evidence))
+                written.append(publish_result(store, lambda evidence: evidence("final")))
                 return status
 
             assert _record_execution(
@@ -577,7 +577,7 @@ def test_a_second_delivery_reads_parses_and_archives_no_unchanged_source(tmp_pat
 
     def run(argv):
         append(Path(argv[0]), "result", {"outcome": "succeeded"})
-        written.append(publish_result(store, lambda evidence: evidence))
+        written.append(publish_result(store, lambda evidence: evidence("attempt")))
         return 0
 
     def deliver(recorder, name):
