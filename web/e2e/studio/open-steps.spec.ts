@@ -3,52 +3,12 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test } from './fixtures/studio';
 import { runProjectFixture } from './fixtures/canonicalTrain';
+import { followRequests, openStep } from './fixtures/openedSteps';
 
-/** One request of the page, at epoch seconds: `answered` or `abandoned` once the page has read or given it up. */
-type Asked = { id: number; route: string; step: string; asked: number; answered?: number; abandoned?: number };
 /** What the backend logged of it, as `fixtures/timed_backend.py` describes. */
 type Served = { id: number; arrived: number; ended: number; cpu: number };
-declare global { interface Window { openedSteps: { step: string; asked: Asked[] } } }
 
 test.use({ studioBackend: 'timed' });
-
-/** Names each request the page makes while steps are opened, and follows it to its answer or its end. */
-function instrument() {
-  const state = window.openedSteps = { step: '', asked: [] as Asked[] };
-  const send = window.fetch;
-  const now = () => (performance.timeOrigin + performance.now()) / 1000;
-  window.fetch = async (input, init) => {
-    const url = new URL(input instanceof Request ? input.url : input, location.href);
-    if (!state.step || !url.pathname.startsWith('/api/')) return send(input, init);
-    const route = url.pathname.replace(/^\/api\/(projects\/[^/]+\/)?/, '').replace(/^(authoring\/train)\/[^/]+/, '$1/*');
-    const asked: Asked = { id: state.asked.length, route, step: state.step, asked: now() };
-    state.asked.push(asked);
-    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-    headers.set('x-profile-request', String(asked.id));
-    try {
-      const response = await send(input, { ...init, headers });
-      const text = response.text.bind(response);
-      const read = async () => {
-        try {
-          const body = await text();
-          asked.answered = now();
-          return body;
-        } catch (error) {
-          asked.abandoned = now();
-          throw error;
-        }
-      };
-      response.text = read;
-      response.json = async () => JSON.parse(await read());
-      return response;
-    } catch (error) {
-      asked.abandoned = now();
-      throw error;
-    }
-  };
-}
-
-const view: Record<string, string> = { analyze: 'analysis', train: 'model', evaluate: 'model', synthesize: 'model' };
 
 /**
  * `scripts/edit_profile.py --part steps` runs this on a project and reads `FEEDBAX_EDIT_PROFILE_REPORT`. Without one it
@@ -61,7 +21,7 @@ test('times each request of steps opened one after another @responsiveness', asy
   const { project, steps: kinds } = JSON.parse(source
     ? await runProjectFixture('web.e2e.studio.fixtures.edit_profile', 'copy', studio.home, source)
     : await runProjectFixture('web.e2e.studio.fixtures.edit_profile', 'seed', studio.home, 'opened')) as { project: string; steps: Record<string, string> };
-  await page.addInitScript(instrument);
+  await page.addInitScript(followRequests, false);
   await page.goto(`/?project=${encodeURIComponent(project)}`);
   await expect(page.locator('[data-map-card]').first()).toBeVisible({ timeout: 90_000 });
   const steps = Object.entries(kinds);
@@ -76,13 +36,7 @@ test('times each request of steps opened one after another @responsiveness', asy
   const started = Date.now();
   for (const [id, kind] of steps) {
     const due = Date.now() + pace;
-    await page.evaluate(([step, command]) => {
-      const head = document.querySelector<HTMLElement>(`[data-map-step="${step}"] button[data-canvas-focus]`)!;
-      window.openedSteps.step = step;
-      head.click();
-      if (command) requestAnimationFrame(() => requestAnimationFrame(() =>
-        document.querySelector<HTMLElement>(`[role=tab][data-command-id="${command}"], button[data-command-id="${command}"]`)?.click()));
-    }, [id, view[kind]] as const);
+    await openStep(page, id, kind);
     await page.waitForTimeout(Math.max(0, due - Date.now()));
   }
   const opening = (Date.now() - started) / 1000;

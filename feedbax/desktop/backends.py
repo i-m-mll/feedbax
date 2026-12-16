@@ -35,6 +35,7 @@ from feedbax.desktop.release import AppPaths, ServiceRuntime
 from feedbax.host import HostClient, require_matching_host
 from feedbax.host.python import python_argv
 from feedbax.host.source import host_source
+from feedbax.phases import waiting
 from feedbax.process_state import IDLE_SECONDS
 from feedbax.host.source import HostSource
 from feedbax.orchestration.session import RecordsBehind, now_ms, recorded_live_sessions
@@ -207,7 +208,8 @@ class _Phases:
         started = time.monotonic()
         outcome = "failed after"
         try:
-            yield
+            with waiting(phase):
+                yield
             outcome = "took"
         finally:
             _LOG.info(
@@ -224,12 +226,17 @@ def _again(refusal: Refused) -> Refused:
     return Refused(*refusal.refusals)
 
 
+def log_folder(paths: AppPaths, root: Path | None) -> Path:
+    """Where the backends of the environment at ``root``, or the home backends, write their logs."""
+    return paths.logs / "backends" / (
+        "home" if root is None else f"{root.name}-{sha256(os.fsencode(root)).hexdigest()[:12]}"
+    )
+
+
 def _new_log(paths: AppPaths, root: Path | None, port: int) -> Path:
     """A new, empty log for a backend of the environment at ``root``, or the home backend's, in Studio's own folder,
     after which only the newest ``KEPT_LOGS`` of that environment's logs remain."""
-    folder = paths.logs / "backends" / (
-        "home" if root is None else f"{root.name}-{sha256(os.fsencode(root)).hexdigest()[:12]}"
-    )
+    folder = log_folder(paths, root)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     log = folder / f"{datetime.now(UTC):%Y%m%dT%H%M%S%fZ}-b{port}.log"
     log.touch(mode=0o600, exist_ok=False)
@@ -422,7 +429,8 @@ class Backends:
             if backend is None:
                 raise Refused(ServiceStopping())
             try:
-                matching.result()
+                with waiting("the Host check"):
+                    matching.result()
             except Refused as error:
                 _LOG.warning("Project Host check failed: %s", error)
                 raise _host_refusal(error, host.log) from error

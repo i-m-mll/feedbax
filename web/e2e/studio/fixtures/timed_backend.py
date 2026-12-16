@@ -8,13 +8,13 @@ lock that the other requests' threads hold.
 
 from __future__ import annotations
 
-from contextvars import ContextVar
 import json
 import os
 from pathlib import Path
-from time import thread_time, time
+from time import time
 from typing import TYPE_CHECKING
 
+from feedbax import phases
 from tests.support.browser_seed_actions import NonSeed
 from web.e2e.studio.fixtures.studio_service import run
 
@@ -22,45 +22,27 @@ if TYPE_CHECKING:
     from feedbax.desktop.transport import DesktopTransport
 
 _HEADER = b"x-profile-request"
-_SPENT: ContextVar[list[float] | None] = ContextVar("spent", default=None)
 
 
 def log_requests(log: Path) -> None:
     """Make every backend transport of this process log its named requests to ``log``, as the module describes."""
-    import anyio.to_thread
-
     from feedbax.desktop.transport import DesktopTransport
 
-    run_sync, timed = anyio.to_thread.run_sync, DesktopTransport._timed
-
-    async def measured(function, *args, **kwargs):
-        if (spent := _SPENT.get()) is None:
-            return await run_sync(function, *args, **kwargs)
-
-        def work(*given):
-            started = thread_time()
-            try:
-                return function(*given)
-            finally:
-                spent.append(thread_time() - started)
-
-        return await run_sync(work, *args, **kwargs)
+    timed, requested = DesktopTransport._timed, phases.requested
 
     async def logged(self, scope, receive, send) -> None:
         name = dict(scope["headers"]).get(_HEADER)
         if name is None:
             await timed(self, scope, receive, send)
             return
-        arrived, spent = time(), []
-        held = _SPENT.set(spent)
-        try:
-            await timed(self, scope, receive, send)
-        finally:
-            _SPENT.reset(held)
-            with log.open("a") as lines:
-                lines.write(json.dumps({"id": int(name), "arrived": arrived, "ended": time(), "cpu": sum(spent)}) + "\n")
+        arrived = time()
+        with requested() as request:
+            try:
+                await timed(self, scope, receive, send)
+            finally:
+                with log.open("a") as lines:
+                    lines.write(json.dumps({"id": int(name), "arrived": arrived, "ended": time(), "cpu": request.cpu}) + "\n")
 
-    anyio.to_thread.run_sync = measured
     DesktopTransport._timed = logged
 
 

@@ -21,6 +21,7 @@ from feedbax.bin.client import COMMAND_ROUTE
 from feedbax.bin.project_commands import CommandOutput, run_project_command, wants_json
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.refusal import Place, Refused, ValueNotValid, defect_ref
+from feedbax.phases import by_request
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -95,5 +96,5 @@ def register_command_route(app: "FastAPI") -> None:
                 yield json.dumps({"stream": stream, "text": text}) + "\n"
             yield json.dumps({"exit_code": event}) + "\n"
 
-        Thread(target=run, name=f"command {body.argv[:1]}", daemon=True).start()
+        Thread(target=by_request(run), name=f"command {body.argv[:1]}", daemon=True).start()
         return StreamingResponse(lines(), media_type="application/x-ndjson")

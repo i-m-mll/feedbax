@@ -50,8 +50,7 @@ def is_studio_job(row: dict[str, Any]) -> bool:
 
 
 def recorded_view(job: dict[str, Any]) -> ResultView | ResultNotKnown:
-    """A view of the Store a job's record names, opened as a recorded path: never converted, and recording no
-    damage."""
+    """A view of the Store a job's record names, opened as a recorded path: recording no damage."""
     try:
         return ResultView(Path(job["data"]["manifest_root"]), recorded=True)
     except StoreFormatError:
@@ -60,7 +59,7 @@ def recorded_view(job: dict[str, Any]) -> ResultView | ResultNotKnown:
         return ResultNotKnown(_UNREADABLE_STORE)
 
 
-_OTHER_FORMAT = "The Store is in a format only its own project converts."
+_OTHER_FORMAT = "The Store is in a format this release does not read."
 
 
 _UNREADABLE_STORE = "The Store cannot be read."

@@ -84,6 +84,7 @@ from feedbax.contracts.project_io import (
 from feedbax.feeds import Answer, Cursor, Follower, Journal, ReadAgain, weakly
 from feedbax.file_feed import FileFeed, FileHandle, process_files
 from feedbax.contracts.jobs import StudioCursor
+from feedbax.phases import taken
 from feedbax.planner.compile_session import Advanced, CompiledSteps, CompileSession, CompileState, SessionClosed, StepAt, is_unasked
 from feedbax.planner.kept_compile import KeptCompiles, KeptProject
 from feedbax.planner.project_plan import (
@@ -735,7 +736,7 @@ class SavedPlanMemo:
         """The compile state of ``settle``'s revision, under ``stamp``: kept while nothing it read has changed, else
         advanced from the latest state of the same readers, else opened from ``open``."""
         text, readers = settle.text, settle.readers
-        with self.lock:
+        with taken(self.lock, "a compile"):
             session = self.session()
             if self._begun_unasked and not is_unasked():
                 self._begun_unasked = False
@@ -1735,7 +1736,7 @@ class ProjectFolder:
 
     def _state(self, location: ProjectFolderLocation) -> _FolderState:
         """The folder's state, read whole and followed from now on when it has none."""
-        with self._states_lock:
+        with taken(self._states_lock, "the project's files"):
             previous = self._states.get(location.path)
             if previous is not None and previous.location == location:
                 return previous

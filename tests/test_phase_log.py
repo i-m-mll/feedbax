@@ -1,12 +1,13 @@
 """The backend's log says where a command's time went, and which requests were slow to answer."""
 
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import logging
 import os
 import re
 import sys
-from threading import Event
+from threading import Event, Thread
 import time
 
 from fastapi import FastAPI
@@ -17,6 +18,8 @@ import pytest
 from feedbax.desktop import transport as desktop_transport
 from feedbax.desktop.control import CONTROL_ROUTE, Endpoint
 from feedbax.desktop.transport import DesktopTransport
+from feedbax.phases import by_request, waiting
+from scripts.window_reads import slow_read
 from tests.support.commands import backend, command
 from tests.support.hang import HANG_SECONDS
 from tests.support.text_project_plan_cli import write_walkthrough
@@ -65,6 +68,53 @@ def test_a_slow_answer_is_logged_and_an_event_stream_is_not(monkeypatch, caplog)
             assert client.get(f"{CONTROL_ROUTE}/{path}").status_code == 200
     logged = [record.getMessage() for record in caplog.records if record.getMessage().startswith("Slow request")]
     assert len(logged) == 1 and logged[0].startswith(f"Slow request GET {CONTROL_ROUTE}/answer:"), logged
+
+
+def test_a_slow_request_says_whether_its_handler_worked_or_waited(monkeypatch, caplog):
+    """Caught: the work of a handler's thread, of a thread it started or of the event loop is missing from its CPU;
+    another request's is in it; a named wait is lost; or `scripts/window_reads.py` no longer reads the line."""
+    monkeypatch.setattr(desktop_transport, "_SLOW_SECONDS", 0.0)
+    app, work, held, worked_out = FastAPI(), 0.1, Event(), Event()
+
+    def burn() -> None:
+        until = time.thread_time() + work
+        while time.thread_time() < until:
+            pass
+
+    @app.get("/worked")
+    def worked():
+        held.wait(HANG_SECONDS)
+        burn()
+        on_thread = Thread(target=by_request(burn))
+        on_thread.start()
+        on_thread.join()
+        worked_out.set()
+
+    @app.get("/looped")
+    async def looped():
+        await asyncio.sleep(0)
+        burn()
+
+    @app.get("/waited")
+    def waited():
+        with waiting("a compile"):
+            held.set()
+            worked_out.wait(HANG_SECONDS)
+
+    class Transport(desktop_transport._Transport):
+        async def _route(self, scope, receive, send) -> None:
+            await self.app(scope, receive, send)
+
+    with TestClient(Transport(app, None)) as client, caplog.at_level(logging.INFO, logger="uvicorn.error"):
+        with ThreadPoolExecutor(2) as pool:
+            assert {reply.status_code for reply in pool.map(client.get, ("/worked", "/waited"))} == {200}
+        assert client.get("/looped").status_code == 200
+    reads = {read.path: read for record in caplog.records if (read := slow_read(record.getMessage(), record.created))}
+    assert reads.keys() == {"/worked", "/waited", "/looped"}
+    assert reads["/worked"].cpu >= 2 * work - 0.01 and reads["/looped"].cpu >= work - 0.01
+    assert reads["/waited"].cpu < work and reads["/waited"].waits["a compile"] >= 2 * work - 0.01
+    assert reads["/waited"].verdict == "waited: a compile"
+    assert "a compile" not in reads["/worked"].waits
 
 
 def test_the_results_store_part_of_a_cold_run_says_where_its_cpu_went(tmp_path, monkeypatch, inline_host, caplog):

@@ -556,7 +556,8 @@ def _standing_read(tmp_path: Path, monkeypatch, *, asked: int, others: int, hist
     from feedbax.host_evidence import _LAUNCH_READ
     from feedbax.persistence.committed import attempt_ref_name, attempt_value, run_ref_name, run_value
     from feedbax.persistence.effective_success import SuccessView
-    from feedbax.persistence.request_restatement import RECORD_REF, Conversion, _record as record_conversion
+    from feedbax.persistence.conversion_record import RECORD_REF
+    from tests.support.conversion_record import write_conversion
 
     name = f"{asked}-{others}-{history}"
     project, root = "probe", tmp_path / f"results-{name}"
@@ -627,7 +628,7 @@ def _standing_read(tmp_path: Path, monkeypatch, *, asked: int, others: int, hist
             )
         for request, made in attempts.items():
             store.compare_and_swap_ref(run_ref_name(request), expected=None, replacement=run_value(ref[made[-1].id]))
-        record_conversion(store, Conversion())
+        write_conversion(store)
         host.output_facts(project=project, manifest_root=str(root), requests=[])
         with monkeypatch.context() as patch:
             patch.setattr(SuccessView, "read_receipt", counted)
