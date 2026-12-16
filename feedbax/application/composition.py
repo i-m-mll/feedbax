@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 
 from feedbax.analysis.operations import OperationDeclaration
+from feedbax.analysis.packaged_documents import AnalysisDocumentDeclaration, register_analysis_document
 from feedbax.component_registry import ComponentRegistry
 from feedbax.component_registry.registry import installed_components
 from feedbax.plot.templates import FigureTemplateDeclaration, register_figure_template
@@ -25,7 +26,7 @@ from feedbax.plugins.bootstrap import (
     scan_packages,
     tolerate_package_failures,
 )
-from feedbax.plugins.declarations import DistributionSource, declaration_key
+from feedbax.plugins.declarations import CallableDeclaration, DistributionSource, declaration_key
 
 
 def build_application(
@@ -45,6 +46,11 @@ def build_application(
                 register_python_task(bundle.python_tasks, task, key=key, source=source)
             for function, declaration in package.functions:
                 current = f"{function.__module__}.{function.__qualname__}"
+                if isinstance(declaration, AnalysisDocumentDeclaration):
+                    register_analysis_document(bundle.documents, function, declaration, source=source)
+                    continue
+                if not isinstance(declaration, CallableDeclaration):
+                    raise TypeError(f"Unknown Feedbax declaration {type(declaration).__qualname__}")
                 key = declaration_key(function.__name__, declaration.key, source)
                 if isinstance(declaration, OperationDeclaration):
                     bundle.operations.register_declaration(function, declaration, key=key, source=source)
