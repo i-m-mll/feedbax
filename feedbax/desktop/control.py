@@ -41,14 +41,20 @@ _REFUSAL = TypeAdapter(AnyRefusal)
 
 
 def ticket_state(refused: Refused) -> dict:
-    """The ``refused`` line of a ticket stream: the refusal's code as the fault, and its other members."""
-    (refusal,) = refused.refusals
-    return {"state": "refused", "fault": refusal.code} | refusal.model_dump(mode="json", exclude={"code"})
+    """The ``refused`` line of a ticket stream: the refusal's code as the fault, and its other members.
+
+    A refusal whose code is not a ticket fault also carries its own text, which the shell shows as it is.
+    """
+    first = refused.refusals[0]
+    if first.code in TICKET_CODES:
+        (refusal,) = refused.refusals
+        return {"state": "refused", "fault": refusal.code} | refusal.model_dump(mode="json", exclude={"code"})
+    return {"state": "refused", "fault": first.code, "text": str(refused)} | first.model_dump(mode="json", exclude={"code"})
 
 
 def ticket_refused(state: dict) -> Refused:
     """The refusal a ``refused`` line states."""
-    members = {name: value for name, value in state.items() if name not in ("state", "fault")}
+    members = {name: value for name, value in state.items() if name not in ("state", "fault", "text")}
     return Refused(_REFUSAL.validate_python({"code": state["fault"]} | members))
 
 

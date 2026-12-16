@@ -133,7 +133,7 @@ def test_a_project_keeps_its_id_window_and_compile_through_a_reboot(tmp_path, tm
 
     moved = repo.rename(tmp_path / "moved")
     write_train(repo)
-    assert after.refusal(project_folder=str(repo), folder_inode=opened["folder"]["inode"]) == "not_found"
+    assert after.refusal(project_folder=str(repo), folder_inode=opened["folder"]["inode"]) == "project_folder_replaced"
     assert after.open(project_folder=str(moved))["project"]["id"] != project_id
 
 

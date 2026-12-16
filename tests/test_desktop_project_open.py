@@ -70,7 +70,7 @@ def test_native_entry_opens_start_and_project_windows(tmp_path, monkeypatch, ser
         (external, "project_invalid"),
         (projects / "alias", "project_invalid"),
         (projects / "empty", "project_invalid"),
-        (projects / "missing", "not_found"),
+        (projects / "missing", "project_missing"),
     ):
         refused = control.post(ticket_url, json={"project_folder": str(path)})
         assert ticket_result(refused, state="refused")["fault"] == fault
@@ -385,7 +385,7 @@ def test_restore_revalidates_both_windows_after_a_service_restart(tmp_path, serv
     control, browser, origin = desktop()
     external_id = opened[1]["project"]["id"]
     unknown = control.post("/_desktop/ticket", json={"project_id": external_id})
-    assert ticket_result(unknown, state="refused")["fault"] == "not_found"
+    assert ticket_result(unknown, state="refused")["fault"] == "project_missing"
     browser.cookies.update(first_browser.cookies)
     for project_id in expected:
         assert browser.get(f"/api/desktop/preferences/windows/{project_id}").status_code == 422
@@ -408,10 +408,10 @@ def test_restore_revalidates_both_windows_after_a_service_restart(tmp_path, serv
     refused = control.post("/_desktop/ticket", json={
         "project_folder": str(repo), "folder_inode": opened[1]["folder"]["inode"],
     })
-    assert ticket_result(refused, state="refused")["fault"] == "not_found"
+    assert ticket_result(refused, state="refused")["fault"] == "project_folder_replaced"
     assert not (repo / STUDIO_WRITE_LOCK_FILENAME).exists()
     unknown = control.post("/_desktop/ticket", json={"project_id": external_id})
-    assert ticket_result(unknown, state="refused")["fault"] == "not_found"
+    assert ticket_result(unknown, state="refused")["fault"] == "project_missing"
 
 def test_recent_ticket_returns_the_latest_acknowledged_title(tmp_path, served):
     projects = tmp_path / "projects"
