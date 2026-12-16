@@ -128,11 +128,11 @@ class StudioNameChoices(StrictModel):
 
 
 class StudioValueList(StrictModel):
-    """An ordered list of values, which the reply's other members name by its index."""
+    """An ordered list of choices, which the reply's other members name by its index."""
 
     values: list[JsonValue]
-    labels: list[NonemptyText] | None = Field(default=None, exclude_if=lambda labels: labels is None)
-    """Each value's label, where the list is one of choices."""
+    labels: list[NonemptyText]
+    """Each value's label."""
 
 
 type ValueListIndex = Annotated[int, Field(ge=0)]
@@ -147,8 +147,6 @@ class StudioPortField(StrictModel):
     label: str | None = None
     trial_time: TrialFigureTime | None = Field(default=None, exclude_if=lambda value: value is None)
     stack_kind: StackCoordinateKind | None = Field(default=None, exclude_if=lambda value: value is None)
-    values: ValueListIndex | None = Field(default=None, exclude_if=lambda value: value is None)
-    """The field's planned values. The list's labels need not be this field's: ``value_labels`` names those."""
 
 
 class StudioDatasetPort(StrictModel):
@@ -157,8 +155,6 @@ class StudioDatasetPort(StrictModel):
     variables: dict[Name, StudioPortField]
     selected_variables: dict[Name, StudioPortField] = Field(default_factory=dict, exclude_if=lambda value: not value)
     coordinates: dict[Name, StudioPortField]
-    value_labels: dict[Name, ValueListIndex] = Field(default_factory=dict, exclude_if=lambda value: not value)
-    """The members of each coordinate that Plan names, with their names."""
 
 
 class StudioListedValues(StrictModel):

@@ -32,7 +32,7 @@ export function analyzeCatalog({ value_lists, choices, figure_inputs, figure_out
     const held = made.get(index);
     if (held) return held;
     const { values, labels } = value_lists[index] ?? {};
-    if (!values || labels?.length !== values.length) throw new Error(`The Analyze reply has no choices at ${index}`);
+    if (!values || !labels) throw new Error(`The Analyze reply has no choices at ${index}`);
     const list = values.map((value, at) => ({ value, label: labels[at] }));
     made.set(index, list);
     return list;

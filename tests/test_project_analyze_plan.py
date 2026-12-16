@@ -676,8 +676,6 @@ def test_figure_plans_stacked_member_keys_and_refuses_a_display_name_at_selectio
         })
         assert catalog.status_code == 200, catalog.text
         body = catalog.json()
-        members = body["value_lists"][body["states"]["value_labels"]["member"]]
-        assert dict(zip(members["values"], members["labels"], strict=True)) == states.value_labels["member"]
         assert set(body["states"]["coordinates"]).isdisjoint({"source", "model"})
         figure_port = body["figure_inputs"]["states"]
         assert figure_port["dimensions"]["source"] == "member"

@@ -15,7 +15,7 @@ from feedbax.contracts.studio_analyze import (
     StudioFigureBindingProblem, StudioFigureCoordinateName, StudioFigureCoordinateProblem, StudioFigurePort,
     StudioFigureSelectionCoordinate, StudioListedValues, StudioRunValues,
 )
-from feedbax.web.services.value_lists import UNNAMED, ValueLists
+from feedbax.web.services.value_lists import UNNAMED, ValueLists, port_field
 
 
 def authoring_dataset_port[P: DatasetPort](port: P) -> P:
@@ -75,7 +75,7 @@ def figure_port(port: DatasetPort, lists: ValueLists) -> StudioFigurePort:
         if dim in naming or (MEMBER in naming and member is not None and dim in member.dims)
     }
     return StudioFigurePort(
-        fields={name: lists.field(field) for name, field in fields.items()}, dimensions=dimensions, selection=selection, index_selection=index_selection,
+        fields={name: port_field(field) for name, field in fields.items()}, dimensions=dimensions, selection=selection, index_selection=index_selection,
         group=names("group"), position=names("position"),
         continuous_color=names("continuous_color"), ordinal_color=names("ordinal_color"),
         line_dash=names("line_dash"),

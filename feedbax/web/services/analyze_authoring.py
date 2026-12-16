@@ -66,7 +66,7 @@ from feedbax.project_location import ProjectFolderInvalid
 from feedbax.web.services.project_plan import ProjectPlanRead, ProjectPlanService
 from feedbax.studio.selection import StoredEdit
 from feedbax.result_accounts import UNREAD
-from feedbax.web.services.value_lists import ValueLists
+from feedbax.web.services.value_lists import ValueLists, dataset_port
 from feedbax.web.services.trial_scope import (
     base_value_edits, changed_from_base, document_write, lit_steps, preview_stored,
 )
@@ -799,9 +799,9 @@ def analyze_authoring(
         document=saved_document,
         operations=definitions,
         value_lists=lists.lists,
-        states=lists.port(states) if states is not None else None,
+        states=dataset_port(states) if states is not None else None,
         operation_outputs={
-            name: {role: lists.port(port) for role, port in ports.items()}
+            name: {role: dataset_port(port) for role, port in ports.items()}
             for name, ports in outputs.items()
         },
         sources=sources,

@@ -4951,7 +4951,6 @@ export type StudioDatasetPort = {
   "variables": Record<string, StudioPortField>;
   "selected_variables"?: Record<string, StudioPortField>;
   "coordinates": Record<string, StudioPortField>;
-  "value_labels"?: Record<string, ValueListIndex>;
 };
 
 export type StudioDefinitionChange = {
@@ -5800,7 +5799,6 @@ export type StudioPortField = {
   "label"?: string | null;
   "trial_time"?: TrialFigureTime | null;
   "stack_kind"?: StackCoordinateKind | null;
-  "values"?: ValueListIndex | null;
 };
 
 export type StudioPresentationWrite = {
@@ -7334,7 +7332,7 @@ export type StudioValueEnumerableSpec = {
 
 export type StudioValueList = {
   "values": Array<JsonValue>;
-  "labels"?: Array<string> | null;
+  "labels": Array<string>;
 };
 
 export type StudioValueSpec = {
@@ -17127,7 +17125,6 @@ export const StudioDatasetPortSchema: z.ZodType<StudioDatasetPort> = z.lazy(() =
     "variables": z.record(NameSchema, StudioPortFieldSchema),
     "selected_variables": z.record(NameSchema, StudioPortFieldSchema).optional(),
     "coordinates": z.record(NameSchema, StudioPortFieldSchema),
-    "value_labels": z.record(NameSchema, ValueListIndexSchema).optional(),
   }).strict()
 );
 
@@ -18214,7 +18211,6 @@ export const StudioPortFieldSchema: z.ZodType<StudioPortField> = z.lazy(() =>
     "label": z.union([z.string(), z.null()]).optional(),
     "trial_time": z.union([TrialFigureTimeSchema, z.null()]).optional(),
     "stack_kind": z.union([StackCoordinateKindSchema, z.null()]).optional(),
-    "values": z.union([ValueListIndexSchema, z.null()]).optional(),
   }).strict()
 );
 
@@ -20158,7 +20154,7 @@ export const StudioValueEnumerableSpecSchema: z.ZodType<StudioValueEnumerableSpe
 export const StudioValueListSchema: z.ZodType<StudioValueList> = z.lazy(() =>
   z.object({
     "values": z.array(jsonValueSchema),
-    "labels": z.union([z.array(z.string().min(1)), z.null()]).optional(),
+    "labels": z.array(z.string().min(1)),
   }).strict()
 );
 

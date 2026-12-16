@@ -4745,7 +4745,8 @@ def test_a_figures_listed_values_are_compared_once_whatever_their_number():
 
 def test_an_analyze_reply_states_each_list_once_whatever_the_ports_that_name_it(tmp_path, monkeypatch):
     """Caught: the reply to opening an Analyze step states a list of trials again for each port or setting that offers
-    it, or lists and names the trials again for each. Varies the ports and the trials apart."""
+    it, or lists and names the trials again for each; or carries a list no picker offers, such as a coordinate's
+    planned values, which grows with the trials. Varies the ports and the trials apart."""
     from feedbax.web.services import analyze_choices, figure_choices
     from tests.support.evaluate_condition_coordinates import _project
 
@@ -4755,7 +4756,14 @@ def test_an_analyze_reply_states_each_list_once_whatever_the_ports_that_name_it(
         original = getattr(module, name)
         monkeypatch.setattr(module, name, lambda *args, original=original, name=name: named.update([name]) or original(*args))
 
-    def read(ports: int, trials: int) -> tuple[int, int, Counter[str]]:
+    def named_lists(reply: object) -> set[int]:
+        """The indices of the lists a figure selection or setting names."""
+        if isinstance(reply, dict):
+            found = {reply["values"]} if reply.get("kind") == "listed" else set()
+            return found.union(*(named_lists(member) for member in reply.values()))
+        return set().union(*(named_lists(member) for member in reply)) if isinstance(reply, list) else set()
+
+    def read(ports: int, trials: int) -> tuple[int, int, Counter[str], int]:
         raw = _project()
         analysis = raw["documents"]["speed-analysis"]["payload"]
         analysis["operations"] |= {f"speed-{port}": analysis["operations"]["speed"] for port in range(1, ports)} | {
@@ -4783,12 +4791,16 @@ def test_an_analyze_reply_states_each_list_once_whatever_the_ports_that_name_it(
             )
         ]
         assert len(set(offered)) == 1 and len(reply["value_lists"][offered[0]]["labels"]) == trials
-        return len(response.content), len(lists), named.copy()
+        assert named_lists(reply) == set(range(len(lists)))
+        rest = len(json.dumps({member: value for member, value in reply.items() if member != "value_lists"}))
+        return len(response.content), len(lists), named.copy(), rest
 
     sizes = {(ports, trials): read(ports, trials) for ports in (1, 4) for trials in (100, 10_000)}
-    assert len({lists for _, lists, _ in sizes.values()}) == 1, sizes
+    assert len({lists for _, lists, _, _ in sizes.values()}) == 1, sizes
     for trials in (100, 10_000):
         assert sizes[1, trials][2] == sizes[4, trials][2], sizes
+    for ports in (1, 4):
+        assert sizes[ports, 100][3] == sizes[ports, 10_000][3], sizes
     more_ports = {trials: sizes[4, trials][0] - sizes[1, trials][0] for trials in (100, 10_000)}
     assert more_ports[100] == more_ports[10_000], more_ports
 

@@ -4,8 +4,6 @@ from collections.abc import Callable, Hashable, Mapping, Sequence
 import json
 from types import MappingProxyType
 
-from pydantic import JsonValue
-
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.studio_analyze import StudioChoice, StudioDatasetPort, StudioPortField, StudioValueList
@@ -15,33 +13,24 @@ UNNAMED: Mapping[str, str] = MappingProxyType({})
 
 
 class ValueLists:
-    """The lists a reply's ports and choices name by index. Ports share a compiled field's values and labels, so what
-    is read from the same objects is read once; what is equal but not shared is stated once all the same."""
+    """The lists of choices a reply's figure selections and settings name by index. What is read from the same
+    objects is read once; what is equal but not shared is stated once all the same."""
 
     def __init__(self) -> None:
         self.lists: list[StudioValueList] = []
-        self._at: dict[str, dict[tuple[str, ...] | None, int]] = {}
-        """The index of each list by the text of its values, then by its labels, or none while nothing labels it."""
+        self._at: dict[tuple[str, tuple[str, ...]], int] = {}
+        """The index of each list by the text of its values and its labels."""
         self._read: dict[Hashable, tuple[object, int | None]] = {}
 
-    def index(self, values: Sequence[JsonValue], labels: Sequence[str] | None = None) -> int:
-        """The index of the list of ``values`` with ``labels``, or with any when none are given."""
-        known = self._at.setdefault(json.dumps(values), {})
-        stated = None if labels is None else tuple(labels)
-        if stated in known:
-            return known[stated]
-        if stated is None and known:
-            return next(iter(known.values()))
-        if None in known:
-            at = known[stated] = known.pop(None)
-            self.lists[at] = StudioValueList(values=list(values), labels=list(stated or ()))
-            return at
-        at = known[stated] = len(self.lists)
-        self.lists.append(StudioValueList(values=list(values), labels=None if stated is None else list(stated)))
-        return at
-
     def choices(self, choices: Sequence[StudioChoice]) -> int:
-        return self.index([choice.value for choice in choices], [choice.label for choice in choices])
+        """The index of the list of ``choices``."""
+        values = [choice.value for choice in choices]
+        labels = [choice.label for choice in choices]
+        key = json.dumps(values), tuple(labels)
+        if key not in self._at:
+            self._at[key] = len(self.lists)
+            self.lists.append(StudioValueList(values=values, labels=labels))
+        return self._at[key]
 
     def once(
         self, read: Callable[[FieldDescriptor, Mapping[str, str]], Sequence[StudioChoice]], field: FieldDescriptor,
@@ -56,31 +45,19 @@ class ValueLists:
             self._read[key] = (field.inline_values, names), self.choices(found) if found else None
         return self._read[key][1]
 
-    def field(self, field: FieldDescriptor) -> StudioPortField:
-        values = field.inline_values
-        if values is None:
-            at = None
-        elif (held := self._read.get(id(values))) is not None:
-            at = held[1]
-        else:
-            at = self.index(values)
-            self._read[id(values)] = values, at
-        return StudioPortField(
-            dims=field.dims, dtype=field.dtype, label=field.label, trial_time=field.trial_time,
-            stack_kind=field.stack_kind, values=at,
-        )
 
-    def port(self, port: DatasetPort) -> StudioDatasetPort:
-        return StudioDatasetPort(
-            variables={name: self.field(field) for name, field in port.variables.items()},
-            selected_variables={name: self.field(field) for name, field in port.selected_variables.items()},
-            coordinates={name: self.field(field) for name, field in port.coordinates.items()},
-            value_labels={
-                name: at for name, names in port.value_labels.items()
-                if names and (field := port.coordinates.get(name)) is not None
-                and (at := self.once(named_members, field, names)) is not None
-            },
-        )
+def port_field(field: FieldDescriptor) -> StudioPortField:
+    return StudioPortField(
+        dims=field.dims, dtype=field.dtype, label=field.label, trial_time=field.trial_time, stack_kind=field.stack_kind,
+    )
+
+
+def dataset_port(port: DatasetPort) -> StudioDatasetPort:
+    return StudioDatasetPort(
+        variables={name: port_field(field) for name, field in port.variables.items()},
+        selected_variables={name: port_field(field) for name, field in port.selected_variables.items()},
+        coordinates={name: port_field(field) for name, field in port.coordinates.items()},
+    )
 
 
 def named_members(field: FieldDescriptor, names: Mapping[str, str]) -> list[StudioChoice]:
