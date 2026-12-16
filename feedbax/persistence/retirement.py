@@ -85,6 +85,10 @@ class PlanChanged(ValueError):
 # What a retirement records
 
 
+INDEX_REF = "proof/effective-successes-v1"
+"""The success index, which a record made before results were refs lists entries of."""
+
+
 class IndexEntry(StrictModel):
     """One entry of the success index that a retirement recorded before results were refs. Such a record is shown,
     and never replayed."""
@@ -1282,8 +1286,6 @@ def plan_listing(store: ImmutableArtifactBlobProvider, plan: RetirementPlan, sha
     An index entry, a retention record and a manifest row are parts of one file; their path names the file and the
     part after ``#``, and they have no size of their own. A ref that falls back to a remaining result is listed with
     ``restores``. Objects and damage records belong to the set, since several of its attempts can reach one."""
-
-    from feedbax.persistence.store_format import INDEX_REF
 
     def attempt(item: AttemptRetirement) -> dict[str, JsonValue]:
         entries = [

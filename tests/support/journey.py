@@ -20,8 +20,6 @@ import numpy as np
 from fastapi.testclient import TestClient
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
-from feedbax.contracts.outputs import SUMMARY
-from feedbax.contracts.rollout_dataset import EPOCH_FIELDS
 from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
 from feedbax.dataset import Dataset
 from feedbax.contracts.effective_success import NotKeptProduct, ReceiptProduct
@@ -220,44 +218,24 @@ def made(store: ImmutableArtifactBlobProvider) -> dict[OutputKey, list[Made]]:
 
 def same_values(output: Made, reference: Made) -> bool:
     """Whether ``output`` holds what ``reference`` holds: the same bytes. A Train's metrics are compared by each
-    variable and each coordinate its variables use, whatever segments a resume left them in. An Evaluate's
-    ``summary`` written before it held the trial clock, and each epoch boundary that run kept as an output of its own,
-    hold the reference ``summary``'s values without the clock, and the clock's."""
+    variable and each coordinate its variables use, whatever segments a resume left them in."""
     if output.product.recorded.sha256 == reference.product.recorded.sha256:
         return True
     if not (output.kept and reference.store.holds(reference.ref)):
         return False
     if output.product.recorded.media_type == reference.product.recorded.media_type == TRAIN_METRIC_HISTORY_MEDIA_TYPE:
         return _same_datasets(output, reference, lambda made: open_metric_dataset(made.store, made.product.recorded))
-    if reference.product.name == SUMMARY and dataset_media(output) and dataset_media(reference):
-        return _same_datasets(output, reference, _opened_dataset, clock=True)
     return False
 
 
-def reference_key(key: OutputKey) -> OutputKey:
-    """The output of the reference that holds ``key``'s values: an epoch boundary an old ``summary``'s run kept as an
-    output of its own is in the reference's ``summary``."""
-    request, role, name = key
-    return (request, role, SUMMARY) if name in EPOCH_FIELDS else key
-
-
-def _opened_dataset(made: Made) -> ContextManager[Dataset]:
-    return open_stored_dataset(made.store, dataset_member(made.product))
-
-
 def _same_datasets(
-    output: Made, reference: Made, open_dataset: Callable[[Made], ContextManager[Dataset]], *, clock: bool = False,
+    output: Made, reference: Made, open_dataset: Callable[[Made], ContextManager[Dataset]],
 ) -> bool:
-    """With ``clock``, ``output`` holds the reference's variables without the epoch boundaries, or one of them."""
     with open_dataset(output) as mine, open_dataset(reference) as theirs:
         ours, expected = mine.descriptor, theirs.descriptor
         used = {dim for name in ours.variables for dim in ours.variables[name].dims}
         coords = [name for name, field in ours.coords.items() if set(field.dims) <= used]
-        wanted = expected.variables.keys()
-        if clock:
-            boundaries = set(EPOCH_FIELDS)
-            wanted = ours.variables.keys() & wanted if ours.variables.keys() <= boundaries else wanted - boundaries
-        if ours.variables.keys() != wanted or not set(coords) <= expected.coords.keys():
+        if ours.variables.keys() != expected.variables.keys() or not set(coords) <= expected.coords.keys():
             return False
         return all(
             _equal(np.asarray(mine.data(name)), np.asarray(theirs.data(name)))
@@ -607,11 +585,11 @@ def check(journey: Journey, reference: Reference) -> None:
     differ = {
         key: [(output.attempt, output.kept, output.product.recorded.sha256[:12]) for output in outputs]
         for key, outputs in stored.items()
-        if reference_key(key) not in reference.outputs
-        or not all(same_values(output, reference.outputs[reference_key(key)]) for output in outputs)
+        if key not in reference.outputs
+        or not all(same_values(output, reference.outputs[key]) for output in outputs)
     }
     assert not differ, ("5: stored values differ from the reference's", {
-        key: (made, reference.outputs[ref].product.recorded.sha256[:12] if (ref := reference_key(key)) in reference.outputs
+        key: (made, reference.outputs[key].product.recorded.sha256[:12] if key in reference.outputs
               else None)
         for key, made in differ.items()
     })

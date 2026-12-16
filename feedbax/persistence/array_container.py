@@ -11,6 +11,7 @@ from functools import cache, cached_property, partial
 import json
 import math
 import mmap
+import os
 from pathlib import Path
 from types import MappingProxyType
 from typing import BinaryIO, cast
@@ -165,33 +166,74 @@ def _header_bytes(descriptor: bytes, tensors: Mapping[str, object]) -> bytes:
     return len(raw).to_bytes(8, "little") + raw
 
 
-@contextmanager
-def restated_container(
-    path: Path, expected_descriptor_sha256: str, metadata: JsonValue,
-) -> Iterator[tuple[tuple[memoryview, ...], str]]:
-    """The chunks of the container at ``path`` with its descriptor's metadata replaced by ``metadata`` and every
-    tensor's bytes and layout unchanged, and the new descriptor's digest. The tensor chunk maps the file, so it is
-    used within the context."""
-    with path.open("rb") as stream:
-        size = int.from_bytes(stream.read(8), "little")
-        if not 0 < size <= _MAX_HEADER_BYTES:
-            raise ArrayContainerError("invalid safetensors header length")
-        raw_header = stream.read(size)
-        _parse_header(raw_header, expected_descriptor_sha256)
-        header = strict_json_loads(raw_header)
-        assert isinstance(header, dict)
-        payload = strict_json_loads(header.pop("__metadata__")[_DESCRIPTOR_KEY])
+@dataclass(frozen=True, slots=True)
+class ContainerHeader:
+    """A container's authenticated header, read without its tensors."""
+
+    raw: bytes
+    size: int
+    """The size of the whole container."""
+
+    @property
+    def payload(self) -> dict[str, JsonValue]:
+        """The descriptor the header holds."""
+        return cast(dict[str, JsonValue], strict_json_loads(self._fields()["__metadata__"][_DESCRIPTOR_KEY]))
+
+    def restated(self, metadata: JsonValue) -> RestatedHeader:
+        """The header that states ``metadata`` and lays out the same tensors."""
+        fields = self._fields()
+        payload = strict_json_loads(fields.pop("__metadata__")[_DESCRIPTOR_KEY])
         assert isinstance(payload, dict)
         try:
             descriptor = canonical_json_v2_bytes(payload | {"metadata": metadata})
         except ValueError as exc:
             raise ArrayContainerError(f"cannot encode array container: {exc}") from exc
-        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mapped:
-            tensors = memoryview(mapped)[8 + size:]
-            try:
-                yield (memoryview(_header_bytes(descriptor, header)), tensors), sha256(descriptor).hexdigest()
-            finally:
-                tensors.release()
+        start = 8 + len(self.raw)
+        return RestatedHeader(_header_bytes(descriptor, fields), sha256(descriptor).hexdigest(), start, self.size - start)
+
+    def _fields(self) -> dict[str, dict[str, str]]:
+        return cast(dict[str, dict[str, str]], strict_json_loads(self.raw))
+
+
+@dataclass(frozen=True, slots=True)
+class RestatedHeader:
+    """A header to replace the one a container has."""
+
+    data: bytes
+    """The safetensors length and header."""
+    descriptor_sha256: str
+    start: int
+    """Where the container's tensors start."""
+    tensors: int
+    """The bytes of its tensors."""
+
+    @property
+    def size(self) -> int:
+        """The size of the restated container."""
+        return len(self.data) + self.tensors
+
+
+def read_container_header(path: Path, expected_descriptor_sha256: str) -> ContainerHeader:
+    """The header of the container at ``path``; no tensor is read."""
+    with path.open("rb") as stream:
+        size = int.from_bytes(stream.read(8), "little")
+        if not 0 < size <= _MAX_HEADER_BYTES:
+            raise ArrayContainerError("invalid safetensors header length")
+        raw = stream.read(size)
+        _parse_header(raw, expected_descriptor_sha256)
+        return ContainerHeader(raw, os.fstat(stream.fileno()).st_size)
+
+
+@contextmanager
+def restated_container(path: Path, header: RestatedHeader) -> Iterator[tuple[memoryview, memoryview]]:
+    """The chunks of the container at ``path`` under ``header``, its tensors' bytes unchanged and not decoded. The
+    tensor chunk maps the file, so it is used within the context."""
+    with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mapped:
+        tensors = memoryview(mapped)[header.start:]
+        try:
+            yield memoryview(header.data), tensors
+        finally:
+            tensors.release()
 
 
 @cache

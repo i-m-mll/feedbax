@@ -1,5 +1,5 @@
-"""A Store's format: one ref per attempt and per current result, the conversion of a Store written with the success
-index, and the costs of a publish and a lookup."""
+"""A Store's format: one ref per attempt and per current result, the formats it refuses, and the costs of a publish and
+a lookup."""
 
 from collections import Counter
 import json
@@ -19,9 +19,8 @@ from feedbax.persistence.effective_success import PublishedSuccess, SuccessView,
 from feedbax.persistence.store_check import check_store
 from feedbax.persistence.store_format import STORE_FORMAT, StoreFormatError
 from feedbax.persistence.store_sync import collect_success_evidence, import_packet, sync_store
-from feedbax.result_accounts import ResultView
 from scripts.proofs.effective_binding_witness import report_request
-from tests.support.store_format import format_one as _format_one, store_document as _store_document
+from tests.support.store_format import store_document as _store_document
 
 
 def _product(store: ImmutableArtifactBlobProvider, kind: str) -> Product:
@@ -41,13 +40,6 @@ def _refs(root: Path) -> dict[str, dict]:
         path.relative_to(refs).as_posix(): json.loads(path.read_bytes())
         for family in ("runs", "attempts") if (refs / family).is_dir()
         for path in sorted((refs / family).rglob("*")) if path.is_file()
-    }
-
-
-def _objects(root: Path) -> dict[str, tuple[int, int]]:
-    return {
-        path.relative_to(root).as_posix(): (path.stat().st_size, path.stat().st_mtime_ns)
-        for path in (root / "objects").rglob("*") if path.is_file()
     }
 
 
@@ -105,49 +97,16 @@ def test_each_attempt_and_each_current_result_is_one_ref(tmp_path):
     assert check_store(store).findings == ()
 
 
-def test_a_store_written_with_the_success_index_is_converted_once_when_opened(tmp_path):
-    """Caught: a conversion that loses an attempt, its acceptance time or a current result, reads an imported result
-    as published here, touches an object, or leaves the success index, the retention index or an earlier format
-    behind."""
-    store, results = _results(tmp_path)
-    expected = _refs(store.root)
-    _format_one(store)
-    (store.root / "retention").mkdir()
-    (store.root / "retention" / "index.json").write_bytes(b'{"roots":[]}')
-    objects = _objects(store.root)
-    store_id = store.read_stored_id()
-
-    converted = _reopened(store.root)
-    assert _refs(store.root) == expected
-    assert json.loads((store.root / "store.json").read_bytes()) == {"format": STORE_FORMAT, "id": store_id}
-    assert not (store.root / "refs" / "proof").exists() and not (store.root / "retention").exists()
-    assert _objects(store.root) == objects
-    view = SuccessView(converted)
-    assert view.authored(results["rerun"].receipt.request.id) == results["rerun"]
-    assert view.read_success(results["reader"].ref) == results["reader"]
-    assert check_store(converted).findings == ()
-
-
-def test_a_result_view_converts_a_store_written_with_the_success_index(tmp_path):
-    """Caught: a Studio read that opens a format-1 Store, as the job list does for each Host job's Store, crashing in
-    the conversion instead of converting it and reading its results."""
-    store, results = _results(tmp_path)
-    _format_one(store)
-    artifact_custody._opened.discard(store.root.resolve())
-
-    view = ResultView(store.root)
-    assert json.loads((store.root / "store.json").read_bytes())["format"] == STORE_FORMAT
-    assert view.attempt_ref("reader-01") == results["reader"].ref
-
-
-def test_a_store_a_later_release_wrote_is_refused(tmp_path):
-    """Caught: a Store in a format this release does not know opened as if it were its own."""
+@pytest.mark.parametrize("stated", [STORE_FORMAT + 1, STORE_FORMAT - 2, None])
+def test_a_store_of_a_format_this_release_neither_reads_nor_converts_is_refused(tmp_path, stated):
+    """Caught: a Store of a later release, or one older than the format this release converts (``None``: one that
+    states none, as format 1), opened as if it were its own, or changed before it is refused."""
     store, _ = _results(tmp_path)
-    before = _refs(store.root)
-    _store_document(store, {"format": STORE_FORMAT + 1, "id": store.read_stored_id()})
-    with pytest.raises(StoreFormatError, match=f"format {STORE_FORMAT + 1}"):
+    _store_document(store, ({"format": stated} if stated is not None else {}) | {"id": store.read_stored_id()})
+    before = _files(store.root)
+    with pytest.raises(StoreFormatError, match=f"format {stated or 1}"):
         _reopened(store.root)
-    assert _refs(store.root) == before
+    assert _files(store.root) == before
 
 
 def _publish_cost(store: ImmutableArtifactBlobProvider, title: str) -> int:
@@ -214,7 +173,7 @@ def _files(root: Path) -> dict[str, bytes]:
     ("refs/retiring", "A retirement of the Store is unfinished"),
 ])
 def test_a_store_converted_to_new_request_ids_with_an_entry_it_does_not_know_is_refused_unchanged(tmp_path, entry, refused):
-    """A format 4 Store holds a ref of a family, or an entry of its folder, that the conversion of request ids does not
+    """A format 5 Store holds a ref of a family, or an entry of its folder, that the conversion of request ids does not
     declare, or a retirement left unfinished. Caught: the conversion restates the Store anyway, converting by accident
     a ref or file it does not know or a retirement's ids half-way, or writes anything before it refuses."""
     store, _ = _results(tmp_path)

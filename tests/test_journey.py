@@ -36,9 +36,10 @@ from feedbax.persistence.store_format import STORE_FORMAT, store_format
 from tests.support.host import wait_until
 from tests.support.inline_host import InlineExecutor, deliveries_held, inline_host_at
 from tests.support.journey import FORCE, STEPS, Journey, authored, check, code_installed, copy_folder, job_rows, made, project_id
-from tests.support.store_format import format_three
+from tests.support.store_format import format_five
 from tests.support.journey_rows import (
-    FRESH, OPERATIONS, PEEK, PEEK_AGAIN, READER, ROW, _element_reader, _step_label_readers, _unpeek, state_group,
+    BY_MODEL, FRESH, OPERATIONS, PEEK, PEEK_AGAIN, READER, ROW, _by_model_readers, _element_reader, _step_label_readers, _unpeek,
+    state_group,
 )
 
 pytest_plugins = ["tests.support.journey_rows"]
@@ -79,7 +80,6 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     ((), "retire"),
     ((), "restart Host"),
     ((), "new Host home"),
-    ((), "format 1 Store"),
     (("again row",), "collect"),
     (("again train",), "collect"),
     (("again row",), "new Host home"),
@@ -94,7 +94,6 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     ((), "read figure mean"),
     (("release kept field",), "add reader"),
     (("release",), "read figure mean"),
-    (("old summary Store",), "read figure mean"),
     (("new Host home",), "again row"),
     (("new Host home",), "again train"),
     (("new Host home",), "edit figure"),
@@ -102,19 +101,12 @@ ROWS: list[tuple[tuple[str, ...], str]] = [
     (("new Host home",), "retire"),
     (("collect",), "new Host home"),
     (("retire",), "new Host home"),
-    (("format 1 Store",), "again row"),
-    (("format 1 Store",), "collect"),
-    (("format 1 Store",), "new Host home"),
-    ((FRESH, "run until", "format 3 Store"), "resume"),
-    ((FRESH, "run until", "format 4 Store"), "resume converted"),
-    ((FRESH, "run until", "add set-aside reader", "retire and side run", "format 4 Store and Host"), "status converted"),
-    ((FRESH, "run until", "add set-aside reader", "retire and side run", "format 4 Store and Host"), "retire set aside"),
-    ((FRESH, "run until", "resume", "format 3 Store"), "collect"),
-    (("format 3 Store",), "collect"),
-    (("format 3 Store",), "add reader of an intermediate update"),
-    (("add summary readers", "format 4 Store"), "run converted"),
-    (("format 4 Store", "run converted"), "remake restated"),
-    (("again row", "format 4 Store", "run converted"), "add reader"),
+    ((FRESH, "run until", "format 5 Store"), "resume converted"),
+    ((FRESH, "run until", "add set-aside reader", "retire and side run", "format 5 Store and Host"), "status converted"),
+    ((FRESH, "run until", "add set-aside reader", "retire and side run", "format 5 Store and Host"), "retire set aside"),
+    (("add summary readers", "format 5 Store"), "run converted"),
+    (("format 5 Store", "run converted"), "remake restated"),
+    (("again row", "format 5 Store", "run converted"), "add reader"),
     ((FRESH,), "run"),
     ((FRESH, "run until"), "resume"),
     ((FRESH, "run until", "restart Host"), "resume"),
@@ -377,7 +369,7 @@ def test_a_copied_home_lists_a_store_below_the_format_as_not_known_and_changes_n
     project's own open no longer converts it."""
     journey.stop()
     store = journey.store
-    format_three(store)
+    format_five(store)
     artifact_custody._opened.discard(store.root)
     before = _listing(store.root)
     copy_folder(journey.root / "host", journey.root / "host-copy")
@@ -493,7 +485,7 @@ def test_a_train_stopped_before_the_store_converts_resumes_after_it(workspace, r
 
 def test_a_conversion_reads_each_record_once_and_opens_no_output_but_a_dataset_header(journey, reference, tmp_path):
     """The cost of converting the owner's Store to the new request ids follows the results it converts
-    ([issue:dad0e56] comment f646f828). Copies of one format 4 Store differ from it in one size each: one result
+    ([issue:dad0e56] comment f646f828). Copies of one format 5 Store differ from it in one size each: one result
     fewer (the Report, which is left); two more attempts of every result, each with JSON outputs of its own; the
     results of another Store, which the conversion leaves as they are; and those results with another attempt each
     whose datasets are not kept, each with a descriptor object as large as an owner's. Each record is parsed once, so
@@ -502,24 +494,25 @@ def test_a_conversion_reads_each_record_once_and_opens_no_output_but_a_dataset_h
     dataset's descriptor only when its request's step-label values change. Caught: a request decoded again for each
     attempt or for a request left as it is; an output or a descriptor object parsed as a record; a dataset header
     read again for each attempt or for a result left as it is."""
-    from feedbax.contracts import request_identity
-    from feedbax.persistence import request_restatement
-    from tests.support.store_format import format_four
+    from feedbax.persistence import request_restatement, step_number_rule
 
     journey.stop()
-    format_four(journey.store)
+    format_five(journey.store)
 
     def converted(name: str, change: Callable[[Path], None] = lambda root: None) -> dict:
         root = tmp_path / name
         copy_folder(journey.store.root, root)
         change(root)
-        done, decoded = [], []
-        restate, decode = request_restatement.restate_requests, request_identity.decode_request
+        done, decoded, opened = [], [], []
+        restate, decode = request_restatement.restate_requests, step_number_rule.decode_request
+        read = request_restatement.read_container_header
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(request_restatement, "restate_requests", lambda *args: done.append(restate(*args)) or done[-1])
-            patch.setattr(request_identity, "decode_request", lambda *args: decoded.append(args[0]) or decode(*args))
+            patch.setattr(step_number_rule, "decode_request", lambda *args: decoded.append(args[0]) or decode(*args))
+            patch.setattr(request_restatement, "read_container_header", lambda *args: opened.append(args[0]) or read(*args))
             ImmutableArtifactBlobProvider(root)
         (conversion,) = done
+        assert len(set(opened)) == len(opened) == conversion.tally.headers
         return conversion.tally.report() | {"decoded": len(decoded), "left": len(conversion.left)}
 
     def receipts(root: Path) -> dict[Path, dict]:
@@ -605,7 +598,8 @@ def test_a_conversion_reads_each_record_once_and_opens_no_output_but_a_dataset_h
     assert {key: other[key] for key in ("decoded", "dataset_headers_read", "datasets_rewritten", "bytes_copied")} == {
         key: base[key] for key in ("decoded", "dataset_headers_read", "datasets_rewritten", "bytes_copied")
     }, (other, base)
-    assert other["requests_restated"] > base["requests_restated"], (other, base)
+    assert other["requests_restated"] == base["requests_restated"], (other, base)
+    assert sum(other["opened"].values()) > sum(base["opened"].values()), (other, base)
     added = descriptors["opened"][receipt] - other["opened"][receipt]
     assert added and descriptors["opened"] == other["opened"] | {receipt: other["opened"][receipt] + added}, (
         descriptors, other,
@@ -616,19 +610,18 @@ def test_a_conversion_reads_each_record_once_and_opens_no_output_but_a_dataset_h
 
 
 def test_a_conversion_stopped_part_way_finishes_when_the_store_is_next_opened(journey, reference, tmp_path, monkeypatch):
-    """The owner's Store, written by the rule for request ids before format 5, is opened and the conversion stops
-    after moving some of its run refs. Caught: the next open refuses, leaves a result under its old id, or ends with
-    other refs than a conversion that was not stopped."""
+    """The owner's Store, written in format 5, is opened and the conversion stops after moving some of its run refs.
+    Caught: the next open refuses, leaves a result under its old id, or ends with other refs than a conversion that was
+    not stopped."""
     from feedbax.persistence.request_restatement import RECORD_REF
     from feedbax.persistence.store_refs import ref_files
-    from tests.support.store_format import format_four
 
     def refs(store: ImmutableArtifactBlobProvider) -> dict[str, dict | None]:
         return {name: store.read_ref(name) for name, _ in ref_files(store) if name != RECORD_REF}
 
     journey.stop()
     root = journey.store.root
-    format_four(journey.store)
+    format_five(journey.store)
     copy_folder(root, tmp_path / "whole")
     whole = refs(ImmutableArtifactBlobProvider(tmp_path / "whole"))
     moved = 0
@@ -655,16 +648,15 @@ def test_a_conversion_stopped_part_way_finishes_when_the_store_is_next_opened(jo
 
 
 def test_a_conversion_refuses_to_set_aside_a_ref_that_names_a_result_it_restates(journey):
-    """A format 4 Store holds a ref that names both the Report's result, which the conversion leaves, and a Train's,
+    """A format 5 Store holds a ref that names both the Report's result, which the conversion leaves, and a Train's,
     which it restates. Caught: the conversion sets the ref aside, taking the restated Train out of readers' reach
     with no record of it."""
     from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
     from feedbax.persistence.effective_success import SuccessView
-    from tests.support.store_format import format_four
 
     journey.stop()
     root = journey.store.root
-    format_four(journey.store)
+    format_five(journey.store)
     view = SuccessView(journey.store)
     receipts = {view.read_receipt(ref).request.id.partition(":")[0]: ref for ref in view.attempt_refs().values()}
     mixed = StoreClosureRef(roots=(ReceiptRoot(receipt=receipts["report"]), ReceiptRoot(receipt=receipts["train"])))
@@ -672,3 +664,95 @@ def test_a_conversion_refuses_to_set_aside_a_ref_that_names_a_result_it_restates
     artifact_custody._opened.discard(root)
     with pytest.raises(Exception, match="ref packets/mixed, which no request it leaves owns"):
         ImmutableArtifactBlobProvider(root)
+
+
+def test_a_summary_by_a_step_label_and_its_reader_are_set_aside_and_made_again_equal(journey, reference, monkeypatch):
+    """[issue:db0a6e8]: the order of a summary's groups by a step label follows the label's values, so the conversion
+    makes it again instead of restating it. Caught: it is restated, or its reader is; the dry run changes the Store,
+    lists other results or reasons than the conversion sets aside, or states fewer bytes than it writes; the conversion
+    starts without room for them; or the next Run makes another output than a run under format 6 does."""
+    from feedbax.persistence import request_restatement
+    from feedbax.persistence.request_restatement import read_conversion
+    from feedbax.persistence.store_format import StoreFormatError
+    from scripts import convert_store
+
+    journey.edit(_by_model_readers)
+    journey.run()
+
+    def contents() -> dict[str, list[str]]:
+        stored = {key: output.product.recorded.sha256 for key, (output, *_) in made(journey.store).items()}
+        return {
+            result["address"]: [
+                stored[result["request_id"], output["role"], output["name"]] for output in result["outputs"]
+            ] for result in journey.succeeds("result", "outputs", *BY_MODEL)["results"]
+        }
+
+    expected = contents()
+    listed = journey.succeeds("result", "outputs", *BY_MODEL)["results"]
+    summary, reader = (
+        next(result["request_id"] for result in listed if result["address"].startswith(f"{step}/")) for step in BY_MODEL
+    )
+    journey.stop()
+    root = journey.store.root
+    ids = format_five(journey.store).ids
+    artifact_custody._opened.discard(root)
+    before = _listing(root)
+    planned = convert_store.plan(root)
+    assert _listing(root) == before
+    reasons = {item["request"]: item["reason"] for item in cast(list[dict], planned["set_aside"])}
+    assert reasons[ids[summary]] == "its settings name a step label"
+    assert reasons[ids[reader]] == f"it reads {ids[summary]}, which is set aside"
+    assert {request.partition(":")[0] for request in reasons.keys() - {ids[summary], ids[reader]}} == {"render", "report"}
+
+    needed = cast(int, planned["bytes_needed_free"])
+    with monkeypatch.context() as patch:
+        usage = shutil.disk_usage(root)
+        patch.setattr(request_restatement.shutil, "disk_usage", lambda path: usage._replace(free=needed - 1))
+        with pytest.raises(StoreFormatError, match="nothing was changed"):
+            ImmutableArtifactBlobProvider(root)
+    assert _listing(root) == before
+
+    convert_store.convert(root)
+    written = sum(
+        path.stat().st_size for path in (root / "artifacts").rglob("*")
+        if path.is_file() and os.path.relpath(path, root) not in before
+    )
+    assert 0 < written <= cast(int, planned["bytes_to_write"]) < needed
+    assert read_conversion(journey.store).left == reasons
+    journey.serve("host")
+    journey.run()
+    assert contents() == expected
+    check(journey, reference)
+
+
+def test_a_result_whose_producer_cannot_be_resolved_is_set_aside_with_why(journey):
+    """Caught: a conversion that stops at, or restates, a result whose producer's request the Store cannot give, or
+    that does not say why it set the result aside."""
+    from feedbax.contracts.store_closure import StoreClosureRef
+    from feedbax.persistence.request_restatement import read_conversion
+
+    listed = journey.succeeds("result", "outputs", "synthesize", "synth_eval", "synth_read")["results"]
+    journey.stop()
+    root = journey.store.root
+    ids = format_five(journey.store).ids
+    synthesize, evaluate, analyze = (ids[result["request_id"]] for result in listed)
+    record = journey.store.store_object(canonical_json_v2_bytes({
+        "plan": {"attempts": [{"request": synthesize}]}, "retired_at": "2026-12-01T00:00:00Z",
+    }))
+    journey.store.compare_and_swap_ref(
+        f"retired/{record.sha256}", expected=None, replacement=StoreClosureRef(roots=(record,)).model_dump(mode="json"),
+    )
+    view = SuccessView(journey.store)
+    for attempt, ref in view.attempt_refs().items():
+        if view.read_receipt(ref).request.id == synthesize:
+            (root / "refs" / "attempts" / attempt).unlink()
+            journey.store.object_path(ref).unlink()
+    (root / "refs" / "runs" / "synthesize" / synthesize).unlink()
+    artifact_custody._opened.discard(root)
+    done = read_conversion(ImmutableArtifactBlobProvider(root))
+    assert done.left[evaluate] == (
+        f"it reads {synthesize}, whose request cannot be resolved: no record names its request object; a retirement "
+        "removed it at 2026-12-01T00:00:00Z"
+    )
+    assert done.left[analyze] == f"it reads {evaluate}, which is set aside"
+    assert {request.partition(":")[0] for request in done.left.keys() - {evaluate, analyze}} <= {"render", "report"}

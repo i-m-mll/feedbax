@@ -933,6 +933,14 @@ class ImmutableArtifactBlobProvider:
             open_store(self)
             _opened.add(self.root)
 
+    @classmethod
+    def unconverted(cls, root: Path) -> ImmutableArtifactBlobProvider:
+        """The Store at ``root`` in whatever format it is, for the plan of its conversion, which changes nothing."""
+        store = object.__new__(cls)
+        object.__setattr__(store, "root", _canonicalize_trusted_system_aliases(_validate_explicit_root(root)))
+        object.__setattr__(store, "recorded", True)
+        return store
+
     def _exclusive_lock(self, *, create: bool = True) -> AbstractContextManager[None]:
         """Return the one store lock shared by refs and removals."""
         return _exclusive_store_lock(self.root, create=create)
