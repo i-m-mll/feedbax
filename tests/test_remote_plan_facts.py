@@ -348,7 +348,8 @@ def test_an_earlier_job_that_a_machine_continues_arrives_without_resume_where_th
 
     owner = CountedOwner((tmp_path,))
     owner.document = owner.document.model_copy(update={"openings": [RemoteOpening.model_construct(
-        continues="continued", rows=[RemoteOpeningRow.model_construct(status=JobStatus.STARTING, job_id="after")],
+        session_id=uuid4(), project=PROJECT, store=str(tmp_path), profile="pod", continues="continued",
+        rows=[RemoteOpeningRow.model_construct(status=JobStatus.STARTING, job_id="after", request_id="continued")],
     )]})
     app = FastAPI()
     app.include_router(jobs.router)
