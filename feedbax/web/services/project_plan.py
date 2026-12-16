@@ -822,6 +822,8 @@ class _Check:
     project_id: str
     queue: list[StepAt]
     """Steps compiled and not yet read."""
+    maintains: bool
+    """Whether a reader has asked for automatic runs: until one has, nothing admits any."""
     admits: bool
     """Whether automatic runs are admitted once every step has been read since the latest whole check started."""
     whole: int = 0
@@ -2091,6 +2093,7 @@ class ProjectPlanService:
 
     def check(
         self, project_id: str, *, revision: str, held: frozenset[int] = frozenset(), start: bool = True,
+        automatic: bool = True,
     ) -> StudioSavedTrainRuns:
         """At once, one saved revision's statuses: each step's latest checked part, and the others pending. A reader
         that holds the parts ``held`` is sent what differs from them.
@@ -2098,7 +2101,8 @@ class ProjectPlanService:
         Starts the revision's compile if none is running, and a check of its statuses that supersedes the one before;
         without ``start``, only when none has been started.
         The check reads each step's requests once the step has compiled, and sends each step's share to the event
-        connections. Validity maintenance runs per step; automatic runs are admitted once every step is checked.
+        connections. Validity maintenance runs per step; automatic runs are admitted once every step is checked, if
+        this or an earlier reader of the revision asked for them with ``automatic``.
         """
         progress = self.folders.plan_progress(project_id, revision=revision)
         kept = self._session_structure(progress.session)
@@ -2112,8 +2116,9 @@ class ProjectPlanService:
             check = kept.check
             if check is None or start:
                 if check is None:
-                    check = kept.check = _Check(0, progress.prepared.project_id, [], admits=True)
-                check.anew, check.admits, check.whole = True, True, check.whole + 1
+                    check = kept.check = _Check(0, progress.prepared.project_id, [], maintains=False, admits=False)
+                check.maintains |= automatic
+                check.anew, check.admits, check.whole = True, check.maintains, check.whole + 1
                 check.first, check.automatic = None, AutomaticRuns()
                 drains = self._queue(check, kept.published)
             number = check.number
@@ -2170,7 +2175,7 @@ class ProjectPlanService:
             steps = [at for at in steps if at in kept.steps]
             if check is None or not steps:
                 return
-            if admits:
+            if admits and check.maintains:
                 check.admitting.update(steps)
             if set(steps) <= set(check.queue):
                 return

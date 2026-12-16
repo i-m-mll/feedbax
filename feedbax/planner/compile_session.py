@@ -29,6 +29,7 @@ from threading import Condition, Lock, RLock, Thread
 from weakref import WeakSet
 
 from feedbax.keeping import noted, underway, wait_until_quiet
+from feedbax.phases import taken, waiting
 from feedbax.planner.collection import collecting_for_compile
 from feedbax.planner.project_plan import (
     ProjectDiagnostic, ProjectPlan, RunKey, SelectedRunDefinition, _Compiler, _PlanWork,
@@ -231,7 +232,7 @@ class CompileState:
             return self.work
 
     def definition(self, key: RunKey) -> SelectedRunDefinition | None:
-        with self._session._lock:
+        with taken(self._session._lock, "a compile"):
             assert self.compiler is not None
             return self.compiler.run_definition(key)
 
@@ -317,7 +318,7 @@ class CompileSession:
     ) -> CompileState:
         """A new state, whose compiler ``make`` advances from ``base``'s once the step in progress is done, and which
         becomes the latest once ``told`` has been told of it. ``base`` must have read its documents."""
-        with self._lock:
+        with taken(self._lock, "a compile"):
             assert base.compiler is not None
             if base.failure is not None:
                 raise base.failure
@@ -356,8 +357,9 @@ class CompileSession:
                 self._waiting.append(state)
             self._run()
             self._changed.notify_all()
-            while demand.plan is None and state.failure is None:
-                self._changed.wait()
+            with waiting("a compile"):
+                while demand.plan is None and state.failure is None:
+                    self._changed.wait()
             if demand.plan is None:
                 assert state.failure is not None
                 raise state.failure
@@ -370,8 +372,9 @@ class CompileSession:
                 self._waiting.append(state)
             self._run()
             self._changed.notify_all()
-            while state.prepared is None and state.failure is None:
-                self._changed.wait()
+            with waiting("a compile"):
+                while state.prepared is None and state.failure is None:
+                    self._changed.wait()
             if state.failure is not None:
                 raise state.failure
             assert state.prepared is not None

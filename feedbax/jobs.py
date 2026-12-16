@@ -270,7 +270,7 @@ class ResultDetail:
     ref: ContentObjectRef
 
     def read(self) -> EvaluationDetail | Unread | None:
-        with self.view.lock:
+        with phases.taken(self.view.lock, "another read of the Store"):
             return self.view.detail(self.ref)
 
     def __eq__(self, other: object) -> bool:
@@ -290,7 +290,7 @@ class ResultNotice:
     published: PublishedSuccess
 
     def read(self) -> VersionNotice | None:
-        with self.view.lock:
+        with phases.taken(self.view.lock, "another read of the Store"):
             return self.observer.notice(self.view, self.published)
 
     def __eq__(self, other: object) -> bool:

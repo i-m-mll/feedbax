@@ -150,12 +150,13 @@ def _held(parts: str | None) -> frozenset[int]:
 @router.get("/projects/{project_id}/train-runs", response_model=StudioSavedTrainRuns)
 def saved_train_runs(
     project_id: ProjectName, revision: Sha256, request: Request, response: Response, held: _HeldParts = None,
-    start: bool = True,
+    start: bool = True, automatic: bool = True,
 ) -> _Sent:
     """At once, each step's latest checked statuses and the others pending; starts a check whose steps arrive as
-    ``plan_step_checked`` events, unless one has been and ``start`` is false."""
+    ``plan_step_checked`` events, unless one has been and ``start`` is false. With ``automatic`` false, that check
+    starts no automatic run, unless another window has asked for them."""
     return _Sent(_project_response(response, lambda: request.app.state.project_plan.check(
-        project_id, revision=revision, held=_held(held), start=start,
+        project_id, revision=revision, held=_held(held), start=start, automatic=automatic,
     )), headers=dict(response.headers))
 
 

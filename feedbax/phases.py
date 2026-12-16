@@ -11,6 +11,11 @@ The work of a command is recorded wherever it runs in the command's thread: `mar
 holds for that thread's context, and does nothing outside one. Within a part, `attributed` sums the thread CPU of
 named kinds of work, each excluding the work attributed inside it, and `count` adds to named amounts; both are written
 after the part's counts and reset when it ends, so the attributed seconds of a part add up to no more than its CPU.
+
+A `Request` is the same question asked of one HTTP request: the CPU its own handler used, on the event loop and on
+every thread it ran on, and what those waited for, by name (`waiting`). `by_request` runs a function on another thread
+for the request that hands it over. What neither names is left over: the interpreter lock, which no thread can time, a
+read from disk, or a wait nobody has named.
 """
 
 from __future__ import annotations
@@ -18,11 +23,12 @@ from __future__ import annotations
 import logging
 import sys
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from threading import Lock
+from functools import wraps
+from threading import Lock, RLock
 
 from feedbax.process_usage import process_usage
 
@@ -40,11 +46,92 @@ class _StoreWaits:
     def waiting(self) -> Iterator[None]:
         started = time.perf_counter()
         try:
-            yield
+            with waiting("the Store"):
+                yield
         finally:
             waited = time.perf_counter() - started
             with self._lock:
                 self.seconds += waited
+
+
+class Request:
+    """The CPU seconds one request's handler has used, and those it has waited, by what for."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self.cpu = 0.0
+        self.waited: defaultdict[str, float] = defaultdict(float)
+
+    def used(self, seconds: float) -> None:
+        with self._lock:
+            self.cpu += seconds
+
+    def wait(self, what: str, seconds: float) -> None:
+        with self._lock:
+            self.waited[what] += seconds
+
+
+_request: ContextVar[Request | None] = ContextVar("request", default=None)
+
+
+@contextmanager
+def requested() -> Iterator[Request]:
+    """The block answers one request, whose CPU and waits the `Request` it gives adds up; a block inside another
+    answers the same one."""
+    request = _request.get() or Request()
+    token = _request.set(request)
+    try:
+        yield request
+    finally:
+        _request.reset(token)
+
+
+@contextmanager
+def waiting(what: str) -> Iterator[None]:
+    """The block is time the request this context answers, if any, waits for ``what``."""
+    started = time.perf_counter()
+    try:
+        yield
+    finally:
+        waited(what, started)
+
+
+def waited(what: str, since: float) -> None:
+    """The request this context answers, if any, has waited for ``what`` since the `time.perf_counter` ``since``."""
+    if (request := _request.get()) is not None:
+        request.wait(what, time.perf_counter() - since)
+
+
+@contextmanager
+def taken(lock: Lock | RLock, what: str) -> Iterator[None]:
+    """Hold ``lock``; the time until it is taken is a wait for ``what``."""
+    with waiting(what):
+        lock.acquire()
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def by_request[**P, R](function: Callable[P, R]) -> Callable[P, R]:
+    """``function``, to be run once on another thread for the request this context answers: its CPU and waits are the
+    request's, and so is the time from now until it starts."""
+    if (request := _request.get()) is None:
+        return function
+    given = time.perf_counter()
+
+    @wraps(function)
+    def run(*args: P.args, **kwargs: P.kwargs) -> R:
+        request.wait("a thread", time.perf_counter() - given)
+        token = _request.set(request)
+        started = time.thread_time()
+        try:
+            return function(*args, **kwargs)
+        finally:
+            request.used(time.thread_time() - started)
+            _request.reset(token)
+
+    return run
 
 
 _store_waits = _StoreWaits()
