@@ -7,7 +7,7 @@ import logging
 import os
 import re
 import sys
-from threading import Barrier, Event, Thread
+from threading import Event, Thread
 import time
 
 from fastapi import FastAPI
@@ -74,7 +74,7 @@ def test_a_slow_request_says_whether_its_handler_worked_or_waited(monkeypatch, c
     """Caught: the work of a handler's thread, of a thread it started or of the event loop is missing from its CPU;
     another request's is in it; a named wait is lost; or `scripts/window_reads.py` no longer reads the line."""
     monkeypatch.setattr(desktop_transport, "_SLOW_SECONDS", 0.0)
-    app, work, busy = FastAPI(), 0.1, Barrier(2)
+    app, work, held, worked_out = FastAPI(), 0.1, Event(), Event()
 
     def burn() -> None:
         until = time.thread_time() + work
@@ -83,11 +83,12 @@ def test_a_slow_request_says_whether_its_handler_worked_or_waited(monkeypatch, c
 
     @app.get("/worked")
     def worked():
-        busy.wait(HANG_SECONDS)
+        held.wait(HANG_SECONDS)
         burn()
         on_thread = Thread(target=by_request(burn))
         on_thread.start()
         on_thread.join()
+        worked_out.set()
 
     @app.get("/looped")
     async def looped():
@@ -96,9 +97,9 @@ def test_a_slow_request_says_whether_its_handler_worked_or_waited(monkeypatch, c
 
     @app.get("/waited")
     def waited():
-        busy.wait(HANG_SECONDS)
         with waiting("a compile"):
-            time.sleep(2 * work)  # real clock: the wait the line must give
+            held.set()
+            worked_out.wait(HANG_SECONDS)
 
     class Transport(desktop_transport._Transport):
         async def _route(self, scope, receive, send) -> None:
