@@ -1,8 +1,12 @@
 """Which routes are reads, stated where each is declared, and how a read is answered in the order of `feedbax.keeping`.
 
-A route marked `read` changes nothing but what the backend keeps to answer faster, so its answer can be dropped once its
-client has gone. A route that says nothing is a write: it runs at once and is never dropped. A read of something outside
-this Mac is left unmarked. Scripted windows that write nothing send only the reads, from the list that
+A read does only what its client needs while it still shows what it asked for. A route whose effect someone needs after
+its client has gone is a write. So a read may start work: a compile, a check of statuses, or the automatic runs of a
+revision a window shows. Dropping it once its client has gone loses nothing, since the next reader of the same thing
+asks for that work again.
+
+A route marked `read` is a read. A route that says nothing is a write: it runs at once and is never dropped. A read of
+something outside this Mac is left unmarked. Scripted windows that write nothing send only the reads, from the list that
 `scripts/generate_studio_contracts.py` makes of these marks.
 """
 
