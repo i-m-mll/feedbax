@@ -1,11 +1,11 @@
 """The choices an Analyze operation's settings offer, from the element's planned input ports."""
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Sequence
 from functools import partial
 
 from feedbax.analysis.operations import OperationRegistry, RegisteredOperation
 from feedbax.analysis.selector_settings import named_fields
-from feedbax.contracts.analysis_document import AnalysisDocument, StepInput
+from feedbax.contracts.analysis_document import AnalysisDocument, DatasetSource, OperationElement
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.operation import (
@@ -17,12 +17,11 @@ from feedbax.contracts.studio_analyze import (
     StudioChoice, StudioCoordinateChoice, StudioDependentChoices, StudioDirectSettingChoices, StudioListedValues,
     StudioMemberChoices, StudioNameChoices, StudioRunValues, StudioSettingChoices, StudioValueChoices,
 )
-from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.compiler.model_ports import ModelRegistryPorts
 from feedbax.planner.model_state import state_name
 from feedbax.planner.project_plan import PlannedAnalyzeRun
 from feedbax.plugins.declarations import UnknownDeclaration
-from feedbax.web.services.value_lists import UNNAMED, ValueLists, named_members
+from feedbax.web.services.value_lists import ValueLists, bound_port
 
 
 def setting_choices(
@@ -49,27 +48,27 @@ def setting_choices(
             source = operation.inputs.get(role)
             if not isinstance(expected, DatasetInputPort) or source is None:
                 continue
-            port = (
-                row.dataset_inputs.get(source.input) if isinstance(source, StepInput)
-                else row.dataset_outputs.get(source.element, {}).get(source.product)
-            )
+            port = bound_port(row, source)
             if port is None:
                 continue
             bound[role] = (expected, port)
-            choices.update(_port_choices(registered, expected, port, models, authority, lists))
-        for expected, port in bound.values():
+            choices.update(_port_choices(registered, expected, port, source, operation, models, authority, lists))
+        for role, (expected, port) in bound.items():
             for setting, selector in expected.selectors.items():
                 if not isinstance(selector, DependentDatasetSelector):
                     continue
-                role, kind = registered.named_settings[selector.setting]
+                named, kind = registered.named_settings[selector.setting]
                 direct = choices.get(selector.setting)
                 if isinstance(direct, StudioNameChoices):
                     names = tuple(choice.value for choice in direct.choices if isinstance(choice.value, str))
                 else:
-                    names = tuple(named_fields(bound[role][1], kind)) if role in bound else ()
+                    names = tuple(named_fields(bound[named][1], kind)) if named in bound else ()
                 predicate = registered.choice_predicates[setting]
+                stored = _stored_values(operation, setting)
                 choices[setting] = StudioDependentChoices(kind="by_setting", setting=selector.setting, by_value={
-                    value: _selector_choices(selector.selector, port, lists, partial(predicate, value))
+                    value: _selector_choices(
+                        selector.selector, port, operation.inputs[role], stored, lists, partial(predicate, value),
+                    )
                     for value in names
                 })
         if choices:
@@ -78,8 +77,8 @@ def setting_choices(
 
 
 def _port_choices(
-    registered: RegisteredOperation, expected: DatasetInputPort, port: DatasetPort, models: list[ModelDocument],
-    authority: ModelRegistryPorts, lists: ValueLists,
+    registered: RegisteredOperation, expected: DatasetInputPort, port: DatasetPort, source: DatasetSource,
+    operation: OperationElement, models: list[ModelDocument], authority: ModelRegistryPorts, lists: ValueLists,
 ) -> dict[str, StudioSettingChoices]:
     choices: dict[str, StudioSettingChoices] = {}
     for setting, required in expected.for_dimensions(port.dimensions).selected_variables.items():
@@ -92,26 +91,27 @@ def _port_choices(
         choices[expected.takes.parameter] = StudioNameChoices(kind="dimensions", choices=_dimensions(port))
     for setting, selector in expected.selectors.items():
         if not isinstance(selector, DependentDatasetSelector):
-            choices[setting] = _selector_choices(selector, port, lists)
+            choices[setting] = _selector_choices(
+                selector, port, source, _stored_values(operation, setting), lists,
+            )
     return choices
 
 
 def _selector_choices(
-    selector: DirectDatasetSelector | CoordinateValues, port: DatasetPort, lists: ValueLists,
+    selector: DirectDatasetSelector | CoordinateValues, port: DatasetPort, source: DatasetSource,
+    stored: Sequence[object], lists: ValueLists,
     predicate: Callable[[FieldDescriptor], bool] | None = None,
 ) -> StudioDirectSettingChoices:
     if isinstance(selector, CoordinateValues):
-        field = port.coordinates.get(selector.coordinate)
-        return StudioMemberChoices(kind="coordinate_values", values=(
-            _values(field, port.value_labels.get(selector.coordinate, UNNAMED), lists) if field is not None
-            else StudioListedValues(kind="listed", values=lists.choices([]))
-        ))
+        return StudioMemberChoices(
+            kind="coordinate_values", values=_values(port, source, selector.coordinate, lists, stored),
+        )
     fields = [(name, field) for name, field in named_fields(port, selector).items()
               if field.label and (predicate is None or predicate(field))
               and (selector != "coordinate_value" or field.step is None)]
     if selector == "coordinate_value":
         return StudioValueChoices(kind=selector, coordinates=[
-            StudioCoordinateChoice(value=name, label=field.label, values=_values(field, port.value_labels.get(name, UNNAMED), lists))
+            StudioCoordinateChoice(value=name, label=field.label, values=_values(port, source, name, lists, stored))
             for name, field in fields
         ])
     return StudioNameChoices(kind=selector, choices=[StudioChoice(value=name, label=field.label) for name, field in fields])
@@ -150,36 +150,22 @@ def _dimensions(port: DatasetPort) -> list[StudioChoice]:
 
 
 def _values(
-    field: FieldDescriptor, names: Mapping[str, str], lists: ValueLists,
+    port: DatasetPort, source: DatasetSource, name: str, lists: ValueLists, stored: Sequence[object],
 ) -> StudioListedValues | StudioRunValues:
     """A coordinate's planned values; where a port declares the coordinate without its values but Plan labels its
     members, the labelled members."""
-    if field.inline_values is None and not names and field.dtype != "bool":
+    field = port.coordinates.get(name)
+    if field is not None and field.inline_values is None and not port.value_labels.get(name) and field.dtype != "bool":
         dtype = "integer" if field.dtype == "int" else "real" if field.dtype == "float" else "id"
         return StudioRunValues(kind="at_run", dtype=dtype, units=field.units)
-    at = lists.once(_listed_values, field, names)
-    return StudioListedValues(kind="listed", values=lists.choices([]) if at is None else at)
+    return lists.listed(port, source, name, stored)
 
 
-def _listed_values(field: FieldDescriptor, names: Mapping[str, str]) -> list[StudioChoice]:
-    if field.inline_values is not None:
-        return list(_named_values(field, names))
-    if names:
-        return named_members(field, names)
-    return [StudioChoice(value=value, label=canonical_json_v2_bytes(value).decode()) for value in (False, True)]
+def _stored_values(operation: OperationElement, setting: str) -> list[object]:
+    """The scalars ``operation`` holds in the setting that has ``setting``, whatever class or list holds them."""
+    def scalars(value: object) -> list[object]:
+        if isinstance(value, dict):
+            return [scalar for part in value.values() for scalar in scalars(part)]
+        return [scalar for part in value for scalar in scalars(part)] if isinstance(value, (list, tuple)) else [value]
 
-
-def _named_values(field: FieldDescriptor, names: Mapping[str, str]) -> Iterable[StudioChoice]:
-    """Each distinct value under its planned member label, or a number as written with its units. A text value
-    with no label is an id, and is not offered."""
-    unit = field.units if field.units and field.units != "1" else None
-    seen: set[str] = set()
-    for value in field.inline_values or ():
-        if (key := str(value)) in seen:
-            continue
-        seen.add(key)
-        if (label := names.get(key)) is not None:
-            yield StudioChoice(value=value, label=label)
-        elif not isinstance(value, str):
-            text = canonical_json_v2_bytes(value).decode()
-            yield StudioChoice(value=value, label=" ".join(part for part in (text, unit) if part))
+    return scalars(operation.params.get(setting.split(".")[0]))

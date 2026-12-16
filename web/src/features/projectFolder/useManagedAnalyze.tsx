@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { UnreadStatusWord } from '@/components/activity/StudioRunStatus';
 import type { ShownPlan } from './shownPlan';
 import { HelpText } from '@/help/HelpText';
@@ -7,8 +7,7 @@ import { baseChain, baseOf, documentPayload, stepDocument } from './documentPayl
 import { ChartLine, Database, Sigma, Table2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from '@/components/activity/StudioRegion';
-import type { DirectSettingChoices } from '@/api/analyzeCatalog';
-import { readStudioAnalyze } from '@/api/studioAnalyze';
+import { readAnalyzeValues, readStudioAnalyze } from '@/api/studioAnalyze';
 import type { HeldRun } from './namedRun';
 import { studioAccessibleName, studioFormat, studioName, studioProblemDetail, studioRunStatus } from '@/components/activity/studioVocabulary';
 import { CanvasStrip } from '@/components/canvas/CanvasStrip';
@@ -23,13 +22,14 @@ import { SettingsForm } from '@/components/values/SettingsForm';
 import { setIn } from '@/components/values/adapters/jsonSchema';
 import { fromParamSchema } from '@/components/values/adapters/paramSchema';
 import { isRecord } from '@/components/values/adapters/raw';
+import { listedValues } from '@/components/values/adapters/listedValues';
 import { declaredSettingKinds, settingChoiceField } from '@/components/values/adapters/settingChoices';
 import { Drawer, type DrawerSections } from '@/features/projectWindow/DrawerForms';
 import { LibraryList, type LibraryItem } from '@/features/projectWindow/LibraryList';
 import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
 import {
   AnalysisDocumentSchema, type AnalysisDocument, type InputBinding, type JsonValue, type OperationElement,
-  type PresentationPosition, type StudioAnalyzeChange, type StudioAnalyzeDeclare, type StudioProjectSnapshot, type Refusal,
+  type PresentationPosition, type StudioAnalyzeChange, type StudioAnalyzeDeclare, type StudioDirectSettingChoices, type StudioProjectSnapshot, type Refusal,
   type StudioJobSubmission, type StudioSavedLightResult, type StudioSavedTrainKey, type SubsetTerms, type TrialMeanSelection,
 } from '@/generated/studioContracts';
 import {
@@ -201,6 +201,16 @@ export function useManagedAnalyze({
   const catalog = authoring.data?.review;
   /** The document the catalog is of, as its revision stores it. */
   const catalogAnalysis = authoring.data?.analysis;
+  const queries = useQueryClient();
+  /** The catalog's lists of values, read of the saved revision's run once it is known. */
+  const lists = listedValues({
+    queries, scope: [saved.project_id, id], revision: saved.revision,
+    read: async (address, range, signal) => {
+      const run = key && await heldRun(key);
+      if (!run) throw new ProjectEditConflictError();
+      return readAnalyzeValues(saved.project_id, { revision: saved.revision, key: run, address, range }, signal ?? editor.signal);
+    },
+  });
   /** Whether its commands apply; a gesture made while the workspace is unsettled waits for it. */
   const bindApplies = !!step && wholeStep && !outside;
   const catalogReady = !!catalog && catalog.document === document && authoring.data?.shape === catalogShape;
@@ -666,12 +676,14 @@ export function useManagedAnalyze({
    * The choices the Service offers the selected operation's setting: those under the value of the setting they depend
    * on, and none while it is unset.
    */
-  function settingChoices(setting: string): DirectSettingChoices | undefined {
+  function settingChoices(setting: string): StudioDirectSettingChoices | undefined {
     const choices = selected ? catalog?.choices?.[selected]?.[setting] : undefined;
     if (choices?.kind !== 'by_setting') return choices;
     const chosen = operation?.params?.[choices.setting];
     return typeof chosen === 'string' ? choices.by_value[chosen] : undefined;
   }
+  /** The selected operation's settings as the catalog was read for them. */
+  const catalogParams = selected && catalogReady ? catalogAnalysis?.operations?.[selected]?.params : undefined;
   function writeParameter(path: readonly string[], value: JsonValue) {
     if (!operation || !selected) return;
     const [name, ...rest] = path;
@@ -684,7 +696,7 @@ export function useManagedAnalyze({
   const catalogFigure = catalogView && 'figure' in catalogView && 'data' in catalogView.figure
     ? { figure: catalogView.figure, inputs: catalogView.inputs } : undefined;
   const layers = selected && authoredFigure && catalog && <StudioRegionBoundary key={JSON.stringify([scope, selected])} name="layers"><FigureLayers
-    figure={authoredFigure} values={figureValues} roles={figureRoles(selected)} port={figurePort}
+    figure={authoredFigure} values={figureValues} roles={figureRoles(selected)} port={figurePort} lists={lists}
     bound={figure && catalogFigure
       ? heldBindings(catalog?.figure_bindings?.[selected] ?? {}, catalogFigure, { figure: authoredFigure, inputs: figure.inputs })
       : () => undefined}
@@ -853,7 +865,7 @@ export function useManagedAnalyze({
           return followedParameter(schema.name, kind || within ? settingChoiceField({
             // A draft is held by field id, so it stays with this element.
             id: JSON.stringify([scope, selected, schema.name]), label: humanizeLabel(schema.name), kind, several: schema.type === 'array', value, change,
-            choices: settingChoices(schema.name), nested: (part) => settingChoices([schema.name, ...part].join('.')),
+            choices: settingChoices(schema.name), listed: { lists, current: JSON.stringify(value) === JSON.stringify(catalogParams?.[schema.name]) }, nested: (part) => settingChoices([schema.name, ...part].join('.')),
             schema: { property: declared, root },
             reason: (part) => fieldProblem(authoredPointer(['params', schema.name, ...part])),
           }) : fromParamSchema(schema, value, change, { declaration: definition.key }));

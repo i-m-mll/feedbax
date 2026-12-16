@@ -1,7 +1,8 @@
 import { Select as BaseSelect } from '@base-ui/react/select';
 import clsx from 'clsx';
 import { Check, ChevronsUpDown } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { NameLoading } from '@/components/activity/StudioRegion';
 import { disabledLook, focusRing, glyph, leadingSlot, popupItem, popupSurface, primaryText } from './styles';
 import { usePopupLayer } from './popupLayer';
 import { helpAttributes, type HelpId } from '@/help/studioHelp';
@@ -33,7 +34,13 @@ export interface SelectProps<Value extends string> {
   /** A control at the box's trailing end, before the list's glyph: the changed mark. */
   trailing?: ReactNode;
   disabled?: boolean;
+  /** Told as the list opens and closes, and as text typed in the closed box needs a list that is `waiting`. */
   onOpenChange?: (open: boolean) => void;
+  /**
+   * The list is still to be read, so the popup waits for it and text typed to find an item is held until it comes; or it
+   * could not be read, and the items are those known without it.
+   */
+  list?: 'waiting' | 'failed';
   /** Where the keyboard goes when the list closes; the trigger when it gives none. */
   finalFocus?: () => HTMLElement | null | undefined;
   'aria-label'?: string;
@@ -44,8 +51,40 @@ export interface SelectProps<Value extends string> {
 }
 
 export function Select<Value extends string>(
-  { items, value, onValueChange, onOpenChange, placeholder, placeholderHelp, loading, leading, trailing, disabled, finalFocus, id, className, ...aria }: SelectProps<Value>,
+  { items, value, onValueChange, onOpenChange, list, placeholder, placeholderHelp, loading, leading, trailing, disabled, finalFocus, id, className, ...aria }: SelectProps<Value>,
 ) {
+  const popup = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const typed = useRef<string[]>([]);
+  const waited = useRef(false);
+  const isOpen = () => trigger.current?.getAttribute('aria-expanded') === 'true';
+  const hold = list !== 'waiting' ? undefined : (event: KeyboardEvent) => {
+    if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey || event.key === ' ' && !typed.current.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    typed.current.push(event.key);
+    if (!isOpen()) onOpenChange?.(true);
+  };
+  useEffect(() => {
+    if (list === 'waiting') { waited.current = true; return; }
+    if (!waited.current) return;
+    waited.current = false;
+    const arrived = () => {
+      const keys = typed.current.splice(0);
+      const open = isOpen();
+      // A list that comes while it is open starts at its selected item, as one that is there when it opens.
+      if (open) popup.current?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')?.focus();
+      if (list !== 'failed' && (open || trigger.current === document.activeElement)) {
+        for (const key of keys) {
+          document.activeElement!.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+        }
+      }
+      if (keys.length && !open) onOpenChange?.(false);
+    };
+    // A list that comes as the popup opens is first given the focus an opening popup gives its first item, a frame later.
+    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(arrived); });
+    return () => cancelAnimationFrame(frame);
+  }, [list, onOpenChange]);
   const selectedMark = items.find((item) => item.value === value)?.mark;
   const select = (
     <BaseSelect.Root
@@ -56,6 +95,8 @@ export function Select<Value extends string>(
       onOpenChange={onOpenChange && ((open) => onOpenChange(open))}
     >
       <BaseSelect.Trigger
+        ref={trigger}
+        onKeyDownCapture={hold}
         id={id}
         data-field-box=""
         className={clsx(
@@ -76,10 +117,10 @@ export function Select<Value extends string>(
       </BaseSelect.Trigger>
       <BaseSelect.Portal container={usePopupLayer()}>
         <BaseSelect.Positioner className="z-50 outline-none" sideOffset={4} alignItemWithTrigger={false} align="start">
-          <BaseSelect.Popup className={clsx(popupSurface, 'min-w-[var(--anchor-width)]')}
+          <BaseSelect.Popup ref={popup} onKeyDownCapture={hold} className={clsx(popupSurface, 'min-w-[var(--anchor-width)]')}
             finalFocus={finalFocus && (() => finalFocus() ?? true)}>
             <BaseSelect.List className="max-h-[var(--available-height)] overflow-y-auto">
-              {items.map((item) => (
+              {list === 'waiting' ? <div className={popupItem}><NameLoading /></div> : items.map((item) => (
                 <BaseSelect.Item key={item.value} value={item.value} disabled={item.disabled}
                   className={clsx(popupItem, 'pr-6 data-[selected]:font-medium')}>
                   <span className="flex w-[1.15em] justify-center">

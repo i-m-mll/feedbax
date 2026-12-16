@@ -18,7 +18,7 @@ from feedbax.contracts.model_edit import (
     ModelEditRequest, ModelEditResponse, ModelUndoRequest,
 )
 from feedbax.contracts.project_inputs import ProjectName
-from feedbax.contracts.studio_analyze import StudioAnalyzeAuthoring, StudioAnalyzeRequest
+from feedbax.contracts.studio_analyze import StudioAnalyzeAuthoring, StudioAnalyzeRequest, StudioAnalyzeValues, StudioAnalyzeValuesRequest
 from feedbax.contracts.studio_loaded_model import (
     StudioLoadedModelExportRequest, StudioLoadedModelImportQuery, StudioLoadedModelImportResult,
 )
@@ -350,6 +350,18 @@ def read_analyze_authoring(
 
     return _project_response(
         response, lambda: analyze_authoring(request.app.state.project_plan, project_id, body),
+    )
+
+
+@router.post("/{project_id}/authoring/analyze-values")
+@read
+def read_analyze_values(
+    project_id: ProjectName, body: StudioAnalyzeValuesRequest, request: Request, response: Response,
+) -> StudioAnalyzeValues:
+    from feedbax.web.services.analyze_authoring import analyze_values
+
+    return _project_response(
+        response, lambda: analyze_values(request.app.state.project_plan, project_id, body),
     )
 
 

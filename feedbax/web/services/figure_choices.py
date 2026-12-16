@@ -1,11 +1,11 @@
 """Figure authoring choices projected from the ports that Plan validates."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
-from feedbax.contracts.dataset import FieldDescriptor
+from feedbax.contracts.analysis_document import AnalysisDocument, DatasetSource
 from feedbax.contracts.figure_document import (
     FigureBindingKind, FigureDocument, figure_binding_errors, figure_binding_refusal, figure_field_label,
-    figure_member_label, layer_bindings, planned_figure_binding,
+    layer_bindings, planned_figure_binding,
 )
 from feedbax.contracts.member_stack import MEMBER
 from feedbax.contracts.operation import DatasetPort
@@ -15,7 +15,7 @@ from feedbax.contracts.studio_analyze import (
     StudioFigureBindingProblem, StudioFigureCoordinateName, StudioFigureCoordinateProblem, StudioFigurePort,
     StudioFigureSelectionCoordinate, StudioListedValues, StudioRunValues,
 )
-from feedbax.web.services.value_lists import UNNAMED, ValueLists, port_field
+from feedbax.web.services.value_lists import ValueLists, port_field
 
 
 def authoring_dataset_port[P: DatasetPort](port: P) -> P:
@@ -25,32 +25,38 @@ def authoring_dataset_port[P: DatasetPort](port: P) -> P:
     }})
 
 
+type StoredSelections = Mapping[str, Mapping[str, Sequence[object]]]
+"""The values the figures of a document select of each coordinate, by the source, as text, of the data they select from."""
+
+
+def stored_selections(analysis: AnalysisDocument, figures: Mapping[str, FigureDocument]) -> StoredSelections:
+    stored: dict[str, dict[str, list[object]]] = {}
+    for name, figure in figures.items():
+        inputs = analysis.views[name].inputs
+        for layer in figure.layers:
+            if (source := inputs.get(layer.role)) is None:
+                continue
+            for binding in layer_bindings(figure, layer):
+                if binding.kind == "selection":
+                    stored.setdefault(source.model_dump_json(), {}).setdefault(str(binding.name), []).append(binding.selection)
+    return stored
+
+
 def _selection_values(
-    field: FieldDescriptor, names: Mapping[str, str], lists: ValueLists,
+    port: DatasetPort, source: DatasetSource, name: str, lists: ValueLists, stored: Sequence[object],
 ) -> StudioListedValues | StudioRunValues | None:
+    field = port.coordinates[name]
     if field.inline_values is None and field.dtype in ("int", "float"):
         return StudioRunValues(kind="at_run", dtype="integer" if field.dtype == "int" else "real", units=field.units)
-    at = lists.once(_listed_values, field, names)
-    return None if at is None else StudioListedValues(kind="listed", values=at)
+    listed = lists.listed(port, source, name, stored)
+    return listed if listed.count else None
 
 
-def _listed_values(field: FieldDescriptor, names: Mapping[str, str]) -> list[StudioChoice]:
-    values = field.inline_values
-    if values is None:
-        values = (False, True) if field.dtype == "bool" else tuple(names)
-    listed = {}
-    for value in values:
-        if value is not None and not isinstance(value, (str, int, float, bool)):
-            continue
-        # Values are one choice where `matches_coordinate_value` says they match.
-        if (at := (isinstance(value, bool), value)) not in listed and (
-            label := figure_member_label(field, value, names)
-        ) is not None:
-            listed[at] = StudioChoice(value=value, label=label)
-    return list(listed.values())
-
-
-def figure_port(port: DatasetPort, lists: ValueLists) -> StudioFigurePort:
+def figure_port(
+    port: DatasetPort, source: DatasetSource, lists: ValueLists, stored: StoredSelections,
+) -> StudioFigurePort:
+    """What a figure can author on ``source``'s planned ``port``, whose stored selections are among ``stored``."""
+    held = stored.get(source.model_dump_json(), {})
     coords = port.coordinates
     fields = port.variables | coords
 
@@ -64,7 +70,7 @@ def figure_port(port: DatasetPort, lists: ValueLists) -> StudioFigurePort:
         StudioCoordinateChoice(value=name, label=figure_field_label(name, field), values=values)
         for name, field in coords.items()
         if figure_binding_refusal("selection", name, fields, coords) is None
-        and (values := _selection_values(field, port.value_labels.get(name, UNNAMED), lists)) is not None
+        and (values := _selection_values(port, source, name, lists, held.get(name, ()))) is not None
     ]
     index_selection = names("index_selection")
     naming = {choice.value for choice in [*selection, *index_selection]}

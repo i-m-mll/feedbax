@@ -1,8 +1,11 @@
-import type { CoordinateValues, DirectSettingChoices } from '@/api/analyzeCatalog';
-import type { JsonValue, OperationDefinition } from '@/generated/studioContracts';
+import type {
+  JsonValue, OperationDefinition, StudioDirectSettingChoices as DirectSettingChoices, StudioListedValues, StudioRunValues,
+} from '@/generated/studioContracts';
 import { studioFormat, studioReason, type StudioNameId } from '@/components/activity/studioVocabulary';
 import { studioLabel } from '@/help/StudioName';
-import type { FieldModel, FieldOption } from '../fieldModel';
+import type { FieldModel, FieldOption, FieldRefusal } from '../fieldModel';
+import { isWhole, type ListedValues } from './listedValues';
+import { shownError } from '@/api/shownErrors';
 import { setPartDraft, type PartDraft } from '../partDrafts';
 import { constOf, fromJsonSchema, resolve, unionOf, type Schema } from './jsonSchema';
 import { isRecord, rawField, type RawChange } from './raw';
@@ -12,6 +15,20 @@ export type SettingChoiceKind = DirectSettingChoices['kind'];
 
 const options = (choices: readonly { value: JsonValue; label: string }[]): FieldOption[] =>
   choices.map(({ value, label }) => ({ value, label }));
+
+type CoordinateValues = StudioListedValues | StudioRunValues;
+
+/** The lists of the catalog the choices are of, and whether it was read for the value the setting now holds. */
+export interface SettingLists {
+  readonly lists: ListedValues;
+  readonly current: boolean;
+}
+
+/** `model`, a picker of `values`, where a held value no label is known of is loading until the catalog is read for it. */
+const labelled = (model: FieldModel, values: StudioListedValues, { lists, current }: SettingLists): FieldModel => ({
+  ...model,
+  storedChoice: (value) => current || isWhole(values) || lists.label(values, value) !== undefined ? undefined : { kind: 'loading' },
+});
 
 /** The JSON schema that declares a setting, and the root whose `$defs` resolve it. */
 export interface SettingSchema {
@@ -25,9 +42,10 @@ export interface SettingSchema {
  * holds a list of them. A setting whose input is not bound or planned, or whose choices depend on a setting not yet
  * chosen, offers none. A setting without a kind of its own is drawn by the settings declared within it (`nested`).
  */
-export function settingChoiceField({ id, label, kind, several, choices, nested, schema, value, change, reason }: {
+export function settingChoiceField({ id, label, kind, several, choices, listed, nested, schema, value, change, reason }: {
   id: string; label: string; kind: SettingChoiceKind | undefined; several: boolean;
   choices: DirectSettingChoices | undefined;
+  listed: SettingLists;
   /** The choices of a setting declared at a path within this one, such as one class's coordinate. */
   nested?: (path: readonly string[]) => DirectSettingChoices | undefined;
   schema: SettingSchema; value: JsonValue | undefined; change?: RawChange;
@@ -35,11 +53,12 @@ export function settingChoiceField({ id, label, kind, several, choices, nested, 
   reason?: (part: readonly string[]) => string | undefined;
 }): FieldModel {
   if (kind === undefined || kind === 'coordinate_value') {
-    return coordinateValueField(id, label, choices, nested ?? (() => undefined), schema, value, change, reason);
+    return coordinateValueField(id, label, choices, listed, nested ?? (() => undefined), schema, value, change, reason);
   }
   if (kind === 'coordinate_values') {
-    const values = choices?.kind === 'coordinate_values' && choices.values.kind === 'listed' ? choices.values.values : [];
-    return rawField({ id, label, value, change, type: { kind: 'choices', options: options(values) } });
+    const values = choices?.kind === 'coordinate_values' && choices.values.kind === 'listed' ? choices.values : undefined;
+    const field = rawField({ id, label, value, change, type: { kind: 'choices', ...values ? listed.lists.options(values) : { options: [] } } });
+    return values ? labelled(field, values, listed) : field;
   }
   const offered = choices && 'choices' in choices ? options(choices.choices) : [];
   return rawField({ id, label, value, change, type: { kind: several ? 'choices' : 'choice', options: offered } });
@@ -69,10 +88,12 @@ function coordinatesOf(choices: DirectSettingChoices | undefined): readonly Coor
  * run typed with its units, an id known only at run offered nothing.
  */
 function valuesField(id: string, name: Extract<StudioNameId, 'value' | 'values'>, several: boolean, values: CoordinateValues | undefined,
-  held: JsonValue | undefined, put: ((next: JsonValue) => ReturnType<RawChange>) | undefined): FieldModel {
+  listed: SettingLists, held: JsonValue | undefined, put: ((next: JsonValue) => ReturnType<RawChange>) | undefined): FieldModel {
   const { label, help } = studioLabel(name);
   if (values?.kind === 'listed') {
-    return rawField({ id, label, help, value: held, change: put, type: { kind: several ? 'choices' : 'choice', options: options(values.values) } });
+    return labelled(rawField({
+      id, label, help, value: held, change: put, type: { kind: several ? 'choices' : 'choice', ...listed.lists.options(values) },
+    }), values, listed);
   }
   const typed = values?.dtype === 'integer' ? 'integer' : values?.dtype === 'real' ? 'number' : undefined;
   if (!typed) return rawField({ id, label, help, value: held, type: { kind: several ? 'choices' : 'choice', options: [] } });
@@ -98,7 +119,7 @@ function valuesField(id: string, name: Extract<StudioNameId, 'value' | 'values'>
  * where its choices offer them, else from the first offered, and is held as a draft while that leaves it incomplete.
  */
 function coordinateValueField(id: string, label: string, choices: DirectSettingChoices | undefined,
-  nested: (path: readonly string[]) => DirectSettingChoices | undefined, schema: SettingSchema,
+  listed: SettingLists, nested: (path: readonly string[]) => DirectSettingChoices | undefined, schema: SettingSchema,
   value: JsonValue | undefined, change: RawChange | undefined,
   reason?: (part: readonly string[]) => string | undefined): FieldModel {
   const declared = resolve(schema.property, schema.root);
@@ -135,7 +156,7 @@ function coordinateValueField(id: string, label: string, choices: DirectSettingC
       }
       if (key === 'value' || key === 'values') {
         const put = values && change && ((next: JsonValue) => write({ coordinate: shown ?? null, [key]: next }));
-        return [valuesField(`${id}.${key}`, key, key === 'values', values, drafted ? undefined : base[key], put)];
+        return [valuesField(`${id}.${key}`, key, key === 'values', values, listed, drafted ? undefined : base[key], put)];
       }
       const field = fromJsonSchema(key, nested, base[key], {
         root: schema.root, write: complete && change ? ((_, next) => write({ [key]: next })) : undefined,
@@ -154,23 +175,28 @@ function coordinateValueField(id: string, label: string, choices: DirectSettingC
    * Choose the class `key`, holding the held coordinate and values where it offers them, else the first offered;
    * drafted when it offers no coordinate, or no listed value to start from.
    */
-  const choose = (key: JsonValue) => {
+  const choose = async (key: JsonValue): Promise<FieldRefusal | undefined> => {
+    const write = async (next: JsonValue) => await change!(next) || undefined;
     setPartDraft(id, undefined);
     if (key === current[tag]) return undefined;
     const named = propertiesOf(memberOf(key) ?? {});
-    if (!('coordinate' in named)) return change!({ [tag]: key });
+    if (!('coordinate' in named)) return write({ [tag]: key });
     const paired = 'values' in named ? 'values' : 'value' in named ? 'value' : undefined;
     const coordinates = offeredIn(key);
-    const first = (choice: Coordinate) => choice.values?.kind === 'listed' ? choice.values.values[0]?.value : undefined;
-    const fits = (choice: Coordinate) => !paired || first(choice) !== undefined;
+    const fits = (choice: Coordinate) => !paired || choice.values?.kind === 'listed' && choice.values.count > 0;
     const held = coordinates.find((choice) => choice.value === current.coordinate);
     const coordinate = held && fits(held) ? held : coordinates.find(fits);
-    if (!coordinate) return setPartDraft(id, { kind: 'member', class: key, coordinate: (held ?? coordinates[0])?.value });
+    if (!coordinate) {
+      setPartDraft(id, { kind: 'member', class: key, coordinate: (held ?? coordinates[0])?.value });
+      return undefined;
+    }
     const at = { [tag]: key, coordinate: coordinate.value };
-    if (!paired) return change!(at);
-    if (coordinate === held && current[paired] !== undefined) return change!({ ...at, [paired]: current[paired] });
-    const start = first(coordinate)!;
-    return change!({ ...at, [paired]: paired === 'values' ? [start] : start });
+    if (!paired) return write(at);
+    if (coordinate === held && current[paired] !== undefined) return write({ ...at, [paired]: current[paired] });
+    let start: JsonValue;
+    try { start = (await listed.lists.first(coordinate.values as StudioListedValues))!.value; }
+    catch (cause) { return shownError(cause); }
+    return write({ ...at, [paired]: paired === 'values' ? [start] : start });
   };
   const classed = (draft?: PartDraft): FieldModel => {
     const started = draft?.kind === 'member' ? draft.class : undefined;

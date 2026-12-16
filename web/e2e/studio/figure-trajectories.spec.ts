@@ -69,7 +69,7 @@ test('authors coloured hand paths and 3D hidden-state trajectories in the figure
   await row('Trajectory').click();
   const states = (await analyzeCatalog(request, path, 'hands')).figure_inputs!.states;
   const xy = states.selection.find(({ value }) => value === 'xy')!;
-  const direction = (value: string) => choiceLabel(xy.values.kind === 'listed' ? xy.values.values : [], value);
+  const direction = (value: string) => choiceLabel(xy.values.kind === 'listed' ? xy.values.stated : [], value);
   // Fields can share a label, so the option is the one at the key's place among those with its label.
   const name = choiceLabel(states.position, position);
   const place = states.position.filter(({ label }) => label === name).findIndex(({ value }) => value === position);

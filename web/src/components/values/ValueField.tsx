@@ -27,13 +27,14 @@ import { CommandContextMenu } from '@/components/pipeline/CommandContextMenu';
 import {
   callOf, callText, completions, drawCentre, drawOf, hasMark, kindEdit, kindOffers, shapeFrom, untilParts, untilText, valueKind,
   type ChangeMark as FieldChangeMark, type ChangeSource, type Completion, type FieldEdit, type FieldModel, type FieldOption,
-  type FieldRefusal, type StoredChoice, type ValueKind,
+  type FieldRefusal, type OptionList, type ServedOptions, type StoredChoice, type ValueKind,
 } from './fieldModel';
 import { DrawParts, startDraw } from './DrawParts';
 import { FormulaParts } from './FormulaParts';
 import { ItemParts, listRead } from './ItemParts';
 import { LinkParts } from './LinkParts';
 import { partDraft, setPartDraft, usePartDraft, type PartDraft } from './partDrafts';
+import { useServedOptions } from './servedOptions';
 import { ShapeParts } from './ShapeParts';
 import { FieldIntent } from './fieldIntent';
 import { useFieldGroup } from './fieldGroups';
@@ -161,9 +162,25 @@ function problemTerm(model: FieldModel, refusal: Refused | undefined) {
  * source refuses.
  */
 export function ValueField({ model, form = 'row' }: { model: FieldModel; form?: ValueFieldForm }) {
-  const field = <Field model={model} form={form} />;
+  const { type } = model;
+  const field = 'served' in type && type.served ? <ServedField model={model} type={type} served={type.served} form={form} />
+    : <Field model={model} form={form} />;
   const anchored = model.anchor ? <div data-field={model.anchor} className="contents">{field}</div> : field;
   return model.commands ? <CommandContextMenu commands={model.commands} trigger={<div className="contents">{anchored}</div>} /> : anchored;
+}
+
+/** A picker whose list is read when it opens. */
+function ServedField({ model, type, served, form }: {
+  model: FieldModel; type: OptionList & { kind: 'choice' | 'choices' }; served: ServedOptions; form: ValueFieldForm;
+}) {
+  const [wanted, setWanted] = useState(false);
+  const list = useServedOptions(served, wanted);
+  return <Field form={form} model={{
+    ...model, listOpen: setWanted,
+    ...list.kind === 'read' ? { type: { ...type, options: [...served.lead, ...list.options] } }
+      : { list: list.kind === 'failed' ? 'failed' : 'waiting' },
+    reason: model.reason ?? (list.kind === 'failed' ? list.reason : undefined),
+  }} />;
 }
 
 function Field({ model: stored, form }: { model: FieldModel; form: ValueFieldForm }) {
@@ -225,7 +242,7 @@ function Field({ model: stored, form }: { model: FieldModel; form: ValueFieldFor
             : stored?.kind === 'unnamed' ? studioName('unnamed') : stored?.kind === 'refused' ? studioName('absent') : undefined}
           placeholderHelp={stored && storedHelp[stored.kind]}
           loading={stored?.kind === 'loading' && <NameLoading />}
-          trailing={problem || change} onOpenChange={model.listOpen}
+          trailing={problem || change} onOpenChange={model.listOpen} list={model.list}
           items={type.options.map((option, position) => ({
             value: String(position), label: position === index && stored?.kind === 'named' ? stored.label : option.label, help: option.help,
           }))}
@@ -247,6 +264,7 @@ function Field({ model: stored, form }: { model: FieldModel; form: ValueFieldFor
           return stored ? storedName(stored) : optionLabel(item) ?? studioName('absent');
         };
         const offered = type.options.filter((option) => !heldKeys.has(key(option.value)));
+        const offers = offered.length > 0 || !!model.list && type.served!.count > type.options.length;
         return <div role="group" aria-labelledby={labelId} aria-describedby={describedBy} className="value-field-choices grid min-w-0 gap-0.5">
           {held.length > 0 && <ol className="grid min-w-0 gap-0.5">
             {held.map((item, index) => <li key={key(item)} className="flex min-w-0 items-center gap-1.5">
@@ -261,8 +279,8 @@ function Field({ model: stored, form }: { model: FieldModel; form: ValueFieldFor
                 onClick={() => void submit({ kind: 'set', value: held.filter((other) => key(other) !== key(item)) })} />}
             </li>)}
           </ol>}
-          {!readOnly && offered.length > 0 && <Select aria-label={studioAccessibleName('add', label)} className="w-full"
-            value={null} placeholder={studioName('add')} trailing={marks}
+          {!readOnly && offers && <Select aria-label={studioAccessibleName('add', label)} className="w-full"
+            value={null} placeholder={studioName('add')} trailing={marks} onOpenChange={model.listOpen} list={model.list}
             items={offered.map((option, position) => ({
               value: String(position), label: option.label, help: option.help, detail: option.detail,
             }))}

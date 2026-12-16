@@ -14,8 +14,29 @@ import type { HelpId } from '@/help/studioHelp';
  */
 export type FieldType =
   | { readonly kind: 'number' | 'integer' | 'string' | 'readOnly' | 'vector' | 'list' | 'group' }
-  | { readonly kind: 'choice' | 'choices' | 'class'; readonly options: readonly FieldOption[] }
+  | { readonly kind: 'class'; readonly options: readonly FieldOption[] }
+  | OptionList & { readonly kind: 'choice' | 'choices' }
   | { readonly kind: 'boolean' };
+
+/** The options a picker offers; with `served`, those known before the rest are read. */
+export interface OptionList {
+  readonly options: readonly FieldOption[];
+  readonly served?: ServedOptions;
+}
+
+/** Options the service lists when the picker opens. */
+export interface ServedOptions {
+  /** What the list is of, at any revision. */
+  readonly key: readonly unknown[];
+  readonly revision: string;
+  /** The options drawn before the list's. */
+  readonly lead: readonly FieldOption[];
+  /** How many the service lists. */
+  readonly count: number;
+  /** The label of a listed value, where it is known. */
+  label(value: JsonValue): string | undefined;
+  read(signal: AbortSignal): Promise<readonly FieldOption[]>;
+}
 
 export interface FieldOption {
   readonly value: JsonValue;
@@ -208,6 +229,8 @@ export interface FieldModel {
   readonly storedChoice?: (value: JsonValue) => StoredChoice | undefined;
   /** Told as a choice's list opens and closes. */
   readonly listOpen?: (open: boolean) => void;
+  /** The state of a served list whose options are not all here: still to be read, or not readable (`reason` says why). */
+  readonly list?: 'waiting' | 'failed';
 }
 
 /**

@@ -680,9 +680,9 @@ def test_figure_plans_stacked_member_keys_and_refuses_a_display_name_at_selectio
         figure_port = body["figure_inputs"]["states"]
         assert figure_port["dimensions"]["source"] == "member"
         offered, = [choice for choice in figure_port["selection"] if choice["value"] == "member"]
-        assert body["value_lists"][offered["values"]["values"]] == {
-            "values": ["baseline/default", "other/default"], "labels": ["Baseline", "Other rollout"],
-        }
+        assert offered["values"]["stated"] == [
+            {"value": "baseline/default", "label": "Baseline"}, {"value": "other/default", "label": "Other rollout"},
+        ]
         assert "checkpoint" in [choice["value"] for choice in figure_port["index_selection"]]
         assert body["figure_bindings"]["profile"]["/layers/bounds/encode/y/select/xy"]["kind"] == "named"
         assert body["figure_bindings"]["profile"]["/layers/bounds/select/member"]["kind"] == "problem"

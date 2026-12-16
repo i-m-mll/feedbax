@@ -2,7 +2,6 @@ import { expect, type APIRequestContext, type Page } from '@playwright/test';
 import type {
   ModelFieldResponse, StudioAnalyzeAuthoring, StudioChoice, ModelFieldView, StudioProjectSnapshot, StudioSavedTrainKey, StudioTrainAuthoring,
 } from '../../../src/generated/studioContracts';
-import { analyzeCatalog as catalogOf } from '../../../src/api/analyzeCatalog';
 import { seedManagedProject } from './canonicalTrain';
 import type { Seed } from './seeds/registry';
 import { readSaved } from './page';
@@ -72,7 +71,7 @@ export async function analyzeCatalog(request: APIRequestContext, projectPath: st
   const response = await readAtCurrent(request, projectPath, '/authoring/analyze', {
     key: { variant: 'default', step, row: 'default' },
   });
-  return catalogOf(await response.json());
+  return await response.json() as StudioAnalyzeAuthoring;
 }
 
 /** The label the Service offers the stored `value` by. */
