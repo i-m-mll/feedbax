@@ -36,6 +36,14 @@ NAMES = {
 }
 
 
+def _drawn(rng: np.random.Generator, base: ValueBase, shape: tuple[int, ...]) -> np.ndarray:
+    if base is ValueBase.REAL:
+        return rng.uniform(0.1, 1.0, shape)
+    if base is ValueBase.INTEGER:
+        return rng.integers(-2, 2, shape)
+    return rng.random(shape) > 0.5
+
+
 def scope(expected: ValueType | None = None) -> Site:
     names = tuple(ScopedValue(id=name, name=name, type=TYPES[kind], level=Level.RUN) for name, kind in NAMES.items())
     return Site(expected=expected, finest=Level.RUN, names=names, structural=True)
@@ -140,11 +148,7 @@ def test_numpy_over_every_member_gives_jaxs_value_for_each(text):
     for name, kind in NAMES.items():
         kind = TYPES[kind]
         shape = (*kind.shape, *members)
-        arrays[name] = {
-            ValueBase.REAL: lambda: rng.uniform(0.1, 1.0, shape),
-            ValueBase.INTEGER: lambda: rng.integers(-2, 2, shape),
-            ValueBase.BOOLEAN: lambda: rng.random(shape) > 0.5,
-        }[kind.base]()
+        arrays[name] = _drawn(rng, kind.base, shape)
     arrays["size"] = arrays["size"][:, :1]  # a name that does not vary along one of the batch axes
     evaluate = array_formula(result, FUNCTIONS)
     assert callable(evaluate), evaluate
