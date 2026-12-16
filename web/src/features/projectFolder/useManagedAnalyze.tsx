@@ -994,14 +994,16 @@ export function useManagedAnalyze({
       : document && focusedView === 'figures' ? [addCommand, addTableCommand, removeCommand, ...selectedCommands]
       : document && focusedView === 'results' ? selectedCommands : [],
     overlay: opened && <Dialog ariaLabel={studioName('addOperation')}
-      manageFocus panelClassName="grid w-[min(26rem,90vw)] gap-3" onClose={() => setDialog(undefined)}>
+      manageFocus panelClassName="flex max-h-[85vh] w-[min(26rem,90vw)] flex-col gap-3" onClose={() => setDialog(undefined)}>
       {landed?.at === 'dialog' && <p role="alert">{landed.reason}</p>}
       <TextField data-dialog-autofocus aria-label={studioName('operations')} value={query} onValueChange={setQuery} />
-      {catalog?.operations.filter(({ label }) => label.toLowerCase().includes(query.toLowerCase()))
-        .map((entry) => <Button key={entry.key} variant="ghost" align="start" disabled={!canEdit}
-          onClick={() => addOperation(entry.key, opened.point)}>
-          <span {...helpAttributes(declarationHelpId(entry.key))}>{entry.label}</span>
-        </Button>)}
+      <div className="grid min-h-0 overflow-y-auto">
+        {catalog?.operations.filter(({ label }) => label.toLowerCase().includes(query.toLowerCase()))
+          .map((entry) => <Button key={entry.key} variant="ghost" align="start" disabled={!canEdit}
+            onClick={() => addOperation(entry.key, opened.point)}>
+            <span {...helpAttributes(declarationHelpId(entry.key))}>{entry.label}</span>
+          </Button>)}
+      </div>
     </Dialog>,
   };
 }

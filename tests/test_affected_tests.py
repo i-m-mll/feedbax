@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from scripts.affected_tests import Sources, _changes, _python_gate, interface_gate, python_gate
+import pytest
+
+from scripts.affected_tests import Sources, _changes, _python_gate, interface_gate, python_gate, reads_nothing_new
 from tests.support.git_fixtures import git_repository, run_fixture_git
 
 
@@ -164,3 +166,13 @@ def test_the_interface_tests_run_for_a_change_to_the_page_its_browser_tests_or_i
     assert runs(lambda: (root / "feedbax/web/app.py").write_text("2\n", encoding="utf-8"))
     assert not runs(lambda: _edit(root, "tests/test_core.py", "return 1", "return 2"))
     assert not runs(lambda: _edit(root, "feedbax/core.py", "VALUE = 1", "VALUE = 2"))
+
+
+@pytest.mark.parametrize(("path", "read"), [
+    ("AGENTS.md", False), ("uv.lock", True), ("makefile", True), ("web/e2e/studio/view.spec.ts", True),
+])
+def test_the_develop_run_skips_a_change_that_no_test_reads(tmp_path: Path, path: str, read: bool) -> None:
+    root, base = _repo(tmp_path)
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    (root / path).write_text("changed\n", encoding="utf-8")
+    assert reads_nothing_new(root, base) is not read
