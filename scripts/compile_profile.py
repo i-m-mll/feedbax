@@ -184,15 +184,6 @@ def _child(interpreter: Path, mode: str, source: Source, step: str | None) -> di
     return json.loads(done.stdout.splitlines()[-1])
 
 
-def _instructions() -> int | None:
-    """The instructions this process has retired in all its threads, where the system tells it."""
-    if sys.platform != "darwin":
-        return None
-    from feedbax.process_usage import process_usage
-
-    return process_usage().instructions
-
-
 @contextmanager
 def _collections() -> Iterator[list[float]]:
     """The seconds each garbage collection in the block took."""
@@ -264,6 +255,7 @@ def _measure(mode: str, source: Source, step: str | None) -> dict:
 
     from feedbax.planner.compile_counts import UNDIGESTED, Derivation, counting, distinct_arguments
     from feedbax.planner.project_plan import _Compiler
+    from feedbax.process_usage import instructions_retired
 
     with _reader(source) as read:
         derivations = {
@@ -296,10 +288,10 @@ def _measure(mode: str, source: Source, step: str | None) -> dict:
         # The hook watches every deep copy once entered, so the first-read times are taken without it.
         whole = counting(*derivations) if derivations is not None and step is None else nullcontext(None)
         with whole as counts, _collections() as collections:
-            wall, cpu, retired = perf_counter(), process_time(), _instructions()
+            wall, cpu, retired = perf_counter(), process_time(), instructions_retired()
             plan = read()
             wall, cpu = perf_counter() - wall, process_time() - cpu
-            instructions = None if retired is None else _instructions() - retired
+            instructions = None if retired is None else instructions_retired() - retired
         if counted:
             (counts,) = counted
     measured = {

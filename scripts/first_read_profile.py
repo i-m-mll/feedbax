@@ -150,7 +150,7 @@ def _release(folder: Path) -> None:
 
 def _measure(folder: Path, *, released: bool) -> None:
     """Read in a new backend: after a release, on the fixture's home as it was built, or else on the home as it is."""
-    from scripts.compile_profile import _instructions
+    from feedbax.process_usage import instructions_retired
 
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
     for name in ("httpx", "feedbax.feeds"):
@@ -164,13 +164,13 @@ def _measure(folder: Path, *, released: bool) -> None:
     with client:
         print(f"Start: {time.process_time() - start:.2f} s of CPU")
         for label in ("First read", "Second read"):
-            instructions, cpu = _instructions(), time.process_time()
+            instructions, cpu = instructions_retired(), time.process_time()
             _command(client, folder, "status", ".")
-            retired = "" if instructions is None else f", {(_instructions() - instructions) / 1e9:.1f} G instructions"
+            retired = "" if instructions is None else f", {(instructions_retired() - instructions) / 1e9:.1f} G instructions"
             print(f"{label}: {time.process_time() - cpu:.2f} s of CPU{retired}", flush=True)
-            instructions, cpu = _instructions(), time.process_time()
+            instructions, cpu = instructions_retired(), time.process_time()
             client.app.state.project_folders.compiles.writer.flush()
-            retired = "" if instructions is None else f", {(_instructions() - instructions) / 1e9:.1f} G instructions"
+            retired = "" if instructions is None else f", {(instructions_retired() - instructions) / 1e9:.1f} G instructions"
             print(f"Keeping what it made: {time.process_time() - cpu:.2f} s of CPU{retired}\n", flush=True)
     for kept in ("compiled", "store-reads"):
         size = sum(path.stat().st_size for path in (cache / kept).rglob("*") if path.is_file())
