@@ -15,7 +15,7 @@ import { rawField } from '@/components/values/adapters/raw';
 import { defaultLongRunThreshold, defaultPlanAfterUpdate, type JsonValue } from '@/generated/studioContracts';
 import type { PlanRunView, PlanStepView } from '@/features/pipeline/planView';
 import {
-  appearanceChoices, resolveAppearance, setAppearance, subscribeAppearance, type AppearanceChoice, type AppearanceValue,
+  appearanceChoices, setAppearance, useAppearance, type AppearanceChoice, type AppearanceValue,
 } from '@/appearance/appearance';
 import { durationSetting, readSettings, subscribeSettings, writeSetting } from '@/appearance/appSettings';
 import { setHelpShown, useHelpShown } from '@/help/studioHelp';
@@ -32,6 +32,7 @@ const appearanceRows = {
     control: 'select',
     values: { flow: 'cardFlowName', 'flow-ui': 'cardFlowUiName', turbo: 'cardTurboName', quiet: 'cardQuietName', ring: 'cardRingName' },
   },
+  wires: { name: 'wiresBetweenGroups', control: 'segments', values: { group: 'byGroup', each: 'eachWire' } },
 } as const satisfies {
   [Choice in AppearanceChoice]: {
     name: StudioNameId;
@@ -39,12 +40,6 @@ const appearanceRows = {
     values: Record<AppearanceValue<Choice>, StudioNameId>;
   }
 };
-
-const subscribe = (notify: () => void) => subscribeAppearance(window, notify);
-
-function useAppearance<Choice extends AppearanceChoice>(choice: Choice) {
-  return useSyncExternalStore(subscribe, () => resolveAppearance(choice, window));
-}
 
 function AppearanceRow<Choice extends AppearanceChoice>({ choice }: { choice: Choice }) {
   const value = useAppearance(choice);

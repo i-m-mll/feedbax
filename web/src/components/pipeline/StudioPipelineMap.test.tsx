@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import ELK from 'elkjs/lib/elk-api.js';
 import { useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
@@ -12,6 +13,7 @@ import {
 import type { PlanRunView, PlanStepView, PlanView } from '@/features/pipeline/planView';
 import { emptyPipelineSelection, type PipelineSelectionState } from '@/features/pipeline/selection';
 import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
+import { setAppearance } from '@/appearance/appearance';
 import { StepCard, StudioPipelineMap, StudioPipelineMapDrawer, type StudioPipelineMapProps } from './StudioPipelineMap';
 import { mapGroups } from './mapGroups';
 import {
@@ -70,7 +72,7 @@ const train: PlanStepView = {
 
 async function mapWithState(
   plan: PlanView,
-  props: Pick<StudioPipelineMapProps, 'mode' | 'drawerOpen' | 'newStepCommand' | 'cardMenuCommands'> = {},
+  props: Pick<StudioPipelineMapProps, 'mode' | 'drawerOpen' | 'newStepCommand' | 'cardMenuCommands' | 'groups'> = {},
 ) {
   const selectionChanged = vi.fn();
   const presentationChanged = vi.fn();
@@ -432,4 +434,35 @@ it('names a hidden step on the card of a visible step that reads it', () => {
   expect(container.querySelector('[data-map-step="fit"]')).toBeNull();
   const reader = container.querySelector<HTMLElement>('[data-map-step="score"]')!;
   expect(within(reader).getByLabelText(studioName('hiddenStep')).parentElement!.textContent).toBe('fit');
+});
+
+// Catches: a selection that lays the map out again, a change of the wire setting that lays it out more than once or
+// not at all, or a selected step's wires left inside the wire between groups.
+it('lays the map out once when the wire setting changes, never on a selection, and draws a selected step\'s own wires', async () => {
+  document.documentElement.dataset.home = 'none';
+  const layouts = vi.spyOn(ELK.prototype, 'layout');
+  const run = (id: string): PlanRunView => ({ id, label: id, values: {}, status: 'not_run', state: 'not_run', results: [], onRun: 'submit' });
+  const step = (id: string, group: string, sources: string[]): PlanStepView => ({
+    ...train, id, label: id, kind: sources.length ? 'evaluate' : 'train', group: [group], sweeps: [], runs: [run(`${id}-1`)],
+    statusCounts: {}, inputs: sources.map((source) => ({ id: `from-${source}`, sourceStepId: source })),
+  });
+  const steps = [step('w-a', 'Sources', []), step('w-b', 'Sources', []), step('w-c', 'Readers', ['w-a', 'w-b']), step('w-d', 'Readers', ['w-a'])];
+  const groups = { groups: mapGroups(steps), commands: () => [], rename: vi.fn(), renaming: null, renamed: vi.fn() };
+  const view = await mapWithState({ steps, edges: [] }, { groups });
+  const hits = () => [...view.container.querySelectorAll('path[data-map-wire-hit]')].length;
+  await waitFor(() => expect(view.container.querySelector('[data-map-edge-count="3"]')).not.toBeNull());
+  expect(hits()).toBe(0);
+
+  const before = layouts.mock.calls.length;
+  fireEvent.click(view.container.querySelector('[data-map-step="w-c"] button[data-canvas-focus]')!);
+  await waitFor(() => expect(hits()).toBe(2));
+  expect(view.container.querySelector('[data-map-edge-count="3"]')!.getAttribute('data-map-emphasis')).toBe('faint');
+  expect(layouts.mock.calls.length).toBe(before);
+
+  act(() => setAppearance(window, 'wires', 'each'));
+  await waitFor(() => expect(view.container.querySelector('[data-map-edge-count]')).toBeNull());
+  expect(hits()).toBe(3);
+  expect(layouts.mock.calls.length).toBe(before + 1);
+  window.__FEEDBAX_SETTINGS__ = {};
+  delete document.documentElement.dataset.home;
 });
