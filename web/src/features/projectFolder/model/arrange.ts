@@ -43,12 +43,13 @@ function components(ids: Iterable<string>, next: Graph) {
   return found;
 }
 
-/** How many wires from `start` each card reached from it lies. */
-function distances(start: string, next: Graph) {
-  const found = new Map([[start, 0]]), queue = [start];
-  while (queue.length) {
-    const id = queue.shift()!;
-    for (const to of next.get(id) ?? []) if (!found.has(to)) { found.set(to, found.get(id)! + 1); queue.push(to); }
+/** How many wires from the nearest of `starts` each card reached from them lies, passing no card in `avoid`. */
+function distances(starts: Iterable<string>, next: Graph, avoid: ReadonlySet<string> = new Set()) {
+  const found = new Map<string, number>(), queue: string[] = [];
+  for (const start of starts) if (!avoid.has(start) && !found.has(start)) { found.set(start, 0); queue.push(start); }
+  for (let head = 0; head < queue.length; head += 1) {
+    const id = queue[head];
+    for (const to of next.get(id) ?? []) if (!found.has(to) && !avoid.has(to)) { found.set(to, found.get(id)! + 1); queue.push(to); }
   }
   return found;
 }
@@ -59,31 +60,51 @@ function reversed(next: Graph) {
   return back;
 }
 
+/** The cards that lie on some path from `entries` to `exits` under `next`, passing no card in `avoid`. */
+function between(entries: Iterable<string>, exits: Iterable<string>, next: Graph, back: Graph, avoid?: ReadonlySet<string>) {
+  const reached = distances(entries, next, avoid), reaching = distances(exits, back, avoid);
+  return [...reached.keys()].filter((id) => reaching.has(id));
+}
+
+/** A shortest path under `next` from any of `starts` to `end`, ends included; `end` must be reached. */
+function shortestPath(starts: readonly string[], end: string, back: Graph, reached: ReadonlyMap<string, number>) {
+  const path = [end];
+  while (reached.get(path.at(-1)!)! > 0) path.push((back.get(path.at(-1)!) ?? []).find((from) => reached.get(from) === reached.get(path.at(-1)!)! - 1)!);
+  return path;
+}
+
 /**
- * The cards on a path from `enter` to `leave` that passes no card twice. Outside a loop that is every card reached from
- * `enter` that reaches `leave`; inside one, a card counts when such a path enters the loop, passes it and leaves.
+ * The forward cards of a level: those on a path from an entry to an exit. Outside a loop that is every card reached
+ * from an entry that reaches an exit. Inside one, a card on such a path with no Delay is forward; so is a card after
+ * a delayed wire when, from it, an exit is reached without the shortest path that led to the wire.
  */
-function forwardCards(ids: readonly string[], next: Graph) {
+function forwardCards(cards: ReadonlySet<string>, entries: readonly string[], exits: readonly string[], wires: readonly ArrangeWire[]) {
+  const next = new Map<string, string[]>([...cards].map((id) => [id, []]));
+  for (const { source, target } of wires) next.get(source)!.push(target);
   const back = reversed(next);
-  const reached = distances(enter, next), reaching = distances(leave, back);
   const forward = new Set<string>();
-  for (const loop of components(ids, next)) {
-    const live = [...loop].filter((id) => reached.has(id) && reaching.has(id));
-    if (!live.length) continue;
-    if (loop.size === 1) { forward.add(live[0]); continue; }
-    const entries = live.filter((id) => (back.get(id) ?? []).some((from) => !loop.has(from) && reached.has(from)));
-    const exits = new Set(live.filter((id) => (next.get(id) ?? []).some((to) => !loop.has(to) && reaching.has(to))));
-    const path: string[] = [];
-    const walk = (id: string) => {
-      path.push(id);
-      if (exits.has(id)) path.forEach((each) => forward.add(each));
-      for (const to of next.get(id) ?? []) if (loop.has(to) && !path.includes(to)) walk(to);
-      path.pop();
-    };
-    entries.forEach(walk);
+  const live = new Set(between(entries, exits, next, back));
+  const isEntry = new Set(entries), isExit = new Set(exits);
+  for (const loop of components(cards, next)) {
+    if (![...loop].some((id) => live.has(id))) continue;
+    if (loop.size === 1) { loop.forEach((id) => forward.add(id)); continue; }
+    const inside = wires.filter(({ source, target }) => loop.has(source) && loop.has(target));
+    const cut = new Map<string, string[]>([...loop].map((id) => [id, []]));
+    for (const { source, target, delayed } of inside) if (!delayed) cut.get(source)!.push(target);
+    const cutBack = reversed(cut);
+    const enters = [...loop].filter((id) => isEntry.has(id) || (back.get(id) ?? []).some((from) => !loop.has(from) && live.has(from)));
+    const leaves = [...loop].filter((id) => isExit.has(id) || (next.get(id) ?? []).some((to) => !loop.has(to) && live.has(to)));
+    between(enters, leaves, cut, cutBack).forEach((id) => forward.add(id));
+    const reached = distances(enters, cut);
+    for (const { source, target } of inside.filter(({ delayed }) => delayed)) {
+      if (!reached.has(source)) continue;
+      const path = new Set(shortestPath(enters, source, cutBack, reached));
+      const after = between([target], leaves, cut, cutBack, path);
+      if (!after.length) continue;
+      path.forEach((id) => forward.add(id));
+      after.forEach((id) => forward.add(id));
+    }
   }
-  forward.delete(enter);
-  forward.delete(leave);
   return forward;
 }
 
@@ -96,7 +117,7 @@ function groups(ids: ReadonlySet<string>, next: Graph) {
   const found: string[][] = [], seen = new Set<string>();
   for (const id of ids) {
     if (seen.has(id)) continue;
-    const group = [...distances(id, linked).keys()];
+    const group = [...distances([id], linked).keys()];
     group.forEach((each) => seen.add(each));
     found.push(group);
   }
@@ -131,14 +152,14 @@ function arrangeLevel(level: Level, size: ReadonlyMap<string, ArrangeCard>, wire
   for (const id of level.cards) next.set(id, []);
   for (const { source, target } of signal) next.get(source)!.push(target);
   for (const id of level.exits) next.get(id)!.push(leave);
-  const forward = forwardCards([enter, ...level.cards, leave], next);
+  const forward = forwardCards(level.cards, level.entries, level.exits, signal);
   const returning = new Set(components(level.cards, next).filter((loop) => loop.size > 1 && [...loop].some((id) => forward.has(id)))
     .flatMap((loop) => [...loop].filter((id) => !forward.has(id))));
   const laid = new Set([...level.cards].filter((id) => !returning.has(id)));
 
   // A loop that remains among the laid cards opens at a delayed wire, the one whose source lies furthest from the
   // entries; a delayed wire in no loop runs forward like any other.
-  const distance = distances(enter, next);
+  const distance = distances([enter], next);
   const opened = new Set<ArrangeWire>();
   const among = signal.filter(({ source, target }) => laid.has(source) && laid.has(target));
   const directed = () => {

@@ -56,4 +56,15 @@ describe('arrange', () => {
     expect(flipped).toEqual([]);
     expect(leftToRight('in', 'a', 'b', 'out')).toBe(true);
   });
+
+  it('chooses the forward cards of a 40-card loop with many paths through it at once', () => {
+    // A path walk is exponential here: each card feeds the next two, and the last feeds every fourth back through a Delay.
+    const cards = Array.from({ length: 40 }, (_, index) => `c${index}`);
+    const { flipped, leftToRight } = graph([
+      'in>c0', 'c39>out', ...cards.flatMap((card, index) => cards.slice(index + 1, index + 3).map((next) => `${card}>${next}`)),
+      ...cards.filter((_, index) => index % 4 === 0).map((card) => `c39~${card}`),
+    ]);
+    expect(flipped).toEqual([]);
+    expect(leftToRight('c0', 'c13', 'c26', 'c39')).toBe(true);
+  });
 });
