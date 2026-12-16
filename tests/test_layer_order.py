@@ -44,7 +44,7 @@ LAYERS: tuple[tuple[str, ...], ...] = (
     ("feedbax.examples",),
     ("feedbax.runtime.timing",),
     ("feedbax.expression_builtins",),
-    ("feedbax.dataset", "feedbax.dataset_replicates", "feedbax.dataset_sweep"),
+    ("feedbax.dataset", "feedbax.dataset_replicates", "feedbax.dataset_sweep", "feedbax.comparison"),
     ("feedbax.runtime",),
     ("feedbax.expression_compile",),
     ("feedbax.runtime.epoch_windows",),
