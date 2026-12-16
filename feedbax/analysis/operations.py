@@ -16,7 +16,7 @@ from feedbax.analysis.selector_settings import (
 from feedbax.contracts.base import ValidationFailure
 from feedbax.contracts.dataset_readers import OperationReads
 from feedbax.contracts.dataset_selectors import selector_field_reads
-from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, without_stack_kind
+from feedbax.contracts.dataset import REPLICATE_DIM, Counts, FieldDescriptor, counted, without_coordinate_roles
 from feedbax.contracts.operation import (
     CoordinateValues, DatasetInputPort, DependentDatasetSelector, DatasetOutputPort, DatasetPort, JaxOperation, ModelPort, ObjectiveWhen, OperationDefinition,
     OperationInputPort, TaskPort, WholeDimensions, require_restricted_output, with_coordinate_value_labels,
@@ -356,7 +356,51 @@ class RegisteredOperation:
             return failures
         return self._resolved(name, inputs, params)
 
+    def gathered(
+        self, role: str, params: BaseModel, coordinates: Mapping[str, FieldDescriptor],
+    ) -> dict[str, Counts]:
+        """The counts coordinates among ``coordinates``, of the dataset input bound to ``role``, that the operation
+        reads across under ``params`` and does not weight by: it is run once per draw of each, on the members gathered,
+        and its outputs gain their draws in front."""
+        across = self.port(role, params).reads_across
+        if across is not None and across.accepts_counts:
+            return {}
+        return {
+            name: counts for name, counts in counted(coordinates).items()
+            if not self.maps_along(role, params, counts.counted)
+        }
+
     def _resolved(
+        self, name: str, inputs: Mapping[str, DatasetPort], params: BaseModel,
+    ) -> DatasetOutputPort | tuple[ValidationFailure, ...]:
+        resolved = self._fitted(name, inputs, params)
+        gathered = {
+            role: tuple(self.gathered(role, params, port.coordinates).values()) for role, port in inputs.items()
+            if isinstance(self.definition.inputs.get(role), DatasetInputPort) or self.family_of(role, params)
+        }
+        if isinstance(resolved, tuple) or not any(gathered.values()):
+            return resolved
+        for role, each in gathered.items():
+            if kept := ", ".join(sorted({counts.counted for counts in each} & resolved.dimensions)):
+                return (ValidationFailure(("inputs", role), (
+                    f"{self.definition.label} reads across {kept}, which a resample counts, and keeps it. "
+                    f"Place it before the Resample, or reduce over {kept}."
+                ), "value_error"),)
+        draws = tuple(dict.fromkeys(counts.draws for each in gathered.values() for counts in each))
+        sizes = {
+            counts.draws: size for role, each in gathered.items() for counts in each
+            if (size := inputs[role].element_sizes.get(counts.draws)) is not None
+        }
+        return resolved.model_copy(update={
+            "variables": {
+                variable: field.model_copy(update={
+                    "dims": (*draws, *(dim for dim in field.dims if dim not in draws)), "inline_values": None,
+                }) for variable, field in resolved.variables.items()
+            },
+            "element_sizes": resolved.element_sizes | sizes,
+        })
+
+    def _fitted(
         self, name: str, inputs: Mapping[str, DatasetPort], params: BaseModel,
     ) -> DatasetOutputPort | tuple[ValidationFailure, ...]:
         output = self.definition.outputs[name]
@@ -390,7 +434,7 @@ class RegisteredOperation:
                 if declared.dtype is not None and present is not None and present.dtype != declared.dtype:
                     raise TypeError(f"resolved output field {field_name!r} must preserve its declared dtype")
         fitted = output.model_copy(update={
-            "schema_ids": resolved.schema_ids, "variables": without_stack_kind(resolved.variables), "coordinates": resolved.coordinates,
+            "schema_ids": resolved.schema_ids, "variables": without_coordinate_roles(resolved.variables), "coordinates": resolved.coordinates,
             "optional_dimensions": resolved.optional_dimensions, "singleton_dimensions": resolved.singleton_dimensions,
             "element_sizes": resolved.element_sizes if output.fields == "resolved" else self._kept_sizes(
                 resolved, inputs, params,

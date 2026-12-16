@@ -22,6 +22,7 @@ def replicate_ids(dataset: Dataset) -> tuple[str, ...] | None:
 
 
 def select_replicate(dataset: Dataset, position: int) -> Dataset:
+    """The member at ``position`` of the replicates, without them: a coordinate that counts them is left out."""
     source = dataset.descriptor
     dimensions = dict(source.dimensions)
     size = dimensions.pop(REPLICATE_DIM)
@@ -40,7 +41,10 @@ def select_replicate(dataset: Dataset, position: int) -> Dataset:
     descriptor = DatasetDescriptor(
         dimensions=dimensions,
         variables={name: project(name, field) for name, field in source.variables.items()},
-        coords={name: project(name, field) for name, field in source.coords.items() if name != REPLICATE_DIM},
+        coords={
+            name: project(name, field) for name, field in source.coords.items()
+            if name != REPLICATE_DIM and field.counts != REPLICATE_DIM
+        },
         attrs=source.attrs,
         schema_id=source.schema_id,
     )
