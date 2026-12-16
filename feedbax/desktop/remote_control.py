@@ -90,7 +90,7 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
     @app.post(ROUTE + "/resume", include_in_schema=False)
     def resume(body: wire.Resume):
         return answer(lambda: owner.resume(
-            local(), body.run, body.job_id, body.token, until=body.until, guards=body.guards,
+            local(), body.run, body.job_id, body.token, until=body.until, guards=body.guards, actor=body.actor,
         ))
 
     @app.post(ROUTE + "/acknowledge", include_in_schema=False)
