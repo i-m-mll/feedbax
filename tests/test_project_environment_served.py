@@ -21,6 +21,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evidence import read_result_provenance
 from feedbax.project_location import ProjectFolderLocation
 from tests.support.checked_runs import checked_train_runs
+from tests.support.bytecode_store import share_store
 from tests.support.environment_project import (
     OPERATION, PACKAGE_SOURCE, analysis_step, environment_project, trained_project,
 )
@@ -113,13 +114,14 @@ class _Studio:
     "a fresh uv environment is synced, the Service starts a backend in it, and a model trains, evaluates and is analyzed "
     "by real workers; measured floor about 60 s on an M-series Mac with a warm uv and JAX cache",
 )
-def test_studio_opened_on_a_uv_project_runs_its_package(tmp_path, monkeypatch):
+def test_studio_opened_on_a_uv_project_runs_its_package(tmp_path, monkeypatch, shared_bytecode_store):
     """Caught: the package resolving only when installed into Studio's own environment (issue 3ccdba2), a Host that
     needs the package to publish, opening by copying, stale plans after a module is added, and a typo taking Studio
     down."""
     repository = tmp_path / "repository"
     folder = environment_project(repository, trained_project())
     home = addressed_home(tmp_path / "home")
+    share_store(home.paths, shared_bytecode_store)
     monkeypatch.setenv("UV_OFFLINE", "1")
     host = HostClient(home.paths.host, interpreter=None)
     try:

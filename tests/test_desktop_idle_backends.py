@@ -32,6 +32,7 @@ from feedbax.process_state import ProjectUses, Use
 from feedbax.project_environment import UvProject, environment_root
 from feedbax.project_location import ProjectFolderLocation, ProjectLocations
 from tests.support.desktop_idle_remote import Controller
+from tests.support.bytecode_store import share_store
 from tests.support.environment_project import environment_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
@@ -549,7 +550,7 @@ def _processes(backend: psutil.Process) -> list[psutil.Process]:
     "A real Service ends a real project backend that nothing uses, keeps one whose window stays open, and starts"
     " another for the ended one's next command."
 )
-def test_an_unused_backend_ends_and_the_next_command_starts_another_while_an_open_window_keeps_its_own(tmp_path):
+def test_an_unused_backend_ends_and_the_next_command_starts_another_while_an_open_window_keeps_its_own(tmp_path, shared_bytecode_store):
     """Caught: a backend nothing uses keeps its processes, its end takes the Service or another project's backend with
     it, or its project cannot be opened again."""
     from feedbax.bin.project_commands import invoke
@@ -558,7 +559,7 @@ def test_an_unused_backend_ends_and_the_next_command_starts_another_while_an_ope
     kept = environment_project(tmp_path / "kept")
     with TemporaryDirectory(prefix="fbx-", dir="/tmp") as workspace:
         root = Path(workspace).resolve()
-        paths = addressed_home(root).paths
+        paths = share_store(addressed_home(root).paths, shared_bytecode_store)
         service = _short_period_service(root, 1.0, tmp_path / "service.log")
         try:
             pid = wait_until(lambda: _health(paths))["pid"]
@@ -700,7 +701,7 @@ def test_an_update_reads_the_projects_used_within_the_settings_period_whatever_s
     "Real Services record their projects' uses, one of them killed, and the Service that starts on other code starts a"
     " real backend for each project and ends it before the next."
 )
-def test_a_service_started_by_an_update_reads_the_used_projects_one_backend_at_a_time(tmp_path):
+def test_a_service_started_by_an_update_reads_the_used_projects_one_backend_at_a_time(tmp_path, shared_bytecode_store):
     """Caught: an update reads no project again, or not the latest used first; it holds a backend for each; a project
     whose folder is gone stops the others; or the read counts as a use."""
     from feedbax.bin.project_commands import invoke
@@ -708,7 +709,7 @@ def test_a_service_started_by_an_update_reads_the_used_projects_one_backend_at_a
     earlier, latest = environment_project(tmp_path / "earlier"), environment_project(tmp_path / "latest")
     with TemporaryDirectory(prefix="fbx-", dir="/tmp") as workspace:
         root = Path(workspace).resolve()
-        paths = addressed_home(root).paths
+        paths = share_store(addressed_home(root).paths, shared_bytecode_store)
 
         def lines(text: str) -> list[str]:
             return [line for line in (tmp_path / "service.log").read_text().splitlines() if text in line]
