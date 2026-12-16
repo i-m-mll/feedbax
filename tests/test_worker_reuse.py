@@ -5,6 +5,7 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -14,7 +15,8 @@ from feedbax.host.launcher import BOOTSTRAP, HOST_FILES
 from feedbax.host.protocol import MAX_RPC_BYTES
 from tests.support import minimal_worker
 from tests.support.hang import HANG_SECONDS
-from tests.support.host import admit, job_row, wait_until
+from tests.support.host import admit, inline_job, job_row, wait_until
+from tests.support.inline_host import InlineExecutor, inline_host_at
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 
@@ -77,6 +79,58 @@ def test_worker_retires_after_a_failure_a_left_thread_or_a_changed_source(local_
     after = _run(local_host, tmp_path, "after")
     assert after["state"] == "succeeded"
     assert after["worker_pid"] != first["worker_pid"]
+
+
+def test_a_batch_of_one_profile_keeps_one_worker_per_slot(tmp_path, monkeypatch):
+    """Thirty small jobs of one profile on three slots start three workers and close none while a job waits, though
+    each worker reports ready some time after its delivery ends, as a process's does. Caught: the idle trim closed a
+    worker whose delivery had just ended, before it reported ready, so the next job started a cold one
+    ([issue:2f0ce7b])."""
+    from feedbax.host.daemon import Host
+    from tests.support import inline_host
+
+    starts, closed_while_queued = [], []
+
+    class Counting(InlineExecutor):
+        def start(self, *args):
+            starts.append(args[2])
+            return super().start(*args)
+
+    class LateReady:
+        def __init__(self, control):
+            self.control = control
+
+        def __getattr__(self, name):
+            return getattr(self.control, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.control.close()
+
+        def sendall(self, data):
+            if json.loads(data)["served"]:
+                time.sleep(0.2)
+            self.control.sendall(data)
+
+    serve = inline_host.serve
+    monkeypatch.setattr(inline_host, "serve", lambda profile, control, *args: serve(profile, LateReady(control), *args))
+    close = Host._close_control
+
+    def counted(host, worker):
+        if worker.connected and host.store.db.execute("SELECT 1 FROM jobs WHERE state='queued'").fetchone():
+            closed_while_queued.append(worker.pid)
+        close(host, worker)
+
+    monkeypatch.setattr(Host, "_close_control", counted)
+    with inline_host_at(tmp_path / "host", executor=Counting) as host:
+        host.policy(compute=3)
+        jobs = [inline_job(f"small-{index}", "pass") for index in range(30)]
+        admit(host, "batch", *jobs)
+        rows = [wait_until(lambda job=job: (row := job_row(host, job.id)) and row["outcome"] and row) for job in jobs]
+        assert {row["state"] for row in rows} == {"succeeded"}
+        assert (len(starts), closed_while_queued) == (3, [])
 
 
 @pytest.mark.real_process(

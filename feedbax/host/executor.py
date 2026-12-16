@@ -60,6 +60,10 @@ class ProcessExecutor:
         env.update({
             TOKEN_ENV: token, "PYTHONUNBUFFERED": "1", JAX_CACHE_ENV: str(self.cache), "TMPDIR": str(directory),
         })
+        if sys.platform == "darwin":
+            # macOS keeps freed large blocks resident in its large-allocation cache, so a worker would still hold its
+            # peak after a delivery and retire; with the cache off it returns them (measured on issue 2f0ce7b).
+            env["MallocLargeCache"] = "0"
         try:
             write_json(profile_path, profile)
             with (directory / "startup.log").open("ab") as startup:

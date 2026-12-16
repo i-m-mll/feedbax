@@ -532,6 +532,36 @@ class Host:
             self.profiles[key] = profile
         self._notify()
 
+    def _trim_pool(self) -> None:
+        """After assigning: keep, for each profile, a worker for each of its running jobs and each ready job a free
+        slot could take, or one when it has none, and close the other idle workers.
+
+        A worker between the end of its delivery and its ready report is busy: it is counted and never closed. The
+        idle workers kept are those any project may use, then those that have served most.
+        """
+        running: dict[str, int] = {}
+        idle: dict[str, tuple[list[Worker], list[Worker]]] = {}
+        for worker in self.workers.values():
+            if not worker.connected:
+                continue
+            if worker.job_id is not None:
+                running[worker.profile_key] = running.get(worker.profile_key, 0) + 1
+            else:
+                busy, free = idle.setdefault(worker.profile_key, ([], []))
+                (busy if worker.served and not worker.ready else free).append(worker)
+        # Ready jobs can only raise what a profile keeps: read them only when an idle worker would otherwise close.
+        if not any(len(free) > max(1 - running.get(key, 0) - len(busy), 0) for key, (busy, free) in idle.items()):
+            return
+        waiting: dict[str, int] = {}
+        for row in self.store.ready():
+            key = self._profile(json.loads(row["launch"]), row["slot"], self._runtime(json.loads(row["data"])))[0]
+            waiting[key] = waiting.get(key, 0) + 1
+        for key, (busy, free) in idle.items():
+            kept = max(max(running.get(key, 0) + waiting.get(key, 0), 1) - running.get(key, 0) - len(busy), 0)
+            ordered = sorted(free, key=lambda worker: (worker.project is None, worker.served))
+            for extra in ordered[: max(len(ordered) - kept, 0)]:
+                self._close_control(extra)
+
     def _maintain_pool(self) -> None:
         pending = {worker.profile_key for worker in self.workers.values() if worker.connected}
         # Keep one imported worker per recently used environment. Drop unused profiles
@@ -1064,14 +1094,7 @@ class Host:
             self.store.deferred.settle()
         for row in self.store.ready():
             self._assign(row)
-        idle: dict[str, list[Worker]] = {}
-        for worker in self.workers.values():
-            if worker.job_id is None and worker.connected:
-                idle.setdefault(worker.profile_key, []).append(worker)
-        # Keep one idle worker per profile, after assigning: one any project may use, then the one that has served most.
-        for workers in idle.values():
-            for extra in sorted(workers, key=lambda worker: (worker.project is None, worker.served))[:-1]:
-                self._close_control(extra)
+        self._trim_pool()
         running = self.store.active()
         if recovering:
             for row in running:
