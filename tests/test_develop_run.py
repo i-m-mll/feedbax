@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, time, timedelta
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,12 +13,12 @@ import pytest
 
 from scripts import full_suite, post_merge, test_costs
 from scripts.develop_run import (
-    COVER_SECONDS, KEPT_RUNS, QUIET_SECONDS, Checkout, Commit, Failure, Finding, Findings, Flaky, Origin, Refused,
-    RunRecord, Started, Told, attribute, develop_run, follow, new_run_folder, settle, whole_pass_due,
+    KEPT_RUNS, Checkout, Commit, Failure, Finding, Findings, Flaky, Origin, Refused, RunRecord, Started, Told,
+    agents_active, attribute, develop_run, follow, new_run_folder, settle, whole_asked,
 )
 from scripts.post_merge import Job, Run, Wake, trigger
 from scripts.pytest_watch import Ending, Result
-from tests.support.git_fixtures import run_fixture_git
+from tests.support.git_fixtures import fixture_git_environment, run_fixture_git
 from tests.support.host import wait_until
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -113,12 +115,29 @@ def commit_files(repo: Path, files: dict[str, str], message: str) -> None:
     run_fixture_git(repo, "commit", "-q", "-m", message)
 
 
-def merge(repo: Path, branch: str, files: dict[str, str], title: str) -> str:
+def merge(repo: Path, branch: str, files: dict[str, str], title: str, at: float | None = None) -> str:
+    """Merge a branch that changes `files` into develop, landing at `at` when given."""
     run_fixture_git(repo, "checkout", "-q", "-b", branch, "develop")
     commit_files(repo, files, title)
     run_fixture_git(repo, "checkout", "-q", "develop")
-    run_fixture_git(repo, "merge", "-q", "--no-ff", "-m", f"Merge {branch}: {title}", branch)
+    env = fixture_git_environment() | ({} if at is None else {"GIT_COMMITTER_DATE": f"{int(at)} +0000"})
+    subprocess.run(
+        ["git", "-C", str(repo), "merge", "-q", "--no-ff", "-m", f"Merge {branch}: {title}", branch],
+        env=env, check=True, capture_output=True,
+    )
     return run_fixture_git(repo, "rev-parse", "HEAD").strip()
+
+
+NIGHT = date(2030, 1, 14)
+
+
+def at(days: int, hour: int, minute: int = 0) -> float:
+    """A local time `days` after the first day of the tests' nights."""
+    return datetime.combine(NIGHT + timedelta(days=days), time(hour, minute)).timestamp()
+
+
+def started(record: RunRecord) -> float:
+    return datetime.strptime(record.started_at, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC).timestamp()
 
 
 @pytest.fixture
@@ -141,12 +160,19 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return repo
 
 
+def touch(repo: Path) -> None:
+    """Commit a change to develop that a test reads and that changes no test's outcome, so that a pass runs again."""
+    count = len(list(repo.glob("pad*.py")))
+    commit_files(repo, {f"pad{count}.py": ""}, "Pad")
+
+
 class Runner:
     """Develop runs of `repo`'s develop head, counting the commits each one checks out."""
 
     def __init__(self, repo: Path, tmp_path: Path, ledger: FakeLedger) -> None:
         self.repo, self.tmp_path, self.ledger, self.checkouts = repo, tmp_path, ledger, 0
         self.job = Job("Develop run", tmp_path / "state", ())
+        self.clock = [0.0]
 
     def prepare(self, _: Path) -> Path:
         self.checkouts += 1
@@ -161,18 +187,24 @@ class Runner:
             self.run(), pass_kind, ledger=self.ledger, memo_dir=self.tmp_path / "memo", prepare=self.prepare,  # type: ignore[arg-type]
         )
 
-    def follow(self, now: float, wake: Wake) -> tuple[list[RunRecord], list[float]]:
-        """The passes `follow` runs at develop's head from `now`, each wait ending as `wake` says, and the waits."""
-        clock, waits = [now], []
+    def follow(
+        self, now: float, *, stop: float = float("inf"), active: Callable[[float], bool] = lambda _: False,
+    ) -> tuple[list[RunRecord], list[float]]:
+        """The passes `follow` runs at develop's head from `now`, with agents active as `active` says, and the waits that
+        a later merge would end, which one ends once the clock reaches `stop`."""
+        self.clock[0], waits = now, []
 
         def wait(seconds: float) -> Wake:
             waits.append(seconds)
-            clock[0] += seconds
-            return wake
+            self.clock[0] += seconds
+            return Wake.REQUEST if self.clock[0] >= stop else Wake.TIMEOUT
+
+        def sleep(seconds: float) -> None:
+            self.clock[0] += seconds
 
         records = follow(
             self.run(), ledger=self.ledger, memo_dir=self.tmp_path / "memo", prepare=self.prepare,
-            now=lambda: clock[0], wait=wait,
+            now=lambda: self.clock[0], wait=wait, sleep=sleep, active=active,
         )
         return records, waits
 
@@ -203,22 +235,25 @@ def test_an_unexplained_failure_and_a_flaky_test_each_keep_one_issue_and_get_one
     assert len(ledger.issues) == 2 and ledger.sessions == [] and len(ledger.issues[broken].comments) == 1
 
     ledger.refuse = False
+    touch(repo)
     run()
     [flaky] = ledger.open_issues() - {broken}
     assert ledger.issues[flaky].priority == "high" and not ledger.issues[one_run].open
     assert ledger.sessions == [f"develop-run {broken}"] and run.checkouts == 1
 
     ledger.issues[broken].open = False
+    touch(repo)
     run()
     [refiled] = ledger.open_issues() - {flaky}
     assert ledger.issues[refiled].priority == "urgent"
     assert sorted(ledger.sessions[1:]) == sorted([f"develop-run {refiled}", f"develop-run {flaky}"])
 
+    before = json.loads((tmp_path / "state" / "test-costs.json").read_text())["head"]
     commit_files(repo, {"tests/test_broken.py": "def test_broken():\n    assert True\n"}, "Fix the test")
     run()
     assert ledger.open_issues() == {flaky} and len(ledger.issues) == 4
     crossed = json.loads((tmp_path / "state" / "test-costs.json").read_text())["crossed"]
-    assert (crossed["since"], crossed["merges"]) == (costs["head"], [])
+    assert (crossed["since"], crossed["merges"]) == (before, [])
 
 
 @pytest.mark.real_process("The develop run starts pytest in its own checkout of a repository, as it does on develop.")
@@ -244,10 +279,12 @@ def test_a_merge_finding_tells_its_request_and_starts_one_session_when_nobody_re
     by_cause = {state.caused_by: issue for issue, state in ledger.issues.items()}
     assert sorted(ledger.sessions) == sorted([f"develop-run {by_cause[('ia',)]}", f"develop-run {by_cause[()]}"])
 
+    touch(repo)
     run()
     assert len(ledger.issues) == 3 and len(ledger.told) == 2 and run.checkouts == 1
     assert ledger.sessions[2:] == [f"develop-run {by_cause[('ib',)]}"]
 
+    touch(repo)
     run()
     assert len(ledger.told) == 2 and len(ledger.sessions) == 3
 
@@ -280,7 +317,7 @@ def prepare(checkout):
     return Path(sys.executable)
 
 
-develop_run.whole_pass_due = lambda history, whole: None
+develop_run._reads_new = lambda *_: False
 develop_run.Checkout.studio = lambda self, sha, tier, wanted: develop_run.pytest_watch.Result(0)
 job = post_merge.Job("Develop run", state, (sys.executable, *sys.argv), Ledger(), state / "hooks.jsonl")
 develop_run.serve(job, Path.cwd(), None, memo_dir=memo, prepare=prepare)
@@ -365,6 +402,22 @@ def test_merges_that_no_python_test_reads_stand_on_the_last_green_run(repo: Path
 
     merge(repo, "feature/code", {"feedbax/core.py": "VALUE = 1\n"}, "Change the code")
     assert run().outcome == "green" and pytests
+
+
+def test_a_merge_that_no_test_reads_after_a_red_pass_starts_neither_pass_and_leaves_the_findings(
+    suite: Suite, repo: Path
+) -> None:
+    suite.whole, suite.rerun = {CORE}, lambda sha, wanted: wanted
+    assert (suite.run("first").outcome, suite.run("whole").outcome) == ("red", "red")
+    issues = {issue: (state.open, len(state.comments)) for issue, state in suite.ledger.issues.items()}
+    head = run_fixture_git(repo, "rev-parse", "HEAD")
+    merge(repo, "feature/prose", {"AGENTS.md": "Prose.\n", "docs/notes.md": "Notes.\n"}, "Say it", at=at(0, 13))
+    calls, suite.run.checkouts = suite.reruns, 0
+
+    records, waits = suite.run.follow(at(0, 14))
+    assert [(record.outcome, record.stands_on) for record in records] == [("skipped", head)] and waits == []
+    assert suite.reruns == calls and suite.run.checkouts == 0
+    assert {issue: (state.open, len(state.comments)) for issue, state in suite.ledger.issues.items()} == issues
 
 
 def test_a_session_that_did_not_exit_is_filed_with_its_stacks_and_its_results_stand(
@@ -457,6 +510,8 @@ class Suite:
         self.collected: list[str] = []
         self.rerun = lambda sha, wanted: set()
         self.reruns = 0
+        self.start = run_fixture_git(repo, "rev-parse", "HEAD")
+        touch(repo)
 
         def scripted(_, sha, group, roots, wanted, leave_out=None):
             if group != "in-process":
@@ -479,7 +534,7 @@ class Suite:
         folder = self.runs / f"20200101T{999 - age:06d}Z-past"
         folder.mkdir(parents=True)
         tests = [{"group": "in-process", "nodeid": nodeid} for nodeid in failed]
-        (folder / "record.json").write_text(json.dumps({"head": "past", "group_exit_codes": {"in-process": 1}, "not_reproduced": tests}))
+        (folder / "record.json").write_text(json.dumps({"head": self.start, "outcome": "red", "group_exit_codes": {"in-process": 1}, "not_reproduced": tests}))
 
     def open(self) -> list[Finding]:
         return Findings.load(self.findings.path).open
@@ -529,6 +584,7 @@ def test_one_runs_failures_that_pass_when_rerun_are_one_issue_after_one_rerun_an
     assert (issue.priority, len(finding.tests), suite.reruns, suite.ledger.sessions) == ("normal", count, 1, [])
 
     suite.whole = set()
+    touch(suite.run.repo)
     suite.run()
     assert suite.open() == [] and not issue.open
 
@@ -565,38 +621,98 @@ def test_thirty_runs_without_a_failure_leave_nothing_to_ask_the_ledger(suite: Su
     assert suite.run().outcome == "green" and suite.open() == []
 
 
-def _committed(repo: Path, sha: str) -> float:
-    return float(run_fixture_git(repo, "log", "-1", "--format=%ct", sha))
-
-
-def test_a_head_gets_a_first_pass_and_a_whole_pass_once_develop_has_been_quiet(
+def test_a_merge_starts_no_whole_pass_and_one_runs_each_night_once_no_agent_has_been_active(
     repo: Path, tmp_path: Path, pytests: list[str], quiet_machine_and_passing_studio: list[str]
 ) -> None:
     run = Runner(repo, tmp_path, FakeLedger())
-    head = merge(repo, "feature/a", {"a.py": "a = 1\n"}, "Add a")
-    landed = _committed(repo, head)
+    merge(repo, "feature/a", {"a.py": "a = 1\n"}, "Add a", at=at(0, 13))
 
-    records, waits = run.follow(landed + 300, Wake.REQUEST)
-    assert [record.pass_kind for record in records] == ["first"] and waits == [QUIET_SECONDS - 300]
+    records, waits = run.follow(at(0, 14), stop=at(0, 14))
+    assert [record.pass_kind for record in records] == ["first"] and waits == [at(1, 1) - at(0, 14)]
     assert (pytests, quiet_machine_and_passing_studio) == (["in-process quick tier"], ["iteration"])
 
     pytests.clear()
-    records, waits = run.follow(landed + 300, Wake.TIMEOUT)
-    assert [record.pass_kind for record in records] == ["whole"] and waits == [QUIET_SECONDS - 300]
+    records, _ = run.follow(at(0, 14), active=lambda moment: moment < at(1, 1, 20))
+    assert [(record.pass_kind, started(record)) for record in records] == [("whole", at(1, 1, 20))]
     assert pytests == ["in-process", "real-process", "timed"] and quiet_machine_and_passing_studio[1:] == ["all"]
-    assert run.follow(landed + 300, Wake.TIMEOUT) == ([], []), "the head has had both passes"
+
+    merge(repo, "feature/b", {"b.py": "b = 1\n"}, "Add b", at=at(1, 2))
+    records, waits = run.follow(at(1, 2))
+    assert [(record.pass_kind, started(record)) for record in records] == [("first", at(1, 2)), ("whole", at(2, 1))]
+    assert waits == [at(2, 1) - at(1, 2)], "the night's window had its whole pass"
 
 
-def test_with_a_merge_every_five_minutes_the_whole_pass_starts_two_hours_after_the_oldest_it_covers() -> None:
-    covered = Commit("covered", "t", (), "Merge covered: x", 0.0)
-    merges = [Commit(f"m{n}", "t", ("p",), f"Merge m{n}: x", 300.0 * n) for n in range(1, 60)]
-    starts = (
-        now for now in range(0, 60 * 300, 60)
-        if (due := whole_pass_due([*(m for m in reversed(merges) if m.time <= now), covered], "covered")) is not None
-        and due <= now
-    )
-    assert next(starts) == merges[0].time + COVER_SECONDS
-    assert whole_pass_due([merges[0], covered], "covered") == merges[0].time + QUIET_SECONDS
+def test_an_agent_active_during_a_whole_pass_holds_its_next_suite_and_the_window_ends_those_not_started(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = Runner(repo, tmp_path, FakeLedger())
+    starts: list[tuple[str, float]] = []
+
+    def suite(self, sha, group, roots, wanted, leave_out=None):
+        if leave_out is None:
+            starts.append((group, run.clock[0]))
+            run.clock[0] += 3600 if group == "in-process" else 6 * 3600
+        return Result(0)
+
+    monkeypatch.setattr(Checkout, "pytest", suite)
+    merge(repo, "feature/a", {"a.py": "a = 1\n"}, "Add a", at=at(0, 13))
+    [_, whole], _ = run.follow(at(0, 14), active=lambda moment: at(1, 2) <= moment < at(1, 3))
+    assert starts == [("in-process", at(1, 1)), ("real-process", at(1, 3))]
+    assert set(whole.not_run) == {"timed", "studio"}
+
+
+def test_nights_with_agents_active_throughout_run_no_whole_pass_and_keep_one_issue_until_a_whole_pass_finishes(
+    repo: Path, tmp_path: Path, pytests: list[str]
+) -> None:
+    ledger = FakeLedger()
+    run = Runner(repo, tmp_path, ledger)
+    merge(repo, "feature/a", {"a.py": "a = 1\n"}, "Add a", at=at(0, 13))
+    busy = lambda _: True  # noqa: E731
+
+    records, _ = run.follow(at(0, 14), stop=at(1, 12), active=busy)
+    assert [record.pass_kind for record in records] == ["first"]
+    [issue] = ledger.issues.values()
+    assert issue.priority == "high" and issue.open
+
+    pytests.clear()
+    assert run.follow(at(1, 14), stop=at(2, 12), active=busy)[0] == [] and pytests == []
+    assert list(ledger.issues.values()) == [issue] and len(issue.comments) == 1
+
+    records, _ = run.follow(at(2, 14))
+    assert [(record.pass_kind, started(record)) for record in records] == [("whole", at(3, 1))] and not issue.open
+    nights = [json.loads(path.read_text()) for path in (tmp_path / "state" / "runs").glob("*/record.json")]
+    assert sorted(started(RunRecord(**night)) for night in nights if night["outcome"] == "not run") == [at(1, 1), at(2, 1)]
+
+
+def test_a_whole_pass_asked_for_runs_at_once_whatever_the_hour_and_whoever_is_active(
+    repo: Path, tmp_path: Path, pytests: list[str]
+) -> None:
+    run = Runner(repo, tmp_path, FakeLedger())
+    merge(repo, "feature/a", {"a.py": "a = 1\n"}, "Add a", at=at(0, 13))
+    whole_asked(run.job).parent.mkdir(parents=True)
+    whole_asked(run.job).touch()
+    records, waits = run.follow(at(0, 14), active=lambda _: True)
+    assert [record.pass_kind for record in records] == ["first", "whole"] and waits == []
+    assert "real-process" in pytests and not whole_asked(run.job).exists()
+
+
+def test_an_agent_is_active_while_its_transcript_is_fresh_or_while_admit_holds_work_that_is_not_the_runs(
+    tmp_path: Path,
+) -> None:
+    transcripts = [tmp_path / "projects", tmp_path / "sessions"]
+    (tmp_path / "projects" / "project").mkdir(parents=True)
+    (tmp_path / "projects" / "project" / "session.jsonl").write_text("{}\n")
+    written = (tmp_path / "projects" / "project" / "session.jsonl").stat().st_mtime
+    leases = tmp_path / "admit" / "leases.v3.json"
+    assert agents_active(written + 60, transcripts, leases, own=())
+    later = written + 16 * 60
+    assert not agents_active(later, transcripts, leases, own=())
+
+    leases.parent.mkdir()
+    for holders in ({"leases": [{"pid": os.getpid()}], "waiters": []}, {"leases": [], "waiters": [{"pid": os.getpid()}]}):
+        leases.write_text(json.dumps(holders))
+        assert agents_active(later, transcripts, leases, own=())
+        assert not agents_active(later, transcripts, leases, own={os.getpid()})
 
 
 def test_a_failure_in_a_whole_pass_over_three_merges_is_blamed_on_the_merge_that_made_it(suite: Suite, repo: Path) -> None:
@@ -656,7 +772,8 @@ def test_the_develop_run_holds_no_lease_while_its_suites_run_or_while_it_waits(
     monkeypatch.setattr("scripts.develop_run.pytest_watch.run", pytest_run)
     monkeypatch.setattr(Checkout, "studio", studio)
     runner = Runner(repo, tmp_path, FakeLedger())
-    clock = [_committed(repo, merge(repo, "feature/a", {"a.py": "a = 1\n"}, "Add a")) + 300]
+    merge(repo, "feature/a", {"a.py": "a = 1\n"}, "Add a", at=at(0, 13))
+    clock = [at(0, 14)]
 
     def wait(seconds: float) -> Wake:
         held["wait"].append(bool(holders))
@@ -665,7 +782,7 @@ def test_the_develop_run_holds_no_lease_while_its_suites_run_or_while_it_waits(
 
     records = follow(
         runner.run(), ledger=runner.ledger, memo_dir=tmp_path / "memo", prepare=runner.prepare, now=lambda: clock[0],
-        wait=wait,
+        wait=wait, active=lambda _: False,
     )
     assert [record.pass_kind for record in records] == ["first", "whole"]
     assert held == {"pytest": [False] * len(held["pytest"]), "studio": [False, False], "wait": [False]}
@@ -683,6 +800,7 @@ def test_the_timed_group_waits_for_a_quiet_machine_and_runs_in_the_next_whole_pa
 
     pytests.clear()
     monkeypatch.setattr("scripts.develop_run.machine_load", lambda: 0.0)
+    touch(repo)
     record = run()
     assert "timed" in pytests and record.not_run == {}
 

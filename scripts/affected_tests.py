@@ -27,6 +27,9 @@ PYTHON_INPUT_FILES = {".python-version", "admit.toml", "pyproject.toml", "uv.loc
 STUDIO_FIXTURES = "web/e2e/studio/fixtures/"
 INTERFACE_SOURCES = ("web/src/", "web/e2e/", "feedbax/web/")
 """A change under these runs the Studio interface tests of the iteration tier (`bun run test:studio`)."""
+RUN_INPUTS = ("web/", "desktop/", "makefile", ".worktree.yaml", ".bun-version", ".gitmodules", "vendor/")
+"""What the develop run's passes read beyond the Python inputs: the whole browser suite with its configuration and
+lock, the desktop app, and what builds and starts the suites."""
 SEED_TEST = "tests/test_studio_browser_seeds.py"
 """Reads every browser test's source, and runs `SEED_SCRIPTS` with Bun, so it also reads what those import."""
 SEED_SCRIPTS = ("web/scripts/draw-maps.ts", "web/scripts/dump-seeds.ts")
@@ -241,9 +244,15 @@ def python_gate(root: Path, base: str) -> PythonGate:
     return _python_gate(_changes(root, revision), Sources(root, revision))
 
 
-def interface_changed(root: Path, base: str) -> bool:
-    """Whether the Studio interface tests read what changed between the commit `base` and the checkout at `root`."""
-    return interface_gate(_changes(root, _revision(root, base)))
+def reads_nothing_new(root: Path, base: str) -> bool:
+    """Whether no test of the develop run reads what changed between the commit `base` and the checkout at `root`."""
+    revision = _revision(root, base)
+    changes = _changes(root, revision)
+    gate = _python_gate(changes, Sources(root, revision))
+    return (
+        gate["scope"] == "none" and not gate["changed"]
+        and not any(change.path.startswith(RUN_INPUTS) for change in changes)
+    )
 
 
 def _studio_related(root: Path, paths: set[str]) -> list[str]:

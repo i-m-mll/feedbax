@@ -138,10 +138,15 @@ def trigger(job: Job, cwd: Path) -> bool:
     root = _root_on_develop(cwd)
     if root is None:
         return False
+    request(job, root)
+    return True
+
+
+def request(job: Job, root: Path) -> None:
+    """Leave a request and start the job's command from the root checkout `root`."""
     job.state.mkdir(parents=True, exist_ok=True)
     job.request.touch()
     _start(job, root)
-    return True
 
 
 def job_environment() -> dict[str, str]:
