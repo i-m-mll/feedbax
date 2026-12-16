@@ -77,7 +77,7 @@ from typing import Literal, Protocol
 import psutil
 from ruamel.yaml import YAML
 
-from scripts import post_merge, pytest_watch, test_costs
+from scripts import changed_names, post_merge, pytest_watch, test_costs
 from scripts.affected_tests import interface_changed, python_gate
 from scripts.full_suite import (
     ADMIT_REFUSED,
@@ -955,14 +955,17 @@ def develop_run(
 
 
 def _quick_leave_out(repo: Path, costs: Path, covers: Sequence[Commit]) -> list[str]:
-    """The in-process tests the first pass leaves out: those `test_costs.left_out` names, keeping the tests of the
-    files the covered merges changed."""
+    """The in-process tests the first pass leaves out: those `changed_names.left_out` names for what the covered merges
+    changed, keeping the tests of the files they changed."""
     record = test_costs.read(costs)
     if record is None:
         return []
     oldest = covers[-1]
-    changed = _git(repo, "diff", "--name-only", oldest.parents[0], covers[0].sha, "--", "tests").split() if oldest.parents else []
-    return test_costs.left_out(record, changed)
+    if not oldest.parents:
+        return test_costs.left_out(record, [])
+    base = oldest.parents[0]
+    changed = _git(repo, "diff", "--name-only", base, covers[0].sha, "--", "tests").split()
+    return changed_names.left_out(record, changed, repo, base, covers[0].sha)
 
 
 def _record_costs(repo: Path, destination: Path, profile: Path, head: str) -> tuple[dict | None, dict] | None:
