@@ -173,12 +173,11 @@ export function ValueField({ model, form = 'row' }: { model: FieldModel; form?: 
 function ServedField({ model, type, served, form }: {
   model: FieldModel; type: OptionList & { kind: 'choice' | 'choices' }; served: ServedOptions; form: ValueFieldForm;
 }) {
-  const [wanted, setWanted] = useState(false);
-  const list = useServedOptions(served, wanted);
+  const { list, listOpen } = useServedOptions(served);
   return <Field form={form} model={{
-    ...model, listOpen: setWanted,
+    ...model, listOpen,
     ...list.kind === 'read' ? { type: { ...type, options: [...served.lead, ...list.options] } }
-      : { list: list.kind === 'failed' ? 'failed' : 'waiting' },
+      : { list: list.kind === 'failed' ? 'failed' : { waiting: served.count } },
     reason: model.reason ?? (list.kind === 'failed' ? list.reason : undefined),
   }} />;
 }

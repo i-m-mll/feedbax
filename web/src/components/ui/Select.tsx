@@ -34,13 +34,13 @@ export interface SelectProps<Value extends string> {
   /** A control at the box's trailing end, before the list's glyph: the changed mark. */
   trailing?: ReactNode;
   disabled?: boolean;
-  /** Told as the list opens and closes, and as text typed in the closed box needs a list that is `waiting`. */
+  /** Told as the list opens and closes, and as text typed in the closed box needs a list that is still to be read. */
   onOpenChange?: (open: boolean) => void;
   /**
-   * The list is still to be read, so the popup waits for it and text typed to find an item is held until it comes; or it
+   * The list of `waiting` items is still to be read, so the popup waits for it and text typed to find an item is held until it comes; or it
    * could not be read, and the items are those known without it.
    */
-  list?: 'waiting' | 'failed';
+  list?: 'failed' | { readonly waiting: number };
   /** Where the keyboard goes when the list closes; the trigger when it gives none. */
   finalFocus?: () => HTMLElement | null | undefined;
   'aria-label'?: string;
@@ -58,7 +58,9 @@ export function Select<Value extends string>(
   const typed = useRef<string[]>([]);
   const waited = useRef(false);
   const isOpen = () => trigger.current?.getAttribute('aria-expanded') === 'true';
-  const hold = list !== 'waiting' ? undefined : (event: KeyboardEvent) => {
+  const waiting = typeof list === 'object';
+  const failed = list === 'failed';
+  const hold = !waiting ? undefined : (event: KeyboardEvent) => {
     if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey || event.key === ' ' && !typed.current.length) return;
     event.preventDefault();
     event.stopPropagation();
@@ -66,7 +68,7 @@ export function Select<Value extends string>(
     if (!isOpen()) onOpenChange?.(true);
   };
   useEffect(() => {
-    if (list === 'waiting') { waited.current = true; return; }
+    if (waiting) { waited.current = true; return; }
     if (!waited.current) return;
     waited.current = false;
     const arrived = () => {
@@ -74,7 +76,7 @@ export function Select<Value extends string>(
       const open = isOpen();
       // A list that comes while it is open starts at its selected item, as one that is there when it opens.
       if (open) popup.current?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')?.focus();
-      if (list !== 'failed' && (open || trigger.current === document.activeElement)) {
+      if (!failed && (open || trigger.current === document.activeElement)) {
         for (const key of keys) {
           document.activeElement!.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
         }
@@ -84,7 +86,7 @@ export function Select<Value extends string>(
     // A list that comes as the popup opens is first given the focus an opening popup gives its first item, a frame later.
     let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(arrived); });
     return () => cancelAnimationFrame(frame);
-  }, [list, onOpenChange]);
+  }, [waiting, failed, onOpenChange]);
   const selectedMark = items.find((item) => item.value === value)?.mark;
   const select = (
     <BaseSelect.Root
@@ -120,7 +122,10 @@ export function Select<Value extends string>(
           <BaseSelect.Popup ref={popup} onKeyDownCapture={hold} className={clsx(popupSurface, 'min-w-[var(--anchor-width)]')}
             finalFocus={finalFocus && (() => finalFocus() ?? true)}>
             <BaseSelect.List className="max-h-[var(--available-height)] overflow-y-auto">
-              {list === 'waiting' ? <div className={popupItem}><NameLoading /></div> : items.map((item) => (
+              {typeof list === 'object'
+                // As tall as the list, so that the popup is placed and sized for it and stays where it is when it comes.
+                ? <div style={{ height: `calc(${list.waiting} * var(--row-height))` }}><div className={popupItem}><NameLoading /></div></div>
+                : items.map((item) => (
                 <BaseSelect.Item key={item.value} value={item.value} disabled={item.disabled}
                   className={clsx(popupItem, 'pr-6 data-[selected]:font-medium')}>
                   <span className="flex w-[1.15em] justify-center">

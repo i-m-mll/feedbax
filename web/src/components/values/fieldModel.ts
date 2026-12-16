@@ -229,8 +229,8 @@ export interface FieldModel {
   readonly storedChoice?: (value: JsonValue) => StoredChoice | undefined;
   /** Told as a choice's list opens and closes. */
   readonly listOpen?: (open: boolean) => void;
-  /** The state of a served list whose options are not all here: still to be read, or not readable (`reason` says why). */
-  readonly list?: 'waiting' | 'failed';
+  /** The state of a served list whose options are not all here: so many still to be read, or not readable (`reason` says why). */
+  readonly list?: 'failed' | { readonly waiting: number };
 }
 
 /**
