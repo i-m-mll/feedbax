@@ -20,6 +20,7 @@ from feedbax.contracts.project_resolution import diagnostic_refusal
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.member_stack import MEMBER
 from feedbax.contracts.model_document import ModelDocument
+from feedbax.contracts.identity import read_payload
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from feedbax.contracts.operation import (
     DatasetInputPort,
@@ -760,9 +761,9 @@ def _state_models(
     project: Project, plan: ProjectPlan, row: PlannedAnalyzeRun, components: ComponentRegistry,
     regions: StoredRegionResolver,
 ) -> list[ModelDocument]:
-    members = {binding.producer for binding in row.inputs.get("states", ())}
+    members = dict.fromkeys(binding.producer for binding in row.inputs.get("states", ()))
     documents = dict.fromkeys(
-        name for run in plan.runs if run.key in members
+        name for member in members if member is not None and isinstance(run := plan.row(member), PlannedRun)
         if (name := run.document_ids.get(EVALUATION_MODEL) or run.document_ids.get("inputs.subject")) is not None
     )
     models = []
@@ -772,8 +773,14 @@ def _state_models(
             loaded = LoadedModelDocument.model_validate(document.payload)
             document = compose_document(project.documents.get, loaded.model.document, regions=regions)
         if not isinstance(document, ProjectDiagnostic) and document.schema_id == STORED_MODEL_DOCUMENT_SCHEMA_ID:
-            models.append(StoredModelDocument.model_validate(document.payload).lower(components))
+            models.append(read_payload(StoredModelDocument, document.payload).lower(components))
     return models
+
+
+def _step_diagnostics(plan: ProjectPlan, key: RunKey) -> tuple[ProjectDiagnostic, ...]:
+    """The Problems that belong to no step, then those of ``key``'s step; no other step's."""
+    part = plan.parts.get((key.variant, key.step))
+    return (*plan.project_diagnostics, *(part.diagnostics if part is not None else ()))
 
 
 def analyze_authoring(
@@ -808,9 +815,9 @@ def analyze_authoring(
             raise ValueError(f"The Analyze step is shared by all variants and is edited in {plan.variants[0]!r}, not {key.variant!r}")
         problems = []
         lists = ValueLists()
-        row = next((row for row in plan.rows if row.key == key and isinstance(row, PlannedAnalyzeRun)), None)
+        row = analyze_row if isinstance(analyze_row := plan.row(key), PlannedAnalyzeRun) else None
         step_problems = [
-            problem for problem in plan.diagnostics
+            problem for problem in _step_diagnostics(plan, key)
             if problem.step == key.step and problem.variant in (None, key.variant) and problem.row in (None, key.row)
         ]
         if row is None and not step_problems:
@@ -860,7 +867,7 @@ def analyze_authoring(
             name: figure_role_names(view.inputs) for name, view in analysis.views.items() if isinstance(view, TableElement)
         } if analysis is not None else {}
         problems.extend(
-            problem for problem in plan.diagnostics
+            problem for problem in _step_diagnostics(plan, key)
             if (problem.variant, problem.step, problem.row) == (key.variant, key.step, key.row)
             and problem.element is not None
             and path_parts(problem.path)[3:4] in (("params",), ("inputs",), ("table",), ("figure",))
@@ -939,7 +946,7 @@ def analyze_values(service: ProjectPlanService, project_id: str, body: StudioAna
     """The choices of one coordinate of a planned port that lie in a range."""
     key = RunKey(body.key.variant, body.key.step, body.key.row)
     plan = service.folders.read_plan(project_id, revision=body.revision, steps={(key.variant, key.step)}).plan
-    row = next((row for row in plan.rows if row.key == key and isinstance(row, PlannedAnalyzeRun)), None)
+    row = analyze_row if isinstance(analyze_row := plan.row(key), PlannedAnalyzeRun) else None
     port = bound_port(row, body.address.source) if row is not None else None
     if port is None or body.address.coordinate not in port.coordinates:
         raise ProjectFolderInvalid("The run's plan has no such coordinate.")
