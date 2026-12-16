@@ -816,6 +816,59 @@ def test_a_batch_of_statuses_starts_once_no_read_computes(tmp_path, monkeypatch)
     assert order[:2] == ["read", "statuses"]
 
 
+def test_a_train_runs_read_dropped_at_any_wait_starts_no_check_and_the_next_read_checks_every_step(tmp_path, monkeypatch):
+    """Caught: a read whose client has gone ends at a wait, of the project's lock or one added later, after it has
+    marked the check as being drained, so no later read starts it and the revision's statuses stay pending for good; or
+    the automatic runs a dropped read asked for are never admitted, or are admitted twice."""
+    from feedbax import keeping, phases
+    from feedbax.jobs import AutomaticRuns
+    from feedbax.web.boundary import CLIENT_GONE
+
+    admitted: list = []
+    waits: list[None] = []
+    leaves_at = 0
+    given_up = phases.permit_given_up
+
+    @contextmanager
+    def leaving(*, drops: bool) -> Iterator[None]:
+        with given_up(drops=drops):
+            if (read := keeping._read.get()) is not None:
+                waits.append(None)
+                if len(waits) == leaves_at:
+                    read.leave()
+            yield
+
+    with studio(tmp_path, SMALL) as (client, _, revision):
+        project = client.get(URL).json()["project_id"]
+        service = client.app.state.project_plan
+        monkeypatch.setattr(service.jobs, "choose_automatic_runs", lambda settled, attempts, reads, steps=None: (
+            AutomaticRuns(tuple(run.key for run in settled.plan.runs_of(steps)))
+        ))
+        monkeypatch.setattr(service.jobs, "admit_automatic", lambda folders, settled, runs: admitted.extend(runs.keys))
+        plan = client.app.state.project_folders.read_plan(project, revision=revision).plan
+        # Only a check that finds compiled steps is marked as being drained by the read.
+        wait_until(lambda: any(set(plan.steps) <= set(kept.published) for kept in service._structures.values()))
+        monkeypatch.setattr(phases, "permit_given_up", leaving)
+
+        def status() -> int:
+            waits.clear()
+            return client.get(f"{URL}/train-runs", params={"revision": revision}).status_code
+
+        # Each read's client goes at one wait later than the last's, until a read ends before that wait: it is answered.
+        leaves_at = 1
+        while (answered := status()) == CLIENT_GONE:
+            assert all(kept.check is None for kept in service._structures.values()), f"wait {leaves_at}"
+            leaves_at += 1
+        assert answered == 200 and leaves_at > 1
+
+        def checked() -> bool:
+            kept = service._shown[project]
+            return bool(kept.order) and set(kept.order) <= kept.checked.keys() and _drained(client)
+
+        wait_until(checked)
+    assert Counter(admitted) == Counter(run.key for run in plan.runs_of(None))
+
+
 def test_the_read_after_an_update_gives_way_before_each_result(tmp_path, monkeypatch, inline_host):
     """Caught: the read after an update reads every result of a step while a window waits."""
     from feedbax.desktop.read_again import read_again
