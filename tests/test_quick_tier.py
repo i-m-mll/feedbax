@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 from scripts import full_suite, test_costs
+from tests.support.git_fixtures import git_repository
 from tests.support.hang import HANG_SECONDS
 
 LIMIT = test_costs.QUICK_SECONDS
@@ -54,6 +55,7 @@ def test_the_quick_tier_leaves_out_a_costly_test_unless_it_counts_is_new_or_chan
     `make test`; or a costly test run in it."""
     (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --strict-markers\nmarkers =\n    count\n")
     (tmp_path / "test_tier.py").write_text(TESTS)
+    base = git_repository(tmp_path)
     costly = 10 * LIMIT
     record = test_costs.from_profile(
         profile({
@@ -74,7 +76,7 @@ def test_the_quick_tier_leaves_out_a_costly_test_unless_it_counts_is_new_or_chan
     ]}}
     leave_out = tmp_path / "lease" / "leave-out.json"
     leave_out.parent.mkdir()
-    leave_out.write_text(json.dumps(full_suite.quick_tier(selection, path)))
+    leave_out.write_text(json.dumps(full_suite.quick_tier(selection, path, tmp_path, base)))
 
     result = pytest_in(tmp_path, "-p", "tests.support.quick_tier", f"--leave-out={leave_out}", "--collect-only", "-q")
 
@@ -88,14 +90,15 @@ def test_the_quick_tier_leaves_out_a_costly_test_unless_it_counts_is_new_or_chan
 def test_without_a_record_or_beyond_the_whole_group_nothing_is_left_out(tmp_path: Path) -> None:
     """Caught: `make test` with no cost record, or a run of named or changed test files, leaving out costly tests."""
     path = tmp_path / "costs.json"
+    base = git_repository(tmp_path, {"README": ""})
     every = {"python": {"scope": "all", "tests": [], "reason": "", "changed": []}}
     named = {"python": {"scope": "selected", "tests": ["tests/test_x.py"], "reason": "", "changed": ["tests/test_x.py"]}}
-    assert full_suite.quick_tier(every, path) is None
+    assert full_suite.quick_tier(every, path, tmp_path, base) is None
 
     test_costs.write(path, test_costs.from_profile(profile({"tests/test_x.py::test_x": 10 * LIMIT}), head="abc", previous=None, merges=[]))
-    assert full_suite.quick_tier(every, path) == ["tests/test_x.py::test_x"]
-    assert full_suite.quick_tier(named, path) is None
-    assert full_suite.quick_tier(None, path) is None
+    assert full_suite.quick_tier(every, path, tmp_path, base) == ["tests/test_x.py::test_x"]
+    assert full_suite.quick_tier(named, path, tmp_path, base) is None
+    assert full_suite.quick_tier(None, path, tmp_path, base) is None
 
 
 def test_a_record_names_the_tests_that_crossed_the_limit_and_the_merges_between() -> None:
