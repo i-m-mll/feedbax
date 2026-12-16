@@ -66,7 +66,7 @@ from feedbax.host.model_checkpoint_input import bind_managed_inputs
 from feedbax.host.light_jobs import (
     LightDeclaration, LightDelivery, checkpoint_input, publish_light_success, report_artifacts, validate_light_request,
 )
-from feedbax.host.publication import answered, publish_result, result
+from feedbax.host.publication import Evidence, answered, publish_result, result
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import dataset_member, encode_dataset, hold_dataset, open_stored_dataset, publish_encoded
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
@@ -869,26 +869,27 @@ def _hold_not_kept(
 
 
 def publish_job(
-    store: ImmutableArtifactBlobProvider, delivery: LightDelivery, outcomes: Mapping[RequestId, Outcome], attempt: str,
+    store: ImmutableArtifactBlobProvider, delivery: LightDelivery, outcomes: Mapping[RequestId, Outcome],
     inputs: JobInputs,
 ) -> dict[str, Any]:
-    """Publish the receipt of each request the job answered under one hold of the Store's lock, and return the job's
-    result event: the outcome of each request it answers (`feedbax.host.publication.result`); the job failed, with its
-    first failure, when any request failed."""
+    """Publish the receipt of each request the job answered, under the attempt the Host gave that request, in one hold
+    of the Store's lock, and return the job's result event: the outcome of each request it answers
+    (`feedbax.host.publication.result`); the job failed, with its first failure, when any request failed."""
     current = current_delivery()
     held = ImmutableArtifactBlobProvider(current.held) if current.held is not None else None
 
-    def publish(evidence: ContentObjectRef | None) -> dict[RequestId, RequestOutcome]:
+    def publish(evidence: Evidence) -> dict[RequestId, RequestOutcome]:
         stated: dict[RequestId, RequestOutcome] = {}
         for request, outcome in outcomes.items():
             if isinstance(outcome, Failed):
                 stated[request] = Unanswered.model_validate({"error": outcome.error})
                 continue
             products = outcome.write()
+            attempt = current.requests[request]["attempt"]
             success = publish_light_success(
                 delivery, request, attempt, inputs, products,
                 provider=asdict(outcome.provider) if outcome.provider is not None else None, target=current.target,
-                execution_evidence=evidence, scratch=current.scratch, held=held,
+                execution_evidence=evidence(attempt), scratch=current.scratch, held=held,
             )
             stated[request] = answered(success, products)
         return stated
@@ -896,8 +897,6 @@ def publish_job(
     stated = publish_result(store, publish)
     first = next((outcome.error for outcome in outcomes.values() if isinstance(outcome, Failed)), None)
     event: dict[str, Any] = {"outcome": "succeeded"} if first is None else {"outcome": "failed", "error": first}
-    if len(receipts := [outcome.receipt for outcome in stated.values() if not isinstance(outcome, Unanswered)]) == 1:
-        event["receipt"] = {"manifest_id": attempt, "manifest_sha256": receipts[0].sha256}
     return event | result(stated)
 
 
@@ -905,7 +904,6 @@ def publish_job(
 def main(_argv: list[str]) -> int:
     current = current_delivery()
     progress.phase("binding")
-    attempt = current.job_id
     log = current.event_log
     delivery = LightDelivery.model_validate(strict_json_loads(current.input.read_bytes()))
     inputs = read_bound_inputs()
@@ -942,7 +940,7 @@ def main(_argv: list[str]) -> int:
         append(log, "result", {"outcome": "failed", "error": failure(error)}, sync=True)
         return 1
     try:
-        stated = publish_job(store, delivery, outcomes, attempt, inputs)
+        stated = publish_job(store, delivery, outcomes, inputs)
     except OSError:
         append(log, "result", {"outcome": "failed", "error": PublicationFailed().model_dump(mode="json")}, sync=True)
         return 1

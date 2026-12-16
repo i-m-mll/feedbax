@@ -35,7 +35,7 @@ from feedbax.contracts.request_refs import (
 )
 from feedbax.contracts.validation_placement import ValidationPlacement
 from feedbax.host import ladder, live_evaluate
-from feedbax.host.job_requests import JOB, requests_column, sole_request
+from feedbax.host.job_requests import ANSWERED, JOB, requests_column, sole_request
 from feedbax.persistence.best_selection import Ranked, Waiting, rank_best
 from feedbax.persistence.checkpoint_selection import CheckpointSelection, selector_sha256, verify_selected_publication
 from feedbax.persistence.outputs import launch_checkpoint
@@ -134,22 +134,7 @@ CREATE INDEX jobs_by_run_key ON jobs(json_extract(data, '$.run_key'));
 CREATE INDEX jobs_by_store_state ON jobs(store_id, state);
 CREATE INDEX jobs_ready ON jobs(slot, seq) WHERE state='queued' AND unsatisfied_edges=0;
 {ladder.JOB_REQUESTS.strip()}
-CREATE TABLE edges (
-    job TEXT NOT NULL REFERENCES jobs(id),
-    parent TEXT NOT NULL,
-    publication TEXT NOT NULL,
-    satisfied INTEGER NOT NULL DEFAULT 0,
-    authenticated_completion INTEGER NOT NULL DEFAULT 0,
-    binding TEXT,
-    PRIMARY KEY (job, parent, publication)
-);
-CREATE INDEX edges_by_parent ON edges(parent, publication);
-CREATE TRIGGER edge_added AFTER INSERT ON edges WHEN NOT NEW.satisfied BEGIN
-    UPDATE jobs SET unsatisfied_edges=unsatisfied_edges+1 WHERE id=NEW.job;
-END;
-CREATE TRIGGER edge_satisfied AFTER UPDATE OF satisfied ON edges WHEN NEW.satisfied<>OLD.satisfied BEGIN
-    UPDATE jobs SET unsatisfied_edges=unsatisfied_edges + CASE WHEN NEW.satisfied THEN -1 ELSE 1 END WHERE id=NEW.job;
-END;
+{ladder.EDGES.strip()}
 CREATE TABLE publications (
     job TEXT NOT NULL REFERENCES jobs(id),
     key TEXT NOT NULL,
@@ -260,7 +245,7 @@ INSERT INTO session_stream VALUES (1, NULL, lower(hex(randomblob(16))), NULL);
 """The Host database at `ladder.VERSION`, which a new database is created from."""
 
 def dependency_ended(prerequisite: str) -> dict:
-    """The outcome of a job blocked because the job `prerequisite` ended without satisfying it."""
+    """The outcome of a job blocked because its job ended without answering the request `prerequisite`."""
     return job_failed(DependencyEnded(prerequisite=prerequisite), outcome="blocked")
 
 
@@ -717,19 +702,22 @@ class Store:
             self._block_dependents(row["id"], completions=False)
 
     def _block_dependents(self, ended: str, *, completions: bool) -> None:
-        """Block each queued job waiting on an unsatisfied edge from the ended job `ended`, then the jobs waiting on
-        those. A completion edge from `ended` is left to `resolve_completions` unless `completions`; every edge from a
-        job blocked here is followed."""
+        """Block each queued job waiting on an unsatisfied edge from the ended job `ended`, naming the request it
+        waited for, then the jobs waiting on those. A completion edge from `ended` is left to `resolve_completions`
+        unless `completions`; every edge from a job blocked here is followed."""
         pending = [(ended, completions)]
         while pending:
             parent, through_completions = pending.pop()
             waiting = self.db.execute(
-                f"""SELECT DISTINCT {JOB} FROM edges JOIN jobs ON jobs.id=edges.job
+                f"""SELECT {JOB}, min(edges.request) AS waited FROM edges JOIN jobs ON jobs.id=edges.job
                     WHERE edges.parent=? AND NOT edges.satisfied AND jobs.state='queued'
-                    {"" if through_completions else "AND NOT edges.authenticated_completion"}""",
+                    {"" if through_completions else "AND NOT edges.authenticated_completion"}
+                    GROUP BY jobs.id""",
                 (parent,),
             ).fetchall()
-            pending.extend((row["id"], True) for row in waiting if self._finish(row, dependency_ended(parent)))
+            pending.extend(
+                (row["id"], True) for row in waiting if self._finish(row, dependency_ended(row["waited"]))
+            )
 
     def _finish(
         self, row: sqlite3.Row, outcome: dict, *, settled: bool = False, answers: Mapping[str, dict] = {},
@@ -769,13 +757,13 @@ class Store:
         self.append(row, "reused" if reused else "terminal", {"outcome": outcome["outcome"]}, now)
         if outcome["outcome"] in {"succeeded", "reused", "blocked", "not_chosen"}:
             forget_reads(self.db, row["id"])
-        if outcome["outcome"] in {"succeeded", "reused"}:
-            self.db.execute(
-                "UPDATE edges SET satisfied=1 WHERE parent=? AND publication='' AND NOT authenticated_completion",
-                (row["id"],),
-            )
-
-        elif outcome["outcome"] == "not_chosen":
+        self.db.execute(
+            f"""UPDATE edges SET satisfied=1 WHERE parent=?1 AND publication='' AND NOT authenticated_completion
+                AND request IN (SELECT r.request FROM job_requests r JOIN jobs j ON j.id = r.job
+                                WHERE r.job=?1 AND {ANSWERED})""",
+            (row["id"],),
+        )
+        if outcome["outcome"] == "not_chosen":
             self.db.execute(
                 """UPDATE edges SET satisfied=1 WHERE parent=? AND publication='' AND NOT authenticated_completion
                    AND job IN (SELECT id FROM jobs WHERE json_extract(launch,'$.warm_entrypoint')=?)""",
@@ -869,8 +857,7 @@ class Store:
                     answers = self._accept_published(row, outcome, reported, bound)
                 except (ValueError, KeyError, TypeError, OSError) as error:
                     outcome = {
-                        "outcome": "failed", "receipt": outcome.get("receipt"),
-                        "error": _publication_failure(error, f"accepting the result of job {job_id}"),
+                        "outcome": "failed", "error": _publication_failure(error, f"accepting the result of job {job_id}"),
                     } if outcome["outcome"] == "succeeded" else outcome
                 else:
                     if outcome["outcome"] == "succeeded" and (
@@ -967,7 +954,8 @@ class Store:
             parent = aliases.get(edge["job_id"], edge["job_id"])
             source = self.get(parent)
             rows.append(EdgeRow(
-                parent, sole_request(source) if source is not None else parent, edge.get("authenticated_completion", False),
+                parent, edge.get("request") or (sole_request(source) if source is not None else parent),
+                edge.get("authenticated_completion", False),
             ))
         return inputs_of(sole_request(job), job["launch"], rows)
 
@@ -1154,7 +1142,7 @@ class Store:
             raise ValueError("The exact light producer did not answer the request its reader names.")
         ref = ContentObjectRef.model_validate(json.loads(answer["outcome"]).get("receipt"))
         receipt = view.read_receipt(ref)
-        if receipt.attempt != source["id"] or receipt.request.id != request:
+        if receipt.attempt != answer["attempt"] or receipt.request.id != request:
             raise ValueError("Accepted origin differs from its exact Store receipt.")
         return ref.model_dump(mode="json")
 
@@ -1678,9 +1666,13 @@ class Store:
                 dump(job["data"]), int(now * 1000),
             ),
         )
+        several = len(job["requests"]) > 1
         self.db.executemany(
-            "INSERT INTO job_requests(job, request, custody) VALUES (?,?,?)",
-            [(job["id"], request, custody) for request, custody in sorted(job["requests"].items())],
+            "INSERT INTO job_requests(job, request, custody, attempt) VALUES (?,?,?,?)",
+            [
+                (job["id"], request, custody, uuid4().hex if several else job["id"])
+                for request, custody in sorted(job["requests"].items())
+            ],
         )
         row = self.get(job["id"])
         assert row is not None
@@ -1878,17 +1870,19 @@ class Store:
         ).rowcount
         if not updated:
             self.db.execute(
-                "INSERT INTO edges(job, parent, publication, satisfied, authenticated_completion, binding) VALUES (?,?,'',1,1,?)",
-                (job_id, job_id, dump(binding)),
+                """INSERT INTO edges(job, parent, request, publication, satisfied, authenticated_completion, binding)
+                   SELECT job, job, request, '', 1, 1, ? FROM job_requests WHERE job=?""",
+                (dump(binding), job_id),
             )
 
     def _block_if_dependency_ended(self, job_id: str) -> None:
         ended = self.db.execute(
-            f"""SELECT e.parent FROM edges e JOIN jobs parent ON parent.id=e.parent
-                WHERE e.job=? AND NOT e.satisfied AND NOT e.authenticated_completion AND parent.state IN {TERMINAL}""",
+            f"""SELECT e.request FROM edges e JOIN jobs parent ON parent.id=e.parent
+                WHERE e.job=? AND NOT e.satisfied AND NOT e.authenticated_completion AND parent.state IN {TERMINAL}
+                ORDER BY e.request""",
             (job_id,),
         ).fetchone()
-        if ended is not None and self._finish(row := self.get(job_id), dependency_ended(ended["parent"])):
+        if ended is not None and self._finish(row := self.get(job_id), dependency_ended(ended["request"])):
             self._block_dependents(row["id"], completions=True)
 
     def _bind_edges(self, job: dict, aliases: dict[str, str]) -> None:
@@ -1921,8 +1915,8 @@ class Store:
                 # A Train's continuation takes its predecessor from the binding it resumes; only its dataset edges
                 # carry over.
                 self.db.execute(
-                    """INSERT INTO edges(job, parent, publication, satisfied, authenticated_completion, binding)
-                       SELECT ?, parent, publication, satisfied, authenticated_completion, binding
+                    """INSERT INTO edges(job, parent, request, publication, satisfied, authenticated_completion, binding)
+                       SELECT ?, parent, request, publication, satisfied, authenticated_completion, binding
                        FROM edges WHERE job=? AND authenticated_completion <> ?""",
                     (job_id, continues, sole_request(job).startswith("train:")),
                 )
@@ -1957,6 +1951,7 @@ class Store:
             publication = edge["publication"] or ""
             completion = edge.get("authenticated_completion", False)
             source = self.get(parent)
+            request = self._edge_request(edge, source)
             if completion:
                 if source is None or not self._shares_scope(source, job["project"], job["store_id"]):
                     raise MalformedCall("Completion requires an admitted producer in the same Store.",
@@ -1971,7 +1966,11 @@ class Store:
                 )
             else:
                 satisfied = source is not None and (
-                    source["state"] in ("succeeded", "reused") or (
+                    self.db.execute(
+                        f"""SELECT 1 FROM job_requests r JOIN jobs j ON j.id = r.job
+                            WHERE r.job=? AND r.request=? AND {ANSWERED}""",
+                        (parent, request),
+                    ).fetchone() is not None or (
                         source["state"] == "not_chosen" and job["launch"]["warm_entrypoint"] == LIGHT_ENTRYPOINT
                     )
                 )
@@ -1984,18 +1983,27 @@ class Store:
             if cycle:
                 raise MalformedCall(f"Job {job_id} has a cyclic dependency.")
             existing = self.db.execute(
-                "SELECT authenticated_completion FROM edges WHERE job=? AND parent=? AND publication=?",
-                (job_id, parent, publication),
+                "SELECT authenticated_completion FROM edges WHERE job=? AND parent=? AND request=? AND publication=?",
+                (job_id, parent, request, publication),
             ).fetchone()
             if continues is not None and completion and existing is None:
                 raise MalformedCall("A continuation cannot add new completion inputs.")
             if existing is not None and bool(existing[0]) != completion:
                 raise MalformedCall("Conflicting dependencies on the same producer.")
             self.db.execute(
-                """INSERT OR IGNORE INTO edges(job, parent, publication, satisfied, authenticated_completion)
-                   VALUES (?,?,?,?,?)""",
-                (job_id, parent, publication, int(satisfied), int(completion)),
+                """INSERT OR IGNORE INTO edges(job, parent, request, publication, satisfied, authenticated_completion)
+                   VALUES (?,?,?,?,?,?)""",
+                (job_id, parent, request, publication, int(satisfied), int(completion)),
             )
+
+    @staticmethod
+    def _edge_request(edge: Mapping, source: sqlite3.Row | None) -> str:
+        """The request of its parent that ``edge`` waits for: the one it names, or the one its parent answers."""
+        if (request := edge.get("request")) is not None:
+            return request
+        if source is None:
+            raise MalformedCall(f"An edge to {edge['job_id']}, which this Host does not hold, must name its request.")
+        return sole_request(source)
 
     def submissions(self, *, id: str | None, token: str | None) -> list[dict]:
         rows = self.db.execute(
@@ -2049,7 +2057,7 @@ class Store:
             params += states
         where = "WHERE " + " AND ".join(conditions) if conditions else ""
         rows = self.db.execute(
-            f"""SELECT jobs.*, r.request, r.custody, r.outcome AS answer,
+            f"""SELECT jobs.*, r.request, r.custody, r.attempt, r.outcome AS answer,
                        {_STUDIO_CONTINUATION} AS continued, {_unpublished("jobs")} AS unpublished,
                        COALESCE(jobs.continues, json_extract(jobs.launch, '$.payload.collected_resume')) AS resumes
                 FROM {
@@ -2069,6 +2077,7 @@ class Store:
                     "store_id",
                     "request",
                     "custody",
+                    "attempt",
                     "slot",
                     "state",
                     "stop_mode",
@@ -2095,6 +2104,7 @@ class Store:
             view["edges"] = [
                 {
                     "job_id": edge["parent"],
+                    "request": edge["request"],
                     "publication": edge["publication"] or None,
                     "satisfied": bool(edge["satisfied"]),
                     **(
@@ -2425,7 +2435,8 @@ class Store:
         reaching = sorted(request for request, reaches in changed.items() if reaches)
         readers = {row[0] for row in self.db.execute(
             """SELECT DISTINCT child.request FROM job_requests parent INDEXED BY job_requests_by_request
-               CROSS JOIN edges e ON e.parent=parent.job CROSS JOIN job_requests child ON child.job=e.job
+               CROSS JOIN edges e ON e.parent=parent.job AND e.request=parent.request
+               CROSS JOIN job_requests child ON child.job=e.job
                WHERE parent.request IN (SELECT value FROM json_each(?))""",
             (dump(reaching),),
         )} if reaching else set()
@@ -2624,7 +2635,6 @@ class Store:
         row = self.get(job)
         if row is None or row["state"] != "succeeded":
             raise MalformedCall(f"Job {job} has no success to keep.")
-        outcome = json.loads(row["outcome"])
         ref = ContentObjectRef.model_validate(receipt)
         root = json.loads(row["launch"])["payload"]["manifest_root"]
         self._require_completion_store(row, root)
@@ -2638,7 +2648,7 @@ class Store:
         request = reading.receipt.request.id
         published = answers.get(request, {}).get("receipt")
         if (
-            reading.ref != ref or reading.receipt.attempt != job or published is None
+            reading.ref != ref or published is None or reading.receipt.attempt != self.requests(job)[request]["attempt"]
             or ContentObjectRef.model_validate(published) not in reading.custody
         ):
             raise MalformedCall(f"Receipt {ref.sha256} does not keep the success of job {job}.")
@@ -2646,10 +2656,6 @@ class Store:
             self.db.execute(
                 "UPDATE job_requests SET outcome=? WHERE job=? AND request=?",
                 (dump(answers[request] | {"receipt": ref.model_dump(mode="json")}), job, request),
-            )
-            self.db.execute(
-                "UPDATE jobs SET outcome=? WHERE id=?",
-                (dump(outcome | {"receipt": outcome["receipt"] | {"manifest_sha256": ref.sha256}}), job),
             )
             self.append(row, "kept", {})
             self.held.end_hold(row["store_id"], request)
@@ -2675,8 +2681,8 @@ class Store:
                 raise MalformedCall("Managed light edges require the exact producer to succeed.")
             updated = self.db.execute(
                 """UPDATE edges SET satisfied=1 WHERE job=? AND parent=? AND publication=?
-                   AND NOT authenticated_completion""",
-                (job_id, edge["job_id"], edge["publication"] or ""),
+                   AND (?4 IS NULL OR request=?4) AND NOT authenticated_completion""",
+                (job_id, edge["job_id"], edge["publication"] or "", edge.get("request")),
             )
             if not updated.rowcount:
                 raise MalformedCall(f"Job {job_id} has no such dependency.")
@@ -2788,7 +2794,6 @@ class Store:
             or completion.get("binding_sha256") != binding_sha256
             or completion.get("producer_job_id") != attempt["id"]
             or completion.get("request_id") != sole_request(attempt)
-            or completion.get("receipt") != outcome.get("receipt")
             or completion.get("checkpoint") != checkpoint
             or not completion.get("receipt")
             or not completion.get("checkpoint")
@@ -3294,7 +3299,8 @@ class Store:
                             SELECT e.job, e.parent FROM producers
                             CROSS JOIN job_requests parent INDEXED BY job_requests_by_request
                                 ON parent.request=producers.request
-                            CROSS JOIN edges e INDEXED BY edges_by_parent ON e.parent=parent.job
+                            CROSS JOIN edges e INDEXED BY edges_by_parent
+                                ON e.parent=parent.job AND e.request=parent.request
                         )
                    SELECT DISTINCT e.job, e.parent FROM touched t
                    CROSS JOIN edges e ON e.job=t.job AND e.parent=t.parent

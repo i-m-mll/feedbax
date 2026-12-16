@@ -998,7 +998,7 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
             ref = ContentObjectRef.model_validate(job["answer"]["receipt"])
             retained = store.read_owned_success(ref).receipt
             assert (retained.attempt, retained.request.id) == (job["id"], job["request"])
-            assert job["outcome"]["receipt"]["manifest_sha256"] == ref.sha256
+            assert "receipt" not in job["outcome"]
             (edge,) = job["edges"]
             (role,) = retained.inputs
             (items,) = by_member(retained.inputs[role]).values()

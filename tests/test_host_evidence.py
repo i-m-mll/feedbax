@@ -197,7 +197,10 @@ def test_kept_evidence_equals_evidence_read_from_nothing_after_every_kind_of_wri
             "id": name, "project": PROJECT, "store_id": opened.store_id, "requests": {request: "kept"}, "slot": "compute",
             "launch": json.loads(launch(opened.store, 10)), "data": {"manifest_root": opened.store},
         })
-        store.db.execute("INSERT INTO edges(job, parent, publication) VALUES (?, ?, 'key')", (name, parent))
+        store.db.execute(
+            "INSERT INTO edges(job, parent, request, publication) SELECT ?1, ?2, request, 'key' FROM job_requests WHERE job=?2",
+            (name, parent),
+        )
 
     def bind(store: Store) -> None:
         store.db.execute(

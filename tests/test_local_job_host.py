@@ -156,7 +156,7 @@ with open(os.environ["FEEDBAX_HOST_EVENT_LOG"], "a") as stream:
 
 
 @pytest.mark.parametrize("removed", ["cwd", "interpreter"])
-def test_a_job_whose_checkout_is_gone_fails_naming_it_and_its_dependents_point_to_it(private_inline_host, tmp_path, removed):
+def test_a_job_whose_checkout_is_gone_fails_naming_it_and_its_dependents_name_its_request(private_inline_host, tmp_path, removed):
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     interpreter = tmp_path / "python-gone"
@@ -174,8 +174,8 @@ def test_a_job_whose_checkout_is_gone_fails_naming_it_and_its_dependents_point_t
     assert failed["outcome"]["error"]["path"] == (str(checkout) if removed == "cwd" else str(interpreter))
     blocked = wait_until(lambda: job_row(private_inline_host, dependent.id, "blocked"))
     assert blocked["outcome"]["error"]["code"] == "dependency_ended"
-    assert blocked["outcome"]["error"]["prerequisite"] == queued.id
-    assert JobOutcome.model_validate(blocked["outcome"]).error == DependencyEnded(prerequisite=queued.id)
+    (request,) = queued.requests
+    assert JobOutcome.model_validate(blocked["outcome"]).error == DependencyEnded(prerequisite=request)
 
 
 @pytest.mark.real_process("Real job workers must release a dependent only on the completion of the attempt its edge names.")

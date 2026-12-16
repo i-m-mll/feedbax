@@ -922,6 +922,7 @@ CREATE TABLE job_requests (
     job TEXT NOT NULL REFERENCES jobs(id),
     request TEXT NOT NULL,
     custody TEXT NOT NULL CHECK (custody IN ('kept','held','drawn')),
+    attempt TEXT NOT NULL UNIQUE,
     outcome TEXT,
     PRIMARY KEY (job, request)
 ) WITHOUT ROWID;
@@ -938,19 +939,56 @@ CREATE TRIGGER one_live_job_by_request BEFORE INSERT ON job_requests WHEN EXISTS
 END;
 """
 """What a job answers: one row per request, with how the job keeps its outputs (`custody`: in the Store, held by the
-Host, or drawn) and, once the job has ended, that request's own outcome; a request with none reads as its job's. A
-request has at most one live job in its Store, or in its project when it has no Store."""
+Host, or drawn), the `attempt` the Store knows its answer by (the job's id when it answers one request, else minted at
+admission) and, once the job has ended, that request's own outcome; a request with none reads as its job's. A request
+has at most one live job in its Store, or in its project when it has no Store."""
+
+EDGES = """
+CREATE TABLE edges (
+    job TEXT NOT NULL REFERENCES jobs(id),
+    parent TEXT NOT NULL,
+    request TEXT NOT NULL,
+    publication TEXT NOT NULL,
+    satisfied INTEGER NOT NULL DEFAULT 0,
+    authenticated_completion INTEGER NOT NULL DEFAULT 0,
+    binding TEXT,
+    PRIMARY KEY (job, parent, request, publication)
+);
+CREATE INDEX edges_by_parent ON edges(parent, publication);
+CREATE TRIGGER edge_added AFTER INSERT ON edges WHEN NOT NEW.satisfied BEGIN
+    UPDATE jobs SET unsatisfied_edges=unsatisfied_edges+1 WHERE id=NEW.job;
+END;
+CREATE TRIGGER edge_satisfied AFTER UPDATE OF satisfied ON edges WHEN NEW.satisfied<>OLD.satisfied BEGIN
+    UPDATE jobs SET unsatisfied_edges=unsatisfied_edges + CASE WHEN NEW.satisfied THEN -1 ELSE 1 END WHERE id=NEW.job;
+END;
+"""
+"""What a job waits for: the request `request` of the job `parent`, ended with its answer when `publication` is empty
+and published as `publication` otherwise. `jobs.unsatisfied_edges` counts a job's unsatisfied edges."""
 
 _STEP_19_JOB_REQUESTS = f"""
 {JOB_REQUESTS}
-INSERT INTO job_requests(job, request, custody, outcome)
-SELECT id, request, 'kept', CASE WHEN json_type(outcome, '$.store_success') IS NOT NULL THEN json_object(
+INSERT INTO job_requests(job, request, custody, attempt, outcome)
+SELECT id, request, 'kept', id, CASE WHEN json_type(outcome, '$.store_success') IS NOT NULL THEN json_object(
     'receipt', json_extract(outcome, '$.store_success'),
     'differs', json_extract(outcome, '$.differs')
 ) END FROM jobs;
 UPDATE job_requests SET outcome = json_remove(outcome, '$.differs') WHERE json_type(outcome, '$.differs') = 'null';
-UPDATE jobs SET outcome = json_remove(outcome, '$.store_success', '$.differs')
-WHERE json_type(outcome, '$.store_success') IS NOT NULL OR json_type(outcome, '$.differs') IS NOT NULL;
+UPDATE jobs SET outcome = json_remove(outcome, '$.store_success', '$.differs', '$.receipt')
+WHERE json_type(outcome, '$.store_success') IS NOT NULL OR json_type(outcome, '$.differs') IS NOT NULL
+    OR json_type(outcome, '$.receipt') IS NOT NULL;
+UPDATE jobs SET outcome = CASE WHEN EXISTS (
+    SELECT 1 FROM jobs parent WHERE parent.id = json_extract(jobs.outcome, '$.error.prerequisite')
+) THEN json_set(outcome, '$.error.prerequisite', (
+    SELECT parent.request FROM jobs parent WHERE parent.id = json_extract(jobs.outcome, '$.error.prerequisite')
+)) ELSE json_remove(outcome, '$.error.prerequisite') END
+WHERE json_extract(outcome, '$.error.code') = 'dependency_ended' AND json_type(outcome, '$.error.prerequisite') = 'text';
+CREATE TEMP TABLE edges_18 AS SELECT edges.*, parent.request FROM edges JOIN jobs parent ON parent.id = edges.parent;
+DROP TABLE edges;
+{EDGES}
+UPDATE jobs SET unsatisfied_edges = 0;
+INSERT INTO edges(job, parent, request, publication, satisfied, authenticated_completion, binding)
+SELECT job, parent, request, publication, satisfied, authenticated_completion, binding FROM temp.edges_18;
+DROP TABLE temp.edges_18;
 DROP INDEX jobs_by_request;
 DROP INDEX jobs_by_store;
 DROP INDEX one_live_job_by_store;
@@ -1001,8 +1039,9 @@ def _step_19(db: sqlite3.Connection) -> None:
     state each stored failure as a declared refusal or a defect (`_failure`), drop the record of rejected
     completions, which nothing read, and the failure of the Host's write of a Train's checkpoints, which the worker
     now writes; record the digest of each delivery's bound inputs; and state what each job answers in `job_requests`,
-    with the receipt its job's outcome named as that request's outcome, and each light launch's request and what
-    computes it as the one operation of its launch."""
+    each the attempt its job's id names, with the receipt its job's outcome named as that request's outcome and only
+    there; name in each edge the one request of its parent, and in each blocked job's failure the request it waited
+    for; and state each light launch's request and what computes it as the one operation of its launch."""
     (deleted,) = db.execute("SELECT count(*) FROM jobs WHERE before_conversion").fetchone()
     run_script(db, _STEP_19_BEFORE_CONVERSION)
     failures = db.execute(
@@ -1018,6 +1057,11 @@ def _step_19(db: sqlite3.Connection) -> None:
     # the digest of the inputs it bound for each delivery, which the worker's result names.
     db.execute("ALTER TABLE jobs DROP COLUMN train_entry_error")
     db.execute("ALTER TABLE jobs ADD COLUMN bound_inputs_sha256 TEXT")
+    (orphaned,) = db.execute(
+        "SELECT count(*) FROM edges WHERE NOT EXISTS (SELECT 1 FROM jobs parent WHERE parent.id = edges.parent)"
+    ).fetchone()
+    if orphaned:
+        raise ValueError(f"{orphaned} edges name a job the Host does not hold, whose request no edge can name.")
     run_script(db, _STEP_19_JOB_REQUESTS)
     light = db.execute(
         "SELECT id, launch FROM jobs WHERE json_extract(launch, '$.warm_entrypoint') = ?", (LIGHT_ENTRYPOINT,),

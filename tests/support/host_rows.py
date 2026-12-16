@@ -16,7 +16,7 @@ def job_rows(db: sqlite3.Connection) -> sqlite3.Connection:
             CREATE TEMP VIEW job_rows AS SELECT jobs.*, r.request FROM main.jobs JOIN main.job_requests r ON r.job = jobs.id;
             CREATE TEMP TRIGGER job_rows_insert INSTEAD OF INSERT ON job_rows BEGIN
                 INSERT INTO jobs({", ".join(name for name, _ in columns)}) VALUES ({values});
-                INSERT INTO job_requests(job, request, custody) VALUES (NEW.id, NEW.request, 'kept');
+                INSERT INTO job_requests(job, request, custody, attempt) VALUES (NEW.id, NEW.request, 'kept', NEW.id);
             END;
         """)
     return db

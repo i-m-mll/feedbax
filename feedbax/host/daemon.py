@@ -880,7 +880,10 @@ class Host:
                 "project_root": launch.get("project_root"),
                 "environment_root": launch.get("environment_root"),
                 "entrypoint": launch["warm_entrypoint"],
-                "requests": {request: answer["custody"] for request, answer in self.store.requests(row["id"]).items()},
+                "requests": {
+                    request: {"custody": answer["custody"], "attempt": answer["attempt"]}
+                    for request, answer in self.store.requests(row["id"]).items()
+                },
                 "bound_inputs_sha256": bound_inputs_sha256,
                 "live_evaluate_sha256": live_evaluate_sha256,
                 "attempt": {name: data[name] for name in ("target", "predecessor") if data.get(name) is not None},

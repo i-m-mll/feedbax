@@ -59,7 +59,10 @@ def _host(path, *, terminal: int, waiting: int) -> Store:
         job_rows(store.db).executemany("INSERT INTO job_rows(id, project, request, launch, slot, data, state) VALUES (?,?,?,?,'compute','{}',?)",
             [(job_id, "p", f"request-{job_id}", '{"warm_entrypoint": null, "payload": {}}', state) for job_id, state in jobs],
         )
-        store.db.executemany("INSERT INTO edges(job, parent, publication, satisfied) VALUES (?,?,'',?)", edges)
+        store.db.executemany(
+            "INSERT INTO edges(job, parent, request, publication, satisfied) SELECT ?1, ?2, request, '', ?3 FROM job_requests WHERE job=?2",
+            edges,
+        )
     store.policy(compute=3)
     return store
 

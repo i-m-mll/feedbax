@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from feedbax.contracts.checkpoint_projection import ContinuationEncoding
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.jobs import StudioSubmissionActor, StudioTrainMetricHistory
-from feedbax.contracts.manifest import canonical_manifest_path, load_manifest
+from feedbax.contracts.manifest import canonical_manifest_path, load_manifest, training_run_manifest_id
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import NamedMember, ProductRef
@@ -91,7 +91,7 @@ def test_completed_short_train_metrics_plot_exact_updates(inline_host, tmp_path,
         success = SuccessView(store).read_attempt(job_id)
         head = train_metrics_ref(success.receipt)
         assert head == transaction.metrics_prefix
-        manifest_info = row["outcome"]["receipt"]
+        manifest_info = row["outcome"]["completion"]["receipt"]
         manifest = load_manifest(canonical_manifest_path("TrainingRunManifest", manifest_info["manifest_id"], root=store.root))
         assert manifest_metric_history(manifest) == (head, 1)
         history = read_metric_prefix(store, head, completed=3, origin=0)
@@ -326,7 +326,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
         for event in inline_host.events(stream_start(inline_host), projects=(project,))["events"]
         if event["job_id"] == attempt and event["kind"] == "terminal"
     ]
-    assert terminal["requests"] == [request_id] and admitted["outcome"]["receipt"] == receipt
+    assert terminal["requests"] == [request_id] and admitted["outcome"]["completion"]["receipt"] == receipt
     (raw_submission,) = inline_host.submissions(token="saved-train")
     assert raw_submission["record"]["command"]["requests"][item.run_key] == request_id
     assert json.loads(item.run_key) == ["default", "train", "default"]
@@ -407,13 +407,12 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(inline_host
     wait_until(lambda: (tmp_path / "before-stop").exists())
     jobs.stop([child_id], "checkpoint")
     stopped_child = wait_until(lambda: job_row(inline_host, child_id, "stopped"))
-    child_outcome = stopped_child["outcome"]
     child_checkpoint = _checkpoint(stopped_child)
     assert 0 < child_checkpoint.clock.completed_updates < CHAIN_UPDATES
     assert child_checkpoint.clock.seed == 7 and child_checkpoint.clock.segment_start == 0
     _assert_progress_tiles(inline_host, project, child_id)
     manifest = load_manifest(canonical_manifest_path(
-        "TrainingRunManifest", child_outcome["receipt"]["manifest_id"], root=reviewed.store_path,
+        "TrainingRunManifest", training_run_manifest_id(child_id), root=reviewed.store_path,
     ))
     initialization = manifest.provenance.metadata["checkpoint_initialization"]
     assert initialization["id"] == producer["checkpoint"]["transaction_id"]

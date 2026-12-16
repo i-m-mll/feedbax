@@ -525,7 +525,7 @@ def test_release_is_refused_while_a_job_that_may_still_run_reads_the_output(tmp_
             (json.dumps({"receipt": producer.ref.model_dump(mode="json")}),),
         )
         host.db.executemany(
-            "INSERT INTO edges(job, parent, publication, satisfied) VALUES (?, ?, '', 1)",
+            "INSERT INTO edges(job, parent, request, publication, satisfied) SELECT ?1, ?2, request, '', 1 FROM job_requests WHERE job=?2",
             [("reading", "producer-01"), ("done", "idle-01")],
         )
         for reader in ("reading", "pinning"):

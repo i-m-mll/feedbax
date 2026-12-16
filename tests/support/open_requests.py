@@ -63,7 +63,9 @@ def open_requests(directory: Path, *, readers: int, ended: int, held: int = 20) 
                 for job, request, state in jobs
             ],
         )
-        db.executemany("INSERT INTO edges(job, parent, publication) VALUES (?, ?, '')", edges)
+        db.executemany(
+            "INSERT INTO edges(job, parent, request, publication) SELECT ?1, ?2, request, '' FROM job_requests WHERE job=?2", edges,
+        )
         db.executemany("INSERT INTO job_reads VALUES (?, ?, ?)", [(*read, store_id) for read in reads])
         db.executemany("INSERT INTO held_outputs VALUES (?, ?, 'out', 'out', ?, ?, 100)", [
             (store_id, f"evaluate:held-{n}", f"held-{n}", sha256(str(n).encode()).hexdigest()) for n in range(held)
