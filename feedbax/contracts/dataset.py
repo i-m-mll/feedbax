@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from collections.abc import Collection, Mapping, Sequence
 from math import prod
 from typing import Annotated, Literal
 
@@ -83,6 +84,11 @@ class FieldDescriptor(SharedModel):
     """The step label whose numbers the field holds. Its values are then renumbered for each request that reads them,
     checked against that request's inputs, and shown by name. An operation that copies them into a field that does not
     state it, or into ``attrs``, makes plain integers of them: nothing can tell those from a count."""
+    counts: Name | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The dimension whose members this coordinate counts, one count per member for each draw along its other
+    dimension, as a resample or a fold draws them: the data stand for their members gathered that many times. It is
+    carried while the counted dimension survives; a reduction across that dimension weights by it, or runs once per
+    draw on the members gathered."""
 
     @model_validator(mode="after")
     def _step_holds_numbers(self) -> FieldDescriptor:
@@ -100,6 +106,14 @@ class FieldDescriptor(SharedModel):
             outside := {value for value in self.inline_values if value is not None and value not in self.levels}
         ):
             raise ValueError(f"Values outside the levels: {sorted(map(str, outside))}")
+        return self
+
+    @model_validator(mode="after")
+    def _counts_one_dimension(self) -> FieldDescriptor:
+        if self.counts is not None and (
+            len(self.dims) != 2 or self.counts not in self.dims or self.dtype not in (None, "int")
+        ):
+            raise ValueError("A counts coordinate holds integers along the dimension it counts and one of draws.")
         return self
 
     @field_validator("inline_values", mode="before")
@@ -137,11 +151,36 @@ def stated_steps(coordinates: dict[str, FieldDescriptor]) -> dict[str, FieldDesc
     return coordinates | stated if stated else coordinates
 
 
-def without_stack_kind(variables: dict[str, FieldDescriptor]) -> dict[str, FieldDescriptor]:
-    """``variables``, refused when one states the role of a coordinate in a stack."""
+def without_coordinate_roles(variables: dict[str, FieldDescriptor]) -> dict[str, FieldDescriptor]:
+    """``variables``, refused when one states a role only a coordinate has: in a stack, or counting a dimension."""
     if stacked := sorted(name for name, field in variables.items() if field.stack_kind is not None):
         raise ValueError(f"variables state the role of a stack's coordinate: {stacked}")
+    if counting := sorted(name for name, field in variables.items() if field.counts is not None):
+        raise ValueError(f"variables count a dimension: {counting}")
     return variables
+
+
+@dataclass(frozen=True)
+class Counts:
+    """A counts coordinate: the dimension it counts, and that of its draws, its other dimension."""
+
+    counted: str
+    draws: str
+    dims: tuple[str, ...]
+    """The coordinate's dimensions, in its order."""
+
+
+def counted(coordinates: Mapping[str, FieldDescriptor], dims: Collection[str] | None = None) -> dict[str, Counts]:
+    """The counts coordinates of ``coordinates``, or those that count one of ``dims``, refused when two of them
+    share their draws: draws shared by two dimensions are not one count per member of each."""
+    chosen = {
+        name: Counts(dim, next(other for other in field.dims if other != dim), field.dims)
+        for name, field in coordinates.items() if (dim := field.counts) is not None and (dims is None or dim in dims)
+    }
+    draws = [counts.draws for counts in chosen.values()]
+    if len(set(draws)) != len(draws):
+        raise ValueError("Two counts coordinates of one dataset share their draws.")
+    return chosen
 
 
 def element_axes(key: str, shape: tuple[int, ...]) -> tuple[str, ...]:
@@ -185,7 +224,7 @@ class DatasetDescriptor(SharedModel):
     @field_validator("variables")
     @classmethod
     def _unstacked(cls, variables: dict[str, FieldDescriptor]) -> dict[str, FieldDescriptor]:
-        return without_stack_kind(variables)
+        return without_coordinate_roles(variables)
 
     @field_validator("attrs", mode="before")
     @classmethod
@@ -195,6 +234,7 @@ class DatasetDescriptor(SharedModel):
 
     @model_validator(mode="after")
     def _validate_fields(self) -> DatasetDescriptor:
+        counted(self.coords)
         if overlap := self.variables.keys() & self.coords.keys():
             raise ValueError(f"fields are both variables and coordinates: {sorted(overlap)}")
         for name, field in (*self.variables.items(), *self.coords.items()):

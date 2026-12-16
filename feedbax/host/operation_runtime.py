@@ -306,7 +306,18 @@ def run_operation(
             finished.append(complete(returned))
     if ids is None:
         return finished[0]
-    return {role: stack_replicates(ids, [each[role] for each in finished]) for role in definition.outputs}
+    return {role: _with_counts(
+        stack_replicates(ids, [each[role] for each in finished]), datasets.get(definition.outputs[role].carries or ""),
+    ) for role in definition.outputs}
+
+
+def _with_counts(result: Dataset, source: Dataset | None) -> Dataset:
+    """``result``, made one replicate at a time, with the coordinates of ``source`` that count the replicates, which
+    no replicate holds."""
+    if source is None:
+        return result
+    counts = [name for name, field in source.descriptor.coords.items() if field.counts == REPLICATE]
+    return result.inherit_coordinates(source, names=counts) if counts else result
 
 
 def _run_calls(calls: list[DatasetCall], admission: Admission) -> list[Dataset]:

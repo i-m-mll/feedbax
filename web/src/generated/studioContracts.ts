@@ -1196,6 +1196,7 @@ export type FieldDescriptor = {
   "stack_kind"?: StackCoordinateKind | null;
   "levels"?: Array<string> | null;
   "step"?: StepLabel | null;
+  "counts"?: Name | null;
 };
 
 export type FieldElement = {
@@ -12097,6 +12098,7 @@ export const FieldDescriptorSchema: z.ZodType<FieldDescriptor> = z.lazy(() =>
     "stack_kind": z.union([StackCoordinateKindSchema, z.null()]).optional(),
     "levels": z.union([z.array(z.string()), z.null()]).optional(),
     "step": z.union([StepLabelSchema, z.null()]).optional(),
+    "counts": z.union([NameSchema, z.null()]).optional(),
   }).strict()
 );
 

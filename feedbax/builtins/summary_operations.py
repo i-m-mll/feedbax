@@ -13,7 +13,7 @@ from feedbax.analysis.operation_inputs import (
 )
 from feedbax.analysis.operations import DatasetOutput, OutputResolver, Resolved, operation
 from feedbax.contracts.base import StrictModel, ValidationFailure
-from feedbax.contracts.dataset import CoordinateScalar, FieldDescriptor, Name
+from feedbax.contracts.dataset import CoordinateScalar, FieldDescriptor, Name, counted
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, ReadsAcross, carried_coordinates
 from feedbax.contracts.rollout_dataset import is_listed_set_family_key
 from feedbax.dataset import Dataset, Variable
@@ -49,7 +49,8 @@ _VARIABLE = {"variable": FieldDescriptor(dims=(), dtype="float")}
 _INPUT = DatasetInputPort(label="Dataset", schema_ids="any", selected_variables=_VARIABLE, every_variable=("variable",))
 _SUMMARY_INPUT = DatasetInputPort(
     label="Dataset", schema_ids="any", selected_variables=_VARIABLE, every_variable=("variable",),
-    selectors={"over": "dimensions", "by": "coordinates"}, reads_across=ReadsAcross(settings=("over",)),
+    selectors={"over": "dimensions", "by": "coordinates"},
+    reads_across=ReadsAcross(settings=("over",), accepts_counts=True),
 )
 _PEAK_INPUT = DatasetInputPort(
     label="Dataset", schema_ids="any", selected_variables=_VARIABLE,
@@ -177,7 +178,12 @@ def _summary_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -> D
             distinct, _ = _distinct_labels(values, coordinate.levels)
             known = tuple(distinct.tolist())
         groups[name] = grouped_field(coordinate, name, known)
-    dims = (*((VARIABLE_DIM,) if several else ()), *remaining, *by)
+    draws = tuple(
+        counts.draws for counts in sorted(counted(source.coordinates, over).values(), key=lambda counts: over.index(counts.counted))
+    )
+    if clash := set(draws) & {*remaining, *by, *((VARIABLE_DIM,) if several else ())}:
+        return _problem("over", f"The data already vary along the draws of their counts, {', '.join(sorted(clash))}.")
+    dims = (*draws, *((VARIABLE_DIM,) if several else ()), *remaining, *by)
     carry = _carried(source, remaining)
     named = {VARIABLE_DIM: _VARIABLE_COORDINATE.model_copy(update={"inline_values": names})} if several else {}
     return _SUMMARY.model_copy(update={
@@ -379,17 +385,102 @@ def _statistics(
     return statistics
 
 
+def _weighted_statistics(
+    values: np.ndarray, params: SummaryParameters, inverse: tuple[np.ndarray, ...], group_shape: tuple[int, ...],
+    reduced: tuple[int, ...], counts: tuple[tuple[str, np.ndarray], ...],
+) -> dict[str, np.ndarray]:
+    """One variable's statistics with each member weighted by its counts, as if it were gathered that many times.
+
+    ``values`` holds the remaining dimensions, then ``params.over`` in order; ``counts`` gives, for each counted
+    dimension of ``over`` in order, its counts with the draws first. Each counted member's values in each group are
+    reduced once, to their number, mean, spread about that mean and maximum; the counts then weight those, so no draw
+    gathers the data. The spread between members is left out where a draw holds one member, which makes the variance
+    of a draw of one member exactly its own. The statistics have the draws in front."""
+    over, counted_dims = params.over, tuple(dim for dim, _ in counts)
+    axes = tuple(over.index(dim) for dim in (*counted_dims, *(dim for dim in over if dim not in counted_dims)))
+    rest_shape = values.shape[:values.ndim - len(over)]
+    units = tuple(reduced[over.index(dim)] for dim in counted_dims)
+    x = values.transpose((*range(len(rest_shape)), *(len(rest_shape) + axis for axis in axes)))
+    x = x.reshape((prod(rest_shape), prod(reduced)))
+    groups = prod(group_shape)
+    cells = np.ravel_multi_index(inverse, group_shape) if params.by else np.zeros(prod(reduced), dtype=np.intp)
+    cells = cells.reshape(reduced).transpose(axes).reshape(-1)
+    bins = np.arange(x.shape[1]) // max(x.shape[1] // max(prod(units), 1), 1) * groups + cells
+    binned = (x.shape[0], prod(units) * groups)
+    n, total, spread = np.zeros(binned, dtype=np.int64), np.zeros(binned), np.zeros(binned)
+    maximum = np.full(binned, -np.inf)
+    if x.size:
+        order = np.argsort(bins, kind="stable")
+        starts = np.flatnonzero(np.r_[True, np.diff(bins[order]) != 0])
+        targets, sorted_bins = bins[order][starts], bins[order]
+        kept = ~np.isnan(x[:, order])
+        zeroed = np.where(kept, x[:, order], 0.0)
+        n[:, targets] = np.add.reduceat(kept, starts, axis=1)
+        total[:, targets] = np.add.reduceat(zeroed, starts, axis=1)
+        means = _divide(total, n)
+        deviations = np.where(kept, zeroed - np.nan_to_num(means)[:, sorted_bins], 0.0)
+        spread[:, targets] = np.add.reduceat(np.square(deviations), starts, axis=1)
+        maximum[:, targets] = np.maximum.reduceat(np.where(kept, x[:, order], -np.inf), starts, axis=1)
+    def by_group(array: np.ndarray) -> np.ndarray:
+        return array.reshape((-1, prod(units), groups)).sum(axis=1)
+
+    centre = np.nan_to_num(_divide(by_group(total), by_group(n)))
+    offset = np.where(n > 0, _divide(total, n) - np.tile(centre, prod(units)), 0.0)
+    arrays = {"n": n, "occupied": n > 0, "first": n * offset, "second": n * np.square(offset), "spread": spread}
+    arrays = {name: array.astype(np.float64).reshape((x.shape[0], *units, groups)) for name, array in arrays.items()}
+    maximum = maximum.reshape((x.shape[0], *units, groups))
+    axis = len(counts)
+    for _, weights in reversed(counts):
+        positive = weights > 0
+        for name, by in (("n", weights), ("first", weights), ("second", weights), ("spread", weights), ("occupied", positive)):
+            arrays[name] = np.tensordot(by.astype(np.float64), arrays[name], axes=([1], [axis]))
+        patterns, drawn = np.unique(positive, axis=0, return_inverse=True)
+        members = np.moveaxis(maximum, axis, 0)
+        largest = np.full((len(patterns), *members.shape[1:]), -np.inf)
+        for member, along in enumerate(members):
+            np.maximum(largest, along, out=largest, where=patterns[:, member].reshape((-1, *(1,) * along.ndim)))
+        maximum = largest[drawn.reshape(-1)]
+    count = np.rint(arrays["n"]).astype(np.int64)
+    total_n, first = arrays["n"], arrays["first"]
+    shift = _divide(first, total_n)
+    between = arrays["second"]
+    between -= first * shift
+    np.maximum(between, 0.0, out=between)
+    between[arrays["occupied"] < 1.5] = 0.0
+    between += arrays["spread"]
+    variance = _divide(between, total_n - params.ddof)
+    sd = np.sqrt(variance, out=variance)
+    mean = shift
+    mean += centre
+    statistics = {
+        "mean": mean, "standard_deviation": sd, "standard_error": _divide(sd, np.sqrt(total_n)),
+        "lower": mean - params.bounds_scale * sd, "upper": mean + params.bounds_scale * sd,
+        "maximum": np.where(count > 0, maximum, np.nan), "count": count,
+    }
+    draws = tuple(weights.shape[0] for _, weights in counts)
+    return {name: array.reshape((*draws, *rest_shape, *group_shape)) for name, array in statistics.items()}
+
+
 @operation(settings=SummaryParameters, label="Summarize")
 def summarize(
     dataset: Annotated[Dataset, _SUMMARY_INPUT],
     params: SummaryParameters,
 ) -> Annotated[Dataset, DatasetOutput("summary", _SUMMARY, label="Summary", carries="dataset", resolve=_summary_port)]:
     """Summarize each float variable, or the one named, over named dimensions, excluding NaN samples from each group.
-    Several variables are stacked along a leading ``variable`` dimension."""
+    Several variables are stacked along a leading ``variable`` dimension. A counts coordinate of a dimension in
+    ``over`` weights each member by its counts, once per draw, and the draws lead the summary's dimensions."""
     source, port = _resolve(_summary_port, dataset, params, _SUMMARY_INPUT)
     names = _chosen(source, params, lambda field: set(params.over) <= set(field.dims))
     shape = dataset.descriptor.dimensions
     reduced = tuple(shape[dim] for dim in params.over)
+    weights = sorted(
+        counted(dataset.descriptor.coords, params.over).items(), key=lambda item: params.over.index(item[1].counted),
+    )
+    counts = tuple(
+        (each.counted, _along(np.asarray(dataset.data(name)), each.dims, (each.draws, each.counted)))
+        for name, each in weights
+    )
+    draws = tuple(each.draws for _, each in weights)
     groups, inverse = {}, []
     for name in params.by:
         groups[name], indices = _group_labels(dataset, name, params.over, reduced)
@@ -399,8 +490,11 @@ def summarize(
     for name in names:
         dims = dataset.descriptor.variables[name].dims
         remaining.append(tuple(dim for dim in dims if dim not in params.over))
-        values = np.asarray(dataset.data(name))
-        data = _along(values, dims, (*remaining[-1], *params.over)).reshape((*(shape[dim] for dim in remaining[-1]), prod(reduced)))
+        values = _along(np.asarray(dataset.data(name)), dims, (*remaining[-1], *params.over))
+        if counts:
+            results.append(_weighted_statistics(values, params, tuple(inverse), group_shape, reduced, counts))
+            continue
+        data = values.reshape((*(shape[dim] for dim in remaining[-1]), prod(reduced)))
         results.append(_statistics(data, params, tuple(inverse), group_shape))
     if VARIABLE_DIM not in port.coordinates:
         return _result(dataset, port, results[0], groups)
@@ -408,11 +502,11 @@ def summarize(
     return _result(dataset, port, {
         stat: np.stack([
             np.broadcast_to(
-                _along(result[stat], (*dims, *params.by), (*union, *params.by)),
-                (*(shape[dim] for dim in union), *group_shape),
+                _along(result[stat], (*draws, *dims, *params.by), (*draws, *union, *params.by)),
+                (*(shape[dim] for dim in (*draws, *union)), *group_shape),
             )
             for result, dims in zip(results, remaining, strict=True)
-        ])
+        ], axis=len(draws))
         for stat in results[0]
     }, {**groups, VARIABLE_DIM: np.asarray(names)})
 

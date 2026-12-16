@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, JsonValue, field_validator, model_validat
 from feedbax.contracts._request_codec import same_typed_value
 
 from feedbax.contracts.base import SharedModel, StrictModel
-from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replicate_axis_index, stated_steps, without_stack_kind
+from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, counted, replicate_axis_index, stated_steps, without_coordinate_roles
 from feedbax.contracts.graph import ParamSchema
 from feedbax.contracts.worker_environment import worker_environment
 
@@ -54,12 +54,13 @@ class DatasetPort(SharedModel):
     @field_validator("coordinates")
     @classmethod
     def _state_steps(cls, coordinates: dict[str, FieldDescriptor]) -> dict[str, FieldDescriptor]:
+        counted(coordinates)
         return stated_steps(coordinates)
 
     @field_validator("variables")
     @classmethod
     def _unstacked(cls, variables: dict[str, FieldDescriptor]) -> dict[str, FieldDescriptor]:
-        return without_stack_kind(variables)
+        return without_coordinate_roles(variables)
 
     def chosen_variables(self, parameters: BaseModel) -> dict[str, FieldDescriptor]:
         """The selected variables' requirements, by the field each setting in ``parameters`` chooses."""
@@ -367,8 +368,12 @@ class OperationDefinition(StrictModel):
 def carried_coordinates(
     coordinates: Mapping[str, FieldDescriptor], dimensions: Collection[str],
 ) -> dict[str, FieldDescriptor]:
-    """Inherit fields whose dimensions all survive in the product."""
-    return {name: field for name, field in coordinates.items() if all(dim in dimensions for dim in field.dims)}
+    """Inherit fields whose dimensions all survive in the product, and each counts coordinate whose counted dimension
+    survives, which brings its draws."""
+    return {
+        name: field for name, field in coordinates.items()
+        if (field.counts in dimensions if field.counts is not None else all(dim in dimensions for dim in field.dims))
+    }
 
 def operation_input_port(actual: DatasetPort, expected: DatasetPort) -> DatasetPort:
     """The input visible to one invocation after any implicit replica mapping."""
