@@ -3376,7 +3376,8 @@ def _encode_row(
             refusals = (checkpoint_problem,) if checkpoint_problem is not None else ()
         return _LoweredRow(
             encoded, (), problems=refusals, numbers=numbers,
-            model_source=model_source, encoded_spec=spec, metric_names=metric_names,
+            model_source=model_source, encoded_spec=spec if STEP_KINDS[kind].produces_model else None,
+            metric_names=metric_names,
             guard_scope=guard_scope,
         )
     return _LoweredRow(
