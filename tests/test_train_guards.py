@@ -10,7 +10,8 @@ from feedbax.contracts.train_guard import Guard
 from feedbax.job_requests import JobConflict
 from feedbax.jobs import JobService, resumed_run
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
+from feedbax.persistence.train_job import attempt_start
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
 from feedbax.persistence.train_metrics import metric_segments, read_metric_prefix, train_metrics_ref
 from feedbax.planner.project_plan import RunKey
@@ -120,15 +121,11 @@ def test_a_guarded_run_until_then_resume_is_the_uninterrupted_request(inline_hos
     assert _state(done) == _state(_finished(inline_host, whole.job_id))
 
 
-def _metrics(store_root, job_id):
-    store = ImmutableArtifactBlobProvider(store_root)
-    ref = train_metrics_ref(SuccessView(store).read_attempt(job_id).receipt)
-    history = read_metric_prefix(store, ref, completed=_UPDATES, origin=0)
-    return ref, list(metric_segments(store, history))
-
-
-@pytest.mark.xfail(strict=True, reason="[issue:c2580f6]: a Run Until's stop cuts a metric segment an unbroken run has no cut at")
-def test_the_metrics_of_a_resumed_attempt_are_the_bytes_of_an_unbroken_one(inline_host, tmp_path, monkeypatch):
+def test_a_train_remade_unbroken_after_a_resume_states_the_same_metrics_and_one_whose_values_differ_does_not(
+    inline_host, tmp_path, monkeypatch,
+):
+    """A Train run until 6 and resumed, then made again unbroken: the two metrics histories are cut differently, and
+    the second is not reported as different. One whose values differ is."""
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     jobs = JobService(inline_host, application_registries())
     folders = _folders(tmp_path, "split")
@@ -137,19 +134,54 @@ def test_the_metrics_of_a_resumed_attempt_are_the_bytes_of_an_unbroken_one(inlin
     assert _finished(inline_host, first.job_id)["state"] == "stopped"
     second = resume(jobs, split, first.job_id, token("resume"))
     assert _finished(inline_host, second.job_id)["state"] == "succeeded"
+    (whole,) = jobs.admit_plan(folders, split, run_keys=(_TRAIN,), token=token("whole"), again=(_TRAIN,)).items
+    remade = _finished(inline_host, whole.job_id)
+    assert remade["state"] == "succeeded" and "differs" not in remade["outcome"]
 
-    control_folders = _folders(tmp_path, "whole")
-    control = _saved(control_folders)
-    (whole,) = jobs.admit_plan(control_folders, control, run_keys=(_TRAIN,), token=token("whole")).items
-    assert _finished(inline_host, whole.job_id)["state"] == "succeeded"
+    store = ImmutableArtifactBlobProvider(split.store_path)
+    view = SuccessView(store)
+    resumed, unbroken = view.read_attempt(second.job_id), view.read_attempt(whole.job_id)
+    (resumed_metrics,), (unbroken_metrics,) = resumed.receipt.products["metrics"], unbroken.receipt.products["metrics"]
+    assert resumed_metrics.content != unbroken_metrics.content
+    assert resumed_metrics.values_sha256 == unbroken_metrics.values_sha256 is not None
 
-    resumed_ref, resumed_segments = _metrics(split.store_path, second.job_id)
-    whole_ref, whole_segments = _metrics(control.store_path, whole.job_id)
-    for path in whole_segments[0]:
-        np.testing.assert_array_equal(
-            np.concatenate([s[path] for s in resumed_segments]), np.concatenate([s[path] for s in whole_segments]),
-        )
-    assert resumed_ref == whole_ref
+    changed = unbroken_metrics.model_copy(update={"values_sha256": "0" * 64})
+    receipt = unbroken.receipt.model_copy(update={"products": unbroken.receipt.products | {"metrics": (changed,)}})
+    assert view._remade(PublishedSuccess(unbroken.ref, receipt), resumed.receipt).differs == (changed.name,)
+
+
+def test_a_train_whose_entry_cannot_be_written_fails_refused_and_resumes_from_its_last_entry(
+    inline_host, tmp_path, monkeypatch,
+):
+    """Caught: a Train whose entry in the Store cannot be written at a checkpoint runs on, ends with a defect, or is
+    resumed from the checkpoint whose entry was never written rather than the one before it."""
+    from feedbax.persistence import train_job
+
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    advance = train_job.advance_train_job
+    written, refused = [], []
+
+    def refusing(store, held, added):
+        if written:
+            refused.append(added[-1].pointer.completed_updates)
+            raise OSError("The Store refused the write")
+        written.append(added[-1].pointer.completed_updates)
+        return advance(store, held, added)
+
+    monkeypatch.setattr(train_job, "advance_train_job", refusing)
+    jobs = JobService(inline_host, application_registries())
+    folders = _folders(tmp_path, "refused")
+    plan = _saved(folders)
+    (first,) = jobs.admit_plan(folders, plan, run_keys=(_TRAIN,), token=token("refused")).items
+    failed = _finished(inline_host, first.job_id)
+    assert failed["state"] == "failed" and failed["outcome"]["error"]["code"] == "publication_failed"
+    assert refused and refused[0] > written[0]
+
+    monkeypatch.setattr(train_job, "advance_train_job", advance)
+    second = resume(jobs, plan, first.job_id, token("resume"))
+    assert _finished(inline_host, second.job_id)["state"] == "succeeded"
+    store = ImmutableArtifactBlobProvider(plan.store_path)
+    assert attempt_start(store, SuccessView(store).read_attempt(second.job_id).receipt) == written[0]
 
 
 def test_guards_enter_no_request_and_a_bad_guard_is_a_problem_on_the_step(inline_host, tmp_path):

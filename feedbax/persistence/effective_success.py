@@ -96,7 +96,7 @@ class PublishedSuccess:
     ref: ContentObjectRef
     receipt: Success
     differs: tuple[str, ...] = ()
-    """The outputs a publication made again with other bytes than the result it superseded, from the same inputs,
+    """The outputs a publication made again differently from the result it superseded (`_compared`), from the same inputs,
     code and environment on the same target. A replay of a publication already committed does not compare."""
 
 
@@ -818,13 +818,11 @@ class SuccessView:
             receipt.effective, receipt.target, _clock(receipt),
         ):
             return published
-        before = {(role, product.name): product.recorded for role, members in prior.products.items() for product in members}
-        resumed = receipt.recovery is not None or prior.recovery is not None
+        before = {(role, product.name): _compared(role, product) for role, members in prior.products.items() for product in members}
         differs = tuple(dict.fromkeys(
             product.name for role, members in receipt.products.items() for product in members
-            if before.get((role, product.name), product.recorded).sha256 != product.recorded.sha256
-            # A resumed Train's metrics bytes depend on its segments, not only its values ([issue:c2580f6]).
-            and not (resumed and role == "metrics")
+            if None not in (made := _compared(role, product), held := before.get((role, product.name), made))
+            and made != held
         ))
         if not differs or receipt.evidence is None or prior.evidence is None or (
             read_evidence_segment(self.store, receipt.evidence).code != read_evidence_segment(self.store, prior.evidence).code
@@ -843,6 +841,14 @@ class SuccessView:
         ):
             raise PublicationConflict(f"Attempt {attempt} moved during publication")
         self._committed.forget()
+
+
+def _compared(role: str, product: ReceiptProduct) -> str | None:
+    """The digest a remade output is compared by: for a Train's metrics, whose bytes follow where its checkpoints fell,
+    the head of its values, and none when it states no head; for any other output, its bytes'."""
+    if role == "metrics":
+        return product.values_sha256 if isinstance(product, Product) else None
+    return product.recorded.sha256
 
 
 def _clock(receipt: Success) -> int | None:

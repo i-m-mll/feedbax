@@ -5,7 +5,7 @@ import numpy as np
 from feedbax.persistence.array_container import ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
-from feedbax.persistence.train_metrics import MetricDelta, train_metric_product
+from feedbax.persistence.train_metrics import NO_METRIC_VALUES, MetricDelta, train_metric_product
 from feedbax.training.methods import MetricDescription
 
 _SEGMENTS = 20
@@ -20,7 +20,7 @@ _DESCRIPTIONS = (
 
 def _history(store, replicas):
     """Each metric's value at update u, replica r is u + r/10 (energy: times its band's 1, 2)."""
-    delta = MetricDelta(start=0, previous=None, inherited={}, descriptions=_DESCRIPTIONS)
+    delta = MetricDelta(start=0, previous=None, inherited={}, head=NO_METRIC_VALUES, descriptions=_DESCRIPTIONS)
     ref = None
     for segment in range(_SEGMENTS):
         start, end = segment * _PER_SEGMENT, (segment + 1) * _PER_SEGMENT
@@ -30,7 +30,7 @@ def _history(store, replicas):
             "grad_norm": value, "train_loss": value, "unrecorded": value,
         }, replicas=replicas)
         ref, _ = delta.checkpoint(store, end)
-    return train_metric_product(ref).content
+    return train_metric_product(store, ref).content
 
 
 def test_reading_one_metric_of_a_long_run_reads_only_that_metric_and_only_the_updates_asked_for(tmp_path, monkeypatch):
