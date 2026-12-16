@@ -4,7 +4,8 @@ CPU and memory are counted for each pytest process, for every process that inher
 `TAG_ENV`, which includes Hosts and job workers that leave the pytest process tree, and for every
 descendant of those, which includes children started with an environment that drops the tag. Each
 Host and Studio server a test not marked `real_process` or `timed` spawned is listed under the test's `servers`.
-Each test's spawned CPU is also split by `process_role`.
+Each test's spawned CPU is also split by `process_role`; a role that runs Python or JavaScript (`runtime`) is marked
+`runtime`, other than the xdist worker, which is the test process's own image between fork and exec.
 """
 
 from collections import Counter, defaultdict
@@ -41,6 +42,14 @@ def _starts_processes(item: pytest.Item) -> bool:
 
 
 XDIST_BOOTSTRAP = "import sys;exec(eval(sys.stdin.readline()))"
+XDIST_ROLE = "pytest worker"
+JAVASCRIPT_RUNTIMES = {"bun", "node"}
+
+
+def runtime(argv: list[str]) -> bool:
+    """Whether a process runs Python or JavaScript: its program is a Python interpreter, `bun` or `node`."""
+    program = Path(argv[0]).name if argv else ""
+    return program.lower().startswith("python") or program in JAVASCRIPT_RUNTIMES
 
 
 def process_role(argv: list[str]) -> str:
@@ -63,7 +72,7 @@ def process_role(argv: list[str]) -> str:
         if code == launcher.BOOTSTRAP and len(rest) >= 2:
             return f"job {rest[1]}"
         if code == XDIST_BOOTSTRAP:
-            return "pytest worker"
+            return XDIST_ROLE
         return f"{program} -c"
     scripts = [arg for arg in argv[1:] if not arg.startswith("-") and arg.endswith(".py")]
     return Path(scripts[0]).name if scripts else program
@@ -94,6 +103,7 @@ class TaggedProcesses:
         self.tracked: dict[int, psutil.Process] = {}
         self.cpu: dict[int, float] = {}
         self.roles: dict[int, str] = {}
+        self.runtime_roles: set[str] = set()
         self.ended_cpu: Counter[str] = Counter()
         self.ended: Counter[str] = Counter()
         self.seen = 0
@@ -149,7 +159,8 @@ class TaggedProcesses:
             for pid, process in list(self.tracked.items()):
                 try:
                     # Read every sample: a child forked moments ago may not have exec'd its command yet.
-                    role = process_role(process.cmdline())
+                    argv = process.cmdline()
+                    role = process_role(argv)
                     times = process.cpu_times()
                     memory += self.memory(pid)
                 except (psutil.Error, OSError):
@@ -162,6 +173,8 @@ class TaggedProcesses:
                 if self.test is not None and role in SERVER_ROLES and self.roles.get(pid) != role:
                     self.servers[self.test].append(role)
                 self.roles[pid] = role
+                if role != XDIST_ROLE and runtime(argv):
+                    self.runtime_roles.add(role)
                 self.cpu[pid] = times.user + times.system
             self.peak_memory = max(self.peak_memory, memory)
 
@@ -281,6 +294,9 @@ class SuiteProfiler:
         if call.when == "teardown" and self.test_start is not None:
             report = outcome.get_result()
             report.feedbax_cpu = Meter.between(self.test_start, self.meter.read())
+            for role, row in report.feedbax_cpu["spawned_by_role"].items():
+                if role in self.tagged.runtime_roles:
+                    row["runtime"] = True
             if servers := self.tagged.servers.pop(item.nodeid, None):
                 report.feedbax_servers = servers
             self.test_start = None
