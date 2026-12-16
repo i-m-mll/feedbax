@@ -309,7 +309,7 @@ def test_session_rehearses_saved_train_and_evaluate_after_controller_exit(host, 
         reconnected.poll()
         attempts = reconnected.host.jobs_snapshot(include_launch=True)["jobs"]
         receipts = {
-            row["id"]: ContentObjectRef.model_validate(row["outcome"]["store_success"]) for row in attempts
+            row["id"]: ContentObjectRef.model_validate(row["answer"]["receipt"]) for row in attempts
         }
         original = {key: source.get_object(ref) for key, ref in receipts.items()}
         (edge,) = attempts[1]["edges"]

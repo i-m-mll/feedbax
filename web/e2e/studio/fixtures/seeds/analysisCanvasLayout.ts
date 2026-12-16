@@ -39,3 +39,19 @@ export const analysisGesturesAnalyze = seed('analysis-gestures-analyze', {
 export const analysisChoicesAnalyze = seed('analysis-choices-analyze', {
   files: () => alignAndSummarize({ again: { ...align, label: 'Again', inputs: {} } }),
 });
+
+/** An Analysis that places `reach-frame`, which aligns then summarizes, as one element reading the states. */
+export const analysisCompositeAnalyze = seed('analysis-composite-analyze', {
+  files: () => [
+    rootDocument('reach-frame', analysisDocumentSchemaId, 'Reach frame', {
+      inputs: { states: { kind: 'dataset' } },
+      operations: { align, summarize },
+      outputs: { summary: { element: 'summarize', product: 'summary' } },
+    }),
+    rootDocument('analysis', analysisDocumentSchemaId, 'Analysis', {
+      inputs: { states: { kind: 'dataset' } },
+      operations: { frame: { base: { document: 'reach-frame' }, inputs: { states: { input: 'states' } } } },
+    }),
+    { kind: 'step' as const, id: 'analyze', step: { kind: 'analyze' as const, label: 'Analyze', base: { document: 'analysis' }, inputs: { states: { step: 'baseline' } } } },
+  ],
+});

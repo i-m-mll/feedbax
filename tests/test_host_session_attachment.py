@@ -69,7 +69,7 @@ def stop_daemon(client: HostClient, pid: int) -> None:
 
 
 def held_job(release: Path) -> Job:
-    return Job("held", "project", "request", Launch((sys.executable, "-c", held_until_released(release))))
+    return Job("held", "project", {"request": "kept"}, Launch((sys.executable, "-c", held_until_released(release))))
 
 
 @pytest.mark.real_process(
@@ -235,9 +235,9 @@ def test_close_requires_exact_acknowledgements_and_retains_evidence(tmp_path, mo
             """Run `operation` on the Host's writer thread, which alone uses its database connection."""
             return host.writer.submit(operation, *args, **kwargs).result()
 
-        def finish(row, outcome):
+        def finish(row, outcome, answers):
             with host.store.db:
-                host.store.finished(row, outcome)
+                host.store.finished(row, outcome, answers=answers)
 
         try:
             digest = "a" * 64
@@ -248,7 +248,7 @@ def test_close_requires_exact_acknowledgements_and_retains_evidence(tmp_path, mo
             assert row is not None
             # Supply the approved publication at the Store/Host boundary. The
             # managed worker's artifact verification is tested by its own suite.
-            written(finish, row, {"outcome": "succeeded", "store_success": ref})
+            written(finish, row, {"outcome": "succeeded"}, {next(iter(job.requests)): {"receipt": ref}})
             with pytest.raises(Refused) as busy:
                 await call("claim_session_close")
             assert busy.value.refusals[0].code == "session_busy"
@@ -262,7 +262,7 @@ def test_close_requires_exact_acknowledgements_and_retains_evidence(tmp_path, mo
             persisted = SessionFence.load(root)
             assert persisted is not None and persisted.state.collections == {job.id: digest}
 
-            queued = Job("queued", "project", "later", job.launch)
+            queued = Job("queued", "project", {"later": "kept"}, job.launch)
             await call("admit", token="later", items=[asdict(AdmissionItem("key", queued))], record={})
             monkeypatch.setattr("feedbax.host.session.time", SimpleNamespace(time=lambda: expires_at))
             written(host._tick)
@@ -315,7 +315,7 @@ def main(args):
     assert type(pid) is int
     try:
         launch = Launch((sys.executable,), cwd=str(tmp_path), warm_entrypoint="delayed_worker:main")
-        job = Job("delayed", "project", "request", launch)
+        job = Job("delayed", "project", {"request": "kept"}, launch)
         client.admit("token", [AdmissionItem("key", job)], record={})
         wait_until(lambda: client.jobs(job_id=job.id)[0]["state"] == "assigned")
         wait_until(lambda: time.time() >= expires_at)  # real clock: the session's 4 s have passed

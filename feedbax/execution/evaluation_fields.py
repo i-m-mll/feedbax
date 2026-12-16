@@ -320,7 +320,10 @@ def declare_evaluation_fields(
 
     def typed(key: str, dims: tuple[str, ...], type_: ValueType, label: str, *, list_count: int | None = None) -> None:
         shape = type_.shape if list_count is None else (list_count, *type_.shape)
-        simple(key, _axes(key, shape, dims), value_dtype(type_), label, canonical_unit(type_.dimensions), shape)
+        add(key, FieldDescriptor(
+            dims=_axes(key, shape, dims), dtype=value_dtype(type_), label=label,
+            units=canonical_unit(type_.dimensions), space=type_.space,
+        ), shape=shape)
 
     for key, label in (("epoch_start", "Epoch start"), ("epoch_end", "Epoch end"), ("epoch_outcome", "Epoch outcome")):
         simple(key, (*trial, "epoch"), "int", label)
@@ -440,8 +443,12 @@ def declare_evaluation_fields(
         coordinates["xy"] = XY
         names["xy"] = XY_NAMES
         axis_values["xy"] = tuple(XY_NAMES)
+    element_sizes = {
+        dim: size for key, shape in shapes.items() if shape
+        for dim, size in zip(variables[key].dims[-len(shape):], shape, strict=True)
+    }
     port = DatasetPort(schema_ids=(schema,), variables=variables, coordinates=coordinates,
-                       singleton_dimensions=("condition",))
+                       singleton_dimensions=("condition",), element_sizes=element_sizes)
     source = documented_task.id if documented_task is not None else type(task).__name__
     return EvaluationFields(
         with_coordinate_value_labels(port, names), stored, clock, source, KeptSize(field_sizes),

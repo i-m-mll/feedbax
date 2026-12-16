@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 import threading
 
+from feedbax.host.job_requests import sole_request
 from feedbax.persistence.liveness import Days
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
@@ -38,6 +39,7 @@ from feedbax.persistence.store_damage import (
 )
 from scripts.proofs.effective_binding_witness import document_product, report_request
 from tests.support.store_walk import held, store_gaps
+from tests.support.host_rows import job_rows
 
 _OUTPUT = frozenset({"output"})
 """The one output of every result here."""
@@ -494,24 +496,33 @@ def test_release_is_refused_while_a_job_that_may_still_run_reads_the_output(tmp_
     pinned = _kept_producer(store, "pinned", "pinned-01", gain=3.0)
     idle = _kept_producer(store, "idle", "idle-01", gain=4.0)
     requests = [result.receipt.request.id for result in (producer, pinned, idle)]
-    own = idle.receipt.request.model_dump(mode="json")
     host = Store(tmp_path / "host.sqlite")
 
     def job(job_id, request, state, *, retained=None, outcome=None):
-        launch = {"warm_entrypoint": LIGHT_ENTRYPOINT, "payload": {"request": own, "retained": retained or {}}}
+        stored = {result.receipt.request.id: result.receipt.request for result in (producer, idle)}.get(request) or store_request(
+            store, encode_request(report_request(job_id), {}),
+        )
+        stored = stored.model_dump(mode="json")
+        request = stored["id"] if request is None else request
+        launch = {"warm_entrypoint": LIGHT_ENTRYPOINT, "payload": {
+            "operations": [{"request": stored, "produces": {}}], "retained": retained or {},
+        }}
         return (job_id, "p", request, json.dumps(launch), "light", json.dumps({"label": f"Gain · {job_id}"}), state,
                 store.read_store_id(), None if outcome is None else json.dumps(outcome))
 
     with host.db:
-        host.db.executemany(
-            "INSERT INTO jobs(id, project, request, launch, slot, data, state, store_id, outcome) VALUES (?,?,?,?,?,?,?,?,?)",
+        job_rows(host.db).executemany("INSERT INTO job_rows(id, project, request, launch, slot, data, state, store_id, outcome) VALUES (?,?,?,?,?,?,?,?,?)",
             [
-                job("producer-01", requests[0], "succeeded", outcome={"store_success": producer.ref.model_dump(mode="json")}),
+                job("producer-01", requests[0], "succeeded"),
                 job("idle-01", requests[2], "succeeded"),
-                job("reading", "analyze:" + "1" * 64, state),
-                job("pinning", "analyze:" + "2" * 64, "queued", retained={requests[1]: pinned.ref.model_dump(mode="json")}),
-                job("done", "analyze:" + "3" * 64, "succeeded"),
+                job("reading", None, state),
+                job("pinning", None, "queued", retained={requests[1]: pinned.ref.model_dump(mode="json")}),
+                job("done", None, "succeeded"),
             ],
+        )
+        host.db.execute(
+            "UPDATE job_requests SET outcome=? WHERE job='producer-01'",
+            (json.dumps({"receipt": producer.ref.model_dump(mode="json")}),),
         )
         host.db.executemany(
             "INSERT INTO edges(job, parent, publication, satisfied) VALUES (?, ?, '', 1)",
@@ -519,7 +530,7 @@ def test_release_is_refused_while_a_job_that_may_still_run_reads_the_output(tmp_
         )
         for reader in ("reading", "pinning"):
             row = host.get(reader)
-            record_reads(host.db, reader, row["request"], json.loads(row["launch"]))
+            record_reads(host.db, reader, sole_request(row), json.loads(row["launch"]))
     planned = plan_release(
         store, Selection(selectors=("test",), attempts=(), releases=dict.fromkeys(requests, Released(None, _OUTPUT))),
         bindings=bindings(host.db, store.read_store_id()),

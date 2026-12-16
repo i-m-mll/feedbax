@@ -24,7 +24,7 @@ from feedbax.contracts.table_document import TableDocument
 from feedbax.dataset import Dataset, Variable
 from feedbax.dataset_sweep import dataset_entries, stack_dataset_members
 from feedbax.host.delivery import Delivery, Pinned, delivering
-from feedbax.host.light_jobs import LightDelivery
+from feedbax.host.light_jobs import LightDelivery, LightOperation
 from feedbax.host.light_worker import main
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import publish_dataset
@@ -282,11 +282,13 @@ def _table_of_two_sizes(tmp_path, *, gone: str | None = None) -> dict:
     table = TableDocument.model_validate({"dataset": "data", "rows": ["member"], "columns": [{"value": "response"}]})
     delivery = LightDelivery(
         project_id="fixture", manifest_root=store.root,
-        request=store_request(store, encode_request(RenderRequestSpec(document=table), {"data": tuple(members)})),
-        input_names={"data": DatasetInputNames(
-            members={"short": "Short test row", "long": "Long test row"}, fields={"response": "Test response"},
-        )},
-        produces={"table": True},
+        operations=(LightOperation(
+            request=store_request(store, encode_request(RenderRequestSpec(document=table), {"data": tuple(members)})),
+            input_names={"data": DatasetInputNames(
+                members={"short": "Short test row", "long": "Long test row"}, fields={"response": "Test response"},
+            )},
+            produces={"table": True},
+        ),),
     )
     payload, bindings, log = (tmp_path / name for name in ("delivery.json", "bindings.json", "events.jsonl"))
     payload.write_text(delivery.model_dump_json())

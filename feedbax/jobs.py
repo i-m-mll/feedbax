@@ -78,6 +78,7 @@ from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.validation_placement import ValidationPlacement
 from feedbax.feeds import Cursor, ReadAgain
 from feedbax.host import Admission, AdmissionItem, Edge, HostClient, Job, Launch
+from feedbax.host.job_requests import sole_request
 from feedbax.host.live_evaluate import DELEGATION_EVENT
 from feedbax.host.plan_history import plan_run_key
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIVE_STATES, JsonObject, LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, ReusePolicy
@@ -710,7 +711,7 @@ class PlanJobReader:
                 request_id=request_id, revision=job["data"].get("revision"),
                 target=attempt_target(job["data"].get("target")), allowed_actions=_allowed_actions(job),
                 guard=_guard_violation(job),
-                differs=tuple((job.get("outcome") or {}).get("differs", ())) if succeeded else (),
+                differs=tuple((job.get("answer") or {}).get("differs", ())) if succeeded else (),
                 trash=failure if isinstance(failure, ObjectInTrash) else None,
                 detail=ResultDetail(view, standing.ref) if evaluated else None,
                 shown=ShownResult(job["id"], partial(project, job, True, True)) if succeeded and intact and (
@@ -1296,12 +1297,14 @@ class JobService(PlanJobReader):
         self, project: str, plan: ProjectPlan, build: SharedBuild, node: PlannedRun | PlannedElement,
         candidate: _Candidate,
     ) -> Job:
-        from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery, light_outputs, validate_light_request
+        from feedbax.host.light_jobs import (
+            AdmittedDeclaration, LightDelivery, LightOperation, light_produces, validate_light_request,
+        )
 
         raw = plan.requests[node.request_id]
         try:
             decoded, _ = build.request(node.request_id, raw)
-            role, operation = validate_light_request(
+            outputs, operation = validate_light_request(
                 decoded, registry=self.registries, read_document=build.document_input,
             )
         except (ValueError, KeyError) as error:
@@ -1312,15 +1315,14 @@ class JobService(PlanJobReader):
                 build.store_request(item.product.request.id, plan.requests[item.product.request.id])
         store = build.store
         payload = LightDelivery.model_validate(candidate.fields() | dict(
-            input_names=dict(node.input_names) if isinstance(node, PlannedElement) else {},
             project_id=project, manifest_root=Path(store.root),
-            request=build.store_request(node.request_id, raw),
-            declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
-            items=_read_items(node),
-            produces={
-                name: (Custody.KEPT if candidate.keep or name != role else Custody.NOT_KEPT).stored
-                for name in light_outputs(role, operation.value.definition if operation is not None else None)
-            },
+            operations=(LightOperation(
+                request=build.store_request(node.request_id, raw),
+                declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
+                input_names=dict(node.input_names) if isinstance(node, PlannedElement) else {},
+                items=_read_items(node),
+                produces=light_produces(decoded, outputs, candidate.keep),
+            ),),
         ))
         profile = self._light_worker
         slot = "light"
@@ -1331,7 +1333,7 @@ class JobService(PlanJobReader):
                 slot = "compute"
         launch = replace(profile, payload=payload.model_dump(mode="json"))
         return Job(
-            id=candidate.id, project=project, request=node.request_id, launch=launch, slot=slot,
+            id=candidate.id, project=project, requests={node.request_id: "kept"}, launch=launch, slot=slot,
             data={"manifest_root": str(store.root), "runtime": launch.argv[0]},
         )
 
@@ -1405,7 +1407,7 @@ class JobService(PlanJobReader):
             qualification = self._live_validation_qualifications.get((subject.request_id, run.request_id))
             if qualification is not None:
                 data["validation_qualification"] = qualification.model_dump(mode="json")
-        return Job(id=candidate.id, project=project, request=run.request_id, launch=launch, data=data)
+        return Job(id=candidate.id, project=project, requests={run.request_id: "kept"}, launch=launch, data=data)
 
     def _train_job(
         self, project: str, plan: ProjectPlan, run: PlannedRun, build: SharedBuild,
@@ -1645,7 +1647,7 @@ class JobService(PlanJobReader):
             job=Job(
                 id=uuid4().hex,
                 project=project,
-                request=request_id,
+                requests={request_id: "kept"},
                 launch=launch,
                 data=data | {"manifest_root": str(root), "runtime": launch.argv[0]},
             ),
@@ -2201,7 +2203,7 @@ class JobService(PlanJobReader):
                 if isinstance(placement, SessionTarget) and self.host.session_id != str(placement.session_id):
                     placement = LOCAL_TARGET
         job = Job(
-            id=uuid4().hex, project=run.project, request=request, launch=launch,
+            id=uuid4().hex, project=run.project, requests={request: "kept"}, launch=launch,
             continues=job_id if row is not None else None,
             data=run.data | {"manifest_root": str(root), "runtime": launch.argv[0]} | predecessor_data(over),
         )
@@ -2308,7 +2310,7 @@ class JobService(PlanJobReader):
         }
         activity = self._activity_results([rows[job_id] for job_id in activity_events])
         return ActivityPage(
-            cursor=host_cursor(page["cursor"]), requests=frozenset(event["request"] for event in page["events"]),
+            cursor=host_cursor(page["cursor"]), requests=frozenset(request for event in page["events"] for request in event["requests"]),
             entries=tuple(
                 ActivityEntry(
                     event,
@@ -3300,13 +3302,13 @@ def _project_event(
     if kind == "result":
         data = {
             key: value for key, value in data.items()
-            if key not in {"completion", "model_product", "store_success", "store_publication_error"}
+            if key not in {"completion", "model_product", "requests", "store_publication_error"}
         }
     return StudioJobEvent(
         cursor=event["cursor"],
         job_id=event["job_id"],
         project_id=event["project"],
-        request_id=event["request"],
+        request_id=sole_request({"id": event["job_id"], "requests": event["requests"]}),
         kind=kind if detail else "activity",
         data=data,
         activity=activity,
@@ -3389,7 +3391,7 @@ def attempt_evidence(attempt: Mapping[str, Any], *, project: str) -> tuple[str, 
     )):
         raise JobConflict("Collection requires an exact Jobs observation.")
     if state == "succeeded" and kind in {"train", "evaluate"}:
-        return kind, state, ContentObjectRef.model_validate(outcome.get("store_success"))
+        return kind, state, ContentObjectRef.model_validate((attempt.get("answer") or {}).get("receipt"))
     if kind == "train" and state != "succeeded" and attempt.get("train_entry") is not None:
         return kind, state, ContentObjectRef.model_validate(attempt["train_entry"])
     raise JobConflict("Only a successful Train or Evaluate, or a Train with a published checkpoint, can be collected.")

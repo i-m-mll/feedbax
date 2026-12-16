@@ -19,6 +19,7 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import RequestObject
 from feedbax.contracts.job_bindings import JobBinding
 from feedbax.contracts.job_inputs import EdgeRow, JobInputs, decode, kind_of
+from feedbax.host.job_requests import operation_of, requests_column, sole_request
 from feedbax.host.protocol import LIGHT_ENTRYPOINT
 
 DISMISSED_PREFIX = "activity/seen/"
@@ -57,21 +58,21 @@ def forget_superseded(db: sqlite3.Connection, store_id: str, request: str) -> No
     attempt, which reads what it read."""
     db.execute(
         f"""DELETE FROM job_reads WHERE job IN (
-            SELECT earlier.id FROM jobs earlier
-            WHERE earlier.store_id = ? AND earlier.request = ? AND earlier.state NOT IN {LIVE} AND EXISTS (
-                SELECT 1 FROM jobs later
-                WHERE later.store_id = earlier.store_id AND later.request = earlier.request AND later.seq > earlier.seq
+            SELECT earlier.id FROM job_requests asked INDEXED BY job_requests_by_request CROSS JOIN jobs earlier ON earlier.id = asked.job
+            WHERE asked.request = ?1 AND earlier.store_id = ?2 AND earlier.state NOT IN {LIVE} AND EXISTS (
+                SELECT 1 FROM job_requests other INDEXED BY job_requests_by_request CROSS JOIN jobs later ON later.id = other.job
+                WHERE other.request = ?1 AND later.store_id = earlier.store_id AND later.seq > earlier.seq
             )
         )""",
-        (store_id, request),
+        (request, store_id),
     )
 
 
 _EDGES = """SELECT edges.job, edges.parent, producer.request, edges.authenticated_completion,
        CASE WHEN edges.satisfied THEN edges.binding END, producer.outcome
-    FROM edges JOIN jobs producer ON producer.id = edges.parent"""
-"""SQL: each edge of a job, with its producer's request and outcome, and the binding the Host wrote once it was
-satisfied."""
+    FROM edges JOIN job_requests producer ON producer.job = edges.parent"""
+"""SQL: each edge of a job, with each request its producer answers and that request's outcome, and the binding the
+Host wrote once it was satisfied."""
 
 
 def _edge_row(parent: str, producer: str, completion: int, binding: str | None) -> EdgeRow:
@@ -103,10 +104,10 @@ def bindings(db: sqlite3.Connection, store_id: str) -> list[JobBinding]:
     marked, and a Train it stopped resumes from the plan and the Store. Two statements, whose rows are those jobs and
     their edges."""
     jobs = db.execute(
-        f"""SELECT job.id, job.request, job.state, json_extract(job.data, '$.label'), job.launch, job.seq
+        f"""SELECT job.id, {requests_column("job.id")}, job.state, json_extract(job.data, '$.label'), job.launch, job.seq
             FROM jobs job WHERE job.store_id = ? AND job.state IN {LIVE} AND NOT job.before_conversion
             UNION
-            SELECT job.id, job.request, job.state, json_extract(job.data, '$.label'), job.launch, job.seq
+            SELECT job.id, {requests_column("job.id")}, job.state, json_extract(job.data, '$.label'), job.launch, job.seq
             FROM jobs job WHERE job.id IN (SELECT job FROM job_reads WHERE store_id = ?) AND NOT job.before_conversion
             ORDER BY 6""",
         (store_id, store_id),
@@ -118,10 +119,11 @@ def bindings(db: sqlite3.Connection, store_id: str) -> list[JobBinding]:
         (json.dumps(sorted(edges)),),
     ):
         edges[job].append(_edge_row(parent, producer, completion, binding))
-        if outcome is not None and (receipt := json.loads(outcome).get("store_success")) is not None:
+        if outcome is not None and (receipt := json.loads(outcome).get("receipt")) is not None:
             succeeded[job].append(ContentObjectRef.model_validate(receipt))
     found = []
-    for job, request, state, label, launch, _ in jobs:
+    for job, requests, state, label, launch, _ in jobs:
+        request = sole_request({"id": job, "requests": requests})
         launch = json.loads(launch)
         decoded = job_inputs(request, launch, edges[job])
         holds = decoded.holds
@@ -142,4 +144,4 @@ def _request(request: str, payload: dict[str, Any]) -> RequestObject:
     """The job's own request object: a Train's with its documents, an Evaluate's, or a light job's."""
     if (bound := payload.get("canonical_request")) is not None:
         return RequestObject(id=request, object=bound["request"], documents=bound.get("documents", ()))
-    return RequestObject.model_validate(payload["request"])
+    return RequestObject.model_validate(operation_of(payload, request)["request"])

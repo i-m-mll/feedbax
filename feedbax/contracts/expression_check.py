@@ -217,10 +217,11 @@ def infer_constant_type(
     tree: Expression, functions: FunctionRegistry, *, path: NodePath = (),
 ) -> ValueType | tuple[Problem, ...]:
     """Infer the type of a run-level constant without imposing a destination's type."""
-    site = Site(expected=ValueType(base=ValueBase.REAL), finest=Level.RUN, structural=True)
-    run, _, _ = _checker(site, functions, path)
-    result = run(tree, match_expected=False)
+    result = check(tree, CONSTANT_SITE, functions, path=path)
     return result.root.type if isinstance(result, Checked) else result
+
+
+CONSTANT_SITE = Site(finest=Level.RUN, structural=True)
 
 
 def _checker(
@@ -304,7 +305,14 @@ def _checker(
                 bool: ValueBase.BOOLEAN,
                 int: ValueBase.INTEGER,
                 float: ValueBase.REAL,
+                str: ValueBase.TEXT,
             }[type(node.value)]
+            if base == ValueBase.TEXT and not site.analysis:
+                problem(
+                    node, ProblemCode.TYPE_MISMATCH,
+                    "Text is read only in a Compute's formula. A name is written in single quotes.", at,
+                )
+                return None
             if node.unit is not None and (node.unit not in UNITS or base == ValueBase.BOOLEAN):
                 problem(node, ProblemCode.UNIT_MISMATCH, f"Invalid literal unit {node.unit!r}.", at)
                 return None
@@ -316,7 +324,7 @@ def _checker(
                 UNITS[node.unit].dimensions
                 if node.unit is not None
                 else dimension
-                if dimension is not None and base != ValueBase.BOOLEAN
+                if dimension is not None and base not in (ValueBase.BOOLEAN, ValueBase.TEXT)
                 else DIMENSIONLESS
             )
             value = TypedNode(ValueType(base=base, dimensions=unit), Level.RUN)
@@ -361,6 +369,9 @@ def _checker(
                     "A structural field takes Value, Sweep, Formula.",
                     at,
                 )
+                return None
+            if info.analysis and not site.analysis:
+                problem(node, ProblemCode.STRUCTURE, f"{key} is read only in a Compute's formula.", at)
                 return None
             if isinstance(node, DrawValue) != (info.display_class == FunctionClass.DRAW):
                 problem(node, ProblemCode.STRUCTURE, f"{key!r} has the wrong expression form.", at)
@@ -461,6 +472,12 @@ def _checker(
                 return None
             arguments = tuple(item for item in positional if item is not None)
             keywords = {name: item for name, item in named.items() if item is not None}
+            if key not in ("eq", "ne") and (text := next(
+                (i for i, item in enumerate(arguments) if item.type.base == ValueBase.TEXT), None,
+            )) is not None:
+                problem(node.args[text], ProblemCode.TYPE_MISMATCH, "Text is only compared, with == or !=.",
+                        (*at, "args", text))
+                return None
             member_count = sum(item.sequence.count if item.sequence is not None else 1 for item in arguments)
             if isinstance(node, DrawValue) and node.weights is not None and (
                 key != "choice" or len(node.weights) != member_count or not any(node.weights)
@@ -478,6 +495,10 @@ def _checker(
             if isinstance(inferred, SignatureError):
                 problem(node, inferred.code, inferred.reason, (*at, *inferred.path))
                 return None
+            if not node.args and dimension is not None and function.result_dimensions is not None \
+                    and function.result_dimensions(()) is None:
+                # A constant with no unit of its own, such as NaN, takes the unit of the value beside it.
+                inferred = inferred.model_copy(update={"dimensions": dimension})
             if key == "vector" and inferred.shape[0] != member_count:
                 inferred = inferred.model_copy(update={"shape": (member_count, *inferred.shape[1:])})
             if key == "index" and (indices := arguments[1].sequence) is not None:
@@ -533,18 +554,18 @@ def _checker(
             checked[at[len(path) :]] = typed
         return typed
 
-    def run(tree: Expression, *, collect: bool = True, match_expected: bool = True) -> Checked | tuple[Problem, ...]:
+    def run(tree: Expression, *, collect: bool = True) -> Checked | tuple[Problem, ...]:
         nonlocal record
         record = collect
         problems.clear()
-        expected = site.expected if match_expected else None
+        expected = site.expected
         root = visit(tree, path, expected.dimensions if expected else None, expected.base if expected else None)
         if root is not None:
             if expected is not None and not expected.accepts_shape_and_base(root.type):
                 problem(
                     tree,
                     ProblemCode.TYPE_MISMATCH,
-                    f"Expected {site.expected.base} {site.expected.shape}.",
+                    f"Expected {expected.base} {expected.shape}.",
                     path,
                 )
             elif expected is not None and root.type.dimensions != expected.dimensions:
@@ -558,7 +579,7 @@ def _checker(
                 problem(
                     tree,
                     ProblemCode.TYPE_MISMATCH,
-                    f"Expected {site.expected.space} space, got {root.type.space} space.",
+                    f"Expected {expected.space} space, got {root.type.space} space.",
                     path,
                 )
             if root.level > site.finest:

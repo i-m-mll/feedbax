@@ -18,7 +18,7 @@ from typing import Any
 
 from packaging.utils import canonicalize_name
 
-from .declarations import CallableDeclaration, DistributionSource, callable_declaration
+from .declarations import Declaration, DistributionSource, callable_declaration
 
 PLUGIN_ENTRY_POINT_GROUP = "feedbax.plugins"
 importing_declarations = ContextVar("importing_declarations", default=False)
@@ -45,7 +45,7 @@ class PackageDeclarations:
 
     source: DistributionSource
     classes: tuple[type, ...]
-    functions: tuple[tuple[Any, CallableDeclaration], ...]
+    functions: tuple[tuple[Any, Declaration], ...]
 
     def subclasses[T](self, base: type[T], *excluded: type) -> tuple[type[T], ...]:
         return tuple(

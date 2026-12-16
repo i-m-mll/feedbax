@@ -958,7 +958,7 @@ class ResultView(SuccessView):
         kind = job["request"].partition(":")[0]
         try:
             outcome = job["outcome"]
-            ref = ContentObjectRef.model_validate(outcome["store_success"])
+            ref = ContentObjectRef.model_validate(job["answer"]["receipt"])
             standing = self.standing(job["request"], ref)
             if isinstance(standing, UNREAD):
                 return standing

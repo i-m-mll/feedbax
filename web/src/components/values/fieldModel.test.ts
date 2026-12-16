@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { StudioFieldFunction } from '@/generated/studioContracts';
-import { completions, parameterLabel, valueKind, type FieldModel } from './fieldModel';
+import { completions, nameText, parameterLabel, valueKind, type FieldModel } from './fieldModel';
 
 const model = {
   names: [{ id: 'speed', name: 'speed', type: { base: 'real', dimensions: {} } }],
@@ -41,4 +41,11 @@ it('labels a variadic call\'s fixed arguments by their parameters and the rest b
   } satisfies StudioFieldFunction;
   expect([0, 1, 2].map((index) => parameterLabel(choice, index))).toEqual(['Probabilities', 'Option', 'Option']);
   expect(() => parameterLabel({ ...choice, variadic_parameter: null }, 1)).toThrow();
+});
+
+it('writes a name that is not an identifier in single quotes, since double quotes write text', () => {
+  expect(nameText('speed')).toBe('speed');
+  expect(nameText('cell:unit')).toBe("'cell:unit'");
+  expect(nameText('nan')).toBe("'nan'");
+  expect(nameText("it's a\\b")).toBe("'it\\'s a\\\\b'");
 });

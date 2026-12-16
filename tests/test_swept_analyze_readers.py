@@ -134,7 +134,7 @@ def test_a_swept_analyze_reader_summarizes_the_values_of_the_unswept_one(inline_
         (element,) = _summaries(review.plan)
         (job,) = (job for job in jobs if job["request"] == element.request_id)
         store = ImmutableArtifactBlobProvider(projects / name / "results")
-        receipt = SuccessView(store).read_success(ContentObjectRef.model_validate(job["outcome"]["store_success"])).receipt
+        receipt = SuccessView(store).read_success(ContentObjectRef.model_validate(job["answer"]["receipt"])).receipt
         with open_stored_dataset(store, dataset_member(receipt.products["summary"][0])) as data:
             descriptor = data.descriptor
             assert descriptor.coords["model"].dims == descriptor.coords["mass"].dims == ("member",)

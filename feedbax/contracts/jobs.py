@@ -81,6 +81,40 @@ type JobFailure = Annotated[JobDefect | AnyRefusal, Field(union_mode="left_to_ri
 """Why a job ended without its result: a declared refusal, or a defect."""
 
 
+class HeldOutput(StrictModel):
+    """An output a job made and the Store does not keep, which the Host holds from the job's scratch."""
+
+    role: str
+    name: str
+    sha256: str
+    size: int
+
+
+class Answered(StrictModel):
+    """A request the job answered: the receipt its worker wrote to the Store, the outputs of it that the Host holds,
+    and the outputs it made again with other bytes than the result it superseded."""
+
+    receipt: ContentObjectRef | None = None
+    held: tuple[HeldOutput, ...] = ()
+    differs: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _made_something(self) -> Answered:
+        if self.receipt is None and not self.held:
+            raise ValueError("An answered request has a receipt or held outputs.")
+        return self
+
+
+class Unanswered(StrictModel):
+    """A request the job did not answer, and why: a refusal or a defect, as a job's own failure is stated."""
+
+    error: JobFailure
+
+
+type RequestOutcome = Answered | Unanswered
+"""What a job's worker reports of one request it was delivered."""
+
+
 def job_defect(error: BaseException, during: str) -> dict:
     """A worker's failure for ``error``, a defect: its traceback goes to standard error, the job's log, under a new
     ref, which is all the failure records."""

@@ -80,7 +80,7 @@ def _run_analysis(raw, request, bundle, tmp_path, monkeypatch):
     assert all(job["state"] == "succeeded" for job in jobs), [job["outcome"] for job in jobs]
     store = ImmutableArtifactBlobProvider(projects / "driven" / "results")
     (analyzed,) = [job for job in jobs if not job["request"].startswith("train:")]
-    return store, SuccessView(store).read_success(ContentObjectRef.model_validate(analyzed["outcome"]["store_success"])).receipt
+    return store, SuccessView(store).read_success(ContentObjectRef.model_validate(analyzed["answer"]["receipt"])).receipt
 
 
 def _rerun_on_initial_model(receipt, store, operation, settings):
@@ -91,11 +91,11 @@ def _rerun_on_initial_model(receipt, store, operation, settings):
     store.store_object(data)
     registry = application_registries()
     with jax.enable_x64(False):
-        return run_operation(
+        return next(iter(run_operation(
             registry.operations.resolve(operation), settings,
             receipt.inputs | {"model": (BoundMember(key="model", content=content),)}, {},
             registry=registry, artifacts=store,
-        )
+        ).values()))
 
 
 def test_analyze_drives_an_input_of_a_trained_checkpoint(request, driven_probe_bundle, tmp_path, monkeypatch):

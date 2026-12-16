@@ -22,7 +22,7 @@ _ROUND = pytest.mark.real_process(
 
 
 def _product(store, row, role):
-    ref = ContentObjectRef.model_validate(row["outcome"]["store_success"])
+    ref = ContentObjectRef.model_validate(row["answer"]["receipt"])
     receipt = SuccessView(store).read_success(ref).receipt
     (product,) = receipt.products[role]
     return receipt, product

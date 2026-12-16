@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 
 from feedbax.contracts.live_evaluate import LiveEvaluationObservation, LiveEvaluationPoint, ScoredEvaluationPoint
+from feedbax.host.job_requests import JOB, requests_column, sole_request
 from feedbax.persistence.checkpoint_selection import CheckpointSelection, verify_selected_publication
 from feedbax.persistence.outputs import launch_checkpoint
 from feedbax.persistence.completion import CompletionFileError
@@ -23,7 +24,7 @@ DELEGATION_EVENT = "evaluation_delegated"
 
 def assigned_evaluation(db: sqlite3.Connection, producer: sqlite3.Row, delivery: int) -> sqlite3.Row | None:
     return db.execute(
-        """SELECT j.* FROM live_evaluations d JOIN jobs j ON j.id=d.evaluation
+        f"""SELECT j.*, {requests_column("j.id")} FROM live_evaluations d JOIN jobs j ON j.id=d.evaluation
            WHERE d.producer=? AND d.delivery=?""",
         (producer["id"], delivery),
     ).fetchone()
@@ -38,14 +39,14 @@ def choose_evaluation(db: sqlite3.Connection, producer: sqlite3.Row) -> sqlite3.
     ).fetchone()
     if previous is None:
         return db.execute(
-            """SELECT j.* FROM edges e JOIN jobs j ON j.id=e.job
+            f"""SELECT j.*, {requests_column("j.id")} FROM edges e JOIN jobs j ON j.id=e.job
                WHERE e.parent=? AND e.authenticated_completion AND NOT e.satisfied AND j.state='queued'
                AND json_extract(j.data,'$.placement')='live'
                AND NOT EXISTS (SELECT 1 FROM live_evaluations d WHERE d.evaluation=j.id)
                ORDER BY j.seq LIMIT 1""",
             (producer["id"],),
         ).fetchone()
-    owner = db.execute("SELECT * FROM jobs WHERE id=? AND state='queued'", (previous["evaluation"],)).fetchone()
+    owner = db.execute(f"SELECT {JOB} FROM jobs WHERE id=? AND state='queued'", (previous["evaluation"],)).fetchone()
     if owner is None:
         return None
     if previous["producer"] == producer["id"]:
@@ -73,7 +74,7 @@ def choose_evaluation(db: sqlite3.Connection, producer: sqlite3.Row) -> sqlite3.
 
 def pinned_tip(db: sqlite3.Connection, evaluation: str) -> sqlite3.Row | None:
     return db.execute(
-        """SELECT j.* FROM live_evaluations d JOIN jobs j ON j.id=d.producer
+        f"""SELECT j.*, {requests_column("j.id")} FROM live_evaluations d JOIN jobs j ON j.id=d.producer
            WHERE d.evaluation=? ORDER BY j.seq DESC, d.delivery DESC LIMIT 1""",
         (evaluation,),
     ).fetchone()
@@ -84,7 +85,7 @@ def authenticate_point(
 ) -> tuple[LiveEvaluationPoint, int]:
     point = LiveEvaluationPoint.model_validate(data)
     update = point.checkpoint.completed_updates
-    reader = launch_checkpoint(owner["request"], json.loads(owner["launch"])["payload"])
+    reader = launch_checkpoint(sole_request(owner), json.loads(owner["launch"])["payload"])
     selection = CheckpointSelection.of(reader[1]) if reader is not None else None
     if selection is None or update not in selection.coordinates or point.checkpoint.run_id != producer["id"]:
         raise CompletionFileError("Live Evaluate point differs from its assignment.")
@@ -98,7 +99,7 @@ def authenticate_point(
     root = Path(json.loads(owner["launch"])["payload"]["manifest_root"])
     product = verify_selected_publication(
         json.loads(publication["data"]), attempt=producer["id"],
-        request=producer["request"], root=root, binding_sha256=publication["binding_sha256"],
+        request=sole_request(producer), root=root, binding_sha256=publication["binding_sha256"],
     )
     if product["checkpoint"] != point.checkpoint.model_dump(mode="json"):
         raise CompletionFileError("Live Evaluate point differs from its exact checkpoint.")

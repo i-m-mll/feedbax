@@ -952,6 +952,28 @@ def test_until_signal_window_refuses_only_runtime_boundaries(functions):
     assert "only known after Until" in problem.reason
 
 
+@pytest.mark.parametrize(("text", "refused", "reason"), [
+    ('where(1 == "slow", 1, 0)', ("args", 0, "args", 1), "A name is written in single quotes."),
+    ("where(true, 1, nan)", ("args", 2), "nan is read only in a Compute's formula."),
+    ("where(isnan(1.5), 1, 0)", ("args", 0), "isnan is read only in a Compute's formula."),
+])
+def test_text_and_nan_are_refused_in_a_task_formula(functions, text, refused, reason):
+    """Caught: a Task traces a text comparison or a NaN that only a Compute's arrays can hold."""
+    task = TaskDocument(
+        id="refused", variables=(),
+        epochs=(Epoch(id="start", name="start", end=Length(length=expression("2 st"))),),
+        signals=(Signal(
+            id="level", name="level", type=REAL,
+            cells=(Cell(id="always", first_epoch="start", last_epoch="start", value=expression(text)),),
+        ),),
+    )
+    result = compile_task(task, functions, model=PORTLESS)
+    assert isinstance(result, tuple)
+    (problem,) = result
+    assert problem.path == ("signals", "level", "cells", "always", "value", *refused)
+    assert reason in problem.reason
+
+
 def test_formulas_per_step_read_t(functions):
     """Caught: ``t`` is missing from a formula evaluated per step, or counts from the wrong start: the trial's in a
     variable, the epoch's in a signal, the window's in a term."""

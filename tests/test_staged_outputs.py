@@ -5,6 +5,7 @@ from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT
 from feedbax.host.store import Store, dump
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.evidence import stage_outputs
+from tests.support.host_rows import job_rows
 
 
 def _named(store: ImmutableArtifactBlobProvider) -> set[str]:
@@ -37,8 +38,7 @@ def test_a_job_that_ends_without_success_releases_what_it_staged_and_unlinks_not
             stage_outputs(store, live_point_scope(job, "tx-1"), staged[f"{job} point"])
     with host.db:
         for job, entrypoint in (("light", LIGHT_ENTRYPOINT), ("evaluate", EVALUATE_ENTRYPOINT)):
-            host.db.execute(
-                """INSERT INTO jobs(id,project,request,launch,slot,data,state,delivery)
+            job_rows(host.db).execute("""INSERT INTO job_rows(id,project,request,launch,slot,data,state,delivery)
                    VALUES (?, 'project', ?, ?, 'compute', '{}', 'running', 1)""",
                 (job, f"{job}:request", dump({
                     "warm_entrypoint": entrypoint, "payload": {"manifest_root": str(store.root)},

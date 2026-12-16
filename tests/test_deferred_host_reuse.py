@@ -22,7 +22,7 @@ from feedbax.dataset import Dataset, Variable
 from feedbax.host.protocol import Edge, Job, Launch, LIGHT_ENTRYPOINT
 from feedbax.host.records import AdmissionItem, DeferredReuse
 from feedbax.host.store import Store
-from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery
+from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery, LightOperation
 from feedbax.plugins.declarations import DistributionSource
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import publish_dataset
@@ -83,10 +83,12 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
 
     def job(attempt, request, parent=None, declaration=None):
         return Job(
-            attempt, "project", request.id,
+            attempt, "project", {request.id: "kept"},
             Launch((sys.executable,), payload=LightDelivery(
-                project_id="project", manifest_root=blobs.root, request=request, declaration=declaration,
-                produces={"series" if declaration is not None else "figure": True},
+                project_id="project", manifest_root=blobs.root,
+                operations=(LightOperation(
+                    request=request, declaration=declaration, produces={"series" if declaration is not None else "figure": True},
+                ),),
             ).model_dump(mode="json"), warm_entrypoint=LIGHT_ENTRYPOINT, project_root=str(tmp_path)),
             "light", edges=(Edge(parent),) if parent else (),
             data={"manifest_root": str(blobs.root), "run_key": attempt},
@@ -112,9 +114,8 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
         )
         with store.db:
             store.finished(store.get(attempt), {
-                "outcome": "succeeded", "store_success": result.ref.model_dump(mode="json"),
-                "receipt": {"manifest_id": attempt, "manifest_sha256": result.ref.sha256},
-            })
+                "outcome": "succeeded", "receipt": {"manifest_id": attempt, "manifest_sha256": result.ref.sha256},
+            }, answers={request.id: {"receipt": result.ref.model_dump(mode="json")}})
         return result.ref
 
     old_series, old_plot = job("old-series", series, declaration=admitted), job("old-plot", plot, "old-series")

@@ -38,7 +38,7 @@ from feedbax.persistence.train_job import publications, read_train_job
 from feedbax.project_folder import ProjectFolder
 from feedbax.web.services.job_activity import EarlierRows, JobActivity
 from tests.support.application_registry import application_registries, new_application_registry_bundle
-from tests.support.host import held_until_released, inline_job, token, wait_until
+from tests.support.host import held_until_released, inline_job, request_of, token, wait_until
 from tests.support.inline_host import inline_host_at
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.open_requests import PRODUCER, PROJECT, Cost, CountedHost, open_requests, values
@@ -47,6 +47,7 @@ from tests.support.store_damage import writable_store_object
 from tests.support.exact_operation_checkpoint import PROBE
 from tests.support.saved_project import save_project
 from tests.support.probe_plugin import install_plugin
+from tests.support.host_rows import job_rows, request_column
 
 pytestmark = pytest.mark.count
 
@@ -233,7 +234,7 @@ def _admit_rows(
     ]
     host.admit(
         token(name), [AdmissionItem(job.data["run_key"], job) for job in jobs],
-        record=_studio_record(project, store, {job.data["run_key"]: {"request_id": job.request} for job in jobs}),
+        record=_studio_record(project, store, {job.data["run_key"]: {"request_id": request_of(job)} for job in jobs}),
     )
     if waiting_on is None:
         for job in jobs:
@@ -297,7 +298,8 @@ def test_activity_marks_the_row_a_later_submission_gave_another_request(tmp_path
         (b,) = _admit_rows(host, "b", project, store, [address], actor=False)
     with closing(sqlite3.connect(root / "host.sqlite")) as database, database:
         database.execute("DROP TABLE address_requests")
-        ladder.STEPS[0](database)
+        with request_column(database):
+            ladder.STEPS[0](database)
 
     def activity(host):
         rows = JobService(host, new_application_registry_bundle()).activity_snapshot().rows
@@ -307,7 +309,7 @@ def test_activity_marks_the_row_a_later_submission_gave_another_request(tmp_path
         assert activity(host) == {a.id: (True, "probe"), b.id: (False, "probe")}
         host.admit(
             token("reuse-a"), [AdmissionItem(address, disposition="reused")],
-            record=_studio_record(project, store, {address: {"request_id": a.request, "reused_job_id": a.id}}),
+            record=_studio_record(project, store, {address: {"request_id": request_of(a), "reused_job_id": a.id}}),
         )
         assert activity(host) == {a.id: (False, "probe"), b.id: (True, "probe")}
 
@@ -327,13 +329,13 @@ def test_a_window_following_activity_holds_what_a_fresh_read_gives_after_each_su
 
         def new(name: str, address: str):
             return AdmissionItem(address, replace(
-                live, id=name, request=f"train:{name}", data=live.data | {"run_key": address, "label": name},
+                live, id=name, requests={f"train:{name}": "kept"}, data=live.data | {"run_key": address, "label": name},
             )), {"request_id": f"train:{name}"}
 
         def reused(job):
-            return AdmissionItem("x", disposition="reused"), {"request_id": job.request, "reused_job_id": job.id}
+            return AdmissionItem("x", disposition="reused"), {"request_id": request_of(job), "reused_job_id": job.id}
 
-        attached = AdmissionItem("x", replace(live, id="other", data=live.data | {"run_key": "x"})), {"request_id": live.request}
+        attached = AdmissionItem("x", replace(live, id="other", data=live.data | {"run_key": "x"})), {"request_id": request_of(live)}
         service = JobService(host, new_application_registry_bundle())
         activity = JobActivity(service, Journal("backend", 64))
 
@@ -406,7 +408,7 @@ def _redefinition(directory: Path, *, changed: int, named: int = 2, others: int 
                 name, [item.to_payload() for item in (
                     AdmissionItem(name, made), *(AdmissionItem(f"at-{n}", disposition="reused") for n in range(named)),
                 )],
-                _studio_record(PROJECT, opened.store, {name: {"request_id": made.request}} | {
+                _studio_record(PROJECT, opened.store, {name: {"request_id": request_of(made)}} | {
                     f"at-{n}": {"request_id": f"train:{request(n)}-{n}"} for n in range(named)
                 }),
             )
@@ -414,8 +416,7 @@ def _redefinition(directory: Path, *, changed: int, named: int = 2, others: int 
 
     store = Store(opened.database)
     with closing(store.db), store.db:
-        store.db.executemany(
-            """INSERT INTO jobs(id, project, request, launch, slot, data, state, submitted_at_ms, ended_at_ms, outcome)
+        job_rows(store.db).executemany("""INSERT INTO job_rows(id, project, request, launch, slot, data, state, submitted_at_ms, ended_at_ms, outcome)
                VALUES (?, ?, ?, '{}', 'compute', ?, 'failed', 1, 2, '{"outcome": "failed"}')""",
             [
                 (f"{kind}-{n}", PROJECT, f"train:{kind}-{n}", json.dumps(_row_data(f"at-{n}", opened.store)))
@@ -512,7 +513,7 @@ def _evidence_reply(tmp_path: Path, *, succeeded: int, failed: int, monkeypatch)
         logger.addHandler(handler)
         try:
             KeptHostEvidence().read(
-                host, project=project, root=store, store_id=None, requests=[job.request for job in jobs],
+                host, project=project, root=store, store_id=None, requests=[request_of(job) for job in jobs],
             )
         finally:
             logger.removeHandler(handler)
@@ -760,8 +761,7 @@ def _ended_jobs(directory: Path, *, seen: int, unseen: int = 0, live: int = 0):
     ended = {f"{kind}-{n}": kind for kind, count in (("seen", seen), ("unseen", unseen)) for n in range(count)}
     store = Store(opened.database)
     with closing(store.db), store.db:
-        store.db.executemany(
-            """INSERT INTO jobs(id, project, request, launch, slot, data, state, submitted_at_ms, ended_at_ms, outcome)
+        job_rows(store.db).executemany("""INSERT INTO job_rows(id, project, request, launch, slot, data, state, submitted_at_ms, ended_at_ms, outcome)
                VALUES (?, ?, ?, '{}', 'compute', ?, ?, 1, ?, ?)""",
             [
                 (name, PROJECT, f"train:{name}", json.dumps(_row_data(name, opened.store)), *(

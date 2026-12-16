@@ -65,7 +65,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
     attempt = evaluate.job_id
     wait_until(lambda: job_row(inline_host, attempt, "succeeded"))
     committed = SuccessView(store).read_attempt(attempt)
-    assert committed.receipt.supersedes.model_dump(mode="json") == prior["outcome"]["store_success"]
+    assert committed.receipt.supersedes.model_dump(mode="json") == prior["answer"]["receipt"]
     assert [store.read_ref(f"execution/staged/{job}") for job in (first.job_id, attempt)] == [None, None]
     subject = committed.receipt.inputs["subject"][0].evaluation_subject
     assert subject.terminal_checkpoint.run_id == train["id"]
@@ -235,7 +235,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(inline_host,
     (recomputed,) = submit("recompute-damaged").items
     assert recomputed.disposition == "admitted" and recomputed.job_id != attempt
     verified = wait_until(lambda: job_row(inline_host, recomputed.job_id, "succeeded"))
-    latest = SuccessView(store).read_receipt(ContentObjectRef.model_validate(verified["outcome"]["store_success"]))
+    latest = SuccessView(store).read_receipt(ContentObjectRef.model_validate(verified["answer"]["receipt"]))
     assert latest.supersedes == committed.ref and latest.products == committed.receipt.products
     assert read_damage(store, states.content.sha256) is None
     checked(["--attempt", attempt], 0)

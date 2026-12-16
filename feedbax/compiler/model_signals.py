@@ -16,7 +16,7 @@ from feedbax.compiler.model_ports import ModelRegistryPorts, derives_input_width
 from feedbax.compiler.resolution import GraphParameterResolution
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.expression_storage import MAX_AUTHORED_EXPRESSION_TEXT
-from feedbax.contracts.expression_units import UNITS
+from feedbax.contracts.expression_units import canonical_unit, unit_of
 from feedbax.contracts.expression_values import (
     DIMENSIONLESS, CallValue, Dimensions, Level, LiteralValue, ScopedValue, SignalSpace, ValueBase, ValueType,
 )
@@ -386,13 +386,11 @@ class _Facts:
 
     @classmethod
     def from_value(cls, value: ValueType) -> _Facts:
-        unit = next((name for name, rule in UNITS.items() if name and name != "st" and rule.scale == 1
-                     and rule.dimensions == value.dimensions), None)
-        return cls(value.base, value.shape, value.dimensions, unit, value.space)
+        return cls(value.base, value.shape, value.dimensions, canonical_unit(value.dimensions), value.space)
 
     @classmethod
     def from_claim(cls, claim: SignalType) -> _Facts:
-        unit = UNITS.get(claim.unit) if claim.unit is not None else None
+        unit = unit_of(claim.unit) if claim.unit is not None else None
         return cls(_port_base(claim.base), _concrete_shape(claim.shape), unit.dimensions if unit else None,
                    claim.unit, claim.space)
 
@@ -425,7 +423,7 @@ def task_data_value_type(item: StudioTaskDataSpec) -> ValueType | None:
     dims = _concrete_shape(shape)
     if base is None or dims is None:
         return None
-    unit = UNITS.get(item.units or "")
+    unit = unit_of(item.units or "")
     space = item.metadata.get("space")
     return ValueType(base=base, shape=dims, dimensions=unit.dimensions if unit else DIMENSIONLESS,
                      space=space if space in ("point", "free") else None)
@@ -787,7 +785,7 @@ class _Resolve:
             properties = port.states[declaration.symbol]
             origin = ModelAddress.at_state(port.address.composites, end.component, declaration.symbol)
         unit = claim.unit if claim.unit is not None else properties.unit
-        dims = UNITS.get(unit) if unit is not None else None
+        dims = unit_of(unit) if unit is not None else None
         if unit is not None and dims is None:
             self.problem(address, f"Unknown expression unit {unit!r}")
         stated = replace(

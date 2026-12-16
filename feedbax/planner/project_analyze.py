@@ -25,10 +25,14 @@ from feedbax.contracts.analysis_document import (
     OperationElement,
     StepInput,
     TableElement,
+    COMPOSITE_SEPARATOR,
+    element_path,
+    flatten_analysis,
+    untagged_location,
 )
 from feedbax.contracts.base import diagnostic_detail, validation_failures
 from feedbax.contracts.dataset_readers import (
-    DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads, omitted_field_errors, reader_fields,
+    DatasetInputNames, DatasetReader, OmittedDatasetField, omitted_field_errors, reader_fields,
 )
 from feedbax.contracts.figure_document import (
     STORED_FIGURE_DOCUMENT_SCHEMA_ID,
@@ -286,7 +290,7 @@ def _restricted(
     """For each output that restricts an input, the fields upstream of that input its job does not open."""
     return MappingProxyType({
         role: source.unopened for role, port in outputs.items()
-        if port.schema_ids == "input" and (source := datasets.get(port.carries or "")) is not None and source.unopened
+        if port.fields == "input" and (source := datasets.get(port.carries or "")) is not None and source.unopened
     })
 
 
@@ -352,8 +356,7 @@ def _fitted_outputs(
     definition = registered.definition
     fitted_inputs = {}
     for role, actual in schemas.items():
-        expected = definition.inputs[role]
-        assert isinstance(expected, DatasetPort)
+        expected = registered.port(role, params)
         fitted = operation_input_port(actual, expected)
         if axes := stacks.get(role):
             fitted = fitted.model_copy(update={"variables": {
@@ -374,12 +377,13 @@ def _fitted_outputs(
             raise _ElementIssue(f"inputs.{role}", "Replicate IDs differ from the other operation inputs.")
 
     outputs = {}
+    resolved = registered.resolve_outputs(fitted_inputs, params)
+    if isinstance(resolved, tuple):
+        raise OperationParametersInvalid(resolved)
     for role, port in definition.outputs.items():
-        fitted = registered.resolve_output(fitted_inputs, params)
-        if isinstance(fitted, tuple):
-            raise OperationParametersInvalid(fitted)
+        fitted = resolved[role]
         if (source := schemas.get(port.carries)) is not None:
-            if registered.output_resolver is None:
+            if role not in registered.resolvers:
                 inherited = carried_coordinates(source.coordinates, fitted.dimensions)
                 fitted = fitted.model_copy(update={
                     "coordinates": inherited | fitted.coordinates,
@@ -462,6 +466,8 @@ class _Lowerer:
         self.regions = regions
         self.declarations: Mapping[str, AnalyzeInput] = {}
         self.element_names: dict[str, str] = {}
+        self.composites: Mapping[str, Mapping[str, OperationDataset]] = {}
+        """Each top-level composite's outputs, as the flat outputs they are."""
         self.figure_templates = figure_templates
         self.objective_bound = objective_bound
         self.objective_required = False
@@ -495,14 +501,21 @@ class _Lowerer:
                     # The step input's own diagnostics explain a binding which does not resolve.
                     continue
         outputs: dict[str, dict[str, DatasetPort]] = {}
-        for name, requests in self.elements.items():
-            for product in requests[0].datasets:
-                try:
-                    port = self._input(OperationDataset(element=name, product=product), f"{name}.{product}").port
-                except _ElementIssue:
-                    # An operation may run even when its datasets cannot be read as one stack.
-                    continue
-                outputs.setdefault(name, {})[product] = port
+        sources = [
+            (name, product, OperationDataset(element=name, product=product))
+            for name, requests in self.elements.items() if COMPOSITE_SEPARATOR not in name
+            for product in requests[0].datasets
+        ] + [
+            (name, product, source) for name, given in self.composites.items() for product, source in given.items()
+            if source.element in self.elements
+        ]
+        for name, product, source in sources:
+            try:
+                port = self._input(source, f"{name}.{product}").port
+            except _ElementIssue:
+                # An operation may run even when its datasets cannot be read as one stack.
+                continue
+            outputs.setdefault(name, {})[product] = port
         return inputs, outputs
 
     def problem(
@@ -993,7 +1006,7 @@ class _Lowerer:
         replicas = replica_coordinate(model.model_replicas) if model is not None else None
         stacks = {
             role: tuple(stack_layout(held).dimensions) for role, held in entries.items() if held
-        } if registered.output_resolver is not None else {}
+        } if registered.resolvers else {}
         fitted, replica = self.share(
             ("operation ports", definition.key, content_key(params), content_key(schemas), content_key(stacks),
              content_key(replicas)),
@@ -1068,8 +1081,7 @@ class _Lowerer:
         entries = {}
         for role, source in datasets.items():
             path = f"inputs.{role}"
-            expected = definition.inputs[role]
-            assert isinstance(expected, DatasetInputPort)
+            expected = registered.port(role, params)
             schemas[role] = source.port
             entries[role] = source.entries
             operation_output = any(binding.producer_element is not None for binding in source.bindings)
@@ -1102,7 +1114,7 @@ class _Lowerer:
                 except ValueError as error:
                     raise _ElementIssue(f"params.{setting}", str(error)) from error
         outputs = self._operation_ports(registered, inputs, schemas, sources, params, entries)
-        carries_stack = registered.output_resolver is None or any(MEMBER in port.coordinates for port in outputs.values())
+        carries_stack = registered.resolvers.keys() < outputs.keys() or any(MEMBER in port.coordinates for port in outputs.values())
         return outputs, _carried(entries, outputs) if carries_stack else ()
 
     def _collect_model_choices(
@@ -1152,7 +1164,7 @@ class _Lowerer:
                 )
 
     def operation(self, name: str, element: OperationElement) -> None:
-        path = f"payload.operations.{name}"
+        path = element_path("operations", name)
         try:
             registered = self.operations.resolve(element.operation)
         except UnknownDeclaration as error:
@@ -1166,7 +1178,10 @@ class _Lowerer:
                 if not isinstance(port, DatasetPort) and role in element.inputs
             }
             try:
-                params, spec = self.of_analysis(("operation", name), lambda: _operation_spec(registered, element))
+                params, spec = self.of_analysis(
+                    ("operation", element.operation, to_json(element.params)),
+                    lambda: _operation_spec(registered, element),
+                )
             except ValidationError:
                 self._collect_model_choices(name, element, registered.value, inputs, None)
                 raise
@@ -1174,11 +1189,13 @@ class _Lowerer:
             self._check_model_choices(name, params)
             requires_objective = definition.requires_objective(params)
             self.objective_required |= requires_objective
-            self._check_roles(element.inputs, set(definition.inputs))
+            roles = registered.value.input_ports(params)
+            if isinstance(roles, tuple):
+                raise OperationParametersInvalid(roles)
+            self._check_roles(element.inputs, set(roles))
             readers = {
-                role: OperationReads(expected, params, registered.value.setting_paths)
-                if isinstance(expected, DatasetInputPort) else None
-                for role, expected in definition.inputs.items() if isinstance(expected, DatasetPort)
+                role: registered.value.reader(role, params) if isinstance(expected, DatasetInputPort) else None
+                for role, expected in roles.items() if isinstance(expected, DatasetPort)
             }
             datasets = {}
             for role, reader in readers.items():
@@ -1196,7 +1213,7 @@ class _Lowerer:
                     if not any(problem.path == "inputs.objective" for problem in self.problems):
                         self.problem("inputs.objective", "Choose an Objective document.", code=ResolutionCode.BAD_REFERENCE)
                     return
-            ports = {role: port for role, port in definition.inputs.items() if isinstance(port, DatasetInputPort)}
+            ports = {role: port for role, port in roles.items() if isinstance(port, DatasetInputPort)}
             groups = {
                 role: grouped for role, port in ports.items()
                 if (grouped := self._groups(role, port.takes, inputs[role], params, f"inputs.{role}")) is not None
@@ -1206,8 +1223,9 @@ class _Lowerer:
 
             def omits(invocations: Iterable[Mapping[str, _DatasetInput]]) -> bool:
                 return self._refuse_omitted_reads(name, path, (
-                    (OperationReads(ports[role], params, registered.value.setting_paths), role, source)
+                    (reader, role, source)
                     for invocation in invocations for role, source in invocation.items()
+                    if (reader := readers[role]) is not None
                 ))
 
             if not groups:
@@ -1398,6 +1416,7 @@ def lower_analyze(
 ) -> tuple[
     dict[ElementKey, PlannedElement], list[EncodedRequest], list[ProjectDiagnostic], dict[str, FigureDocument],
     dict[str, DatasetPort], dict[str, dict[str, DatasetPort]], bool, ModelSelectorChoices,
+    Mapping[str, Mapping[str, OperationDataset]],
 ]:
     lower = _Lowerer(
         key, document_ids, document_pointers, read_document, step_inputs, datasets, upstream, operations, regions,
@@ -1410,6 +1429,7 @@ def lower_analyze(
         document = lower.of_analysis(("document",), lambda: AnalysisDocument[JsonValue].model_validate(payload))
     except ValidationError as error:
         for failure in validation_failures(error):
+            failure = failure._replace(loc=untagged_location(failure.loc))
             location = failure.loc
             element = (
                 str(location[1])
@@ -1417,15 +1437,19 @@ def lower_analyze(
                 else None
             )
             lower.problem(failure.path("payload"), failure.message, element)
-        return lower.planned, lower.encoded, lower.problems, lower.figures, {}, {}, False, {}
+        return lower.planned, lower.encoded, lower.problems, lower.figures, {}, {}, False, {}, {}
 
+    flat = lower.of_analysis(("flat",), lambda: flatten_analysis(document))
     lower.declarations = document.inputs
+    lower.composites = flat.composites
     lower.element_names = {
         name: item.label
-        for items in (document.operations, document.views) for name, item in items.items()
+        for items in (flat.operations, flat.views) for name, item in items.items()
     }
+    for issue in flat.issues:
+        lower.problem(issue.path, str(issue), issue.element, code=ResolutionCode.BAD_REFERENCE)
     graph = TopologicalSorter()
-    for name, element in sorted(document.operations.items()):
+    for name, element in sorted(flat.operations.items()):
         graph.add(
             name,
             *sorted(
@@ -1433,7 +1457,7 @@ def lower_analyze(
                     source.element
                     for source in element.inputs.values()
                     if isinstance(source, OperationDataset) and not source.unresolved
-                    and source.element in document.operations
+                    and source.element in flat.operations
                 }
             ),
         )
@@ -1446,23 +1470,23 @@ def lower_analyze(
         detail = "Operation dependency cycle: " + " -> ".join(members)
         for name in sorted(cycle):
             lower.problem(
-                f"payload.operations.{name}.inputs", detail, name, code=ResolutionCode.BAD_REFERENCE
+                element_path("operations", name) + ".inputs", detail, name, code=ResolutionCode.BAD_REFERENCE
             )
     visited = set(cycle)
     while graph.is_active():
         for name in graph.get_ready():
-            lower.operation(name, document.operations[name])
+            lower.operation(name, flat.operations[name])
             graph.done(name)
             visited.add(name)
-    for name in sorted(document.operations.keys() - visited):
+    for name in sorted(flat.operations.keys() - visited):
         lower.problem(
-            f"payload.operations.{name}.inputs",
+            element_path("operations", name) + ".inputs",
             "An input depends on an operation dependency cycle.",
             name,
             code=ResolutionCode.BAD_REFERENCE,
         )
     refused = {problem.element for problem in document_problems}
-    for name, element in sorted(document.views.items()):
+    for name, element in sorted(flat.views.items()):
         if name in refused:
             continue
         if isinstance(element, TableElement):
@@ -1472,5 +1496,5 @@ def lower_analyze(
     inputs, outputs = lower.dataset_ports()
     return (
         lower.planned, lower.encoded, lower.problems, lower.figures, inputs, outputs,
-        lower.objective_required, lower.model_selector_choices,
+        lower.objective_required, lower.model_selector_choices, lower.composites,
     )

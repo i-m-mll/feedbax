@@ -1029,9 +1029,9 @@ class StudioRemoteRuns:
         snapshot = observed[2] if observed is not None else None
         custody = history.custody(session_id)
         succeeded = {
-            str(row["id"]): ContentObjectRef.model_validate(outcome["store_success"]).sha256
+            str(row["id"]): ContentObjectRef.model_validate(answer["receipt"]).sha256
             for row in (snapshot["jobs"] if snapshot is not None else ())
-            if row["state"] == "succeeded" and isinstance(outcome := row["outcome"], dict) and "store_success" in outcome
+            if row["state"] == "succeeded" and isinstance(answer := row.get("answer"), dict) and "receipt" in answer
         }
         collected = {job for job, sha256 in succeeded.items() if custody.get(job) == sha256}
         if off:
@@ -1132,7 +1132,7 @@ class StudioRemoteRuns:
                 pending.update(
                     str(row["id"]) for row in snapshot["jobs"]
                     if row["state"] == "succeeded" and row["id"] not in state["collections"]
-                    and isinstance(outcome := row["outcome"], dict) and "store_success" in outcome
+                    and isinstance(answer := row.get("answer"), dict) and "receipt" in answer
                 )
                 activity = local_jobs.project_venue_activity(
                     snapshot["jobs"], pending=pending, collected=set(state["collections"]),

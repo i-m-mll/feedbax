@@ -21,6 +21,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from tests.support.conversion_record import write_conversion
 from tests.support.host import vm_steps
 from tests.support.open_requests import launch as naming
+from tests.support.host_rows import job_rows
 
 pytestmark = pytest.mark.count
 
@@ -28,7 +29,7 @@ LAUNCH = Launch((sys.executable, "-c", ""))
 
 
 def _admit(store: Store, job_id: str, *edges: Edge) -> None:
-    store.admit(f"admit-{job_id}", [AdmissionItem(job_id, Job(job_id, "p", f"request-{job_id}", LAUNCH, edges=edges)).to_payload()], {})
+    store.admit(f"admit-{job_id}", [AdmissionItem(job_id, Job(job_id, "p", {f"request-{job_id}": "kept"}, LAUNCH, edges=edges)).to_payload()], {})
 
 
 def _states(store: Store, *job_ids: str) -> list[str]:
@@ -55,8 +56,7 @@ def _host(path, *, terminal: int, waiting: int) -> Store:
     jobs += [("free-0", "queued"), ("free-1", "queued"), ("free-2", "queued"), ("ending", "queued"), ("dependent", "queued")]
     edges.append(("dependent", "ending", False))
     with store.db:
-        store.db.executemany(
-            "INSERT INTO jobs(id, project, request, launch, slot, data, state) VALUES (?,?,?,?,'compute','{}',?)",
+        job_rows(store.db).executemany("INSERT INTO job_rows(id, project, request, launch, slot, data, state) VALUES (?,?,?,?,'compute','{}',?)",
             [(job_id, "p", f"request-{job_id}", '{"warm_entrypoint": null, "payload": {}}', state) for job_id, state in jobs],
         )
         store.db.executemany("INSERT INTO edges(job, parent, publication, satisfied) VALUES (?,?,'',?)", edges)
@@ -130,7 +130,7 @@ def _waiting_on_completion(path, *, terminal: int, waiting: int) -> Store:
     completion binds."""
     store = _host(path, terminal=terminal, waiting=waiting)
     with store.db:
-        store.db.execute("UPDATE jobs SET request='evaluate:'||id WHERE id LIKE 'waiting-%'")
+        store.db.execute("UPDATE job_requests SET request='evaluate:'||job WHERE job LIKE 'waiting-%'")
         store.db.execute("UPDATE edges SET authenticated_completion=1 WHERE parent='producer'")
         store.db.execute(
             """INSERT INTO deferred_reuses(job, attempt, receipt, policy, threshold_seconds, roots)
@@ -168,8 +168,7 @@ def test_an_idle_tick_reads_no_waiting_edge_and_an_event_reads_only_its_producer
 
         with large.db:
             large.db.execute("UPDATE jobs SET state='interrupted' WHERE id='producer'")
-            large.db.execute(
-                "INSERT INTO jobs(id, project, request, launch, slot, data, state) VALUES "
+            job_rows(large.db).execute("INSERT INTO job_rows(id, project, request, launch, slot, data, state) VALUES "
                 "('resumed','p','request-producer','{\"warm_entrypoint\": null, \"payload\": {}}','compute','{}','running')"
             )
             large.ingest(large.get("resumed"), "publication", {"key": "checkpoint"})
@@ -188,8 +187,7 @@ def _reading_host(path, *, finished: int, launch_bytes: int, failed: int = 0) ->
     jobs += [(f"read-{n}", f"request-read-{n}", "succeeded") for n in range(finished)]
     jobs += [("free", "request-free", "queued"), ("reader", "request-reader", "queued"), ("other", "request-other", "queued")]
     with store.db:
-        store.db.executemany(
-            "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,'p','store',?,?,'compute','{}',?)",
+        job_rows(store.db).executemany("INSERT INTO job_rows(id, project, store_id, request, launch, slot, data, state) VALUES (?,'p','store',?,?,'compute','{}',?)",
             [(job_id, request, launch, state) for job_id, request, state in jobs],
         )
         store.db.execute(
@@ -201,8 +199,7 @@ def _reading_host(path, *, finished: int, launch_bytes: int, failed: int = 0) ->
         )
     for n in range(failed):
         with store.db:
-            store.db.execute(
-                "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,'p','store',?,?,'compute','{}','queued')",
+            job_rows(store.db).execute("INSERT INTO job_rows(id, project, store_id, request, launch, slot, data, state) VALUES (?,'p','store',?,?,'compute','{}','queued')",
                 (f"attempt-{n}", "request-attempted", launch),
             )
             store.db.execute("INSERT INTO job_reads(job, request) VALUES (?, 'request-made')", (f"attempt-{n}",))
@@ -233,7 +230,7 @@ def _queue(store: Store, root: str, store_id: str | None, *jobs: str, launch_byt
     with store.db:
         for job in jobs:
             store.insert_queued({
-                "id": job, "project": "p", "store_id": store_id, "request": f"evaluate:{job}", "slot": "compute",
+                "id": job, "project": "p", "store_id": store_id, "requests": {f"evaluate:{job}": "kept"}, "slot": "compute",
                 "launch": json.loads(naming(root, launch_bytes)), "data": {},
             })
 

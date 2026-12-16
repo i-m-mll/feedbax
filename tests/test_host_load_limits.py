@@ -17,7 +17,7 @@ from feedbax.contracts.figure_document import FigureDocument
 from feedbax.contracts.request_specs import AnalysisRequestSpec, RenderRequestSpec
 from feedbax.host import AdmissionItem, Edge, HostClient, Job, Launch
 from feedbax.host.protocol import LIGHT_ENTRYPOINT
-from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery
+from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery, LightOperation
 from feedbax.plugins.declarations import DistributionSource
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import store_request
@@ -97,10 +97,12 @@ def test_host_admits_a_light_job_with_edges_without_importing_jax(tmp_path, monk
 
     def job(attempt, request, parent=None, declaration=None):
         return Job(
-            attempt, "project", request.id,
+            attempt, "project", {request.id: "kept"},
             Launch((sys.executable,), payload=LightDelivery(
-                project_id="project", manifest_root=blobs.root, request=request, declaration=declaration,
-                produces={"series" if declaration is not None else "figure": True},
+                project_id="project", manifest_root=blobs.root,
+                operations=(LightOperation(
+                    request=request, declaration=declaration, produces={"series" if declaration is not None else "figure": True},
+                ),),
             ).model_dump(mode="json"), warm_entrypoint=LIGHT_ENTRYPOINT, project_root=str(tmp_path)),
             "light", edges=(Edge(parent),) if parent else (),
             data={"manifest_root": str(blobs.root), "run_key": attempt},

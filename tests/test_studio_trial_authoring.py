@@ -452,7 +452,7 @@ def test_revision_bound_task_and_objective_edits_run_on_host(inline_host, tmp_pa
             row = ended(host, job)
             assert row["state"] == "succeeded", row.get("outcome")
             finished[job] = row
-        train_receipt = finished[trained]["outcome"]["store_success"]
+        train_receipt = finished[trained]["answer"]["receipt"]
         assert all(
             finished[job]["edges"][0]["binding"]["terminal"]["receipt"] == train_receipt
             for job in (control, evaluated)
@@ -1644,7 +1644,7 @@ def test_a_loaded_model_evaluate_names_its_components_by_their_labels(tmp_path):
         })
     assert shown.status_code == 200, shown.text
     measure = next(field for field in shown.json()["fields"] if field["path"] == f"/objective/terms/{term}/measure")
-    assert measure["text"] == 'sqnorm("Command readout.output")'
+    assert measure["text"] == "sqnorm('Command readout.output')"
 
 
 def test_editing_a_draw_bound_replaces_the_authored_expression(tmp_path):

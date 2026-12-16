@@ -79,7 +79,7 @@ class _Saved:
 
     def queue(self, job_id: str, request: str) -> None:
         """Queue a job of `request` in this project, which appends an event naming it."""
-        job = Job(job_id, PROJECT, request, Launch((sys.executable, "-c", "")))
+        job = Job(job_id, PROJECT, {request: "kept"}, Launch((sys.executable, "-c", "")))
         self.host.admit(f"queue-{job_id}", [AdmissionItem(job_id, job).to_payload()], {})
 
     def admit(self, cursor: HostCursor, runs: dict[str, dict] | None = None, **terminal) -> dict:

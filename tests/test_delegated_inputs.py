@@ -62,7 +62,7 @@ def test_a_delegated_train_reads_the_inputs_made_on_this_mac(request, budget_bun
     # The Store keeps the prefix's checkpoint in its entry alone, as it keeps a Train collected from a machine.
     shutil.rmtree(reviewed.store_path / "checkpoints" / prefix)
     store = SuccessView(ImmutableArtifactBlobProvider(reviewed.store_path))
-    expected = store.read_receipt(ContentObjectRef.model_validate(control["outcome"]["store_success"])).inputs
+    expected = store.read_receipt(ContentObjectRef.model_validate(control["answer"]["receipt"])).inputs
 
     provider = LocalVenueProvider(tmp_path / "venues", host_environment={"PYTHONPATH": str(tmp_path / "plugins")})
     driver = _driver(tmp_path / "controller", provider)
@@ -91,7 +91,7 @@ def test_a_delegated_train_reads_the_inputs_made_on_this_mac(request, budget_bun
         ))
         assert [(row["id"], row["state"]) for row in ran] == [(item.job_id, "succeeded")], [row["outcome"] for row in ran]
         delegated = SuccessView(ImmutableArtifactBlobProvider(venue / "stores" / reviewed.project_id))
-        receipt = delegated.read_receipt(ContentObjectRef.model_validate(ran[0]["outcome"]["store_success"]))
+        receipt = delegated.read_receipt(ContentObjectRef.model_validate(ran[0]["answer"]["receipt"]))
         assert receipt.target == state.placement
         assert receipt.inputs == expected
     finally:

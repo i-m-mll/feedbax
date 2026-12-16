@@ -17,7 +17,8 @@ from feedbax.contracts.table_document import TABLE_MEDIA_TYPE, StoredTableConten
 from feedbax.desktop.control import Endpoint
 from feedbax.desktop.transport import DesktopTransport
 from feedbax.host.light_jobs import _verify_product, validate_light_request
-from feedbax.host.light_worker import _compute, operation_application
+from feedbax.host.light_worker import operation_application
+from tests.support.light_job import computed
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import publish_dataset
 from feedbax.persistence.effective_success import SuccessView
@@ -86,12 +87,12 @@ def test_saved_table_keeps_the_exact_selected_values(tmp_path):
 
     def compute(name, inputs):
         request = decode_request(plan.requests[requests[name]], plan.documents.__getitem__)
-        role, operation = validate_light_request(request, registry=operation_application())
+        outputs, operation = validate_light_request(request, registry=operation_application())
         bindings = {
             key: (BoundMember(key=request.inputs[key][0].key, content=content, descriptor=descriptor),)
             for key, (content, descriptor) in inputs.items()
         }
-        product = _compute(store, request, bindings, role, operation)()
+        ((product,),) = computed(store, request, bindings, outputs, operation).values()
         _verify_product(store, request, bindings, product, operation.value.definition if operation else None)
         return product
 

@@ -21,7 +21,7 @@ from tests.support.application_registry import application_registries, new_appli
 
 
 def _run(host, control: Path, name: str, **modes) -> dict:
-    job = Job(name, name, f"request-{name}", minimal_worker.launch(control, **modes))
+    job = Job(name, name, {f"request-{name}": "kept"}, minimal_worker.launch(control, **modes))
     minimal_worker.release(control, job.id)
     admit(host, name, job)
     return wait_until(lambda: (row := job_row(host, job.id)) and row["state"] not in ("queued", "assigned", "running") and row)

@@ -39,6 +39,9 @@ class Delivery:
     live_evaluate: Pinned | None = None
     held: Path | None = None
     """The Host's held outputs, which a light job reads where its input is not kept."""
+    requests: dict[str, str] = field(default_factory=dict, hash=False)
+    """The requests the job answers, each with its custody (`feedbax.contracts.jobs.Custody`); its result states an
+    outcome for each (`feedbax.host.publication.result`)."""
     attempt: dict = field(default_factory=dict, hash=False)
     """What the job's receipt states of the attempt beyond its inputs: its `target` and the `predecessor` it
     supersedes, as the job's data names them."""
@@ -68,7 +71,7 @@ class Delivery:
             stop_file=Path(paths["stop_file"]), scratch=Path(paths["scratch"]), log=Path(paths["log"]),
             frame=Path(paths["frame"]), bound_inputs=pinned("bound_inputs"),
             live_evaluate=pinned("live_evaluate"), held=Path(paths["held"]) if "held" in paths else None,
-            attempt=message.get("attempt") or {},
+            requests=message["requests"], attempt=message.get("attempt") or {},
         )
 
     @classmethod
@@ -87,6 +90,7 @@ class Delivery:
             bound_inputs=pinned("BOUND_INPUTS"),
             live_evaluate=pinned("LIVE_EVALUATE"),
             held=Path(environ["FEEDBAX_HOST_HELD"]) if "FEEDBAX_HOST_HELD" in environ else None,
+            requests=json.loads(environ["FEEDBAX_HOST_REQUESTS"]),
             attempt=json.loads(environ.get("FEEDBAX_HOST_ATTEMPT", "{}")),
         )
 
@@ -100,6 +104,7 @@ class Delivery:
             "TMPDIR": str(self.scratch),
             "FEEDBAX_HOST_LOG": str(self.log),
             "FEEDBAX_HOST_FRAME": str(self.frame),
+            "FEEDBAX_HOST_REQUESTS": json.dumps(self.requests),
         }
         if self.held is not None:
             environment["FEEDBAX_HOST_HELD"] = str(self.held)

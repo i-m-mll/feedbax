@@ -569,7 +569,7 @@ def model_fields(
                 _addressed, model_field_path(field.address),
             )
             axis = FieldSweeps(
-                step, target, numeric.label, numeric.key[-1:], integer=numeric.site.expected.base == ValueBase.INTEGER,
+                step, target, numeric.label, numeric.key[-1:], integer=numeric.site.expected is not None and numeric.site.expected.base == ValueBase.INTEGER,
                 runs=runs,
             )
             # An addressed sweep can set fields inherited from the registry.

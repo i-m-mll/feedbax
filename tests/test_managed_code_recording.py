@@ -433,7 +433,7 @@ def test_reusable_worker_retires_after_edit_to_source_loaded_by_failed_delivery(
         directory = tmp_path / job
         directory.mkdir()
         return {
-            "job_id": job, "argv": ["python"], "entrypoint": entrypoint, "project_root": str(project),
+            "job_id": job, "argv": ["python"], "entrypoint": entrypoint, "project_root": str(project), "requests": {},
             "environment_root": str(project),
             "store_root": str(tmp_path / "store"), "startup_log": str(startup_log),
             "paths": {name: str(directory / name) for name in (

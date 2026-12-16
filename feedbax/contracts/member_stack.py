@@ -21,7 +21,7 @@ from feedbax.contracts.step_numbers import STEP_LABELS
 MEMBER = "member"
 COMPARED_MEMBERS = ("dims", "dtype", "units", "quantity", "space", "frame", "trial_time", "step")
 """The descriptor members that, with a field's name, kind and shape, make members' fields alike."""
-PRESENTATION_MEMBERS = ("label", "inline_values", "stack_kind")
+PRESENTATION_MEMBERS = ("label", "inline_values", "stack_kind", "levels")
 """The descriptor members a stack does not compare."""
 
 
@@ -129,10 +129,16 @@ def shared_dataset_port(ports: Sequence[DatasetPort]) -> tuple[DatasetPort, dict
         variables=labelled(common.variables),
         coordinates=labelled(common.coordinates),
     )
-    port = port.model_copy(update={"singleton_dimensions": tuple(
-        dim for dim in ports[0].singleton_dimensions
-        if dim in port.dimensions and all(dim in other.singleton_dimensions for other in ports[1:])
-    )})
+    port = port.model_copy(update={
+        "singleton_dimensions": tuple(
+            dim for dim in ports[0].singleton_dimensions
+            if dim in port.dimensions and all(dim in other.singleton_dimensions for other in ports[1:])
+        ),
+        "element_sizes": {
+            dim: size for dim, size in ports[0].element_sizes.items()
+            if dim in port.dimensions and all(other.element_sizes.get(dim) == size for other in ports[1:])
+        },
+    })
     labels = common_coordinate_value_labels(source.value_labels for source in ports)
     omitted = {name: replace(absence, label=shown(name)) for name, absence in common.omitted.items()}
     return with_coordinate_value_labels(port, labels), omitted

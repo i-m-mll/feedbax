@@ -34,6 +34,7 @@ from feedbax.synthesis.linear_methods import ObserverGains, SampledTrials, linea
 from feedbax.synthesis.methods import SynthesisMethodRegistry, register_synthesis_method, synthesis_method
 from feedbax.tasks.document import TaskParameters
 from tests.support.application_registry import application_registries, new_application_registry_bundle
+from tests.support.light_job import computed
 
 _STEP = RunKey("default", "synthesize-controller", "default")
 _METHOD = "feedbax.test_zero_with_trials"
@@ -273,16 +274,17 @@ def test_a_synthesize_step_reads_an_upstream_analyze_dataset_its_method_declares
 
     def compute(request_id, bindings, origins):
         decoded, request = stored(request_id)
-        role, provider = light_jobs.validate_light_request(decoded, registry=bundle)
+        outputs, provider = light_jobs.validate_light_request(decoded, registry=bundle)
         with jax.enable_x64(True):
-            products = light_worker._compute_products(store, decoded, bindings, role, provider)()
+            products = computed(store, decoded, bindings, outputs, provider)
         published = light_jobs.publish_light_success(
             light_jobs.LightDelivery(
-                project_id="test", manifest_root=store.root, request=request,
-                declaration=light_jobs.AdmittedDeclaration.of(provider),
-                produces=dict.fromkeys(products, True),
+                project_id="test", manifest_root=store.root,
+                operations=(light_jobs.LightOperation(
+                    request=request, declaration=light_jobs.AdmittedDeclaration.of(provider), produces=dict.fromkeys(products, True),
+                ),),
             ),
-            request_id, delivered({"kind": "light", "model": None, "origins": origins}), products,
+            request.id, request_id, delivered({"kind": "light", "model": None, "origins": origins}), products,
             provider=asdict(provider.source),
         )
         return products, published
