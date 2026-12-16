@@ -228,3 +228,18 @@ def test_an_input_in_degrees_gives_numbers_in_the_unit_its_result_states(tmp_pat
     np.testing.assert_allclose(result.data("east"), np.cos(degrees * np.pi / 180), atol=1e-15)
     reach = np.asarray(result.data("reach")) * unit_of(fields["reach"].units).scale
     np.testing.assert_allclose(reach, _SIZE / 100)
+
+
+def test_a_dimension_named_in_shape_is_part_of_each_value(tmp_path):
+    """Caught: a norm over a layer's units is taken of each unit alone, or a dimension named in shape is still mapped
+    over."""
+    hidden = _rng.normal(size=(_R, _T, 3))
+    units = Dataset.from_arrays({"hidden": _field(hidden, ("replicate", "trial", "unit"))}, schema_id="tests.hidden")
+    operation = application_registries().operations.resolve("feedbax.compute")
+    params = operation.value.parameter_model.model_validate({"values": {"size": "norm(hidden)"}, "shape": ["unit"]})
+    result = run_operation(
+        operation, params, {}, {"dataset": units},
+        registry=application_registries(), artifacts=ImmutableArtifactBlobProvider(tmp_path),
+    )
+    assert result.descriptor.variables["size"].dims == ("replicate", "trial")
+    np.testing.assert_allclose(result.data("size"), np.sqrt((hidden ** 2).sum(axis=-1)))
