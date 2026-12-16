@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from functools import cache
+import math
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
+import numpy as np
 
 from feedbax._frozen_json import thaw_json
 from feedbax._secure_fs import directory_operation
-from feedbax.host import progress
+from feedbax.host import memory, progress
 from feedbax.host.delivery import current_delivery
 from feedbax.host.operation_runtime import OperationRefused, OperationStopped, run_operation
 from feedbax.mapped_call import Admission
@@ -20,21 +22,23 @@ from feedbax.analysis.operation_inputs import OperationParametersInvalid
 from feedbax.analysis.table_document import evaluate_table
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef, OutputNotKept
+from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, REPLICATE_DIM, DatasetProductRef, FieldDescriptor, OutputNotKept
 from feedbax.contracts.refusal import Refused
 from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads
 from feedbax.contracts.effective_success import (
-    Bindings, BoundMember, NotKeptProduct, Product, Products, ReceiptProduct, Selection, success_content_ref,
+    Bindings, BoundMember, NotKeptProduct, Product, Products, Selection, success_content_ref,
 )
-from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE, FigureBindingError, FigureDocument, reads_trial_clock
+from feedbax.contracts.figure_document import (
+    PLOTLY_FIGURE_ROLE, PLOTLY_MEDIA_TYPE, FigureBindingError, FigureDocument, reads_trial_clock,
+)
 from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
 from feedbax.contracts.operation import DatasetInputPort
-from feedbax.contracts.outputs import SUMMARY, Custody, custody, joins_items
+from feedbax.contracts.outputs import SUMMARY, Custody, Produces, custody, joins_items
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import DecodedRequest
 from feedbax.contracts.model_input import read_document_input
-from feedbax.contracts.request_refs import ContentRef, by_member, reads_alone
+from feedbax.contracts.request_refs import ContentRef, ProductRef, RequestId, by_member, reads_alone
 from feedbax.contracts.rollout import CannotRun
 from feedbax.contracts.request_specs import (
     AnalysisRequestSpec,
@@ -46,7 +50,7 @@ from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.studio_figure import FigureTaskNames
 from feedbax.contracts.studio_place import path_parts
 from feedbax.contracts.trial_clock import TrialMeanOptions, TrialMeanSelection
-from feedbax.contracts.table_document import TABLE_MEDIA_TYPE, TableDocument
+from feedbax.contracts.table_document import TABLE_MEDIA_TYPE, TABLE_ROLE, TableDocument
 from feedbax.dataset import Dataset
 from feedbax.contracts.member_stack import labelled_members
 from feedbax.dataset_sweep import dataset_entries, numbered_output, renumbered, stack_dataset_members, stack_updates
@@ -56,13 +60,7 @@ from feedbax.persistence.store_damage import Unreadable, opening
 from feedbax.execution.trial_clock import TrialClockRecord
 from feedbax.host.io import append
 from feedbax.host.model_checkpoint_input import bind_managed_inputs
-from feedbax.host.light_jobs import (
-    LightDeclaration,
-    checkpoint_input,
-    LightDelivery,
-    report_artifacts,
-    validate_light_request,
-)
+from feedbax.host.light_jobs import LightDeclaration, LightDelivery, checkpoint_input, report_artifacts, validate_light_request
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.evidence import stage_outputs
 from feedbax.persistence.dataset import dataset_member, encode_dataset, hold_dataset, open_stored_dataset, publish_encoded
@@ -75,9 +73,11 @@ from feedbax.plot.figure_trial_clock import FigureRecordedDataset
 from feedbax.plot.figure_labels import project_figure_task_labels
 
 if TYPE_CHECKING:
+    from pydantic import BaseModel
+
     from feedbax.analysis.operations import RegisteredOperation
     from feedbax.application.bundle import ApplicationRegistryBundle
-    from feedbax.plugins.declarations import ResolvedDeclaration
+    from feedbax.plugins.declarations import DistributionSource, ResolvedDeclaration
 
 
 def _open_input(
@@ -130,6 +130,35 @@ def _open_member(
     return Dataset.join([_open_input(store, item, stack, held) for item in items])
 
 
+def hand_over(
+    request: DecodedRequest, role: str, members: Mapping[str, Dataset], reader: DatasetReader | None = None,
+    names: DatasetInputNames | None = None,
+) -> Dataset:
+    """What input ``role`` of ``request`` reads, from the dataset each of its members gives, whether opened from the
+    Store or held, or made earlier in the same job: each renumbered for the request; then one unlabelled member as it
+    is, or the labelled members, and the labelled entries of those that are stacks, stacked by their labels."""
+    stated = request.inputs[role]
+    labelled = {member.key: (label, member.numbers) for member, label in zip(stated, labelled_members(stated), strict=True)}
+    inputs = []
+    for key, dataset in members.items():
+        label, numbers = labelled[key]
+        inputs.append((label, renumbered(dataset, numbers)))
+    if reads_alone(request.kind, stated):
+        ((_, dataset),) = inputs
+        return dataset
+    names = names or DatasetInputNames()
+    entries, printed = [], dict(names.members)
+    for member, dataset in inputs:
+        expanded = dataset_entries(member, dataset)
+        entries.extend(expanded)
+        if (name := names.members.get(member.key)) is not None:
+            for entry, _ in expanded:
+                printed.setdefault(entry.key, name)
+    return stack_dataset_members(entries, read=(
+        reader, role, names.model_copy(update={"members": printed}),
+    ) if reader is not None else None)
+
+
 def _dataset_inputs(
     store: ImmutableArtifactBlobProvider,
     request: DecodedRequest,
@@ -140,34 +169,13 @@ def _dataset_inputs(
     *,
     held: ImmutableArtifactBlobProvider | None = None,
 ) -> dict[str, Dataset]:
-    """Each role's dataset: its labelled members, and the labelled entries of those that are stacks, stacked by their
-    labels; or its one unlabelled member. An input not kept is read from `held`."""
-    datasets = {}
-    for role, members in bindings.items():
-        stated = request.inputs[role]
-        labelled = {
-            member.key: (label, member.numbers) for member, label in zip(stated, labelled_members(stated), strict=True)
-        }
-        inputs = []
-        for key, items in by_member(members).items():
-            label, numbers = labelled[key]
-            inputs.append((label, renumbered(_open_member(store, items, stack, held), numbers)))
-        if reads_alone(request.kind, request.inputs[role]):
-            ((_, datasets[role]),) = inputs
-        else:
-            names = input_names.get(role) or DatasetInputNames()
-            entries, printed = [], dict(names.members)
-            for member, dataset in inputs:
-                expanded = dataset_entries(member, dataset)
-                entries.extend(expanded)
-                if (name := names.members.get(member.key)) is not None:
-                    for entry, _ in expanded:
-                        printed.setdefault(entry.key, name)
-            reader = readers.get(role)
-            datasets[role] = stack_dataset_members(entries, read=(
-                reader, role, names.model_copy(update={"members": printed}),
-            ) if reader is not None else None)
-    return datasets
+    """Each bound role's dataset, opened from the Store, or from `held` where an input is not kept."""
+    return {
+        role: hand_over(request, role, {
+            key: _open_member(store, items, stack, held) for key, items in by_member(members).items()
+        }, readers.get(role), input_names.get(role))
+        for role, members in bindings.items()
+    }
 
 
 def _figure_recorded_dataset(dataset: Dataset, member_keys: frozenset[str]) -> FigureRecordedDataset:
@@ -266,14 +274,23 @@ def render_saved_figure(
         if mean is not None:
             roles = {layer.role for layer in spec.document.layers if reads_trial_clock(layer)}
             recorded = _recorded_figure_trials(SuccessView(store), roles, bindings, stack, held)
-        figure = render_figure(
-            spec.document, datasets, names=spec.names, mean=mean, recorded_trials=recorded,
-            task_names=task_names,
-            binding_labels={role: names.fields for role, names in input_names.items()},
-        )
-        document = figure.to_json()
-        assert document is not None
-        return project_figure_task_labels(document.encode(), spec.document, task_names, base_names=spec.names)
+        return _draw(spec, datasets, input_names, mean=mean, recorded=recorded, task_names=task_names)
+
+
+def _draw(
+    spec: RenderRequestSpec, datasets: Mapping[str, Dataset], input_names: Mapping[str, DatasetInputNames], *,
+    mean: TrialMeanSelection | None = None, recorded: Mapping[str, list[FigureRecordedDataset]] | None = None,
+    task_names: Mapping[str, FigureTaskNames] = MappingProxyType({}),
+) -> bytes:
+    """A Figure request's figure, drawn from the datasets its roles read."""
+    assert isinstance(spec.document, FigureDocument)
+    figure = render_figure(
+        spec.document, datasets, names=spec.names, mean=mean, recorded_trials=recorded, task_names=task_names,
+        binding_labels={role: names.fields for role, names in input_names.items()},
+    )
+    document = figure.to_json()
+    assert document is not None
+    return project_figure_task_labels(document.encode(), spec.document, task_names, base_names=spec.names)
 
 
 def dataset_producers(view: SuccessView, bindings: Bindings) -> frozenset[str]:
@@ -308,101 +325,517 @@ def operation_application() -> ApplicationRegistryBundle:
     return load_application().bundle
 
 
-def _compute(
-    store: ImmutableArtifactBlobProvider,
-    request: DecodedRequest,
-    bindings: Bindings,
-    attempt: str,
-    role: str,
-    operation: ResolvedDeclaration[RegisteredOperation] | None,
-    input_names: Mapping[str, DatasetInputNames] = MappingProxyType({}),
-    *,
-    held: ImmutableArtifactBlobProvider | None = None,
-    output: ImmutableArtifactBlobProvider | None = None,
-) -> ReceiptProduct:
-    """Compute the request's product. An input not kept is read from `held`; with `output`, the product is not kept
-    and its bytes are written there, with only its descriptor object in the Store."""
-    spec = request.spec
-    if operation is not None:
-        assert isinstance(spec, AnalysisRequestSpec)
-        registry = operation_application()
+@dataclass(frozen=True)
+class JobStep:
+    """One operation a job runs: its request; its admitted operation or synthesis method, none for a Figure, Table
+    or Report; the inputs bound at the job's edge, by role, of which a member that another operation of the job makes
+    is not read; and what the job hands out of each of its outputs (`Produces`)."""
+
+    request: DecodedRequest
+    operation: LightDeclaration | None
+    bindings: Bindings
+    produces: Produces
+    input_names: Mapping[str, DatasetInputNames] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Made:
+    """A request the job answered: its products, and the provider of the code that made them."""
+
+    products: Products
+    provider: DistributionSource | None
+
+
+@dataclass(frozen=True)
+class Failed:
+    """A request the job did not answer: the failure of its operation, or of an operation of the job it reads."""
+
+    error: dict[str, Any]
+
+
+type Outcome = Made | Failed
+type _Value = tuple[RequestId, str]
+"""An output made in the job: its request and name."""
+type _Edge = tuple[RequestId, str, str]
+"""A member read at the job's edge: its reader's request, role and member key."""
+type _Output = Dataset | bytes
+"""An operation's output, or a Figure's or Table's document."""
+
+_FAILURES = (
+    OperationRefused, Refused, Unreadable, OmittedDatasetField, FigureBindingError, CannotRun, OperationParametersInvalid,
+)
+_FLOAT_BYTES = 8
+"""The bytes of one value as the executor computes it, in double precision."""
+
+
+def failure(error: Exception) -> dict[str, Any]:
+    """The error a job states for one of `_FAILURES`."""
+    match error:
+        case OperationRefused():
+            return error.refused.error()
+        case Refused() | Unreadable():
+            return refused_error(error)
+        case OmittedDatasetField():
+            return {"code": "omitted_dataset_field", "path": error.path, "message": str(error)}
+        case FigureBindingError():
+            return {"code": "cannot_run", "path": pointer(path_parts(error.path)), "message": str(error)}
+        case CannotRun():
+            return {"code": "cannot_run", "path": error.path, "message": error.reason}
+        case OperationParametersInvalid():
+            return {"code": "operation_parameters_invalid", "message": str(error)}
+    raise TypeError(f"{type(error).__name__} is not a failure a job states.")
+
+
+def run_job(
+    store: ImmutableArtifactBlobProvider, steps: Sequence[JobStep], attempt: str, *,
+    scratch: Callable[[], ImmutableArtifactBlobProvider], held: ImmutableArtifactBlobProvider | None = None,
+    admission: Admission | None = None,
+) -> dict[RequestId, Outcome]:
+    """Run a job's operations in one process, and return the outcome of each request it answers.
+
+    The operations that the answered requests need run depth-first from each of them, and each value made in the job
+    is handed to its readers in memory and dropped after the last. Each output is encoded as it is made, kept in the
+    Store or written to `scratch` as its `produces` says. A job of several operations claims its predicted peak first;
+    when the grant is less, it runs in blocks of replicates, if every operation is a map along them. A failure is the
+    outcome of its operation's request and of every request that reads it; the rest of the job runs."""
+    admission = admission or Admission()
+    if any(isinstance(step.request.spec, (ReportRequestSpec, SynthesisRequestSpec)) for step in steps):
+        (step,) = steps
+        try:
+            return {step.request.id: Made(_alone(store, step, attempt, held), _provider(step))}
+        except _FAILURES as error:
+            return {step.request.id: Failed(failure(error))}
+    ids = frozenset(step.request.id for step in steps)
+    made = {step.request.id: _made_in_job(step, ids) for step in steps}
+    order = _depth_first({step.request.id: step for step in steps}, made)
+    failed: dict[RequestId, dict[str, Any]] = {}
+    read: dict[RequestId, tuple[BaseModel | None, dict[str, DatasetReader]]] = {}
+    with ExitStack() as stack:
+        edge: dict[_Edge, Dataset] = {}
+        for step in order:
+            try:
+                read[step.request.id] = parameters, readers = _readers(step)
+                edge |= _open_edge(store, step, readers, made[step.request.id], stack, held)
+            except _FAILURES as error:
+                failed[step.request.id] = failure(error)
+        blocks = _blocks(order, made, read, edge, failed, admission) if len(order) > 1 else (None,)
+        if isinstance(blocks, memory.Stopped):
+            raise OperationStopped()
+        if isinstance(blocks, memory.Refused):
+            return {step.request.id: Failed(blocks.error()) for step in order if _answers(step)}
+        products: dict[RequestId, Products] = {}
+        collected: dict[RequestId, dict[str, list[_Output]]] = {}
+
+        def made_now(step: JobStep, outputs: Mapping[str, _Output]) -> None:
+            if blocks == (None,):
+                products[step.request.id] = _hand_out(store, step, outputs, attempt, scratch)
+                return
+            for name, output in outputs.items():
+                if custody(step.produces, name) is not Custody.NOT_MADE:
+                    collected.setdefault(step.request.id, {}).setdefault(name, []).append(output)
+
+        for block in blocks:
+            sliced = edge if block is None else {
+                key: _take(dataset, REPLICATE_DIM, block) if REPLICATE_DIM in dataset.descriptor.dimensions else dataset
+                for key, dataset in edge.items()
+            }
+            _run(store, order, made, read, sliced, failed, made_now, admission)
+        for request, outputs in collected.items():
+            if request not in failed:
+                step = next(step for step in order if step.request.id == request)
+                products[request] = _hand_out(store, step, {
+                    name: _concatenated(parts, REPLICATE_DIM) for name, parts in outputs.items()
+                }, attempt, scratch)
+    return {
+        step.request.id: Failed(failed[step.request.id]) if step.request.id in failed
+        else Made(products[step.request.id], _provider(step))
+        for step in order if _answers(step)
+    }
+
+
+def _provider(step: JobStep) -> DistributionSource | None:
+    return step.operation.source if step.operation is not None else None
+
+
+def _answers(step: JobStep) -> bool:
+    """Whether the job hands out an output of the step's request: kept, held, or drawn."""
+    return any(custody(step.produces, name) is not Custody.NOT_MADE for name in step.produces)
+
+
+def _made_in_job(step: JobStep, ids: frozenset[RequestId]) -> dict[tuple[str, str], _Value]:
+    """Each member of the step's request that an operation of the job makes, by role and key: the output it reads."""
+    return {
+        (role, member.key): (member.reference.request_id, member.reference.role)
+        for role, members in step.request.inputs.items() for member in members
+        if isinstance(member.reference, ProductRef) and member.reference.request_id in ids
+    }
+
+
+def _depth_first(steps: Mapping[RequestId, JobStep], made: Mapping[RequestId, Mapping[tuple[str, str], _Value]]) -> list[JobStep]:
+    """The steps the answered requests need, each after the steps it reads, depth-first from each answered request in
+    the job's order: the least-memory order of a general graph is NP-hard, and a document's graph is near a tree."""
+    order: list[JobStep] = []
+    seen: set[RequestId] = set()
+
+    def visit(step: JobStep) -> None:
+        if step.request.id in seen:
+            return
+        seen.add(step.request.id)
+        for producer, _ in made[step.request.id].values():
+            visit(steps[producer])
+        order.append(step)
+
+    for step in steps.values():
+        if _answers(step):
+            visit(step)
+    return order
+
+
+def _operation(step: JobStep) -> ResolvedDeclaration[RegisteredOperation]:
+    """The operation of a step whose request is an Analyze."""
+    assert isinstance(step.request.spec, AnalysisRequestSpec) and step.operation is not None
+    return cast("ResolvedDeclaration[RegisteredOperation]", step.operation)
+
+
+def _readers(step: JobStep) -> tuple[BaseModel | None, dict[str, DatasetReader]]:
+    """The settings of a step's operation, and each role it reads as a dataset with its reader."""
+    spec = step.request.spec
+    if isinstance(spec, AnalysisRequestSpec):
+        operation = _operation(step)
         parameters = operation.value.parameter_model.model_validate(thaw_json(spec.params))
         if parameters.model_dump(mode="json") != spec.params:
             raise ValueError(f"Operation {operation.key!r} settings differ from their validated values")
         ports = operation.value.input_ports(parameters)
         if isinstance(ports, tuple):
             raise OperationParametersInvalid(ports)
-        readers = {
+        return parameters, {
             name: OperationReads(port, parameters, operation.value.setting_paths)
-            for name, port in ports.items()
-            if isinstance(port, DatasetInputPort)
+            for name, port in ports.items() if isinstance(port, DatasetInputPort)
         }
-        dataset_bindings = {name: bindings[name] for name in readers}
-        with ExitStack() as stack:
-            datasets = _dataset_inputs(store, request, dataset_bindings, stack, readers, input_names, held=held)
-            series = next((
-                (name, bound) for name, (bound, *_) in bindings.items() if bound.checkpoint_series is not None
-            ), None)
-            admission = Admission()
-            if series is None:
-                dataset = run_operation(
-                    operation, parameters, bindings, datasets, registry=registry, artifacts=store, admission=admission,
-                )
-            else:
-                name, bound = series
-                members = checkpoint_series_members(store, bound)
-                if not members:
-                    raise CannotRun(f"/inputs/{name}/checkpoint", "None of the selected updates is saved.")
-                dataset = stack_updates([
-                    (update, run_operation(
-                        operation, parameters, bindings | {name: (member,)}, datasets,
-                        registry=registry, artifacts=store, admission=admission,
-                    ))
-                    for update, member in progress.track(members)
-                ])
-            dataset = numbered_output(dataset, datasets.values())
-            if output is not None:
-                return _publish_not_kept(store, output, dataset, attempt, role)
-            encoded = encode_dataset(dataset)
-            with store._exclusive_lock():
-                ref = publish_encoded(store, encoded)
-                content = ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE})
-                stage_outputs(store, attempt, ref.object_ref)
-        return Product(
-            name=role, content=content, descriptor={"descriptor_sha256": ref.descriptor_sha256}
-        )
+    if isinstance(spec, RenderRequestSpec):
+        document = spec.document
+        if isinstance(document, TableDocument):
+            return None, {document.dataset: document}
+        return None, dict.fromkeys(document.data, document)
+    raise ValueError("Expected a managed light request")
+
+
+def _open_edge(
+    store: ImmutableArtifactBlobProvider, step: JobStep, readers: Mapping[str, DatasetReader],
+    made: Mapping[tuple[str, str], _Value], stack: ExitStack, held: ImmutableArtifactBlobProvider | None,
+) -> dict[_Edge, Dataset]:
+    """Each member a step reads at the job's edge, opened lazily from the Store, or from `held` where it is not
+    kept."""
+    return {
+        (step.request.id, role, key): _open_member(store, items, stack, held)
+        for role in readers for key, items in by_member(step.bindings.get(role, ())).items() if (role, key) not in made
+    }
+
+
+def _run(
+    store: ImmutableArtifactBlobProvider, order: Sequence[JobStep], made: Mapping[RequestId, Mapping[tuple[str, str], _Value]],
+    read: Mapping[RequestId, tuple[BaseModel | None, dict[str, DatasetReader]]], edge: Mapping[_Edge, Dataset],
+    failed: dict[RequestId, dict[str, Any]], made_now: Callable[[JobStep, Mapping[str, _Output]], None],
+    admission: Admission,
+) -> None:
+    """Run `order` once over the `edge` inputs, handing each step's outputs to `made_now`."""
+    last = {value: index for index, step in enumerate(order) for value in made[step.request.id].values()}
+    values: dict[_Value, Dataset] = {}
+    for index, step in enumerate(order):
+        request = step.request.id
+        inner = made[request]
+        if request not in failed and (upstream := next(
+            (failed[producer] for producer, _ in inner.values() if producer in failed), None,
+        )) is not None:
+            failed[request] = upstream
+        if request not in failed:
+            parameters, readers = read[request]
+            try:
+                datasets = {
+                    role: hand_over(step.request, role, {
+                        member.key: values[inner[role, member.key]] if (role, member.key) in inner
+                        else edge[request, role, member.key]
+                        for member in step.request.inputs[role]
+                        if (role, member.key) in inner or (request, role, member.key) in edge
+                    }, reader, step.input_names.get(role))
+                    for role, reader in readers.items()
+                }
+                outputs = _compute(store, step, parameters, datasets, admission)
+                made_now(step, outputs)
+                values |= {
+                    (request, name): output for name, output in outputs.items()
+                    if (request, name) in last and isinstance(output, Dataset)
+                }
+            except _FAILURES as error:
+                failed[request] = failure(error)
+        for value in [value for value, at in last.items() if at == index]:
+            values.pop(value, None)
+
+
+def _compute(
+    store: ImmutableArtifactBlobProvider, step: JobStep, parameters: BaseModel | None, datasets: Mapping[str, Dataset],
+    admission: Admission,
+) -> dict[str, _Output]:
+    """A step's outputs from the datasets its roles read: an operation's datasets, or a Figure's or Table's
+    document."""
+    spec = step.request.spec
     if isinstance(spec, RenderRequestSpec):
         if isinstance(spec.document, TableDocument):
-            with ExitStack() as stack:
-                datasets = _dataset_inputs(
-                    store, request, bindings, stack, {spec.document.dataset: spec.document}, input_names, held=held,
-                )
-                table = evaluate_table(spec.document, datasets[spec.document.dataset], names=spec.names)
-            raw = canonical_json_v2_bytes(table.model_dump(mode="json"))
-            media_type = TABLE_MEDIA_TYPE
+            table = evaluate_table(spec.document, datasets[spec.document.dataset], names=spec.names)
+            return {TABLE_ROLE: canonical_json_v2_bytes(table.model_dump(mode="json"))}
+        return {PLOTLY_FIGURE_ROLE: _draw(spec, datasets, step.input_names)}
+    operation = _operation(step)
+    assert parameters is not None
+    registry = operation_application()
+    bindings = step.bindings
+    series = next(((name, bound) for name, (bound, *_) in bindings.items() if bound.checkpoint_series is not None), None)
+    if series is None:
+        outputs = run_operation(
+            operation, parameters, bindings, datasets, registry=registry, artifacts=store, admission=admission,
+        )
+    else:
+        name, bound = series
+        members = checkpoint_series_members(store, bound)
+        if not members:
+            raise CannotRun(f"/inputs/{name}/checkpoint", "None of the selected updates is saved.")
+        runs = [
+            (update, run_operation(
+                operation, parameters, bindings | {name: (member,)}, datasets,
+                registry=registry, artifacts=store, admission=admission,
+            ))
+            for update, member in progress.track(members)
+        ]
+        outputs = {role: stack_updates([(update, each[role]) for update, each in runs]) for role in operation.value.definition.outputs}
+    return {role: numbered_output(output, datasets.values()) for role, output in outputs.items()}
+
+
+def _hand_out(
+    store: ImmutableArtifactBlobProvider, step: JobStep, outputs: Mapping[str, _Output], attempt: str,
+    scratch: Callable[[], ImmutableArtifactBlobProvider],
+) -> Products:
+    """The products of a step's outputs that the job hands out: each kept one encoded into the Store, and each one not
+    kept written to `scratch`, staged for `attempt` until its receipt names it."""
+    products: Products = {}
+    for name, output in outputs.items():
+        kept = custody(step.produces, name)
+        if kept is Custody.NOT_MADE:
+            continue
+        if isinstance(output, bytes):
+            with store._exclusive_lock():
+                ref = store.store_object(output)
+                stage_outputs(store, attempt, ref)
+            media_type = TABLE_MEDIA_TYPE if name == TABLE_ROLE else PLOTLY_MEDIA_TYPE
+            products[name] = (Product(name=name, content=ContentRef(
+                sha256=ref.sha256, size=ref.size_bytes, media_type=media_type,
+            )),)
+        elif kept is Custody.NOT_KEPT:
+            products[name] = (_publish_not_kept(store, scratch(), output, attempt, name),)
         else:
-            raw = render_saved_figure(store, request, bindings, input_names=input_names, held=held)
-            media_type = PLOTLY_MEDIA_TYPE
-        with store._exclusive_lock():
-            ref = store.store_object(raw)
-            content = ContentRef(
-                sha256=ref.sha256, size=ref.size_bytes, media_type=media_type
-            )
-            stage_outputs(store, attempt, ref)
-        return Product(name=role, content=content)
+            encoded = encode_dataset(output)
+            with store._exclusive_lock():
+                stored = publish_encoded(store, encoded)
+                stage_outputs(store, attempt, stored.object_ref)
+            products[name] = (Product(
+                name=name, content=stored.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
+                descriptor={"descriptor_sha256": stored.descriptor_sha256},
+            ),)
+    return products
+
+
+def _size(dataset: Dataset) -> tuple[int, int]:
+    """The bytes of a dataset's arrays in double precision: those that do not have the replicate dimension, and
+    those of one replicate."""
+    descriptor = dataset.descriptor
+    count = descriptor.dimensions.get(REPLICATE_DIM)
+    fixed = per = 0
+    for name in descriptor.tensor_names:
+        size = math.prod(descriptor.shape(name)) * _FLOAT_BYTES
+        if count and REPLICATE_DIM in descriptor.field(name).dims:
+            per += size // count
+        else:
+            fixed += size
+    return fixed, per
+
+
+def _blocks(
+    order: Sequence[JobStep], made: Mapping[RequestId, Mapping[tuple[str, str], _Value]],
+    read: Mapping[RequestId, tuple[BaseModel | None, dict[str, DatasetReader]]], edge: Mapping[_Edge, Dataset],
+    failed: Mapping[RequestId, object], admission: Admission,
+) -> Sequence[range | None] | memory.Refused | memory.Stopped:
+    """Claim the job's predicted peak, and the blocks of replicates it runs in: one block, unless the grant is less
+    than the peak and every operation is a map along the replicates.
+
+    Each output is predicted to be no larger than the inputs it is made from. The peak is the largest sum, over the
+    order, of the values alive at a step: those made earlier and read later, the step's edge inputs and its outputs.
+    Run in blocks, every output the job hands out is also held whole until the last block."""
+    counts = {dataset.descriptor.dimensions[REPLICATE_DIM] for dataset in edge.values() if REPLICATE_DIM in dataset.descriptor.dimensions}
+    replicates = counts.pop() if len(counts) == 1 else 1
+    running = [step for step in order if step.request.id not in failed]
+    blockable = replicates > 1 and all(_maps_replicates(step, *read[step.request.id]) for step in running)
+    edges: dict[RequestId, list[tuple[int, int]]] = {}
+    for (request, _, _), dataset in edge.items():
+        edges.setdefault(request, []).append(_size(dataset))
+    last = {value: index for index, step in enumerate(running) for value in made[step.request.id].values()}
+    predicted: dict[_Value, tuple[int, int]] = {}
+    for step in running:
+        sources = [*edges.get(step.request.id, ()), *(predicted.get(value, (0, 0)) for value in made[step.request.id].values())]
+        each = (sum(fixed for fixed, _ in sources), sum(per for _, per in sources))
+        if isinstance(step.request.spec, AnalysisRequestSpec):
+            predicted |= {(step.request.id, name): each for name in step.produces}
+
+    produces = {step.request.id: step.produces for step in running}
+    handed_out = sum(
+        fixed + replicates * per for (request, name), (fixed, per) in predicted.items()
+        if custody(produces[request], name) is not Custody.NOT_MADE
+    )
+
+    def peak(block: int) -> int:
+        def at(size: tuple[int, int]) -> int:
+            return size[0] + block * size[1]
+
+        alive: dict[_Value, tuple[int, int]] = {}
+        top = 0
+        for index, step in enumerate(running):
+            outputs = {value: size for value, size in predicted.items() if value[0] == step.request.id}
+            top = max(top, sum(map(at, alive.values())) + sum(map(at, edges.get(step.request.id, ()))) + sum(map(at, outputs.values())))
+            alive |= {value: size for value, size in outputs.items() if value in last}
+            for value in [value for value in alive if last[value] == index]:
+                del alive[value]
+        return top if block == replicates else top + handed_out
+
+    need = peak(replicates)
+    granted = admission.hold(need, peak(1) if blockable else need)
+    if not isinstance(granted, int):
+        return granted
+    if not blockable or granted >= need:
+        return (None,)
+    size = max(block for block in range(1, replicates + 1) if peak(block) <= granted)
+    return tuple(range(start, min(start + size, replicates)) for start in range(0, replicates, size))
+
+
+def _maps_replicates(step: JobStep, parameters: BaseModel | None, readers: Mapping[str, DatasetReader]) -> bool:
+    """Whether a step is a map along the replicates of every input: an operation whose every input is a dataset, and
+    which reads across the replicates of none."""
+    if not isinstance(step.request.spec, AnalysisRequestSpec) or parameters is None:
+        return False
+    operation = _operation(step)
+    return step.request.inputs.keys() == readers.keys() and all(
+        operation.value.maps_along(role, parameters, REPLICATE_DIM) for role in readers
+    )
+
+
+def _take(dataset: Dataset, dimension: str, span: range) -> Dataset:
+    """The members ``span`` of ``dataset`` along ``dimension``, which it keeps, read lazily."""
+    source = dataset.descriptor
+
+    def part(name: str, described: FieldDescriptor) -> FieldDescriptor:
+        if dimension not in described.dims or described.inline_values is None:
+            return described
+        values = np.take(dataset.data(name), list(span), axis=described.dims.index(dimension))
+        return described.model_copy(update={"inline_values": tuple(values.ravel().tolist())})
+
+    descriptor = source.model_copy(update={
+        "dimensions": source.dimensions | {dimension: len(span)},
+        "variables": {name: part(name, described) for name, described in source.variables.items()},
+        "coords": {name: part(name, described) for name, described in source.coords.items()},
+    })
+
+    def load(name: str, index: tuple) -> Any:
+        dims = source.field(name).dims
+        if dimension not in dims:
+            return dataset.data(name, index)
+        axis = dims.index(dimension)
+        padded = (*index, *(slice(None),) * max(0, axis + 1 - len(index)))
+        chosen = span[padded[axis]]
+        within = chosen if isinstance(chosen, int) else slice(chosen.start, chosen.stop, chosen.step)
+        return dataset.data(name, (*padded[:axis], within, *padded[axis + 1:]))
+
+    return Dataset.bind(
+        descriptor, tensor_shapes={name: descriptor.shape(name) for name in descriptor.tensor_names}, load_tensor=load,
+    )
+
+
+def _concatenated(parts: Sequence[_Output], dimension: str) -> _Output:
+    """One output of the blocks' parts, joined along ``dimension``; a part without it is the same in every block."""
+    first = parts[0]
+    if not isinstance(first, Dataset) or len(parts) == 1 or dimension not in first.descriptor.dimensions:
+        return first
+    datasets = [part for part in parts if isinstance(part, Dataset)]
+    source = first.descriptor
+
+    def joined(name: str) -> np.ndarray:
+        return np.concatenate([np.asarray(part.data(name)) for part in datasets], axis=source.field(name).dims.index(dimension))
+
+    def whole(name: str, described: FieldDescriptor) -> FieldDescriptor:
+        if dimension not in described.dims or described.inline_values is None:
+            return described
+        return described.model_copy(update={"inline_values": tuple(joined(name).ravel().tolist())})
+
+    arrays = {name: joined(name) for name in source.tensor_names if dimension in source.field(name).dims}
+    descriptor = source.model_copy(update={
+        "dimensions": source.dimensions | {dimension: sum(part.descriptor.dimensions[dimension] for part in datasets)},
+        "variables": {name: whole(name, described) for name, described in source.variables.items()},
+        "coords": {name: whole(name, described) for name, described in source.coords.items()},
+    })
+    return Dataset.bind(
+        descriptor, tensor_shapes={name: descriptor.shape(name) for name in descriptor.tensor_names},
+        load_tensor=lambda name, index: arrays[name][index] if name in arrays else first.data(name, index),
+    )
+
+
+def _alone(
+    store: ImmutableArtifactBlobProvider, step: JobStep, attempt: str, held: ImmutableArtifactBlobProvider | None,
+) -> Products:
+    """The products of a Report or a Synthesize, which a job runs alone."""
+    request, bindings = step.request, step.bindings
+    spec = request.spec
     if isinstance(spec, ReportRequestSpec):
         documents, members = report_artifacts(store, spec, bindings)
         with store._exclusive_lock():
             members.update({path: store.store_object(raw) for path, raw in documents.items()})
             tree = store.store_tree_members(members)
             stage_outputs(store, attempt, tree)
-        return Product(
-            name=role,
-            content=ContentRef(
-                sha256=tree.descriptor.sha256, size=tree.descriptor.size_bytes, tree=True
-            ),
+        return {"report": (Product(
+            name="report", content=ContentRef(sha256=tree.descriptor.sha256, size=tree.descriptor.size_bytes, tree=True),
+        ),)}
+    assert isinstance(spec, SynthesisRequestSpec)
+    if any(custody(step.produces, name) is not Custody.KEPT for name in step.produces):
+        raise ValueError("Only an Analyze output can be not kept.")
+
+    from feedbax.host.synthesis import synthesize_model
+
+    with ExitStack() as stack:
+        datasets = _dataset_inputs(store, request, bindings, stack, input_names=step.input_names, held=held)
+        prepared = synthesize_model(spec, registry=operation_application(), artifacts=store, datasets=datasets)
+        if isinstance(prepared, tuple):
+            problem = prepared[0]
+            address = problem.model_address
+            raise CannotRun(pointer(("model", *address.stored_path()) if address is not None else problem.path), problem.reason)
+        encoded = {
+            name: encode_dataset(numbered_output(dataset, datasets.values()))
+            for name, dataset in sorted(prepared.datasets.items())
+        }
+    products: Products = {}
+    with store._exclusive_lock():
+        for name, dataset in encoded.items():
+            ref = publish_encoded(store, dataset)
+            products[name] = (Product(
+                name=name, content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
+                descriptor={"descriptor_sha256": ref.descriptor_sha256},
+            ),)
+        model = prepared.writer.publish_to(
+            store, (prepared.model,), templates=(prepared.template,), replica_ids=("0",),
         )
-    raise ValueError("Expected a managed light request")
+        stage_outputs(
+            store, attempt, model.tree, *(success_content_ref(items[0].content) for items in products.values()),
+        )
+        products["model"] = (Product(
+            name="model", content=ContentRef(
+                sha256=model.tree.descriptor.sha256, size=model.tree.descriptor.size_bytes,
+                tree=True, media_type=MODEL_TREE_MEDIA_TYPE,
+            ), descriptor=model.encoding.model_dump(mode="json"),
+        ),)
+    return products
 
 
 def _publish_not_kept(
@@ -417,55 +850,23 @@ def _publish_not_kept(
     )
 
 
-def _compute_products(
-    store: ImmutableArtifactBlobProvider, request: DecodedRequest, bindings: Bindings,
-    attempt: str, role: str, operation: LightDeclaration | None,
-    input_names: Mapping[str, DatasetInputNames] = MappingProxyType({}),
-    *,
-    held: ImmutableArtifactBlobProvider | None = None,
-    output: ImmutableArtifactBlobProvider | None = None,
-) -> Products:
-    if not isinstance(spec := request.spec, SynthesisRequestSpec):
-        return {role: (_compute(
-            store, request, bindings, attempt, role, operation, input_names, held=held, output=output,
-        ),)}
-    if output is not None:
-        raise ValueError("Only an Analyze output can be not kept.")
-
-    from feedbax.host.synthesis import synthesize_model
-
-    with ExitStack() as stack:
-        datasets = _dataset_inputs(store, request, bindings, stack, input_names=input_names, held=held)
-        prepared = synthesize_model(spec, registry=operation_application(), artifacts=store, datasets=datasets)
-        if isinstance(prepared, tuple):
-            problem = prepared[0]
-            address = problem.model_address
-            raise CannotRun(pointer(("model", *address.stored_path()) if address is not None else problem.path), problem.reason)
-        encoded = {
-            name: encode_dataset(numbered_output(dataset, datasets.values()))
-            for name, dataset in sorted(prepared.datasets.items())
-        }
-    products = {}
-    with store._exclusive_lock():
-        for name, dataset in encoded.items():
-            ref = publish_encoded(store, dataset)
-            products[name] = (Product(
-                name=name, content=ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE}),
-                descriptor={"descriptor_sha256": ref.descriptor_sha256},
-            ),)
-        model = prepared.writer.publish_to(
-            store, (prepared.model,), templates=(prepared.template,), replica_ids=("0",),
-        )
-        stage_outputs(
-            store, attempt, model.tree, *(success_content_ref(items[0].content) for items in products.values()),
-        )
-        products[role] = (Product(
-            name=role, content=ContentRef(
-                sha256=model.tree.descriptor.sha256, size=model.tree.descriptor.size_bytes,
-                tree=True, media_type=MODEL_TREE_MEDIA_TYPE,
-            ), descriptor=model.encoding.model_dump(mode="json"),
-        ),)
-    return products
+def job_result(outcomes: Mapping[RequestId, Outcome]) -> dict[str, Any]:
+    """A job's result event: the outcome of each request it answers, by request; the job failed, with its first
+    failure, when any request failed."""
+    requests: dict[str, Any] = {}
+    for request, outcome in outcomes.items():
+        if isinstance(outcome, Failed):
+            requests[request] = {"error": outcome.error}
+            continue
+        requests[request] = {"products": {
+            name: [product.model_dump(mode="json") for product in items] for name, items in outcome.products.items()
+        }}
+        if outcome.provider is not None:
+            requests[request]["provider"] = asdict(outcome.provider)
+    first = next((outcome.error for outcome in outcomes.values() if isinstance(outcome, Failed)), None)
+    if first is None:
+        return {"outcome": "succeeded", "requests": requests}
+    return {"outcome": "failed", "error": first, "requests": requests}
 
 
 @directory_operation()
@@ -480,7 +881,7 @@ def main(_argv: list[str]) -> int:
     store = ImmutableArtifactBlobProvider(delivery.manifest_root)
     view = SuccessView(store)
     request = view.read_request(delivery.request)
-    role, operation = validate_light_request(
+    _, operation = validate_light_request(
         request, registry=operation_application(), read_document=lambda content: read_document_input(content, store),
     )
     if (operation is None) != (delivery.declaration is None):
@@ -495,45 +896,16 @@ def main(_argv: list[str]) -> int:
             items=delivery.items,
         )
         progress.phase("running")
-        products = _compute_products(
-            store, request, bindings, attempt, role, operation, delivery.input_names,
+        result = job_result(run_job(
+            store, (JobStep(request, operation, bindings, delivery.produces, delivery.input_names),), attempt,
+            scratch=lambda: ImmutableArtifactBlobProvider(current.scratch),
             held=ImmutableArtifactBlobProvider(current.held) if current.held is not None else None,
-            output=None if custody(delivery.produces, role) is Custody.KEPT else ImmutableArtifactBlobProvider(current.scratch),
-        )
+        ))
     except OperationStopped:
         append(log, "result", {"outcome": "stopped"}, sync=True)
         return 0
-    except OperationRefused as error:
-        append(log, "result", {"outcome": "failed", "error": error.refused.error()}, sync=True)
+    except _FAILURES as error:
+        append(log, "result", {"outcome": "failed", "error": failure(error)}, sync=True)
         return 1
-    except (Refused, Unreadable) as error:
-        append(log, "result", {"outcome": "failed", "error": refused_error(error)}, sync=True)
-        return 1
-    except OmittedDatasetField as error:
-        append(log, "result", {"outcome": "failed", "error": {
-            "code": "omitted_dataset_field", "path": error.path, "message": str(error),
-        }}, sync=True)
-        return 1
-    except FigureBindingError as error:
-        append(log, "result", {"outcome": "failed", "error": {
-            "code": "cannot_run", "path": pointer(path_parts(error.path)), "message": str(error),
-        }}, sync=True)
-        return 1
-    except CannotRun as error:
-        append(log, "result", {"outcome": "failed", "error": {
-            "code": "cannot_run", "path": error.path, "message": error.reason,
-        }}, sync=True)
-        return 1
-    except OperationParametersInvalid as error:
-        append(log, "result", {"outcome": "failed", "error": {
-            "code": "operation_parameters_invalid", "message": str(error),
-        }}, sync=True)
-        return 1
-    result = {"outcome": "succeeded", "products": {
-        name: [product.model_dump(mode="json") for product in items] for name, items in products.items()
-    }}
-    if operation is not None:
-        result["provider"] = asdict(operation.source)
     append(log, "result", result, sync=True)
-    return 0
-
+    return 0 if result["outcome"] == "succeeded" else 1

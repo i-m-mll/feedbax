@@ -11,9 +11,7 @@ from feedbax.analysis.operations import DatasetOutput, OperationDeclaration, Ope
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, ReadsAcross
-from feedbax.contracts.refusal import Refused, SeveralOutputsNotRun
-from feedbax.contracts.request_identity import DecodedRequest, decode_request
-from feedbax.contracts.request_specs import AnalysisRequestSpec
+from feedbax.contracts.request_identity import decode_request
 from feedbax.dataset import Dataset, Variable
 from feedbax.host.light_jobs import validate_light_requirements
 from feedbax.host.operation_runtime import run_operation
@@ -52,8 +50,8 @@ _COUNT = DatasetPort(
     schema_ids=("tests.count.v1",),
     variables={"count": FieldDescriptor(dims=(), dtype="int", units="1", label="Count")},
 )
-_HALF = DatasetPort(
-    schema_ids=("tests.half.v1",), variables={"mean": FieldDescriptor(dims=(), dtype="float", label="Mean")},
+_SCALED = DatasetPort(
+    schema_ids=("tests.scaled.v1",), variables={"value": FieldDescriptor(dims=(), dtype="float", label="Value")},
 )
 
 
@@ -68,16 +66,20 @@ def _count(
     )
 
 
-def _halves(
+def _scaled(
     dataset: Annotated[Dataset, DatasetInputPort(
         label="Dataset", schema_ids="any", selected_variables={"variable": FieldDescriptor(dims=(), dtype="float")},
         reads_across=ReadsAcross(settings=("variable",)),
     )],
     params: _Variable,
 ) -> Annotated[
-    Mapping[str, Dataset], DatasetOutput("first", _HALF, label="First"), DatasetOutput("second", _HALF, label="Second"),
+    Mapping[str, Dataset], DatasetOutput("once", _SCALED, label="Once"), DatasetOutput("twice", _SCALED, label="Twice"),
 ]:
-    raise AssertionError("A run does not make several outputs yet.")
+    value = np.asarray(dataset.data(params.variable), dtype=float)
+    return {
+        name: Dataset.from_arrays({"value": Variable(factor * value, ())}, schema_id="tests.scaled.v1")
+        for name, factor in (("once", 1.0), ("twice", 2.0))
+    }
 
 
 def _opaque(
@@ -91,7 +93,7 @@ def _bundle():
     bundle = new_application_registry_bundle()
     for function, settings, key, roles in (
         (_count, _Names, "tests.count", {"datasets": lambda params: params.names}),
-        (_halves, _Variable, "tests.halves", {}),
+        (_scaled, _Variable, "tests.scaled", {}),
         (_opaque, _Names, "tests.opaque", {}),
     ):
         bundle.operations.register_declaration(
@@ -143,22 +145,27 @@ def test_an_operation_reads_the_fields_named_and_those_wanted_through_it():
     assert opaque.fields_read(_Names(names=()), {"dataset": _SPEED}, {"count": None}) == {"dataset": None}
 
 
-def test_an_operation_with_several_outputs_is_planned_whole_and_refused_a_run():
+def test_an_operation_with_several_outputs_is_planned_whole_and_run_for_each(tmp_path):
     project = _project()
     with editing(project, "velocity-analysis") as analysis:
-        analysis["operations"]["halves"] = {
-            "label": "Halves", "operation": "tests.halves", "params": {"variable": "mean"},
+        analysis["operations"]["scaled"] = {
+            "label": "Scaled", "operation": "tests.scaled", "params": {"variable": "mean"},
             "inputs": {"dataset": {"element": "summarize", "product": "summary"}},
         }
     bundle = _bundle()
     plan = compile_project(project, application_registries(operations=bundle.operations))
     assert not plan.diagnostics
-    assert set(plan.elements[ElementKey(_KEY, "halves")].outputs) == {"first", "second"}
+    element = plan.elements[ElementKey(_KEY, "scaled")]
+    assert set(element.outputs) == {"once", "twice"}
 
-    request = DecodedRequest("analyze", AnalysisRequestSpec(analysis_type="tests.halves", params={}), {}, "analyze:" + "0" * 64)
-    with pytest.raises(Refused) as refused:
-        validate_light_requirements(request, _operation("tests.halves", bundle).definition)
-    assert refused.value.refusals == (SeveralOutputsNotRun(operation="_halves"),)
+    request = decode_request(plan.requests[element.request_id], plan.documents.__getitem__)
+    assert validate_light_requirements(request, _operation("tests.scaled", bundle).definition) == ("once", "twice")
+    data = Dataset.from_arrays({"mean": Variable(np.asarray(3.0), ())}, schema_id="tests.mean")
+    outputs = run_operation(
+        bundle.operations.resolve("tests.scaled"), _Variable(variable="mean"), {}, {"dataset": data},
+        registry=bundle, artifacts=ImmutableArtifactBlobProvider(tmp_path),
+    )
+    assert {name: output.data("value").item() for name, output in outputs.items()} == {"once": 3.0, "twice": 6.0}
 
     with pytest.raises(TypeError, match="several outputs"):
         OperationRegistry().register_declaration(
@@ -168,7 +175,7 @@ def test_an_operation_with_several_outputs_is_planned_whole_and_refused_a_run():
 
 def _one_of_two(
     dataset: Annotated[Dataset, DatasetInputPort(label="Dataset", schema_ids=("tests.speed",))], params: _Variable,
-) -> Annotated[Dataset, DatasetOutput("first", _HALF, label="First"), DatasetOutput("second", _HALF, label="Second")]:
+) -> Annotated[Dataset, DatasetOutput("once", _SCALED, label="Once"), DatasetOutput("twice", _SCALED, label="Twice")]:
     raise AssertionError("Refused at registration.")
 
 
@@ -195,8 +202,8 @@ def test_a_family_input_takes_one_role_per_name_its_settings_give(tmp_path):
 
     operation = bundle.operations.resolve("tests.count")
     data = Dataset.from_arrays({"x": Variable(np.zeros(2), ("trial",))}, schema_id="tests.x")
-    counted = run_operation(
+    (counted,) = run_operation(
         operation, _Names(names=("left", "right", "middle")), {}, {"left": data, "right": data, "middle": data},
         registry=bundle, artifacts=ImmutableArtifactBlobProvider(tmp_path),
-    )
+    ).values()
     assert counted.data("count").item() == 3

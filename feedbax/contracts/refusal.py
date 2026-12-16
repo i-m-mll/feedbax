@@ -595,14 +595,6 @@ class CannotRunRequest(Refusal, code="cannot_run", text="{detail}"):
     detail: ServerText
 
 
-class SeveralOutputsNotRun(
-    Refusal, code="several_outputs_not_run", text="{operation} makes several outputs, which a run cannot make yet.",
-):
-    """A request of an operation that declares several outputs, which a light job does not yet deliver."""
-
-    operation: Name
-
-
 class CheckpointMisfit(Refusal, code="checkpoint_misfit", text="{detail}"):
     """A checkpoint whose Model does not fit the row's Model, with the sentence of the fit."""
 

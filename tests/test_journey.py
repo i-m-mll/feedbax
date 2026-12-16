@@ -186,14 +186,16 @@ def test_an_output_holding_a_step_number_its_request_does_not_give_is_refused(jo
     run_operation = operation_runtime.run_operation
 
     def mislabelled(*args, **kwargs):
-        data = run_operation(*args, **kwargs)
-        coords = data.descriptor.coords
-        source = coords["source"].model_copy(update={"inline_values": (7,)})
-        descriptor = data.descriptor.model_copy(update={"coords": coords | {"source": source}})
-        return Dataset.bind(
-            descriptor, tensor_shapes={name: descriptor.shape(name) for name in descriptor.tensor_names},
-            load_tensor=data.data,
-        )
+        def relabelled(data):
+            coords = data.descriptor.coords
+            source = coords["source"].model_copy(update={"inline_values": (7,)})
+            descriptor = data.descriptor.model_copy(update={"coords": coords | {"source": source}})
+            return Dataset.bind(
+                descriptor, tensor_shapes={name: descriptor.shape(name) for name in descriptor.tensor_names},
+                load_tensor=data.data,
+            )
+
+        return {name: relabelled(data) for name, data in run_operation(*args, **kwargs).items()}
 
     monkeypatch.setattr(light_worker, "run_operation", mislabelled)
     submission = journey.succeeds("run", ".", "resp", "--start-long", "--again")
