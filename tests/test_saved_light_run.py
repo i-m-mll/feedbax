@@ -1616,7 +1616,7 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(inline_host, tmp_
         with open_stored_dataset(store, dataset_member(product.products[element][0])) as data:
             assert data.data("mass").tolist() == list(order)
             assert data.data("member").tolist() == members
-            assert summary.names["source"][data.data("source").item()].key == "conditions"
+            assert summary.output_names["source"][data.data("source").item()].key == "conditions"
             assert data.data("condition").tolist() == [[condition] for condition in conditions]
             np.testing.assert_array_equal(data.data("state_time"), times[0])
             assert {name: data.data(name).tolist() for name in varied} == varied
