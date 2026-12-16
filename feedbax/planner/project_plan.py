@@ -745,6 +745,11 @@ class PlannedRun(PlannedRow):
     """A Report's repeated roles, each with its members in run order; ``inputs`` holds the roles of one member."""
 
     @property
+    def step_names(self) -> StepNames[LabelName]:
+        """What the step labels in the outputs of ``request_id`` name."""
+        return StepNames.planned(self.names, self.numbers)
+
+    @property
     def input_groups(self) -> Mapping[str, tuple[PlannedInput, ...]]:
         """Every role's members."""
         return {**{role: (binding,) for role, binding in self.inputs.items()}, **self.repeated}
@@ -819,7 +824,7 @@ class PlannedElement:
     @property
     def step_names(self) -> StepNames[LabelName]:
         """What the step labels in the outputs of ``request_id`` name."""
-        return StepNames(self.names, self.numbers)
+        return StepNames.planned(self.names, self.numbers)
 
     @property
     def member_labels(self) -> dict[str, str]:
@@ -1707,6 +1712,34 @@ DOCUMENTS: TypeAdapter[dict[str, Document]] = TypeAdapter(dict[str, Document])
 
 type _CompiledRun = PlannedRun | PlannedAnalyzeRun
 type _Members = tuple[tuple[PlannedInput, PlannedRow | None], ...]
+
+
+def subject_model(
+    variants: Mapping[str, Project], run: PlannedRow,
+) -> tuple[RunKey | None, LabelName] | None:
+    """What an Evaluate row's ``model`` names: its subject's Train step or stored run, or its untrained Model."""
+    if run.kind != "evaluate":
+        return None
+    subject = (
+        run.inputs.get("subject") if isinstance(run, PlannedRun)
+        else next(iter(run.inputs.get("subject", ())), None) if isinstance(run, BlockedRow) else None
+    )
+    if subject is not None and subject.producer is not None:
+        producer = subject.producer
+        return producer, step_label_name(variants[producer.variant].steps[producer.step], producer.step)
+    if subject is not None and "source" in subject.named:
+        return None, subject.named["source"]
+    if subject is not None and isinstance(trained := subject.member.reference, ProductRef):
+        return None, LabelName(trained.request_id, kind="run")
+    if (
+        subject is not None and isinstance(reference := subject.member.reference, ContentRef)
+        and reference.media_type == IMPORTED_MODEL_MEDIA_TYPE
+        and (document := run.document_ids.get("inputs.subject")) is not None
+    ):
+        return None, LabelName(document, variants[run.key.variant].documents[document].label, kind="document")
+    if (document := run.document_ids.get(EVALUATION_MODEL)) is not None:
+        return None, LabelName(document, variants[run.key.variant].documents[document].label, kind="document")
+    return None
 
 
 def _identified(
@@ -8424,38 +8457,13 @@ class _Compiler:
             return None
         return self.terminal_sources.setdefault(terminal.request_id, terminal)
 
-    def subject_model(self, run: PlannedRow) -> tuple[RunKey | None, LabelName] | None:
-        """What an Evaluate row's ``model`` names: its subject's Train step or stored run, or its untrained Model."""
-        if run.kind != "evaluate":
-            return None
-        subject = (
-            run.inputs.get("subject") if isinstance(run, PlannedRun)
-            else next(iter(run.inputs.get("subject", ())), None) if isinstance(run, BlockedRow) else None
-        )
-        if subject is not None and subject.producer is not None:
-            producer = subject.producer
-            return producer, step_label_name(self.variants[producer.variant].steps[producer.step], producer.step)
-        if subject is not None and "source" in subject.named:
-            return None, subject.named["source"]
-        if subject is not None and isinstance(trained := subject.member.reference, ProductRef):
-            return None, LabelName(trained.request_id, kind="run")
-        if (
-            subject is not None and isinstance(reference := subject.member.reference, ContentRef)
-            and reference.media_type == IMPORTED_MODEL_MEDIA_TYPE
-            and (document := run.document_ids.get("inputs.subject")) is not None
-        ):
-            return None, LabelName(document, self.variants[run.key.variant].documents[document].label, kind="document")
-        if (document := run.document_ids.get(EVALUATION_MODEL)) is not None:
-            return None, LabelName(document, self.variants[run.key.variant].documents[document].label, kind="document")
-        return None
-
     def member_coordinates(self, run: PlannedRow) -> dict[str, SweepCoordinate]:
         """What a gathered row is about: its coordinates, and for an Evaluate row the ``model`` it evaluates and the
         document its input axis gives it."""
         coordinates = dict(run.coordinates)
         if run.kind == "evaluate" and document_subject(self.steps[run.key.variant, run.key.step].inputs.get("subject")):
             coordinates.update(run.input_axes)
-        if (model := self.subject_model(run)) is None:
+        if (model := subject_model(self.variants, run)) is None:
             return coordinates
         producer, name = model
         trained = self.rows[producer].coordinates if producer is not None else {}
@@ -8490,7 +8498,7 @@ class _Compiler:
     ) -> tuple[dict[str, PlannedLabel], dict[StepLabel, LabelName]]:
         """The labels a stacked dataset carries: the content labels, and the step labels by what they name."""
         named: dict[StepLabel, LabelName] = {"source": step_label_name(self.variants[run.key.variant].steps[run.key.step], run.key.step)}
-        if (model := self.subject_model(run)) is not None:
+        if (model := subject_model(self.variants, run)) is not None:
             named["model"] = model[1]
         else:
             named |= {

@@ -45,17 +45,28 @@ def member_numbers(held: StepNumbers, numbers: StepNumbers) -> tuple[StepNumber,
 
 
 class StepNames[N]:
-    """What one request's step numbers name. It reads one label's number at a time and cannot be joined with another
-    request's, where the same number names something else."""
+    """What one request's step numbers name: as Plan made the request (`planned`), or as its stored form says
+    (`stored`). It reads one label's number at a time and cannot be joined with another request's, where the same number
+    names something else."""
 
     __slots__ = ("_names",)
 
-    def __init__(self, names: Mapping[str, Mapping[str, N]], numbers: StepNumbers) -> None:
-        self._names: dict[tuple[str, StepNumber], N] = {
+    def __init__(self, names: dict[tuple[str, StepNumber], N]) -> None:
+        self._names = names
+
+    @classmethod
+    def planned(cls, names: Mapping[str, Mapping[str, N]], numbers: StepNumbers) -> StepNames[N]:
+        """From what each identity names, and the number the request gives it."""
+        return cls({
             (label, number): name
             for label in STEP_LABELS & names.keys() for identity, name in names[label].items()
             if (number := numbers.get(StepIdentity(identity))) is not None
-        }
+        })
+
+    @classmethod
+    def stored(cls, names: Mapping[tuple[str, StepNumber], N]) -> StepNames[N]:
+        """From what each number of each label stands for (`feedbax.planner.stored_step_names`)."""
+        return cls(dict(names))
 
     def __getitem__(self, value: tuple[str, StepNumber]) -> N:
         return self._names[value]

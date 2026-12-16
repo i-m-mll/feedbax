@@ -48,6 +48,7 @@ from feedbax.contracts.set_document import SetDocument
 from feedbax.contracts.stored_model import StoredGraphInterior, StoredModelDocument, StoredModelPorts
 from feedbax.contracts.studio_field import StudioFieldView
 from feedbax.contracts.studio_figure import FigureProduct
+from feedbax.contracts.studio_analyze import StudioRemovedName
 from feedbax.contracts.studio_project import (
     StudioProjectDocumentsChanged, StudioProjectReadAgain, StudioProjectRevision,
 )
@@ -80,7 +81,7 @@ ROOT_MODELS: tuple[type[BaseModel], ...] = (
     StudioEventWatermark, StudioMachinesChanged, StudioPlanCheckFailed, StudioPlanStepChecked,
     StudioProjectDocumentsChanged, StudioProjectReadAgain, StudioProjectRevision, StudioTrainMetricInterval, StudioFieldView, TrialRecord,
     AnalysisDocument, SetDocument, SetInterventionKey, ReportDocument, LoadedModelDocument, FigureProduct,
-    TableContent, TableProduct, FieldTextResult, FunctionInfo,
+    TableContent, TableProduct, FieldTextResult, FunctionInfo, StudioRemovedName,
     StudioTrialStructureRequest, StudioTrialStructureDraw, StudioValidationMembersRequest, StudioValidationMembers,
     SparseCooArrayValueSpec, ConstantArrayValueSpec, StudioValueSpec, Refusal, *declared_refusals().values(),
 )

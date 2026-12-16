@@ -502,6 +502,11 @@ class SuccessView:
     def authored_ref(self, request_id: RequestId) -> ContentObjectRef | None:
         return self._committed.authored_ref(request_id)
 
+    def result_ref(self, request_id: RequestId) -> ContentObjectRef | None:
+        """The request's current receipt, as `authored_ref` gives it or written by an import."""
+        run = self._committed.run(request_id)
+        return None if run is None else run_receipt(run).receipt
+
     def authored(self, request_id: RequestId) -> PublishedSuccess | None:
         ref = self.authored_ref(request_id)
         if ref is None:
