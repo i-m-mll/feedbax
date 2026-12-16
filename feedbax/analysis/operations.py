@@ -44,16 +44,33 @@ if TYPE_CHECKING:
 type OutputResolver = Callable[[Mapping[str, DatasetPort], BaseModel], DatasetPort | tuple[ValidationFailure, ...]]
 type InputRoles = Callable[[BaseModel], tuple[str, ...]]
 """The roles a family input stands for under the operation's validated settings, in order."""
-type SettingReads = Callable[[BaseModel], Mapping[str, Collection[str]]]
-"""Fields an operation reads by input role under its validated settings, beyond those its ports and selectors name."""
+type SettingReads = Callable[[BaseModel], Mapping[str, Collection[str] | None]]
+"""Fields an operation reads by input role under its validated settings, beyond those its ports and selectors name;
+None reads every field of that input."""
 type ModelSignalPredicate = Callable[[ResolvedSignalLeaf], bool]
+
+
+@dataclass(frozen=True)
+class Restriction:
+    """An output that holds the carried input's fields, with fewer members, under the input's schema."""
+
+
+@dataclass(frozen=True)
+class Resolved:
+    """An output whose fields come wholly from its resolver, from the ports of the inputs it is given."""
+
+    schema: str
+    """The output's schema id, or ``"input"`` when the output still conforms to its carried input's schema."""
+
+
+type OutputFields = DatasetPort | Restriction | Resolved
+"""Where an output's fields come from: declared names, which a resolver may fit; the carried input's; or a resolver."""
 
 
 @dataclass(frozen=True)
 class DatasetOutput:
     name: str
-    port: DatasetPort | None
-    """None declares a restriction of the entire carried input dataset."""
+    port: OutputFields
     label: str = field(kw_only=True)
     resolve: OutputResolver | None = field(default=None, kw_only=True)
     resolved_dtypes: frozenset[str] = field(default=frozenset(), kw_only=True)
@@ -235,7 +252,7 @@ class RegisteredOperation:
         for role, actual in inputs.items():
             expected = self.port(role, params).for_dimensions(actual.dimensions)
             named = {
-                *expected.variables, *expected.coordinates, *extra.get(role, ()),
+                *expected.variables, *expected.coordinates, *(extra.get(role) or ()),
                 *(name for setting, name in selector_field_reads(expected, data, self.setting_paths)
                   if not _names_dimensions(expected, setting)),
             }
@@ -243,14 +260,15 @@ class RegisteredOperation:
             for output, port in self.definition.outputs.items():
                 if port.carries != role or output not in wanted or passed is None:
                     continue
-                restriction = port.schema_ids == "input"
+                restriction = port.fields == "input"
                 passable = actual.coordinates.keys() | (actual.variables.keys() if restriction else set())
                 if (fields := wanted[output]) is None:
                     passed = None if restriction else passed | passable
                 else:
                     passed |= passable & set(fields)
             opaque = expected.reads_across is None and not named
-            read[role] = None if passed is None or opaque else frozenset(named | passed)
+            whole = role in extra and extra[role] is None
+            read[role] = None if passed is None or opaque or whole else frozenset(named | passed)
         return read
 
     def port(self, role: str, params: BaseModel) -> DatasetInputPort:
@@ -337,9 +355,17 @@ class RegisteredOperation:
         resolved = resolver(inputs, params)
         if isinstance(resolved, tuple):
             return resolved
-        if output.schema_ids == "input":
+        if output.fields == "input":
             assert output.carries is not None
             require_restricted_output(inputs[output.carries], resolved)
+        elif output.fields == "resolved":
+            schema = inputs[output.carries].schema_ids if output.schema_ids == "input" else output.schema_ids
+            if resolved.schema_ids != schema:
+                raise TypeError("a resolved output must have its declared schema")
+            if untyped := sorted(
+                name for name, field in (resolved.variables | resolved.coordinates).items() if field.dtype is None
+            ):
+                raise TypeError(f"resolved output fields must declare their dtypes: {untyped}")
         else:
             if resolved.schema_ids != output.schema_ids or resolved.variables.keys() != output.variables.keys():
                 raise TypeError("resolved output must keep the operation's declared schema and variable names")
@@ -356,6 +382,17 @@ class RegisteredOperation:
         })
         source = inputs.get(output.carries) if output.carries is not None else None
         return with_coordinate_value_labels(fitted, source.value_labels) if source is not None else fitted
+
+
+def _declared_fields(port: OutputFields) -> dict[str, Any]:
+    """The contract's statement of an output's fields."""
+    match port:
+        case Restriction():
+            return {"schema_ids": "input", "fields": "input"}
+        case Resolved(schema=schema):
+            return {"schema_ids": "input" if schema == "input" else (schema,), "fields": "resolved"}
+        case DatasetPort():
+            return port.model_dump(include=set(DatasetPort.model_fields))
 
 
 def _port_annotation(annotation: object) -> tuple[object, object]:
@@ -508,7 +545,7 @@ class OperationRegistry:
         for name, port in inputs.items():
             if isinstance(port, DatasetInputPort):
                 if port.schema_ids == "any" and not port.selected_variables and port.reads_across is None and not any(
-                    output.port is None and output.carries == name for output in outputs
+                    not isinstance(output.port, DatasetPort) and output.carries == name for output in outputs
                 ):
                     raise TypeError("an any-schema dataset input must declare a selected variable")
                 if missing := port.selected_variables.keys() - model.model_fields.keys():
@@ -559,8 +596,7 @@ class OperationRegistry:
             static_parameters=schema.static_parameters,
             inputs=inputs,
             outputs={output.name: DatasetOutputPort(
-                **(output.port.model_dump(include=set(DatasetPort.model_fields))
-                   if output.port is not None else {"schema_ids": "input"}),
+                **_declared_fields(output.port),
                 label=output.label, carries=output.carries, member_dimension=output.member_dimension,
                 model_state_dimension=output.model_state_dimension,
             ) for output in outputs},
@@ -584,14 +620,21 @@ class OperationRegistry:
     ) -> None:
         if output.carries in families:
             raise TypeError("an output carries one input, not a family")
-        if output.port is None and (
+        if isinstance(output.port, Restriction) and (
             output.resolve is None or not isinstance(inputs.get(output.carries), DatasetInputPort)
             or output.member_dimension is not None or output.model_state_dimension is not None
         ):
             raise TypeError("a restricted output needs a carried dataset input and a resolver")
-        if output.resolved_dtypes and (output.port is None or output.resolve is None):
+        if isinstance(output.port, Resolved) and (
+            output.resolve is None or output.member_dimension is not None or output.model_state_dimension is not None
+            or (output.port.schema == "input" and not isinstance(inputs.get(output.carries), DatasetInputPort))
+        ):
+            raise TypeError("a resolved output needs a resolver, and one in its input's schema a carried dataset input")
+        if isinstance(output.port, Resolved) and output.port.schema != "input":
+            validate_declaration_key(output.port.schema)
+        if output.resolved_dtypes and (not isinstance(output.port, DatasetPort) or output.resolve is None):
             raise TypeError("resolved output dtypes need a declared output port and a resolver")
-        if output.port is not None:
+        if isinstance(output.port, DatasetPort):
             fields = output.port.variables | output.port.coordinates
             if unlabelled := sorted(name for name, field in fields.items() if not field.label):
                 raise TypeError(f"output fields need labels: {unlabelled}")
@@ -603,7 +646,7 @@ class OperationRegistry:
         if output.carries is not None:
             carried = inputs.get(output.carries)
             if isinstance(carried, TaskPort):
-                if output.port is None or output.member_dimension not in output.port.dimensions:
+                if not isinstance(output.port, DatasetPort) or output.member_dimension not in output.port.dimensions:
                     raise TypeError("a carried Task requires a member dimension in the output port")
                 if prepared_task is None or prepared_task[0] != output.carries:
                     raise TypeError("a carried Task requires a sampled Task argument")
@@ -614,7 +657,7 @@ class OperationRegistry:
         elif output.member_dimension is not None:
             raise TypeError("a member dimension requires a carried Task")
         if output.model_state_dimension is not None:
-            assert output.port is not None
+            assert isinstance(output.port, DatasetPort)
             coordinate = output.port.coordinates.get(STATE_FIELD)
             if coordinate is None or coordinate.dims != (output.model_state_dimension,):
                 raise TypeError("a model state coordinate must index the declared output dimension")

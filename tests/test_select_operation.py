@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from feedbax.analysis.operation_inputs import OperationParametersInvalid
-from feedbax.analysis.operations import DatasetOutput, OperationDeclaration, OperationRegistry
+from feedbax.analysis.operations import DatasetOutput, OperationDeclaration, OperationRegistry, Restriction
 from feedbax.builtins.dynamics_operations import HiddenStatePCAParameters, hidden_state_pca
 from feedbax.builtins.select_operation import SelectParameters
 from feedbax.contracts.base import StrictModel
@@ -264,7 +264,7 @@ def _rename(inputs, params):
 
 
 def _broken(dataset: Annotated[Dataset, _ANY], params: SelectParameters) -> Annotated[Dataset, DatasetOutput(
-    "dataset", None, label="Restricted", carries="dataset", resolve=_rename,
+    "dataset", Restriction(), label="Restricted", carries="dataset", resolve=_rename,
 )]:
     raise AssertionError("A defective resolver must prevent the operation running")
 

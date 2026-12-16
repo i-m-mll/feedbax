@@ -253,13 +253,13 @@ def run_operation(
         if output_role in operation.value.resolvers:
             actual = dataset_port(result)
             for provided, expected in ((actual.variables, fitted.variables), (actual.coordinates, fitted.coordinates)):
-                if output.schema_ids == "input" and provided.keys() != expected.keys():
-                    raise ValueError("The operation's restricted output must preserve its input fields.")
+                if output.fields != "declared" and provided.keys() != expected.keys():
+                    raise ValueError(f"Operation output fields differ from its resolved port: {sorted(provided.keys() ^ expected.keys())}")
                 for name, field in expected.items():
                     properties = {"inline_values", "dtype"}
                     if provided[name].model_dump(exclude=properties) != field.model_dump(exclude=properties):
                         raise ValueError(f"Operation output field {name!r} does not match its resolved port")
-                    if output.schema_ids == "input" and field.inline_values is not None and (
+                    if output.fields == "input" and field.inline_values is not None and (
                         provided[name].inline_values != field.inline_values
                     ):
                         raise ValueError(f"Operation output field {name!r} does not match its resolved values")

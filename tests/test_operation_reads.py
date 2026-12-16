@@ -7,7 +7,7 @@ from typing import Annotated
 import numpy as np
 import pytest
 
-from feedbax.analysis.operations import DatasetOutput, OperationDeclaration, OperationRegistry
+from feedbax.analysis.operations import DatasetOutput, OperationDeclaration, OperationRegistry, Resolved
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, ReadsAcross
@@ -89,12 +89,42 @@ def _opaque(
     raise AssertionError("Only declared.")
 
 
+class _Renamed(StrictModel):
+    variable: str
+    name: str
+    misnamed: bool = False
+
+
+def _renamed_port(inputs: Mapping[str, DatasetPort], params) -> DatasetPort:
+    field = inputs["dataset"].variables[params.variable]
+    return DatasetPort(schema_ids=("tests.renamed.v1",), variables={
+        params.name: FieldDescriptor(dims=field.dims, dtype="float", label=params.name),
+    })
+
+
+def _renamed(
+    dataset: Annotated[Dataset, DatasetInputPort(label="Dataset", schema_ids="any", reads_across=ReadsAcross())],
+    params: _Renamed,
+) -> Annotated[Dataset, DatasetOutput(
+    "renamed", Resolved("tests.renamed.v1"), label="Renamed", carries="dataset", resolve=_renamed_port,
+)]:
+    name = params.variable if params.misnamed else params.name
+    field = _renamed_port({"dataset": DatasetPort(schema_ids=("tests.x",), variables={
+        params.variable: dataset.descriptor.variables[params.variable],
+    })}, params).variables[params.name]
+    return Dataset.from_arrays(
+        {name: Variable.from_field(np.asarray(dataset.data(params.variable)), field, field.dims)},
+        schema_id="tests.renamed.v1",
+    )
+
+
 def _bundle():
     bundle = new_application_registry_bundle()
     for function, settings, key, roles in (
         (_count, _Names, "tests.count", {"datasets": lambda params: params.names}),
         (_scaled, _Variable, "tests.scaled", {}),
         (_opaque, _Names, "tests.opaque", {}),
+        (_renamed, _Renamed, "tests.renamed", {}),
     ):
         bundle.operations.register_declaration(
             function, OperationDeclaration(settings_model=settings, input_roles=roles), key=key, source=_SOURCE,
@@ -207,3 +237,24 @@ def test_a_family_input_takes_one_role_per_name_its_settings_give(tmp_path):
         registry=bundle, artifacts=ImmutableArtifactBlobProvider(tmp_path),
     ).values()
     assert counted.data("count").item() == 3
+
+
+def test_a_resolved_output_takes_its_fields_from_its_resolver_and_the_run_is_held_to_them(tmp_path):
+    """Caught: an output whose variables its settings name is refused at registration or Plan, or a run that makes
+    other fields than its resolved port is accepted."""
+    bundle = _bundle()
+    operation = bundle.operations.resolve("tests.renamed")
+    assert operation.value.definition.outputs["renamed"].fields == "resolved"
+    params = _Renamed(variable="speed", name="pace")
+    resolved = operation.value.resolve_output({"dataset": _SPEED}, params)
+    assert set(resolved.variables) == {"pace"} and resolved.schema_ids == ("tests.renamed.v1",)
+
+    data = Dataset.from_arrays({"speed": Variable(np.arange(3.0), ("trial",))}, schema_id="tests.x")
+    def run(params):
+        return run_operation(
+            operation, params, {}, {"dataset": data}, registry=bundle, artifacts=ImmutableArtifactBlobProvider(tmp_path),
+        )
+
+    np.testing.assert_array_equal(run(params).data("pace"), [0.0, 1.0, 2.0])
+    with pytest.raises(ValueError, match="pace"):
+        run(params.model_copy(update={"misnamed": True}))
