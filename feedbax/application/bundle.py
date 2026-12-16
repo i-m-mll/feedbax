@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from feedbax.analysis.operations import OperationRegistry
+from feedbax.analysis.packaged_documents import DocumentRegistry, new_document_registry
 from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.plot.templates import FigureTemplateRegistry
@@ -28,12 +29,13 @@ class ApplicationRegistryBundle:
     expression_functions: FunctionRegistry
     python_tasks: PythonTaskRegistry
     figure_templates: FigureTemplateRegistry
+    documents: DocumentRegistry
     package_sources: tuple[DistributionSource, ...]
 
     def declaration_registries(self) -> tuple[DeclarationRegistry, ...]:
         return (
             self.components._components, self.python_tasks, self.training_methods, self.synthesis_methods,
-            self.operations._entries, self.figure_templates,
+            self.operations._entries, self.figure_templates, self.documents,
         )
 
     def declarations(self) -> Iterator[tuple[str, str, object]]:
@@ -53,6 +55,7 @@ class ApplicationRegistryBundle:
         self.expression_functions.seal()
         self.python_tasks.seal()
         self.figure_templates.seal()
+        self.documents.seal()
 
 
 @dataclass(frozen=True)
@@ -88,6 +91,7 @@ def empty_application_registry_bundle(
         expression_functions=expression_functions,
         python_tasks=PythonTaskRegistry("Python task"),
         figure_templates=FigureTemplateRegistry("figure template"),
+        documents=new_document_registry(),
         package_sources=package_sources,
     )
 

@@ -1,8 +1,10 @@
 """Result addresses, ``[card/]element[@row][:label=name,...]``, resolved by element key with the card as a qualifier.
 
-A card is a step, addressed by its key. An operation or figure key is held by one family of Analysis
-documents (a root and the documents based on it), so the element key alone names a result; a card
-qualifier that no longer holds the element still resolves when exactly one card holds it.
+A card is a step, addressed by its key. An element is addressed by its path of keys: a key the card holds, then the
+key of each composite it passes through (``first/summarize``). A key a card holds at its top level is held by one
+family of the Analysis documents that steps run (a root and the documents based on it), so that key alone finds the
+card; a key inside a composite is reached only through its composite. A card qualifier that no longer holds the
+element still resolves when exactly one card holds it.
 
 The selector after the first ``:`` names requests and rows by what they are, never by digest: a mapped request by
 its label values, by name, and a row by its coordinates (an axis's value id, its drawn value, or an input axis's member
@@ -10,8 +12,9 @@ key). A pair matches when either holds it; the pairs written may be fewer than t
 from the first ``=`` to the next ``,``, so it may hold ``/``, ``=`` and ``--``. Without a selector an address names every
 request of the element. ``@row`` names a row by its exact id.
 
-An unqualified name that is a step names the step, and no card is composed to learn it; an element of that name is
-reached through its card, ``card/element``.
+An address's first key, when it is a step, is the card, and the rest of the path is the element's; a bare step name
+names the step, and no card is composed to learn it. Otherwise the whole path is the element's, unless no card holds its
+first key: then that key is a card qualifier that no longer names a step.
 """
 
 from __future__ import annotations
@@ -24,14 +27,14 @@ import re
 from pydantic import JsonValue
 
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA as ANALYSIS_SCHEMA, ELEMENT_FAMILIES as ELEMENT_FAMILIES
-from feedbax.contracts.project import Document, Project, base_chain
+from feedbax.contracts.project import Document, DocumentReference, Project, base_chain
 from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, compose_document, compose_step
 from feedbax.contracts.project_sweep import SweepCoordinate, coordinate_text
 from feedbax.contracts.stored_regions import StoredRegionResolver
 
 _KEY = r"[A-Za-z0-9_][A-Za-z0-9_-]*"
 _ROW = r"[A-Za-z0-9_][A-Za-z0-9_=-]*"
-_HEAD = re.compile(rf"^(?:(?P<card>{_KEY})/)?(?P<name>{_KEY})(?:@(?P<row>{_ROW}))?$")
+_HEAD = re.compile(rf"^(?P<path>{_KEY}(?:/{_KEY})*)(?:@(?P<row>{_ROW}))?$")
 _PAIR = re.compile(rf"^(?P<label>{_KEY})=(?P<value>[^,]+)$")
 _GENERATED = re.compile(r"value-[0-9a-f]{64}")
 
@@ -83,10 +86,9 @@ def row_selector(
 
 @dataclass(frozen=True)
 class ResultAddress:
-    """An authored address: ``name`` is an element key, or a card key when no card qualifies it."""
+    """An authored address: a path of keys, which a card's key may head (`ElementHolders.resolve`)."""
 
-    card: str | None
-    name: str
+    path: tuple[str, ...]
     row: str | None = None
     labels: Labels = ()
 
@@ -97,7 +99,7 @@ class ResultAddress:
         try:
             if match is None:
                 raise ValueError(text)
-            return cls(match["card"], match["name"], match["row"], parse_labels(selector) if separator else ())
+            return cls(tuple(match["path"].split("/")), match["row"], parse_labels(selector) if separator else ())
         except ValueError:
             raise ValueError(
                 f"{text!r} is not an address of the form [card/]element[@row][:label=value,...]"
@@ -166,10 +168,11 @@ class ElementHolders:
         return tuple(card for card in self.cards if element in self.held(card))
 
     def card_of(self, card: str | None, element: str) -> str | AddressProblem:
-        """The card ``card`` when it holds ``element``, else the one card that does."""
-        if card is not None and element in self.held(card):
+        """The card ``card`` when it holds the first key of the path ``element``, else the one card that does."""
+        head = element.split("/", 1)[0]
+        if card is not None and head in self.held(card):
             return card
-        match self.holders(element):
+        match self.holders(head):
             case (holder,):
                 return holder
             case ():
@@ -178,12 +181,21 @@ class ElementHolders:
                 return AddressProblem(f"{element!r} is held by {', '.join(holders)}; qualify it by its card.")
 
     def resolve(self, address: ResultAddress, steps: Iterable[str]) -> ResultTarget | AddressProblem:
-        """A bare name is the step that has it. An element of the same name, of that step or of another card, is reached
-        as ``card/name``, so naming a step composes no card."""
-        if address.card is None and address.name in set(steps):
-            return ResultTarget(address.name, row=address.row, labels=address.labels)
-        card = self.card_of(address.card, address.name)
-        return card if isinstance(card, AddressProblem) else ResultTarget(card, address.name, address.row, address.labels)
+        """A path headed by a step is that step's, and a bare step name is the step: an element of the same name, of
+        that step or of another card, is reached as ``card/name``, so naming a step composes no card. Any other path is
+        an element's, found by its first key, unless no card holds that key and the path goes on: then the key is a card
+        qualifier that no longer names a step."""
+        head, *rest = address.path
+        if head in set(steps):
+            if not rest:
+                return ResultTarget(head, row=address.row, labels=address.labels)
+            qualifier, element = head, "/".join(rest)
+        elif rest and not self.holders(head):
+            qualifier, element = head, "/".join(rest)
+        else:
+            qualifier, element = None, "/".join(address.path)
+        card = self.card_of(qualifier, element)
+        return card if isinstance(card, AddressProblem) else ResultTarget(card, element, address.row, address.labels)
 
 
 def project_holders(project: Project, *, regions: StoredRegionResolver | None = None) -> ElementHolders:
@@ -209,10 +221,19 @@ class SharedKey:
 
 
 def shared_element_keys(project: Project, *, regions: StoredRegionResolver | None = None) -> tuple[SharedKey, ...]:
-    """Each Analysis document holding a key that an unrelated family holds first, families taken by root name."""
+    """Each Analysis document holding a key that an unrelated family holds first, families taken by root name.
+
+    Only the keys a card holds at its top level name a result alone, so a family takes part only when an Analyze
+    step's ``base`` names one of its documents; a document only placed as a composite, or packaged, holds no result.
+    Which documents steps name is read from their bases, composing no step."""
+    run = {
+        base_chain(project.documents, step.base.document)[-1] for step in project.steps.values()
+        if step.kind == "analyze" and isinstance(step.base, DocumentReference) and not step.base.unresolved
+        and step.base.document in project.documents
+    }
     families: dict[str, list[tuple[str, dict[str, str]]]] = {}
     for name in sorted(project.documents):
-        if project.documents[name].schema_id != ANALYSIS_SCHEMA:
+        if project.documents[name].schema_id != ANALYSIS_SCHEMA or base_chain(project.documents, name)[-1] not in run:
             continue
         document = compose_document(project.documents.get, name, regions=regions)
         if isinstance(document, ProjectDiagnostic) or not isinstance(payload := document.payload, dict):

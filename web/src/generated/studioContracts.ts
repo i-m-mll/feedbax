@@ -175,11 +175,19 @@ export type AmbiguousRun = {
 
 export type AnalysisDocument = {
   "inputs"?: AnalysisInputs;
-  "operations"?: Record<string, OperationElement>;
+  "operations"?: Record<string, OperationElement | CompositeElement>;
+  "outputs"?: Record<string, OperationDataset>;
   "views"?: Record<string, FigureElement | TableElement>;
 };
 
 export type AnalysisInputs = Record<string, AnalyzeDatasetInput | AnalyzeModelInput | AnalyzeTaskInput | AnalyzeDefinitionInput>;
+
+export type AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__ = {
+  "inputs"?: AnalysisInputs;
+  "operations"?: Record<string, OperationElement | CompositeElement>;
+  "outputs"?: Record<string, OperationDataset>;
+  "views"?: Record<string, FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__ | TableElement>;
+};
 
 export type AnalyzeDatasetInput = {
   "kind": "dataset";
@@ -661,6 +669,14 @@ export type CompositeComponent = {
   "exposed"?: MemberExposed;
 };
 
+export type CompositeElement = {
+  "base": InlineAnalysis | DocumentReference;
+  "differences"?: Differences;
+  "inputs"?: Record<string, StepInput | OperationDataset>;
+  "label"?: string | null;
+  "keep"?: boolean | null;
+};
+
 export type ComputeSlots = number;
 
 export type ConnectPhysical = {
@@ -779,11 +795,15 @@ export type DatasetInputPort = {
   "value_labels"?: Record<string, Record<string, string>>;
   "optional_dimensions"?: Array<string>;
   "singleton_dimensions"?: Array<string>;
+  "element_sizes"?: Record<string, number>;
   "label": string;
   "kind"?: "dataset";
+  "reads_across"?: ReadsAcross | null;
   "takes"?: Takes;
   "replicates"?: "map" | "all";
+  "family"?: boolean;
   "selectors"?: Record<string, DatasetSelector>;
+  "every_variable"?: Array<SelectorSetting>;
 };
 
 export type DatasetOutputPort = {
@@ -794,6 +814,8 @@ export type DatasetOutputPort = {
   "value_labels"?: Record<string, Record<string, string>>;
   "optional_dimensions"?: Array<string>;
   "singleton_dimensions"?: Array<string>;
+  "element_sizes"?: Record<string, number>;
+  "fields"?: "declared" | "input" | "resolved";
   "label": string;
   "carries"?: string | null;
   "member_dimension"?: string | null;
@@ -808,6 +830,7 @@ export type DatasetPort = {
   "value_labels"?: Record<string, Record<string, string>>;
   "optional_dimensions"?: Array<string>;
   "singleton_dimensions"?: Array<string>;
+  "element_sizes"?: Record<string, number>;
 };
 
 export type DatasetSelector = DirectDatasetSelector | CoordinateValues | DependentDatasetSelector;
@@ -881,7 +904,7 @@ export type Dimensions = {
   "angle"?: number;
 };
 
-export type DirectDatasetSelector = "dimension" | "dimensions" | "coordinate" | "coordinates" | "coordinate_value" | "task_variable" | "task_variables";
+export type DirectDatasetSelector = "dimension" | "dimensions" | "coordinate" | "coordinates" | "coordinate_value" | "field" | "task_variable" | "task_variables";
 
 export type Document = RootDocument | BasedDocument;
 
@@ -1171,6 +1194,7 @@ export type FieldDescriptor = {
   "trial_time"?: TrialFigureTime | null;
   "inline_values"?: Array<JsonValue> | null;
   "stack_kind"?: StackCoordinateKind | null;
+  "levels"?: Array<string> | null;
   "step"?: StepLabel | null;
 };
 
@@ -1230,6 +1254,12 @@ export type FigureDocumentView = {
 };
 
 export type FigureElement = {
+  "figure": StoredFigureDocument | FigureTemplateRef | DocumentReference;
+  "label": string;
+  "inputs": Record<string, StepInput | OperationDataset>;
+};
+
+export type FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__ = {
   "figure": StoredFigureDocument | FigureTemplateRef | DocumentReference;
   "label": string;
   "inputs": Record<string, StepInput | OperationDataset>;
@@ -1314,6 +1344,7 @@ export type FunctionInfo = {
   "random"?: boolean;
   "stateful"?: boolean;
   "reset"?: StateReset;
+  "analysis"?: boolean;
 };
 
 export type FunctionParameter = {
@@ -1483,6 +1514,10 @@ export type InitialModelReference_DocumentReference_ = {
   "kind": "initial_model";
   "source": DocumentReference;
   "seed"?: number;
+};
+
+export type InlineAnalysis = {
+  "inline": AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__;
 };
 
 export type InlineBase = {
@@ -1753,7 +1788,7 @@ export type ListedSetTrials = {
 
 export type LiteralValue = {
   "kind"?: "literal";
-  "value": Scalar;
+  "value": Scalar | string;
   "unit"?: string | null;
 };
 
@@ -2902,6 +2937,12 @@ export type ReadByHeavyStep = {
   "at"?: Place;
   "reader": Place;
   "detail": string;
+};
+
+export type ReadsAcross = {
+  "settings"?: Array<SelectorSetting>;
+  "dimensions"?: Array<string>;
+  "accepts_counts"?: boolean;
 };
 
 export type ReadyTarget = {
@@ -4657,7 +4698,7 @@ export type StudioAnalyzeAuthoring = {
   "problems"?: Array<Refusal>;
 };
 
-export type StudioAnalyzeChange = StudioAnalyzeWire | StudioAnalyzeDeclare | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset | StudioAnalyzeAddFigureLayer;
+export type StudioAnalyzeChange = StudioAnalyzeWire | StudioAnalyzeDeclare | StudioAnalyzeEdit | StudioAnalyzeRemove | StudioAnalyzeReset | StudioAnalyzeAddFigureLayer | StudioAnalyzeGroup | StudioAnalyzeUngroup | StudioAnalyzeSaveAsDocument;
 
 export type StudioAnalyzeDeclare = {
   "kind": "declare";
@@ -4677,6 +4718,12 @@ export type StudioAnalyzeFigureValues = {
   "panels": Record<string, StudioFigurePanelValues>;
 };
 
+export type StudioAnalyzeGroup = {
+  "kind": "group";
+  "elements": Array<string>;
+  "label"?: string | null;
+};
+
 export type StudioAnalyzeRemove = {
   "kind": "remove";
   "element": string;
@@ -4692,6 +4739,12 @@ export type StudioAnalyzeRequest = {
 export type StudioAnalyzeReset = {
   "kind": "reset";
   "paths": Array<Pointer>;
+};
+
+export type StudioAnalyzeSaveAsDocument = {
+  "kind": "save_as_document";
+  "element": string;
+  "label"?: string | null;
 };
 
 export type StudioAnalyzeStep = {
@@ -4717,6 +4770,11 @@ export type StudioAnalyzeTableColumnValues = {
 
 export type StudioAnalyzeTableValues = {
   "columns": Array<StudioAnalyzeTableColumnValues>;
+};
+
+export type StudioAnalyzeUngroup = {
+  "kind": "ungroup";
+  "element": string;
 };
 
 export type StudioAnalyzeValues = {
@@ -5524,7 +5582,7 @@ export type StudioModelPlace = {
 };
 
 export type StudioNameChoices = {
-  "kind": "variable" | "dimension" | "dimensions" | "coordinate" | "coordinates" | "task_variable" | "task_variables" | "model_states" | "model_signals" | "model_wires";
+  "kind": "variable" | "dimension" | "dimensions" | "coordinate" | "coordinates" | "field" | "task_variable" | "task_variables" | "model_states" | "model_signals" | "model_wires";
   "choices": Array<StudioChoice>;
 };
 
@@ -8039,7 +8097,7 @@ export type ValueAboveMaximum = {
   "maximum": number;
 };
 
-export type ValueBase = "real" | "integer" | "boolean";
+export type ValueBase = "real" | "integer" | "boolean" | "text";
 
 export type ValueBelowMinimum = {
   "code": "value_below_minimum";
@@ -10688,13 +10746,23 @@ export const AmbiguousRunSchema: z.ZodType<AmbiguousRun> = z.lazy(() =>
 export const AnalysisDocumentSchema: z.ZodType<AnalysisDocument> = z.lazy(() =>
   z.object({
     "inputs": AnalysisInputsSchema.optional(),
-    "operations": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), OperationElementSchema).optional(),
+    "operations": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([OperationElementSchema, CompositeElementSchema])).optional(),
+    "outputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), OperationDatasetSchema).optional(),
     "views": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([FigureElementSchema, TableElementSchema])).optional(),
   }).strict()
 );
 
 export const AnalysisInputsSchema: z.ZodType<AnalysisInputs> = z.lazy(() =>
   z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([AnalyzeDatasetInputSchema, AnalyzeModelInputSchema, AnalyzeTaskInputSchema, AnalyzeDefinitionInputSchema]))
+);
+
+export const AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__Schema: z.ZodType<AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__> = z.lazy(() =>
+  z.object({
+    "inputs": AnalysisInputsSchema.optional(),
+    "operations": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([OperationElementSchema, CompositeElementSchema])).optional(),
+    "outputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), OperationDatasetSchema).optional(),
+    "views": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__Schema, TableElementSchema])).optional(),
+  }).strict()
 );
 
 export const AnalyzeDatasetInputSchema: z.ZodType<AnalyzeDatasetInput> = z.lazy(() =>
@@ -11343,6 +11411,16 @@ export const CompositeComponentSchema: z.ZodType<CompositeComponent> = z.lazy(()
   }).strict().superRefine((input, ctx) => { const value = { ...{"substeps": 1, "attachments": {"sources": {}, "sinks": {}}, "exposed": false}, ...input }; if (value.interior.physical_domain == null && Object.keys(value.ports.physical ?? {}).length > 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "physical ports require an Equations or Mechanics interior" }); })
 );
 
+export const CompositeElementSchema: z.ZodType<CompositeElement> = z.lazy(() =>
+  z.object({
+    "base": z.union([InlineAnalysisSchema, DocumentReferenceSchema]),
+    "differences": DifferencesSchema.optional(),
+    "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([StepInputSchema, OperationDatasetSchema])).optional(),
+    "label": z.union([z.string().min(1), z.null()]).optional(),
+    "keep": z.union([z.boolean(), z.null()]).optional(),
+  }).strict()
+);
+
 export const ComputeSlotsSchema: z.ZodType<ComputeSlots> = z.lazy(() =>
   z.number().int().safe().min(1).max(64)
 );
@@ -11498,11 +11576,15 @@ export const DatasetInputPortSchema: z.ZodType<DatasetInputPort> = z.lazy(() =>
     "value_labels": z.record(z.string(), z.record(z.string(), z.string())).optional(),
     "optional_dimensions": z.array(z.string()).optional(),
     "singleton_dimensions": z.array(z.string()).optional(),
+    "element_sizes": z.record(z.string(), z.number().int().safe()).optional(),
     "label": z.string().regex(new RegExp("\\S")),
     "kind": z.literal("dataset").optional(),
+    "reads_across": z.union([ReadsAcrossSchema, z.null()]).optional(),
     "takes": TakesSchema.optional(),
     "replicates": z.union([z.literal("map"), z.literal("all")]).optional(),
+    "family": z.boolean().optional(),
     "selectors": z.record(SelectorSettingSchema, DatasetSelectorSchema).optional(),
+    "every_variable": z.array(SelectorSettingSchema).optional(),
   }).strict()
 );
 
@@ -11515,6 +11597,8 @@ export const DatasetOutputPortSchema: z.ZodType<DatasetOutputPort> = z.lazy(() =
     "value_labels": z.record(z.string(), z.record(z.string(), z.string())).optional(),
     "optional_dimensions": z.array(z.string()).optional(),
     "singleton_dimensions": z.array(z.string()).optional(),
+    "element_sizes": z.record(z.string(), z.number().int().safe()).optional(),
+    "fields": z.union([z.literal("declared"), z.literal("input"), z.literal("resolved")]).optional(),
     "label": z.string().regex(new RegExp("\\S")),
     "carries": z.union([z.string(), z.null()]).optional(),
     "member_dimension": z.union([z.string(), z.null()]).optional(),
@@ -11531,6 +11615,7 @@ export const DatasetPortSchema: z.ZodType<DatasetPort> = z.lazy(() =>
     "value_labels": z.record(z.string(), z.record(z.string(), z.string())).optional(),
     "optional_dimensions": z.array(z.string()).optional(),
     "singleton_dimensions": z.array(z.string()).optional(),
+    "element_sizes": z.record(z.string(), z.number().int().safe()).optional(),
   }).strict()
 );
 
@@ -11634,7 +11719,7 @@ export const DimensionsSchema: z.ZodType<Dimensions> = z.lazy(() =>
 );
 
 export const DirectDatasetSelectorSchema: z.ZodType<DirectDatasetSelector> = z.lazy(() =>
-  z.union([z.literal("dimension"), z.literal("dimensions"), z.literal("coordinate"), z.literal("coordinates"), z.literal("coordinate_value"), z.literal("task_variable"), z.literal("task_variables")])
+  z.union([z.literal("dimension"), z.literal("dimensions"), z.literal("coordinate"), z.literal("coordinates"), z.literal("coordinate_value"), z.literal("field"), z.literal("task_variable"), z.literal("task_variables")])
 );
 
 export const DocumentSchema: z.ZodType<Document> = z.lazy(() =>
@@ -11680,7 +11765,7 @@ export const DocumentPresentationSchema: z.ZodType<DocumentPresentation> = z.laz
 
 export const DocumentReferenceSchema: z.ZodType<DocumentReference> = z.lazy(() =>
   z.object({
-    "document": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "document": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.string().regex(new RegExp("^[A-Za-z_][A-Za-z0-9_]*\\.[A-Za-z0-9_][A-Za-z0-9_-]*$"))]),
     "pointer": z.union([PointerSchema, z.null()]).optional(),
     "unresolved": z.union([z.literal(true), z.null()]).optional(),
   }).strict()
@@ -12028,6 +12113,7 @@ export const FieldDescriptorSchema: z.ZodType<FieldDescriptor> = z.lazy(() =>
     "trial_time": z.union([TrialFigureTimeSchema, z.null()]).optional(),
     "inline_values": z.union([z.array(jsonValueSchema), z.null()]).optional(),
     "stack_kind": z.union([StackCoordinateKindSchema, z.null()]).optional(),
+    "levels": z.union([z.array(z.string()), z.null()]).optional(),
     "step": z.union([StepLabelSchema, z.null()]).optional(),
   }).strict()
 );
@@ -12106,6 +12192,14 @@ export const FigureDocumentViewSchema: z.ZodType<FigureDocumentView> = z.lazy(()
 );
 
 export const FigureElementSchema: z.ZodType<FigureElement> = z.lazy(() =>
+  z.object({
+    "figure": z.union([StoredFigureDocumentSchema, FigureTemplateRefSchema, DocumentReferenceSchema]),
+    "label": z.string().min(1),
+    "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([StepInputSchema, OperationDatasetSchema])),
+  }).strict()
+);
+
+export const FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__Schema: z.ZodType<FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__> = z.lazy(() =>
   z.object({
     "figure": z.union([StoredFigureDocumentSchema, FigureTemplateRefSchema, DocumentReferenceSchema]),
     "label": z.string().min(1),
@@ -12215,6 +12309,7 @@ export const FunctionInfoSchema: z.ZodType<FunctionInfo> = z.lazy(() =>
     "random": z.boolean().optional(),
     "stateful": z.boolean().optional(),
     "reset": StateResetSchema.optional(),
+    "analysis": z.boolean().optional(),
   }).strict()
 );
 
@@ -12442,6 +12537,12 @@ export const InitialModelReference_DocumentReference_Schema: z.ZodType<InitialMo
     "kind": z.literal("initial_model"),
     "source": DocumentReferenceSchema,
     "seed": z.number().int().safe().min(0).lt(4294967296).optional(),
+  }).strict()
+);
+
+export const InlineAnalysisSchema: z.ZodType<InlineAnalysis> = z.lazy(() =>
+  z.object({
+    "inline": AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__Schema,
   }).strict()
 );
 
@@ -12806,7 +12907,7 @@ export const ListedSetTrialsSchema: z.ZodType<ListedSetTrials> = z.lazy(() =>
 export const LiteralValueSchema: z.ZodType<LiteralValue> = z.lazy(() =>
   z.object({
     "kind": z.literal("literal").optional(),
-    "value": ScalarSchema,
+    "value": z.union([ScalarSchema, z.string()]),
     "unit": z.union([z.string(), z.null()]).optional(),
   }).strict()
 );
@@ -14341,6 +14442,14 @@ export const ReadByHeavyStepSchema: z.ZodType<ReadByHeavyStep> = z.lazy(() =>
     "at": PlaceSchema.optional(),
     "reader": PlaceSchema,
     "detail": z.string(),
+  }).strict()
+);
+
+export const ReadsAcrossSchema: z.ZodType<ReadsAcross> = z.lazy(() =>
+  z.object({
+    "settings": z.array(SelectorSettingSchema).optional(),
+    "dimensions": z.array(z.string()).optional(),
+    "accepts_counts": z.boolean().optional(),
   }).strict()
 );
 
@@ -16746,7 +16855,7 @@ export const StudioAnalyzeAuthoringSchema: z.ZodType<StudioAnalyzeAuthoring> = z
 );
 
 export const StudioAnalyzeChangeSchema: z.ZodType<StudioAnalyzeChange> = z.lazy(() =>
-  z.union([StudioAnalyzeWireSchema, StudioAnalyzeDeclareSchema, StudioAnalyzeEditSchema, StudioAnalyzeRemoveSchema, StudioAnalyzeResetSchema, StudioAnalyzeAddFigureLayerSchema])
+  z.union([StudioAnalyzeWireSchema, StudioAnalyzeDeclareSchema, StudioAnalyzeEditSchema, StudioAnalyzeRemoveSchema, StudioAnalyzeResetSchema, StudioAnalyzeAddFigureLayerSchema, StudioAnalyzeGroupSchema, StudioAnalyzeUngroupSchema, StudioAnalyzeSaveAsDocumentSchema])
 );
 
 export const StudioAnalyzeDeclareSchema: z.ZodType<StudioAnalyzeDeclare> = z.lazy(() =>
@@ -16773,6 +16882,14 @@ export const StudioAnalyzeFigureValuesSchema: z.ZodType<StudioAnalyzeFigureValue
   }).strict()
 );
 
+export const StudioAnalyzeGroupSchema: z.ZodType<StudioAnalyzeGroup> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("group"),
+    "elements": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).min(1),
+    "label": z.union([z.string().min(1), z.null()]).optional(),
+  }).strict()
+);
+
 export const StudioAnalyzeRemoveSchema: z.ZodType<StudioAnalyzeRemove> = z.lazy(() =>
   z.object({
     "kind": z.literal("remove"),
@@ -16793,6 +16910,14 @@ export const StudioAnalyzeResetSchema: z.ZodType<StudioAnalyzeReset> = z.lazy(()
   z.object({
     "kind": z.literal("reset"),
     "paths": z.array(PointerSchema).min(1),
+  }).strict()
+);
+
+export const StudioAnalyzeSaveAsDocumentSchema: z.ZodType<StudioAnalyzeSaveAsDocument> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("save_as_document"),
+    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "label": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 );
 
@@ -16824,6 +16949,13 @@ export const StudioAnalyzeTableColumnValuesSchema: z.ZodType<StudioAnalyzeTableC
 export const StudioAnalyzeTableValuesSchema: z.ZodType<StudioAnalyzeTableValues> = z.lazy(() =>
   z.object({
     "columns": z.array(StudioAnalyzeTableColumnValuesSchema),
+  }).strict()
+);
+
+export const StudioAnalyzeUngroupSchema: z.ZodType<StudioAnalyzeUngroup> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("ungroup"),
+    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 );
 
@@ -17883,7 +18015,7 @@ export const StudioModelPlaceSchema: z.ZodType<StudioModelPlace> = z.lazy(() =>
 
 export const StudioNameChoicesSchema: z.ZodType<StudioNameChoices> = z.lazy(() =>
   z.object({
-    "kind": z.union([z.literal("variable"), z.literal("dimension"), z.literal("dimensions"), z.literal("coordinate"), z.literal("coordinates"), z.literal("task_variable"), z.literal("task_variables"), z.literal("model_states"), z.literal("model_signals"), z.literal("model_wires")]),
+    "kind": z.union([z.literal("variable"), z.literal("dimension"), z.literal("dimensions"), z.literal("coordinate"), z.literal("coordinates"), z.literal("field"), z.literal("task_variable"), z.literal("task_variables"), z.literal("model_states"), z.literal("model_signals"), z.literal("model_wires")]),
     "choices": z.array(StudioChoiceSchema),
   }).strict()
 );
@@ -21100,7 +21232,7 @@ export const ValueAboveMaximumSchema: z.ZodType<ValueAboveMaximum> = z.lazy(() =
 );
 
 export const ValueBaseSchema: z.ZodType<ValueBase> = z.lazy(() =>
-  z.union([z.literal("real"), z.literal("integer"), z.literal("boolean")])
+  z.union([z.literal("real"), z.literal("integer"), z.literal("boolean"), z.literal("text")])
 );
 
 export const ValueBelowMinimumSchema: z.ZodType<ValueBelowMinimum> = z.lazy(() =>
@@ -21452,6 +21584,7 @@ export interface ContractTypeMap {
   AmbiguousRun: AmbiguousRun;
   AnalysisDocument: AnalysisDocument;
   AnalysisInputs: AnalysisInputs;
+  AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__: AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__;
   AnalyzeDatasetInput: AnalyzeDatasetInput;
   AnalyzeDefinitionInput: AnalyzeDefinitionInput;
   AnalyzeModelInput: AnalyzeModelInput;
@@ -21535,6 +21668,7 @@ export interface ContractTypeMap {
   ComponentSpec: ComponentSpec;
   ComponentToPlace: ComponentToPlace;
   CompositeComponent: CompositeComponent;
+  CompositeElement: CompositeElement;
   ComputeSlots: ComputeSlots;
   ConnectPhysical: ConnectPhysical;
   ConnectSignal: ConnectSignal;
@@ -21633,6 +21767,7 @@ export interface ContractTypeMap {
   FieldValue: FieldValue;
   FigureDocumentView: FigureDocumentView;
   FigureElement: FigureElement;
+  FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__: FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__;
   FigureLayoutMeta: FigureLayoutMeta;
   FigureMarginParams: FigureMarginParams;
   FigurePanelMeta: FigurePanelMeta;
@@ -21672,6 +21807,7 @@ export interface ContractTypeMap {
   IndexSelection: IndexSelection;
   InitialModelOrigin: InitialModelOrigin;
   InitialModelReference_DocumentReference_: InitialModelReference_DocumentReference_;
+  InlineAnalysis: InlineAnalysis;
   InlineBase: InlineBase;
   InlineSet: InlineSet;
   InputAxis: InputAxis;
@@ -21909,6 +22045,7 @@ export interface ContractTypeMap {
   RangeAxis: RangeAxis;
   RangeValues: RangeValues;
   ReadByHeavyStep: ReadByHeavyStep;
+  ReadsAcross: ReadsAcross;
   ReadyTarget: ReadyTarget;
   ReceiptValidity: ReceiptValidity;
   Reduction: Reduction;
@@ -22209,12 +22346,15 @@ export interface ContractTypeMap {
   StudioAnalyzeDeclare: StudioAnalyzeDeclare;
   StudioAnalyzeEdit: StudioAnalyzeEdit;
   StudioAnalyzeFigureValues: StudioAnalyzeFigureValues;
+  StudioAnalyzeGroup: StudioAnalyzeGroup;
   StudioAnalyzeRemove: StudioAnalyzeRemove;
   StudioAnalyzeRequest: StudioAnalyzeRequest;
   StudioAnalyzeReset: StudioAnalyzeReset;
+  StudioAnalyzeSaveAsDocument: StudioAnalyzeSaveAsDocument;
   StudioAnalyzeStep: StudioAnalyzeStep;
   StudioAnalyzeTableColumnValues: StudioAnalyzeTableColumnValues;
   StudioAnalyzeTableValues: StudioAnalyzeTableValues;
+  StudioAnalyzeUngroup: StudioAnalyzeUngroup;
   StudioAnalyzeValues: StudioAnalyzeValues;
   StudioAnalyzeValuesRequest: StudioAnalyzeValuesRequest;
   StudioAnalyzeWire: StudioAnalyzeWire;
@@ -22762,6 +22902,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   AmbiguousRun: AmbiguousRunSchema,
   AnalysisDocument: AnalysisDocumentSchema,
   AnalysisInputs: AnalysisInputsSchema,
+  AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__: AnalysisPayload_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__Schema,
   AnalyzeDatasetInput: AnalyzeDatasetInputSchema,
   AnalyzeDefinitionInput: AnalyzeDefinitionInputSchema,
   AnalyzeModelInput: AnalyzeModelInputSchema,
@@ -22845,6 +22986,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   ComponentSpec: ComponentSpecSchema,
   ComponentToPlace: ComponentToPlaceSchema,
   CompositeComponent: CompositeComponentSchema,
+  CompositeElement: CompositeElementSchema,
   ComputeSlots: ComputeSlotsSchema,
   ConnectPhysical: ConnectPhysicalSchema,
   ConnectSignal: ConnectSignalSchema,
@@ -22943,6 +23085,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   FieldValue: FieldValueSchema,
   FigureDocumentView: FigureDocumentViewSchema,
   FigureElement: FigureElementSchema,
+  FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__: FigureElement_Union_StoredFigureDocument__FigureTemplateRef__DocumentReference__Schema,
   FigureLayoutMeta: FigureLayoutMetaSchema,
   FigureMarginParams: FigureMarginParamsSchema,
   FigurePanelMeta: FigurePanelMetaSchema,
@@ -22982,6 +23125,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   IndexSelection: IndexSelectionSchema,
   InitialModelOrigin: InitialModelOriginSchema,
   InitialModelReference_DocumentReference_: InitialModelReference_DocumentReference_Schema,
+  InlineAnalysis: InlineAnalysisSchema,
   InlineBase: InlineBaseSchema,
   InlineSet: InlineSetSchema,
   InputAxis: InputAxisSchema,
@@ -23219,6 +23363,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   RangeAxis: RangeAxisSchema,
   RangeValues: RangeValuesSchema,
   ReadByHeavyStep: ReadByHeavyStepSchema,
+  ReadsAcross: ReadsAcrossSchema,
   ReadyTarget: ReadyTargetSchema,
   ReceiptValidity: ReceiptValiditySchema,
   Reduction: ReductionSchema,
@@ -23519,12 +23664,15 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioAnalyzeDeclare: StudioAnalyzeDeclareSchema,
   StudioAnalyzeEdit: StudioAnalyzeEditSchema,
   StudioAnalyzeFigureValues: StudioAnalyzeFigureValuesSchema,
+  StudioAnalyzeGroup: StudioAnalyzeGroupSchema,
   StudioAnalyzeRemove: StudioAnalyzeRemoveSchema,
   StudioAnalyzeRequest: StudioAnalyzeRequestSchema,
   StudioAnalyzeReset: StudioAnalyzeResetSchema,
+  StudioAnalyzeSaveAsDocument: StudioAnalyzeSaveAsDocumentSchema,
   StudioAnalyzeStep: StudioAnalyzeStepSchema,
   StudioAnalyzeTableColumnValues: StudioAnalyzeTableColumnValuesSchema,
   StudioAnalyzeTableValues: StudioAnalyzeTableValuesSchema,
+  StudioAnalyzeUngroup: StudioAnalyzeUngroupSchema,
   StudioAnalyzeValues: StudioAnalyzeValuesSchema,
   StudioAnalyzeValuesRequest: StudioAnalyzeValuesRequestSchema,
   StudioAnalyzeWire: StudioAnalyzeWireSchema,

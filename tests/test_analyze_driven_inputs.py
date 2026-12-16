@@ -91,11 +91,11 @@ def _rerun_on_initial_model(receipt, store, operation, settings):
     store.store_object(data)
     registry = application_registries()
     with jax.enable_x64(False):
-        return run_operation(
+        return next(iter(run_operation(
             registry.operations.resolve(operation), settings,
             receipt.inputs | {"model": (BoundMember(key="model", content=content),)}, {},
             registry=registry, artifacts=store,
-        )
+        ).values()))
 
 
 def test_analyze_drives_an_input_of_a_trained_checkpoint(request, driven_probe_bundle, tmp_path, monkeypatch):

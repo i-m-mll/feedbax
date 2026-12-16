@@ -442,5 +442,8 @@ export function linkNames(model: FieldModel, reference: string | undefined, menu
   return model.names.filter(({ id }) => id === reference || root?.names.includes(id));
 }
 
-/** A name as text: an identifier as itself, another name quoted. */
-export const nameText = (name: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : JSON.stringify(name);
+const SPELLED_WORDS = new Set(['true', 'false', 'and', 'or', 'not', 'pi', 'nan']);
+/** A name as text: an identifier as itself, another name, or one spelled as a keyword or constant, in single quotes,
+ * since double quotes write text. */
+export const nameText = (name: string) =>
+  /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !SPELLED_WORDS.has(name) ? name : `'${name.replace(/[\\']/g, (char) => `\\${char}`)}'`;

@@ -306,7 +306,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         "run": (StudioJobSubmission, (str(declaration), "train", "--label", "explicit actor")),
         "describe": (AuthoringCatalog, ()),
     }
-    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store", "resume", "side-run", "result", "jobs", "help"}
+    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store", "resume", "side-run", "result", "jobs", "help", "compare", "analysis"}
 
     state = backend_at(projects, host=HostClient(host.root, interpreter=None))
 

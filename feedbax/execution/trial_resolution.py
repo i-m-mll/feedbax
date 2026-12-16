@@ -39,7 +39,7 @@ from feedbax.contracts.identity import content_key
 from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.artifact_custody import ArtifactBlobProvider
 from feedbax.contracts.expression_values import Level, Problem, ProblemCode, ScopedValue, Site, ValueBase, ValueType
-from feedbax.contracts.expression_units import UNITS
+from feedbax.contracts.expression_units import unit_of
 from feedbax.contracts.model_address import (
     ComponentElement, ComponentPortAddress, FieldElement, ModelAddress, OutputBoundaryEnd, PortElement,
 )
@@ -496,7 +496,7 @@ def declared_model_outputs(model: ModelDocument) -> tuple[ScopedValue, ...]:
     outputs = []
     for port in model.ports.outputs:
         shape = port.type.shape
-        unit = UNITS.get(port.type.unit or "")
+        unit = unit_of(port.type.unit or "")
         if shape is None or unit is None or any(type(size) is not int or size <= 0 for size in shape):
             continue
         base = port.type.base

@@ -112,6 +112,30 @@ _ANALYSIS = {
         }, "inputs": {"summary": {"element": "summary", "product": "summary"}}},
     },
 }
+_COMPOSITE = {
+    "inputs": {"states": {"kind": "dataset"}},
+    "operations": {"align": {
+        "label": "Align", "operation": "feedbax.summarize", "params": {"variable": "velocity", "over": ["trial"], "ddof": 0},
+        "inputs": {"dataset": {"input": "states"}}, "keep": True,
+    }},
+    "outputs": {"aligned": {"element": "align", "product": "summary"}},
+}
+_COMPOSED_ANALYSIS = _ANALYSIS | {"operations": _ANALYSIS["operations"] | {
+    "inline": {
+        "base": {"inline": _COMPOSITE}, "inputs": {"states": {"input": "states"}}, "label": "Reach frame", "keep": False,
+    },
+    "named": {
+        "base": {"document": "fixture"}, "inputs": {"states": {"element": "inline", "product": "aligned"}},
+        "differences": {"/operations/align/params/over": {"value": ["condition"]}},
+    },
+    "packaged": {
+        "base": {"document": "feedbax.change-against-the-undisturbed-trial"},
+        "inputs": {"dataset": {"element": "inline", "product": "aligned"}},
+        "differences": {"/operations/change/params/pair_by": {"value": ["level"]}},
+    },
+}}
+"""An Analysis that places one composite inline, names another by document, and names one a package ships, each with
+its differences."""
 _REPORT = {
     "title": "Report", "blocks": [
         {"markdown": "## Summary"}, {"figure": "velocity", "caption": None}, {"table": "values", "caption": None},
@@ -142,7 +166,7 @@ _DOCUMENT_FIXTURES = {
         },
         "training": {"/settings/grad_clip": {"value": 0.5}},
     }}},
-    ANALYSIS_SCHEMA: _ANALYSIS,
+    ANALYSIS_SCHEMA: _COMPOSED_ANALYSIS,
     STORED_FIGURE_DOCUMENT_SCHEMA_ID: _FIGURE,
     "feedbax.report_document.v1": _REPORT,
     "subset": {"rule": "", "clauses": [{"noise": [{"id": "nominal", "label": "Nominal"}]}]},
@@ -636,6 +660,8 @@ def test_a_based_objective_retains_the_expression_and_default_it_writes(tmp_path
     ("documents", "feedbax.spec.python_task", ("payload", "params", "x"), 0.15),
     ("documents", "feedbax.spec.training_document", ("payload", "settings", "grad_clip"), 1.0),
     ("documents", ANALYSIS_SCHEMA, ("payload", "operations", "summary", "params", "bounds_scale"), 1.0),
+    ("documents", ANALYSIS_SCHEMA, ("payload", "operations", "inline", "base", "inline", "operations", "align", "params", "bounds_scale"), 1.0),
+    ("documents", ANALYSIS_SCHEMA, ("payload", "operations", "named", "keep"), None),
     ("documents", STORED_FIGURE_DOCUMENT_SCHEMA_ID, ("payload", "theme"), "plotly_white"),
     ("steps", "synthesize", ("base", "inline", "settings"), {"value": 0.0}),
     ("steps", "evaluate", ("base", "inline", "params", "trial_policy"), "paired"),

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from math import prod
 
 from feedbax.contracts.dataset import FieldDType, FieldDescriptor, element_axes
-from feedbax.contracts.expression_units import UNITS
+from feedbax.contracts.expression_units import UNITS, unit_of
 from feedbax.contracts.expression_values import ANGLE, LENGTH, TIME, SignalSpace
 from feedbax.contracts.model_delay import ModelDelayCarry
 from feedbax.contracts.model_values import StateValue
@@ -23,7 +23,7 @@ _QUANTITIES = {
 
 
 def sampled_quantity(units: str | None, space: SignalSpace | None) -> str | None:
-    unit = UNITS.get(units)
+    unit = unit_of(units) if units is not None else None
     if unit is None:
         return None
     if space == "point":
@@ -51,7 +51,7 @@ class RetainedStateField:
     def descriptor(self, sample_axes: tuple[str, ...]) -> FieldDescriptor:
         return FieldDescriptor(
             dims=(*sample_axes, "state_time", *self.axes), units=self.units,
-            quantity=sampled_quantity(self.units, self.space),
+            quantity=sampled_quantity(self.units, self.space), space=self.space,
             frame="world" if self.space is not None else None,
         )
 

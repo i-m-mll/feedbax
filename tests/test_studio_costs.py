@@ -1134,7 +1134,7 @@ def test_every_table_a_backend_keeps_by_content_is_as_large_after_twice_the_edit
 
 _DOCUMENT_VALUES = (
     "LeafComponent", "ModelWire", "GraphInterior", "ModelDocument", "ComponentSpec", "WireSpec", "GraphSpec",
-    "ModelAddress", "TaskDocument", "Signal", "ObjectiveDocument", "Site", "CallValue", "LiteralValue",
+    "ModelAddress", "TaskDocument", "Signal", "ObjectiveDocument", "CallValue", "LiteralValue",
     "NameValue", "ValueType",
 )
 """What the Models, Tasks and Objectives of a project's runs are made of, as authored, lowered and compiled."""
@@ -1850,6 +1850,36 @@ def test_analyze_rows_encode_an_input_document_once_and_a_recompile_encodes_none
     with counting(_ENCODED_INPUTS) as counts:
         assert not compile_project(edited, application_registries()).diagnostics
     assert once == many > 0 and counts["_encode_document_input"].calls == 0, (once, many, counts)
+
+
+@pytest.mark.parametrize("base", ["document", "inline"])
+def test_a_composite_placed_again_derives_its_operations_once_and_encodes_only_its_requests(first_compile, base):
+    """Caught: each placement of a composite reading its operations' settings or fitting their outputs again, so a
+    document of many placements costs what as many documents would."""
+    from tests.support.project_analyze_plan import _operations
+    from tests.support.project_report_plan import _compile
+    from tests.support.composite_projects import STATES, composite_project, interior
+    from tests.support.composite_projects import placed as placing
+
+    operations = _operations()
+    base_of = {"document": {"document": "reach-frame"}, "inline": {"inline": interior()}}[base]
+    derived = ("feedbax.planner.project_analyze:_operation_spec", "feedbax.planner.project_analyze:_fitted_outputs")
+
+    def work(placements: int) -> dict[str, int]:
+        project = composite_project(
+            placing(**{f"frame-{index}": {"base": base_of, "inputs": STATES} for index in range(placements)}),
+            **{"reach-frame": interior()},
+        )
+        first_compile()
+        with counting(*derived, "feedbax.contracts.request_identity:encode_request") as counts:
+            assert not _compile(project, operations).diagnostics
+        return {str(name).rsplit(":", 1)[-1]: count.calls for name, count in counts.derivations.items()}
+
+    one, four = work(1), work(4)
+    assert {name: four[name] for name in ("_operation_spec", "_fitted_outputs")} == {
+        name: one[name] for name in ("_operation_spec", "_fitted_outputs")
+    }
+    assert four["encode_request"] - one["encode_request"] == 3 * len(interior()["operations"])
 
 
 def test_keep_adds_no_derivation_and_no_encode_and_changes_no_request(first_compile):

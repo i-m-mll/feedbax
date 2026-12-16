@@ -167,7 +167,8 @@
         "values": [
           "boolean",
           "integer",
-          "real"
+          "real",
+          "text"
         ]
       },
       "dimensions": {

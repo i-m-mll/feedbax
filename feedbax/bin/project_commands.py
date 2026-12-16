@@ -78,6 +78,14 @@ PROJECT_COMMANDS = {
         "result", "Keep or stop keeping outputs, recompute Analyze and Evaluate results, list kept outputs marked not kept, or list the outputs of results.",
         configure="configure_result_parser",
     ),
+    "analysis": ProjectCommand(
+        "analysis", "Group operations of an Analyze step into a composite, ungroup one, or save one as a document.",
+        configure="configure_analysis_parser",
+    ),
+    "compare": ProjectCommand(
+        "compare", "Compare two outputs variable by variable and fail beyond a relative tolerance.",
+        configure="configure_compare_parser",
+    ),
     "describe": ProjectCommand(
         "describe", "Show authored schemas and registry declarations.",
         configure="configure_describe_parser",
@@ -180,12 +188,10 @@ class CommandBackend:
             except ValueError:
                 continue
             for variant, authored in authored_variants.items():
-                if address.card is None and address.name in authored.steps:
-                    steps.add((variant, address.name))
-                elif not isinstance(found := project_holders(
+                if not isinstance(found := project_holders(
                     authored, regions=self.state.project_folders.regions,
-                ).card_of(address.card, address.name), AddressProblem):
-                    steps.add((variant, found))
+                ).resolve(address, authored.steps), AddressProblem):
+                    steps.add((variant, found.card))
         return steps
 
     def open_project(self, project_dir: Path) -> str:
@@ -456,6 +462,28 @@ def configure_jobs_parser(parser: argparse.ArgumentParser) -> None:
     add_home_argument(dismiss)
 
 
+def configure_analysis_parser(parser: argparse.ArgumentParser) -> None:
+    commands = parser.add_subparsers(dest="analysis_command", required=True)
+    for name, summary, element in (
+        ("group", "Move operations of an Analyze step into one composite; no request changes.", "operations"),
+        ("ungroup", "Replace a composite of an Analyze step by the operations it holds; no request changes.", "composite"),
+        ("save-as", "Save an Analyze step's inline composite as a new Analysis document; no request changes.", "composite"),
+    ):
+        command = commands.add_parser(name, help=summary, description=summary)
+        command.add_argument("step", help="The Analyze step.")
+        command.add_argument(
+            element, nargs="+" if name == "group" else None,
+            help="The operations to group." if name == "group" else "The composite's key.",
+        )
+        if name != "ungroup":
+            command.add_argument("--label", help="Title the composite (group) or the document (save-as).")
+        command.add_argument("--project-dir", type=Path, default=Path("."), help=_PROJECT_DIR_HELP)
+        command.add_argument(
+            "--json", action="store_true", default=argparse.SUPPRESS, help="Write the shared response contract as JSON.",
+        )
+        add_home_argument(command)
+
+
 def configure_result_parser(parser: argparse.ArgumentParser) -> None:
     commands = parser.add_subparsers(dest="result_command", required=True)
 
@@ -504,6 +532,37 @@ def configure_result_parser(parser: argparse.ArgumentParser) -> None:
         help="Each output the Store keeps that is now marked not kept, with its result's request and its size.",
     )
     common(listed)
+
+
+def _renaming(text: str) -> tuple[str, str]:
+    old, separator, new = text.partition("=")
+    if not separator or not old or not new:
+        raise argparse.ArgumentTypeError(f"{text!r} is not of the form old=new")
+    return old, new
+
+
+def configure_compare_parser(parser: argparse.ArgumentParser) -> None:
+    from feedbax.contracts.comparison import DEFAULT_TOLERANCE
+
+    parser.add_argument(
+        "outputs", nargs=2, metavar="[card/]element[@row][:label=value,...]#role/name",
+        help="The two outputs, each a result's address and an output as `feedbax result outputs` lists it, joined by #.",
+    )
+    parser.add_argument(
+        "--map", action="append", default=[], type=_renaming, metavar="OLD=NEW",
+        help="The name in the first output of a dimension, variable or coordinate, and its name in the second.",
+    )
+    parser.add_argument(
+        "--ignore", action="append", default=[], metavar="NAME",
+        help="Leave out a variable or coordinate, by its name in either output.",
+    )
+    parser.add_argument(
+        "--tolerance", type=float, default=DEFAULT_TOLERANCE,
+        help="The largest relative difference, to the largest absolute value of either output, that agrees "
+        "(default: %(default)g).",
+    )
+    parser.add_argument("--project-dir", type=Path, default=Path("."), help=_PROJECT_DIR_HELP)
+    add_home_argument(parser)
 
 
 def configure_resume_parser(parser: argparse.ArgumentParser) -> None:
