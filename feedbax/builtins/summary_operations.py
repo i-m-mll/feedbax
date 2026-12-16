@@ -1,6 +1,6 @@
 """Reductions and paired differences over named dataset dimensions."""
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from functools import partial
 from math import prod
@@ -12,9 +12,9 @@ from pydantic import BaseModel, Field
 from feedbax.analysis.operation_inputs import (
     OperationParametersInvalid, candidate_variables, dataset_port, selected_variable_failures,
 )
-from feedbax.analysis.operations import DatasetOutput, OutputResolver, Resolved, operation
+from feedbax.analysis.operations import DatasetOutput, OutputResolver, Resolved, Wanted, operation
 from feedbax.contracts.base import StrictModel, ValidationFailure
-from feedbax.contracts.dataset import CoordinateScalar, Counts, FieldDescriptor, Name, counted
+from feedbax.contracts.dataset import CoordinateScalar, FieldDescriptor, Name, counted
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, ReadsAcross, carried_coordinates
 from feedbax.contracts.rollout_dataset import is_listed_set_family_key
 from feedbax.dataset import Dataset, Variable
@@ -457,15 +457,15 @@ def _member_sums(
 
 
 def _weighted(
-    member: _MemberSums, statistic: str, params: SummaryParameters, weights: tuple[np.ndarray, ...],
-) -> np.ndarray:
-    """One statistic of a variable for the draws of ``weights``, one array of counts per counted dimension with the
-    draws first, as if each member were gathered as many times as a draw counts it; the draws lead its dimensions.
-    The sums of the members are weighted, so no draw gathers the data. The spread between members is left out where a
-    draw holds one member, which makes the variance of a draw of one member exactly its own."""
+    member: _MemberSums, statistics: Collection[str], params: SummaryParameters, weights: tuple[np.ndarray, ...],
+) -> dict[str, np.ndarray]:
+    """``statistics`` of a variable for the draws of ``weights``, one array of counts per counted dimension with the
+    draws first, as if each member were gathered as many times as a draw counts it; the draws lead their dimensions.
+    The sums of the members are weighted, each once, so no draw gathers the data. The spread between members is left
+    out where a draw holds one member, which makes the variance of a draw of one member exactly its own."""
     drawn = {}
     axis = len(weights)
-    for name in _NEEDS[statistic]:
+    for name in dict.fromkeys(need for statistic in statistics for need in _NEEDS[statistic]):
         array = member.sums[name]
         for counts in reversed(weights):
             positive = counts > 0
@@ -481,126 +481,87 @@ def _weighted(
                 array = np.tensordot(by.astype(np.float64), array, axes=([1], [axis]))
         drawn[name] = array
     total = drawn["n"]
-    if statistic == "count":
-        result = np.rint(total).astype(np.int64)
-    elif statistic == "maximum":
-        result = np.where(total > 0, drawn["maximum"], np.nan)
-    else:
+    made: dict[str, np.ndarray] = {}
+    if "count" in statistics:
+        made["count"] = np.rint(total).astype(np.int64)
+    if "maximum" in statistics:
+        made["maximum"] = np.where(total > 0, drawn["maximum"], np.nan)
+    if "first" in drawn:
         shift = _divide(drawn["first"], total)
-        result = shift + member.centre
-        if statistic != "mean":
-            between = drawn["second"] - drawn["first"] * shift
-            np.maximum(between, 0.0, out=between)
-            between[drawn["occupied"] < 1.5] = 0.0
-            between += drawn["spread"]
-            sd = np.sqrt(_divide(between, total - params.ddof))
-            result = (
-                sd if statistic == "standard_deviation" else _divide(sd, np.sqrt(total))
-                if statistic == "standard_error" else result + (1 if statistic == "upper" else -1) * params.bounds_scale * sd
-            )
-    return result.reshape((*(counts.shape[0] for counts in weights), *member.shape))
-
-
-def _counted_summary(
-    dataset: Dataset, port: DatasetPort, params: SummaryParameters, names: tuple[str, ...],
-    members: list[_MemberSums], remaining: list[tuple[str, ...]], weighted: list[tuple[str, Counts]],
-    groups: Mapping[str, np.ndarray],
-) -> Dataset:
-    """The summary of ``names`` weighted by the counts of ``weighted``, each statistic made when it is read, for the
-    draws it is read for, from the member sums the statistics share."""
-    shape = dataset.descriptor.dimensions
-    weights = tuple(
-        _along(np.asarray(dataset.data(name)), each.dims, (each.draws, each.counted)) for name, each in weighted
-    )
-    draws = tuple(each.draws for _, each in weighted)
-    several = VARIABLE_DIM in port.coordinates
-    union = tuple(dict.fromkeys(dim for dims in remaining for dim in dims))
-    coordinates = Dataset.from_arrays({}, coords={
-        name: Variable.from_field(
-            groups[name] if name in groups else np.asarray(names) if name == VARIABLE_DIM else dataset.data(name),
-            field, field.dims,
-        ) for name, field in port.coordinates.items()
-    }, schema_id=port.schema_ids[0])
-    sizes = {
-        **{dim: shape[dim] for dim in (*draws, *union)}, **{name: len(labels) for name, labels in groups.items()},
-        **({VARIABLE_DIM: len(names)} if several else {}),
-    }
-    descriptor = coordinates.descriptor.model_copy(update={
-        "dimensions": coordinates.descriptor.dimensions | sizes, "variables": dict(port.variables),
-    })
-
-    def load(name: str, index: tuple) -> np.ndarray:
-        if name not in port.variables:
-            return coordinates.data(name, index)
-        chosen = (*index, *(slice(None),) * max(0, len(draws) - len(index)))[:len(draws)]
-        selected = tuple(
-            counts[each:each + 1] if isinstance(each, int) else counts[each] for counts, each in zip(weights, chosen, strict=True)
-        )
-        made = [_weighted(member, name, params, selected) for member in members]
-        if several:
-            sizes_of = tuple(counts.shape[0] for counts in selected)
-            whole = np.stack([
-                np.broadcast_to(
-                    _along(array, (*draws, *dims, *params.by), (*draws, *union, *params.by)),
-                    (*sizes_of, *(shape[dim] for dim in union), *(len(labels) for labels in groups.values())),
-                ) for array, dims in zip(made, remaining, strict=True)
-            ], axis=len(draws))
-        else:
-            (whole,) = made
-        return whole[(*(0 if isinstance(each, int) else slice(None) for each in chosen), *index[len(draws):])]
-
-    return Dataset.bind(
-        descriptor, tensor_shapes={name: descriptor.shape(name) for name in descriptor.tensor_names}, load_tensor=load,
-    )
+        if "spread" in drawn:
+            between = drawn["second"]
+            between -= drawn["first"] * shift
+        mean = shift
+        mean += member.centre
+        made["mean"] = mean
+    if "spread" in drawn:
+        np.maximum(between, 0.0, out=between)
+        between[drawn["occupied"] < 1.5] = 0.0
+        between += drawn["spread"]
+        sd = np.sqrt(_divide(between, total - params.ddof))
+        made |= {
+            "standard_deviation": sd, "standard_error": _divide(sd, np.sqrt(total)),
+            "lower": mean - params.bounds_scale * sd, "upper": mean + params.bounds_scale * sd,
+        }
+    shape = (*(counts.shape[0] for counts in weights), *member.shape)
+    return {name: made[name].reshape(shape) for name in statistics}
 
 
 @operation(settings=SummaryParameters, label="Summarize")
 def summarize(
     dataset: Annotated[Dataset, _SUMMARY_INPUT],
     params: SummaryParameters,
+    wanted: Wanted = None,
 ) -> Annotated[Dataset, DatasetOutput("summary", _SUMMARY, label="Summary", carries="dataset", resolve=_summary_port)]:
     """Summarize each float variable, or the one named, over named dimensions, excluding NaN samples from each group.
     Several variables are stacked along a ``variable`` dimension. A counts coordinate of a dimension in ``over``
-    weights each member by its counts, once per draw, with the draws first; each statistic is then made when it is
-    read."""
+    weights each member by its counts, once per draw, with the draws first. Only the statistics wanted are made."""
     source, port = _resolve(_summary_port, dataset, params, _SUMMARY_INPUT)
+    statistics = tuple(
+        name for name in port.variables if wanted is None or wanted["summary"] is None or name in wanted["summary"]
+    )
+    port = port.model_copy(update={"variables": {name: port.variables[name] for name in statistics}})
     names = _chosen(source, params, lambda field: set(params.over) <= set(field.dims))
     shape = dataset.descriptor.dimensions
     reduced = tuple(shape[dim] for dim in params.over)
     weighted = sorted(
         counted(dataset.descriptor.coords, params.over).items(), key=lambda item: params.over.index(item[1].counted),
     )
+    weights = tuple(
+        _along(np.asarray(dataset.data(name)), each.dims, (each.draws, each.counted)) for name, each in weighted
+    )
+    draws = tuple(each.draws for _, each in weighted)
     groups, inverse = {}, []
     for name in params.by:
         groups[name], indices = _group_labels(dataset, name, params.over, reduced)
         inverse.append(indices)
     group_shape = tuple(len(labels) for labels in groups.values())
-    results, members, remaining = [], [], []
+    results, remaining = [], []
     for name in names:
         dims = dataset.descriptor.variables[name].dims
         remaining.append(tuple(dim for dim in dims if dim not in params.over))
         values = _along(np.asarray(dataset.data(name)), dims, (*remaining[-1], *params.over))
         if weighted:
-            members.append(_member_sums(
+            member = _member_sums(
                 values, params, tuple(inverse), group_shape, reduced, tuple(each.counted for _, each in weighted),
-            ))
+            )
+            results.append(_weighted(member, statistics, params, weights))
             continue
         data = values.reshape((*(shape[dim] for dim in remaining[-1]), prod(reduced)))
-        results.append(_statistics(data, params, tuple(inverse), group_shape))
-    if weighted:
-        return _counted_summary(dataset, port, params, names, members, remaining, weighted, groups)
+        made = _statistics(data, params, tuple(inverse), group_shape)
+        results.append({stat: made[stat] for stat in statistics})
     if VARIABLE_DIM not in port.coordinates:
         return _result(dataset, port, results[0], groups)
     union = tuple(dict.fromkeys(dim for dims in remaining for dim in dims))
     return _result(dataset, port, {
         stat: np.stack([
             np.broadcast_to(
-                _along(result[stat], (*dims, *params.by), (*union, *params.by)),
-                (*(shape[dim] for dim in union), *group_shape),
+                _along(result[stat], (*draws, *dims, *params.by), (*draws, *union, *params.by)),
+                (*(shape[dim] for dim in (*draws, *union)), *group_shape),
             )
             for result, dims in zip(results, remaining, strict=True)
-        ])
-        for stat in results[0]
+        ], axis=len(draws))
+        for stat in statistics
     }, {**groups, VARIABLE_DIM: np.asarray(names)})
 
 
