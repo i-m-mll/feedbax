@@ -12,7 +12,7 @@ import { TextField } from '@/components/ui/TextField';
 import { Tree } from '@/components/ui/Tree';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import {
-  parseContract, type FieldDescriptor, type JsonValue, type StoredTable, type StudioAnalyzeTableValues, type StudioSavedLightHistory,
+  parseContract, type StudioPortField, type JsonValue, type StoredTable, type StudioAnalyzeTableValues, type StudioSavedLightHistory,
   type TableColumn,
 } from '@/generated/studioContracts';
 import type { FigureMemberEdit } from './FigureLayers';
@@ -27,14 +27,14 @@ const columnBounds = { least: '4rem', greatest: '16rem' };
 const formatPattern = /^\.(\d|1\d)[efg%]$/;
 
 /** The fields a table's data offers, by name. */
-export type RoleFields = Readonly<Record<string, FieldDescriptor>>;
+export type RoleFields = Readonly<Record<string, StudioPortField>>;
 
 /** The dataset's dimensions, in the order its fields first name them. */
 function dimensionsOf(fields: RoleFields) {
   return [...new Set(Object.values(fields).flatMap(({ dims }) => dims))];
 }
 
-const fieldLabel = (name: string, field: FieldDescriptor | undefined) => field?.label ?? humanizeLabel(name);
+const fieldLabel = (name: string, field: StudioPortField | undefined) => field?.label ?? humanizeLabel(name);
 
 /**
  * The headers a table draws: each column's own, else the default the Service gives it, else, for a column the Service

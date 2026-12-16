@@ -1,3 +1,4 @@
+import { analyzeCatalog } from '@/api/analyzeCatalog';
 import { asApiRequestError, requestJson, sentBody } from '@/api/request';
 import { parseContract, type StudioAnalyzeRequest } from '@/generated/studioContracts';
 
@@ -9,7 +10,7 @@ export async function readStudioAnalyze(projectId: string, body: StudioAnalyzeRe
     });
     const reviewed = parseContract('StudioAnalyzeAuthoring', response);
     if (reviewed.revision !== body.revision) throw new Error('Analyze revision changed');
-    return reviewed;
+    return analyzeCatalog(reviewed);
   } catch (error) {
     throw asApiRequestError(error, path);
   }

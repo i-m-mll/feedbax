@@ -19,7 +19,6 @@ from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from feedbax.contracts.operation import (
     DatasetInputPort,
-    DatasetOutputPort,
     DatasetPort,
     ModelPort,
     TaskPort,
@@ -67,6 +66,7 @@ from feedbax.project_location import ProjectFolderInvalid
 from feedbax.web.services.project_plan import ProjectPlanRead, ProjectPlanService
 from feedbax.studio.selection import StoredEdit
 from feedbax.result_accounts import UNREAD
+from feedbax.web.services.value_lists import ValueLists
 from feedbax.web.services.trial_scope import (
     base_value_edits, changed_from_base, document_write, lit_steps, preview_stored,
 )
@@ -701,6 +701,7 @@ def analyze_authoring(
         if plan.variants and plan.variants[0] != key.variant:
             raise ValueError(f"The Analyze step is shared by all variants and is edited in {plan.variants[0]!r}, not {key.variant!r}")
         problems = []
+        lists = ValueLists()
         row = next((row for row in plan.rows if row.key == key and isinstance(row, PlannedAnalyzeRun)), None)
         step_problems = [
             problem for problem in plan.diagnostics
@@ -716,8 +717,12 @@ def analyze_authoring(
                 variant=key.variant, row=key.row,
             ))
         states = None
-        if row is not None and states_available and row.inputs.get("states"):
-            view = service.read(project_id, revision=body.revision)
+        stacked = {
+            (binding.producer.variant, binding.producer.step) for binding in row.inputs.get("states", ())
+            if binding.producer is not None
+        } if row is not None and states_available else set()
+        if stacked:
+            view = service.read(project_id, revision=body.revision, steps=stacked)
             states = _states_port(service, view, row, key, states_available)
         registry = service.jobs.registries.operations
         templates = service.jobs.registries.figure_templates
@@ -757,7 +762,7 @@ def analyze_authoring(
         choices = setting_choices(
             analysis, registry, row,
             _state_models(project, plan, row, service.folders.registries.components, regions),
-            ModelRegistryPorts(service.folders.registries.components),
+            ModelRegistryPorts(service.folders.registries.components), lists,
         ) if analysis is not None and row is not None else {}
     except (JobConflict, Refused, KeyError, ValueError) as error:
         raise ProjectFolderInvalid(diagnostic_detail(error)) from error
@@ -766,7 +771,7 @@ def analyze_authoring(
     stack = planned_states if member is not None and member.dims else None
     states = authoring_dataset_port(port) if (port := states.port if states is not None else stack) is not None else None
     figure_inputs = {
-        name: figure_port(authoring_dataset_port(port))
+        name: figure_port(authoring_dataset_port(port), lists)
         for name, port in row.dataset_inputs.items()
     } if row is not None else {}
     binding_status = {}
@@ -793,9 +798,10 @@ def analyze_authoring(
         revision=snapshot.revision,
         document=saved_document,
         operations=definitions,
-        states=states,
+        value_lists=lists.lists,
+        states=lists.port(states) if states is not None else None,
         operation_outputs={
-            name: {role: DatasetOutputPort.model_validate(port, from_attributes=True) for role, port in ports.items()}
+            name: {role: lists.port(port) for role, port in ports.items()}
             for name, ports in outputs.items()
         },
         sources=sources,
@@ -805,7 +811,7 @@ def analyze_authoring(
         table_values=_table_values(analysis, row),
         figure_roles=figure_roles,
         figure_inputs=figure_inputs,
-        figure_outputs={name: {role: figure_port(port) for role, port in ports.items()} for name, ports in outputs.items()},
+        figure_outputs={name: {role: figure_port(port, lists) for role, port in ports.items()} for name, ports in outputs.items()},
         figure_bindings=binding_status,
         input_names=_input_names(project, key.step, analysis, registry, regions),
         created_layer=created_layer if stored.files or stored.created else None,
