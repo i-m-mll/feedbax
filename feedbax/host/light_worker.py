@@ -816,46 +816,49 @@ class _Cut:
 def _ports(
     order: Sequence[JobStep], made: Mapping[RequestId, Mapping[tuple[str, str], _Value]],
     read: Mapping[RequestId, tuple[BaseModel | None, dict[str, DatasetReader | None]]], edge: Mapping[_Edge, Dataset],
-    failed: Mapping[RequestId, object],
+    failed: dict[RequestId, dict[str, Any]],
 ) -> tuple[dict[RequestId, dict[str, DatasetPort]], dict[_Value, DatasetPort]]:
     """The port of each input of the job's operations, by request and role, and of each output, as the operation
     resolves it from those: an input at the job's edge as it is handed over, and one made in the job as its
-    operation's port states it. An input whose port is not known, because it stacks outputs made in the job, or does
-    not resolve, is left out, and so are the outputs of its operation."""
+    operation's port states it. An operation whose inputs or outputs are refused is added to ``failed``, and so is
+    every operation that reads it. An input that stacks outputs made in the job has no port here and is a defect:
+    Plan makes no such job until it hands every job the ports of its interior inputs."""
     inputs: dict[RequestId, dict[str, DatasetPort]] = {}
     outputs: dict[_Value, DatasetPort] = {}
     for step in order:
         request = step.request.id
+        if request not in failed and (upstream := next(
+            (failed[producer] for producer, _ in made[request].values() if producer in failed), None,
+        )) is not None:
+            failed[request] = upstream
         if request in failed or not isinstance(step.request.spec, AnalysisRequestSpec):
             continue
         parameters, readers = read[request]
         assert parameters is not None
-        operation = _operation(step).value
+        operation = _operation(step)
         ports: dict[str, DatasetPort] = {}
-        for role, reader in readers.items():
-            members = step.request.inputs[role]
-            inner = [made[request].get((role, member.key)) for member in members]
-            if not any(inner):
-                try:
-                    dataset = hand_over(step.request, role, {
-                        member.key: edge[request, role, member.key] for member in members
-                    }, reader, step.input_names.get(role))
-                except _FAILURES:
-                    break
-                ports[role] = input_port(operation, role, parameters, dataset)
-            elif reads_alone(step.request.kind, members) and (value := inner[0]) in outputs:
-                ports[role] = outputs[value]
-            else:
-                break
-        inputs[request] = ports
-        if ports.keys() != readers.keys():
-            continue
         try:
-            resolved = operation.resolve_outputs(ports, parameters)
-        except (TypeError, *_FAILURES):
+            for role, reader in readers.items():
+                members = step.request.inputs[role]
+                inner = [made[request].get((role, member.key)) for member in members]
+                if not any(inner):
+                    ports[role] = input_port(operation.value, role, parameters, hand_over(step.request, role, {
+                        member.key: edge[request, role, member.key] for member in members
+                    }, reader, step.input_names.get(role)))
+                elif reads_alone(step.request.kind, members):
+                    ports[role] = outputs[inner[0]]
+                else:
+                    raise ValueError(
+                        f"Input {role!r} of {operation.key!r} stacks outputs made in its job, whose port the job is not given."
+                    )
+            resolved = operation.value.resolve_outputs(ports, parameters)
+            if isinstance(resolved, tuple):
+                raise OperationParametersInvalid(resolved)
+        except _FAILURES as error:
+            failed[request] = failure(error)
             continue
-        if not isinstance(resolved, tuple):
-            outputs |= {(request, name): port for name, port in resolved.items()}
+        inputs[request] = ports
+        outputs |= {(request, name): port for name, port in resolved.items()}
     return inputs, outputs
 
 
@@ -912,9 +915,9 @@ def _blocks(
     returns a `DatasetCall` claims through its call. A refused job's failure, by request, states the size of each
     output that alone exceeds what runs may use: cutting bounds the memory a job works in, not its outputs.
 
-    An output's size is its port's, where the port states every size it has, and is otherwise predicted to be no
-    larger than the inputs it is made from, times the draws per member of each counted dimension its operation reads
-    across. Counts and their sizes are read from the ports of the job's operations, at its edge or inside it. The
+    Every output has a port (`_ports`). Its size is the port's, where the port states every size it has, and is
+    otherwise predicted to be no larger than the inputs it is made from, times the draws per member of each counted
+    dimension its operation reads across. Counts and their sizes are read from the ports of the job's operations, at its edge or inside it. The
     peak is the largest sum, over the order, of the values alive at a step: those made earlier and read later, the
     step's edge inputs and its outputs. Run in blocks, every output the job hands out is also held whole until the
     last block."""
@@ -963,7 +966,7 @@ def _blocks(
             math.ceil(growth * sum(fixed for fixed, _ in sources)), math.ceil(growth * sum(per for _, per in sources)),
         )
         for name in step.produces:
-            stated = _port_size(port, dimension) if (port := outputs.get((request, name))) is not None else None
+            stated = _port_size(outputs[request, name], dimension)
             predicted[request, name] = stated if stated is not None else bound
 
     produces = {step.request.id: step.produces for step in running}
