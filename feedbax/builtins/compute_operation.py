@@ -246,13 +246,15 @@ def _port(
 ) -> DatasetPort:
     source = ports[_DATASET]
     dims = frozenset(dim for formula in formulas for dim in formula.field.dims)
-    sizes = {dim: size for port in ports.values() for dim, size in port.element_sizes.items() if dim in dims}
+    coordinates = carried_coordinates(source.coordinates, dims)
+    present = dims | {dim for field in coordinates.values() for dim in field.dims}
+    sizes = {dim: size for port in ports.values() for dim, size in port.element_sizes.items() if dim in present}
     for formula in formulas:
         sizes |= formula.sizes
     return DatasetPort(
         schema_ids=(_SCHEMA,),
         variables={formula.name: formula.field for formula in formulas},
-        coordinates=carried_coordinates(source.coordinates, dims),
+        coordinates=coordinates,
         singleton_dimensions=tuple(dim for dim in source.singleton_dimensions if dim in dims),
         element_sizes=sizes,
     )
