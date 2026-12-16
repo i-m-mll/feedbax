@@ -4,7 +4,7 @@ import { layoutPipelineMap, mapAnchor, mapCardWidth } from './pipelineMapLayout'
 import { everyGroup, mapGroupId, mapGroups, mapScene } from './mapGroups';
 import ELK from 'elkjs/lib/elk.bundled.js';
 import { mapEdgePath, mapPlacer, type MapBox, type MapCardFrame } from './pipelineMapPlacement';
-import { placePipelineMap } from './pipelineMapWorker';
+import { placePipelineMap } from '../canvas/layoutWorker';
 
 function step(id: string, ...sources: string[]): PlanStepView {
   return {
