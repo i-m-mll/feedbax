@@ -1,54 +1,61 @@
 """Step labels as numbers local to the request that states them.
 
-Plan compares step labels by a digest of their producers' requests (``_identified``), which it never stores. Where a
-request is encoded, each digest becomes a number, counted in order of first appearance over the request's roles, its
-members and what the members' datasets can hold. One digest has one number in a request, whichever label or member key
-states it, so the map is one-to-one over the whole request.
+Plan compares the values of step labels by a digest of their producers' requests, which it never stores. Where a
+request is encoded, each digest becomes a whole number, counted in order of first appearance over the request's roles,
+their members and what the members' datasets can hold. One digest has one number in a request, whichever label states
+it. A number means nothing outside its request and the outputs that request makes.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-import re
+from typing import Literal, NewType, get_args
 
-from feedbax.contracts.project_sweep import STEP_LABELS
-from feedbax.contracts.request_refs import InputMember, MemberLabel
+type StepLabel = Literal["source", "model", "element"]
+"""A member label whose values are named things of the project: ``source`` the step whose states the data came from,
+``model`` the Train step, ``element`` the operation output a listed member came from."""
+STEP_LABELS: frozenset[StepLabel] = frozenset(get_args(StepLabel.__value__))
 
-type StepNumbers = Mapping[str, str]
-"""Each digest a request's members state or can hold, and its number in that request, in the numbers' order."""
+StepIdentity = NewType("StepIdentity", str)
+"""What Plan compares the values of step labels by, across requests: a digest, held in Plan's memory only."""
+StepNumber = NewType("StepNumber", int)
+"""A step label's value in one request and its outputs, counted from 1."""
 
-DIGEST = re.compile(r"members-[0-9a-f]{64}(?:-[0-9]+)?")
-"""A step label's value as Plan compares it, which a member's key also holds when its producer maps over the label."""
+type StepNumbers = Mapping[StepIdentity, StepNumber]
+"""The number one request gives each identity its members state or their datasets can hold, in ascending order."""
 
 
-def request_numbers(members: Iterable[tuple[InputMember, StepNumbers]]) -> dict[str, str]:
-    """The numbers of a request whose members, in role order, are given with their producers' own numbers.
+def request_numbers(members: Iterable[tuple[Mapping[str, StepIdentity], StepNumbers]]) -> dict[StepIdentity, StepNumber]:
+    """The numbers of a request, from each member's step labels and the numbers of the request that made its dataset.
 
-    A dataset holds only values its request numbers, so a member's are all of its producer's: an output can hold a
-    step label without being a stack of entries.
+    Members are given by role name, then as stated. A dataset can hold any number its request gives, as an output can
+    hold a step label without being a stack of entries, so a reader numbers all of them.
     """
-    numbers: dict[str, str] = {}
-    for member, held in members:
-        stated = (label.value_id for name, label in member.labels.items() if name in STEP_LABELS)
-        for digest in (*stated, *DIGEST.findall(member.key), *held):
-            numbers.setdefault(digest, str(len(numbers) + 1))
+    numbers: dict[StepIdentity, StepNumber] = {}
+    for labels, held in members:
+        for identity in (*(labels[name] for name in sorted(labels)), *held):
+            numbers.setdefault(identity, StepNumber(len(numbers) + 1))
     return numbers
 
 
-def numbered(text: str, numbers: StepNumbers) -> str:
-    """``text``, a step label's value or a member key, with each digest as its number."""
-    return DIGEST.sub(lambda found: numbers[found.group()], text)
+def member_numbers(held: StepNumbers, numbers: StepNumbers) -> tuple[StepNumber, ...]:
+    """The reader's number for each of 1, 2, … in a member's dataset, or nothing when they all agree."""
+    stated = tuple(numbers[identity] for identity in held)
+    return () if stated == tuple(held.values()) else stated
 
 
-def numbered_member(member: InputMember, held: StepNumbers, numbers: StepNumbers) -> InputMember:
-    """``member`` as its request states it: its step labels and key in the request's numbers, and the request's number
-    for each number its dataset holds, unless they all agree."""
-    map = tuple(numbers[digest] for digest in held)
-    return member.model_copy(update={
-        "key": numbered(member.key, numbers),
-        "labels": {
-            name: MemberLabel(value_id=numbered(label.value_id, numbers), value=label.value) if name in STEP_LABELS else label
-            for name, label in member.labels.items()
-        },
-        "numbers": () if map == tuple(held.values()) else map,
-    })
+class StepNames[N]:
+    """What one request's step numbers name. It reads one label's number at a time and cannot be joined with another
+    request's, where the same number names something else."""
+
+    __slots__ = ("_names",)
+
+    def __init__(self, names: Mapping[str, Mapping[str, N]], numbers: StepNumbers) -> None:
+        self._names: dict[tuple[str, StepNumber], N] = {
+            (label, number): name
+            for label in STEP_LABELS & names.keys() for identity, name in names[label].items()
+            if (number := numbers.get(StepIdentity(identity))) is not None
+        }
+
+    def __getitem__(self, value: tuple[str, StepNumber]) -> N:
+        return self._names[value]

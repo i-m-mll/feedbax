@@ -645,7 +645,7 @@ def effective_binding_id(
                     "key": member.key,
                     "content": member.content.model_dump(mode="json"),
                     "descriptor": member.descriptor,
-                    **sources[role][member.key].model_dump(mode="json", include={"labels"}),
+                    **sources[role][member.key].model_dump(mode="json", include={"labels", "numbers"}),
                 }
                 for member in members
             ]

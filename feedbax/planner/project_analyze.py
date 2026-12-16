@@ -44,7 +44,7 @@ from feedbax.contracts.figure_document import (
 )
 from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replica_coordinate
 from feedbax.contracts.member_stack import (
-    MEMBER, MemberFields, OmittedField, labelled_members, shared_dataset_port, stack_layout, stated_labels,
+    MEMBER, MemberFields, OmittedField, shared_dataset_port, stack_layout, stated_labels,
 )
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.operation import (
@@ -58,8 +58,11 @@ from feedbax.planner.project_plan import (
     ElementKey,
     LabelName,
     LabelNames,
+    PlannedLabel,
+    label_id,
     label_value_names,
     printed_names,
+    stated_inputs,
     PlannedElement,
     PlannedInput,
     RunKey,
@@ -69,11 +72,11 @@ from feedbax.contracts.refusal import NoSuchOutput
 from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import EncodedRequest, encode_request
-from feedbax.contracts import step_numbers
+from feedbax.contracts.step_numbers import STEP_LABELS, StepIdentity, request_numbers
 from feedbax.contracts.project_sweep import (
-    STEP_LABELS, SweepInputMember, differing_labels, entry_coordinates, sweep_value_name,
+    SweepCoordinate, SweepInputMember, differing_labels, entry_coordinates, sweep_value_name,
 )
-from feedbax.contracts.request_refs import InputMember, MemberLabel, ProductRef, UpdateSeriesMember, given
+from feedbax.contracts.request_refs import ALONE_KEY, InputMember, MemberLabel, ProductRef, UpdateSeriesMember
 from feedbax.contracts.dataset_selectors import TASK_VARIABLE_SELECTORS, setting_members
 from feedbax.contracts.rollout_dataset import UPDATE, UPDATE_COORDINATE, trial_variable_key
 from feedbax.contracts.request_specs import (
@@ -102,8 +105,8 @@ def _names(inputs: Mapping[str, tuple[PlannedInput, ...]]) -> dict[str, dict[str
     for bindings in inputs.values():
         for binding in bindings:
             for label, name in binding.named.items():
-                if (value := binding.member.labels.get(label)) is not None:
-                    names.setdefault(label, {})[value.value_id] = name
+                if (value := binding.labels.get(label)) is not None:
+                    names.setdefault(label, {})[label_id(value)] = name
     return names
 
 
@@ -132,13 +135,6 @@ def _printed_labels(document: FigureDocument | TableDocument) -> set[str]:
             if channel in {"x", "y", "z", "color.field", "line_dash"} and not isinstance(encoding, float):
                 used.add(encoding if isinstance(encoding, str) else encoding.variable)
     return used
-
-
-def _numbered_names(names: DatasetInputNames, numbers: step_numbers.StepNumbers) -> DatasetInputNames:
-    """``names`` by the member keys the request states."""
-    return names.model_copy(update={
-        "members": {step_numbers.numbered(key, numbers): name for key, name in names.members.items()},
-    })
 
 
 class _ElementIssue(ValueError):
@@ -206,7 +202,7 @@ def _fields(entries: _Entries, path: str) -> dict[str, FieldDescriptor]:
 
 def _alone(inputs: tuple[PlannedInput, ...]) -> bool:
     """Whether the bindings are one unlabelled member, which its reader reads as it is."""
-    return len(inputs) == 1 and not inputs[0].member.labels
+    return len(inputs) == 1 and not inputs[0].labels
 
 
 def _without_stated_labels(
@@ -240,9 +236,9 @@ def _function_of(label: str, whole: set[str], bindings: tuple[PlannedInput, ...]
     """Whether a label's value is fixed by the values of ``whole``, so that it is a coordinate along them."""
     seen: dict[tuple[str | None, ...], str | None] = {}
     for binding in bindings:
-        labels = binding.member.labels
-        key = tuple(labels[name].value_id if name in labels else None for name in sorted(whole))
-        value = labels[label].value_id if label in labels else None
+        labels = binding.labels
+        key = tuple(_value_id(labels.get(name)) for name in sorted(whole))
+        value = _value_id(labels.get(label))
         if seen.setdefault(key, value) != value:
             return False
     return True
@@ -252,18 +248,16 @@ def _function_of(label: str, whole: set[str], bindings: tuple[PlannedInput, ...]
 class _Group:
     """The members of a role one mapped request reads, and the labels it is one combination of."""
 
-    labels: Mapping[str, MemberLabel | None]
+    labels: Mapping[str, PlannedLabel | None]
     bindings: tuple[PlannedInput, ...]
 
 
-def _value_id(label: MemberLabel | None) -> str | None:
-    return label.value_id if label is not None else None
+def _value_id(label: PlannedLabel | None) -> str | None:
+    return label_id(label) if label is not None else None
 
 
 def _stripped(binding: PlannedInput, mapped: Collection[str]) -> PlannedInput:
-    labels = {name: label for name, label in binding.member.labels.items() if name not in mapped}
-    return replace(binding, member=binding.member.model_copy(update={"labels": labels}))
-
+    return replace(binding, labels={name: label for name, label in binding.labels.items() if name not in mapped})
 
 
 def _restricted(
@@ -292,7 +286,7 @@ def _carried(entries: Mapping[str, _Entries], outputs: Mapping[str, DatasetPort 
     return entries[role]
 
 
-def _member_ids(requests: list[Mapping[str, MemberLabel]], names: LabelNames) -> list[str]:
+def _member_ids(requests: list[Mapping[str, PlannedLabel]], names: LabelNames) -> list[str]:
     """Each mapped request's member id: its values, by name, of the labels that vary across the element's requests.
 
     A label varies when two requests hold different values of it; one that only some requests hold, with one value,
@@ -316,6 +310,8 @@ class DatasetStepSource:
     """Which of an Evaluate producer's outputs hold each field of its ``states``."""
     condition: str | None = None
     """What a rollout Evaluate producer's ``condition`` label holds."""
+    names: LabelNames = MappingProxyType({})
+    """What the step labels a Synthesize producer's datasets can hold name."""
 
 
 def _operation_spec(
@@ -440,12 +436,6 @@ class _Lowerer:
             )
         )
 
-    def _numbers(self, binding: PlannedInput) -> step_numbers.StepNumbers:
-        """The numbers of the request whose output ``binding`` reads; none for a Train's or an Evaluate's, whose outputs
-        state no step label."""
-        producer = self._producer(binding)
-        return producer.numbers if producer is not None else {}
-
     def _producer(self, binding: PlannedInput) -> PlannedElement | None:
         """The operation request a binding reads, in this card or in the card across an Analyze-to-Analyze edge."""
         key = binding.element
@@ -478,8 +468,8 @@ class _Lowerer:
                     InputMember(
                         key=producer.stack_key,
                         reference=ProductRef(request_id=producer.request_id, role=source.product),
-                        labels=dict(producer.mapped),
                     ),
+                    labels=producer.mapped, held=producer.numbers,
                     producer_element=source.element,
                     producer_member=producer.key.member,
                 )
@@ -598,11 +588,12 @@ class _Lowerer:
             producer = self._producer(inputs[0])
             return producer.entries if producer is not None else ()
         entries = []
-        for binding, outer in zip(inputs, labelled_members(tuple(binding.request_member for binding in inputs)), strict=True):
-            outer = replace(outer, coordinates={
+        for binding in inputs:
+            outer = SweepInputMember(binding.member.key, {
                 name: authored if (authored := binding.coordinates.get(name)) is not None
-                    and authored.value_id == coordinate.value_id else coordinate
-                for name, coordinate in outer.coordinates.items()
+                    and authored.value_id == label_id(label)
+                else SweepCoordinate(label_id(label), value=label.value if isinstance(label, MemberLabel) else None)
+                for name, label in binding.labels.items()
             })
             producer = self._producer(binding)
             if producer is None or not producer.entries:
@@ -700,6 +691,8 @@ class _Lowerer:
                         named[coord.value_id] = LabelName(coord.value_id, sweep_value_name(coord), kind="row")
                 if binding.producer is None or (evaluation := self.datasets.get(binding.producer)) is None:
                     continue
+                for label, held in evaluation.names.items():
+                    names[label] = {**held, **names.get(label, {})}
                 name = evaluation.name
                 if evaluation.condition is not None:
                     if name.label is None:
@@ -739,8 +732,8 @@ class _Lowerer:
                 shown[key] = members[key]
             elif element is not None:
                 mapped = [
-                    printed[label][value.value_id] for label, value in element.mapped.items()
-                    if value.value_id in printed.get(label, {})
+                    printed[label][label_id(value)] for label, value in element.mapped.items()
+                    if label_id(value) in printed.get(label, {})
                 ]
                 shown[key] = " · ".join(mapped) or LabelName(key, element.label, kind="element").printed
             else:
@@ -758,28 +751,25 @@ class _Lowerer:
         datasets: Mapping[str, _DatasetInput],
         *,
         member: str | None = None,
-        mapped: Mapping[str, MemberLabel] = MappingProxyType({}),
+        mapped: Mapping[str, PlannedLabel] = MappingProxyType({}),
+        stack_key: str = ALONE_KEY,
         entries: _Entries = (),
         table_dataset: DatasetPort | None = None,
         keep: bool = True,
         unopened: Mapping[str, Mapping[str, str]] = MappingProxyType({}),
     ) -> None:
-        numbers = step_numbers.request_numbers(
-            (binding.request_member, self._numbers(binding)) for _, bindings in sorted(inputs.items()) for binding in bindings
-        )
+        kind = "analyze" if isinstance(spec, AnalysisRequestSpec) else "render"
+        stated, numbers = stated_inputs(kind, inputs)
         if isinstance(spec, RenderRequestSpec):
             printed = _printed_labels(spec.document)
             spec = spec.model_copy(update={"names": {
-                label: {step_numbers.numbered(value, numbers): name for value, name in printed_names(values).items()}
+                label: {
+                    str(numbers[identity]): name for value, name in printed_names(values).items()
+                    if (identity := StepIdentity(value)) in numbers
+                } if label in STEP_LABELS else printed_names(values)
                 for label, values in sorted(names.items()) if label in printed
             }})
-        kind = "analyze" if isinstance(spec, AnalysisRequestSpec) else "render"
-        encoded = encode_request(spec, {
-            role: given(kind, tuple(
-                step_numbers.numbered_member(binding.request_member, self._numbers(binding), numbers)
-                for binding in bindings
-            )) for role, bindings in inputs.items()
-        })
+        encoded = encode_request(spec, stated)
         self.elements.setdefault(name, []).append(PlannedElement(
             ElementKey(self.key, name, member),
             kind,
@@ -791,17 +781,18 @@ class _Lowerer:
             entries,
             label,
             input_names=MappingProxyType({
-                role: _numbered_names(self._dataset_input_names(
+                role: self._dataset_input_names(
                     role, bindings, datasets[role].labels if role in datasets else {},
                     names if len(inputs) == 1 else None,
-                ), numbers)
+                )
                 for role, bindings in inputs.items()
             }),
             view_document=spec.document if isinstance(spec, RenderRequestSpec) else None,
             table_dataset=table_dataset,
             keep=keep,
             unopened=unopened,
-            numbers=MappingProxyType(numbers),
+            numbers=numbers,
+            stack_key=stack_key,
         ))
         self.encoded.append(encoded)
 
@@ -815,7 +806,7 @@ class _Lowerer:
             binding.member.key for binding in bindings
             if (producer := self._producer(binding)) is not None and len(producer.entries) > 1
         ]
-        names = tuple(dict.fromkeys(label for binding in bindings for label in binding.member.labels))
+        names = tuple(dict.fromkeys(label for binding in bindings for label in binding.labels))
         if not names and not expands:
             return None
         if takes == "one":
@@ -824,7 +815,7 @@ class _Lowerer:
                     path, f"Input {role!r} takes one member, but {expands[0]!r} holds several; "
                     "map the operation that made it.",
                 )
-            return tuple(_Group({label: binding.member.labels.get(label) for label in names}, (binding,))
+            return tuple(_Group({label: binding.labels.get(label) for label in names}, (binding,))
                          for binding in bindings)
         assert isinstance(takes, WholeDimensions)
         listed = getattr(params, takes.parameter)
@@ -848,10 +839,9 @@ class _Lowerer:
             return None
         groups: dict[tuple[str | None, ...], list[PlannedInput]] = {}
         for binding in bindings:
-            labels = binding.member.labels
-            groups.setdefault(tuple(labels[label].value_id if label in labels else None for label in mapped), []).append(binding)
+            groups.setdefault(tuple(_value_id(binding.labels.get(label)) for label in mapped), []).append(binding)
         return tuple(
-            _Group({label: grouped[0].member.labels.get(label) for label in mapped}, tuple(grouped))
+            _Group({label: grouped[0].labels.get(label) for label in mapped}, tuple(grouped))
             for grouped in groups.values()
         )
 
@@ -1173,10 +1163,18 @@ class _Lowerer:
             members = _member_ids([mapped for mapped, *_ in requests], names)
             if len(set(members)) != len(requests):
                 raise _ElementIssue("inputs", "Mapped requests repeat one combination of labels.")
+            # The members before they are split, so that a key depends on no request id.
+            numbers = request_numbers(
+                (binding.steps, binding.held) for role in sorted(groups) for binding in inputs[role]
+            )
             for member, (mapped, request, read, outputs, inner) in zip(members, requests, strict=True):
+                key = ",".join(
+                    f"{label}={label_id(value) if isinstance(value, MemberLabel) else numbers[value]}"
+                    for label, value in mapped.items()
+                )
                 self._record(
                     name, spec, request, outputs, element.label, names, read,
-                    member=member, mapped=mapped, entries=inner, keep=keep,
+                    member=member, mapped=mapped, stack_key=key or ALONE_KEY, entries=inner, keep=keep,
                     unopened=_restricted(definition.outputs, read),
                 )
         except ValidationError as error:

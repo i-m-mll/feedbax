@@ -513,7 +513,7 @@ def test_a_followed_budget_is_a_single_binding_whatever_its_producer_listed(budg
         for run in plan.rows:
             if run.key.step in {"training", "nominal"}:
                 (budget,) = run.inputs["budget"]
-                assert not budget.member.labels, budget.member.labels
+                assert not budget.labels, budget.labels
 
 
 def test_a_coordinate_that_reaches_a_gathered_member_by_two_paths_labels_it_once(budget_bundle):

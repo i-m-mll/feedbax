@@ -99,9 +99,9 @@ def test_two_roles_over_the_same_members_agree_on_label_ids():
     analyze["again"] = deepcopy(analyze["states"])
     plan = compile_project(Project.model_validate(definition), application_registries(operations=_operations()))
     (run,) = (run for run in plan.rows if isinstance(run, PlannedAnalyzeRun))
-    states, again = ([binding.member.labels for binding in run.inputs[role]] for role in ("states", "again"))
+    states, again = ([binding.labels for binding in run.inputs[role]] for role in ("states", "again"))
     assert states == again
-    assert len({labels["source"].value_id for labels in states}) == 2
+    assert len({labels["source"] for labels in states}) == 2
 
 
 def test_an_evaluate_subject_lists_two_synthesize_steps_with_an_input_axis():

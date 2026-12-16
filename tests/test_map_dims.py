@@ -4,12 +4,14 @@ from copy import deepcopy
 
 from fastapi.testclient import TestClient
 import numpy as np
+import pytest
 
 from tests.support.application_registry import application_regions, application_registries
 from tests.support.commands import command_on
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import ElementKey, PlannedAnalyzeRun
+from feedbax.contracts.step_numbers import STEP_LABELS
 from feedbax.contracts.request_identity import decode_request
 from feedbax.persistence.dataset import dataset_member
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -47,9 +49,9 @@ def test_a_port_taking_one_member_plans_a_request_per_member_and_a_model_edit_ch
     members = figure.inputs["summary"]
     assert len(members) == 8
     assert sorted(
-        (_named(figure, "source", labels["source"].value_id), _named(figure, "model", labels["model"].value_id),
+        (_named(figure, "source", labels["source"]), _named(figure, "model", labels["model"]),
          labels["mass"].value)
-        for labels in (binding.member.labels for binding in members)
+        for labels in (binding.labels for binding in members)
     ) == sorted(
         (source, model, mass)
         for source, masses in (("conditions", (1.0, 2.0)), ("conditions_b", (0.5, 3)))
@@ -62,7 +64,7 @@ def test_a_port_taking_one_member_plans_a_request_per_member_and_a_model_edit_ch
     kept = {element.request_id for element in aligned if element.request_id in after}
     assert kept == {
         element.request_id for element in aligned
-        if _named(element, "model", element.mapped["model"].value_id) == "train_b"
+        if _named(element, "model", element.mapped["model"]) == "train_b"
     }
     assert len(kept) == 4
 
@@ -77,13 +79,13 @@ def test_a_dimensions_parameter_plans_a_request_per_other_label_and_a_figure_spl
     aligned = card.requests("align")
     assert len(aligned) == 4
     assert {tuple(sorted(element.mapped)) for element in aligned} == {("mass", "source")}
-    assert len({(element.mapped["source"].value_id, element.mapped["mass"].value_id) for element in aligned}) == 4
+    assert len({(element.mapped["source"], element.mapped["mass"].value_id) for element in aligned}) == 4
     for element in aligned:
         (states,) = element.inputs.values()
-        assert {_named(element, "model", binding.member.labels["model"].value_id) for binding in states} == {
+        assert {_named(element, "model", binding.labels["model"]) for binding in states} == {
             "train", "train_b",
         }
-        assert all("source" not in binding.member.labels for binding in states)
+        assert all("source" not in binding.labels for binding in states)
     (summary,) = card.requests("summarize")
     assert {label for entry in summary.entries for label in entry.coordinates} >= {"source", "model", "mass"}
     assert len(summary.entries) == 8
@@ -97,6 +99,32 @@ def test_a_dimensions_parameter_plans_a_request_per_other_label_and_a_figure_spl
     figure["group"] = ["member"]
     (problem,) = (problem for problem in _compile(base).diagnostics if problem.element == "align")
     assert problem.path == "payload.operations.align.params.whole"
+
+
+@pytest.mark.parametrize("swept", [False, True])
+def test_a_step_reads_each_output_of_another_steps_mapped_operation(swept):
+    """[issue:85b56ec]: caught: the reader raises while it compiles, as it names a mapped request by its member's key."""
+    definition = two_model_definition(MASSES)
+    operations_of(definition)["align"]["operation"] = "map_probe.align_each"
+    documents, steps = definition["documents"], definition["steps"]
+    documents["reader-analysis"] = {"label": "Reader", "schema": documents["velocity-analysis"]["schema"], "payload": {
+        "inputs": {"states": {"kind": "dataset"}}, "operations": {
+            "total": deepcopy(operations_of(definition)["summarize"]) | {"inputs": {"dataset": {"input": "states"}}},
+        },
+    }}
+    steps["reader"] = {"label": "Reader", "kind": "analyze", "base": {"document": "reader-analysis"}, "inputs": {
+        "states": {"step": "analyze", "element": "align", "product": "velocity"},
+    }}
+    if swept:
+        steps["reader"]["sweep"] = {"axes": {"output": {"label": "Output", "input": "states"}}}
+    plan = _plan(definition)
+    readers = [
+        made for row in plan.rows if isinstance(row, PlannedAnalyzeRun) and row.key.step == "reader"
+        for made in row.requests("total")
+    ]
+    assert len(readers) == (8 if swept else 1)
+    read = [plan.elements[binding.element].request_id for made in readers for binding in made.inputs["dataset"]]
+    assert sorted(read) == sorted(element.request_id for element in _card(plan).requests("align"))
 
 
 def _two_cards():
@@ -228,7 +256,7 @@ def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(inline_host, p
                 axes = [stacking.index(dim) for dim in coords[label].dims]
                 spread = values.reshape([shape[axis] if axis in axes else 1 for axis in range(len(shape))])
                 return [
-                    element.output_names[label][value].key if label in element.names else value
+                    element.step_names[label, value].key if label in STEP_LABELS else value
                     for value in np.broadcast_to(spread, shape).ravel().tolist()
                 ]
 
@@ -256,10 +284,9 @@ def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(inline_host, p
     ).receipt
     with open_stored_dataset(store, dataset_member(receipt.products["velocity"][0])) as data:
         stacked = data.descriptor.variables["parallel_velocity"].dims
-        names = align.output_names
         labels = list(zip(
             *(
-                [names[name][value].key for value in data.data(name).tolist()] if name in names
+                [align.step_names[name, value].key for value in data.data(name).tolist()] if name in STEP_LABELS
                 else data.data(name).tolist()
                 for name in ("source", "model", "mass")
             ),

@@ -23,7 +23,7 @@ def _paired(whole):
 def test_rows_that_lack_a_shared_label_pair_with_each_other():
     requests = _card(_plan(_paired(["source", "mass"]))).requests("paired")
     assert sorted(
-        (request.names["model"][request.mapped["model"].value_id].key, "rate" in request.mapped) for request in requests
+        (request.names["model"][request.mapped["model"]].key, "rate" in request.mapped) for request in requests
     ) == [("train", False), ("train_b", True)]
     for request in requests:
         network, reference = ({binding.member.key for binding in request.inputs[role]} for role in ("network", "reference"))

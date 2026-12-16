@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from hashlib import sha256
 from math import isfinite
 import re
-from typing import Annotated, ClassVar, Literal, TypeGuard, get_args
+from typing import Annotated, ClassVar, Literal, Protocol, TypeGuard, get_args
 
 from pydantic import ConfigDict, Field, JsonValue, StringConstraints, field_validator, model_validator
 
@@ -17,6 +17,7 @@ from feedbax.checkpoint_coordinates import (
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.expression_values import Expression
 from feedbax.contracts.request_identity_guard import IdentityUntaggedFamily
+from feedbax.contracts.step_numbers import STEP_LABELS, StepNumber
 
 RequestKind = Literal["train", "synthesize", "evaluate", "analyze", "render", "report"]
 RequestId = Annotated[
@@ -258,9 +259,10 @@ class BestRank(ReferenceValue):
 
 
 class MemberLabel(ReferenceValue):
-    """One label of a gathered member: a value ID and the value it stands for."""
+    """One label of a gathered member: a value ID and the value it stands for, or a step label's number in the request
+    (`step_numbers`)."""
 
-    value_id: Name
+    value_id: Name | Annotated[StepNumber, Field(ge=1, strict=True)]
     value: JsonValue = Field(default=None, exclude_if=lambda value: value is None)
 
 
@@ -275,9 +277,18 @@ class InputMember(ReferenceValue):
     key: Name = Field(default=ALONE_KEY, exclude_if=lambda key: key == ALONE_KEY)
     reference: ProductRef | ContentRef | BestRank | ConditionalProduct
     labels: dict[Name, MemberLabel] = Field(default_factory=dict, exclude_if=lambda labels: not labels)
-    numbers: tuple[Name, ...] = Field(default=(), exclude_if=lambda numbers: not numbers)
-    """This request's number for each step label the member's dataset numbers 1, 2, …, when they differ
-    (`step_numbers`)."""
+    numbers: tuple[Annotated[StepNumber, Field(ge=1, strict=True)], ...] = Field(
+        default=(), exclude_if=lambda numbers: not numbers,
+    )
+    """This request's number for each of 1, 2, … in the step labels of the member's dataset, when they differ."""
+
+    @field_validator("labels")
+    @classmethod
+    def _numbers_step_labels(cls, labels: dict[str, MemberLabel]) -> dict[str, MemberLabel]:
+        for name, label in labels.items():
+            if isinstance(label.value_id, int) != (name in STEP_LABELS):
+                raise ValueError(f"Label {name!r} states {label.value_id!r}; a step label states a number, any other an ID")
+        return labels
 
 
 RequestInputs = dict[Name, tuple[InputMember, ...]]
@@ -287,7 +298,12 @@ _READS_ALONE: frozenset[RequestKind] = frozenset({"train", "evaluate"})
 documents."""
 
 
-def reads_alone(kind: RequestKind, members: Sequence[InputMember]) -> bool:
+class Labelled(Protocol):
+    @property
+    def labels(self) -> Mapping[str, object]: ...
+
+
+def reads_alone(kind: RequestKind, members: Sequence[Labelled]) -> bool:
     """Whether a role's reader reads its one member alone: every role of a Train or an Evaluate, and a role of one
     unlabelled member, which an Analyze, a Synthesize, a Render or a Report reads as it is."""
     return kind in _READS_ALONE or (len(members) == 1 and not members[0].labels)

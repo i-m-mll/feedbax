@@ -322,7 +322,9 @@ def report_artifacts(
                 reference = success_content_ref(product.content)
                 assert isinstance(reference, ContentObjectRef)
                 stored = StoredTableContent.model_validate(strict_json_loads(store.get_object(reference)))
-                table = project_table(stored, request.document, names.get(request.document.dataset, FigureNames()))
+                table = project_table(
+                    stored, request.document, names.get(request.document.dataset, FigureNames()), own_names=request.names,
+                )
                 table_views.append(TableView(table, value_name))
                 continue
             ref = success_content_ref(content)

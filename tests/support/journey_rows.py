@@ -23,7 +23,7 @@ from feedbax.persistence import artifact_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from tests.support.journey import (
-    FORCE, STEPS, Journey, Reference, Saved, authored, code_installed, dataset_media, install_code, made, project_id,
+    CODE_PACKAGE, FORCE, STEPS, Journey, Reference, Saved, authored, code_installed, dataset_media, install_code, made, project_id,
     relocate, run_reference, write_code,
 )
 from feedbax.persistence.request_restatement import SET_ASIDE, _substituted
@@ -948,6 +948,54 @@ def _element_reader(definition: dict) -> None:
         "label": "Deep", "kind": "analyze", "base": {"document": "deep-analysis"},
         "inputs": {"summary": {"step": "spread", "element": "summarize", "product": "summary"}},
     }
+
+
+def _step_label_readers(definition: dict) -> None:
+    """Add `mapped`, whose `each` is mapped over the source and model of the conditions and whose `whole` holds the one
+    source as a scalar; `listed`, which stacks the two, so states two elements, two models and a source, and summarizes
+    by model; `swept`, with one run per output of `each`; `swept_read`, a reader of those runs; and `scalar`, a reader
+    of `whole` alone."""
+    documents, steps = definition["documents"], definition["steps"]
+    schema = documents["resp-analysis"]["schema"]
+    align = documents["resp-analysis"]["payload"]["operations"]["align"]
+    summarize = documents["velocity-analysis"]["payload"]["operations"]["summarize"]
+
+    def analyze(step: str, operations: dict, states: object, **members: object) -> None:
+        documents[f"{step}-analysis"] = {"label": step, "schema": schema, "payload": {
+            "inputs": {"states": {"kind": "dataset"}}, "operations": operations,
+        }}
+        steps[step] = {
+            "label": step, "kind": "analyze", "base": {"document": f"{step}-analysis"}, "inputs": {"states": states},
+        } | members
+
+    def summary(**params: object) -> dict:
+        return deepcopy(summarize) | {
+            "inputs": {"dataset": {"input": "states"}}, "params": summarize["params"] | params,
+        }
+
+    def output(step: str, element: str, product: str) -> dict:
+        return {"step": step, "element": element, "product": product}
+
+    analyze("mapped", {
+        "each": deepcopy(align) | {
+            "label": "Each", "operation": f"{CODE_PACKAGE}.align_over", "params": align["params"] | {"whole": ["mass"]},
+        },
+        "whole": deepcopy(align) | {"label": "Whole"},
+    }, {"step": "conditions"})
+    analyze(
+        "listed", {"by_model": summary(over=["member", "trial"], by=["model"], ddof=0)},
+        [output("mapped", "each", "velocity"), output("mapped", "whole", "velocity")],
+    )
+    analyze(
+        "swept", {"by_trial": summary()}, output("mapped", "each", "velocity"),
+        sweep={"axes": {"output": {"label": "Output", "input": "states"}}},
+    )
+    every = {
+        "label": "Every condition", "operation": "feedbax.select", "inputs": {"dataset": {"input": "states"}},
+        "params": {"dimension": "condition", "selection": {"kind": "position"}},
+    }
+    analyze("swept_read", {"every_run": every}, output("swept", "by_trial", "summary"))
+    analyze("scalar", {"by_whole": summary()}, output("mapped", "whole", "velocity"))
 
 
 def add_element_reader(journey: Journey) -> None:
