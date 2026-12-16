@@ -76,6 +76,9 @@ def test_the_tables_hold_rows_of_each_kind_the_step_reads(database):
     assert count("jobs WHERE state NOT IN ('queued', 'assigned', 'running', 'stopping') AND NOT EXISTS (SELECT 1 FROM records WHERE key = 'activity/seen/' || jobs.id)") >= 10
     assert max(column(database, "SELECT length(launch) FROM jobs")) > 30_000
     assert count("jobs WHERE store_id IS NULL") >= 1 and count("conversions") == 0
+    assert count("address_requests r WHERE NOT EXISTS (SELECT 1 FROM attempt_addresses a WHERE (a.project, a.root, a.address) = (r.project, r.root, r.address))") >= 1
+    ended_progress = "events JOIN jobs ON jobs.id = events.job WHERE events.kind = 'progress' AND jobs.request LIKE '{}:%' AND jobs.state = '{}'"
+    assert count(ended_progress.format("evaluate", "succeeded")) and count(ended_progress.format("train", "stopped"))
 
 
 def test_the_dump_loads_on_the_code_that_made_it(tmp_path):
