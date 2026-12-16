@@ -80,7 +80,23 @@ def dataset_port(
     )
 
 
-type VariableRefusal = Callable[[str, FieldDescriptor | None], str | None]
+def candidate_variables(
+    port: DatasetInputPort, parameters: BaseModel, available: Iterable[str], settings: Iterable[str] | None = None,
+) -> tuple[str, ...]:
+    """The variables of a dataset a run reads for ``settings`` of ``port`` (by default each of its selected
+    variables): those they name, and every one of ``available`` for a setting that is absent and chooses every
+    variable."""
+    names = tuple(available)
+    chosen = []
+    for setting in port.selected_variables if settings is None else settings:
+        if (value := getattr(parameters, setting)) is not None:
+            chosen.append(value)
+        elif setting in port.every_variable:
+            chosen.extend(names)
+    return tuple(dict.fromkeys(chosen))
+
+
+type VariableRefusal =Callable[[str, FieldDescriptor | None], str | None]
 
 
 def selected_variable_failures(
@@ -89,6 +105,11 @@ def selected_variable_failures(
     failures = []
     for parameter, required in port.selected_variables.items():
         name = getattr(parameters, parameter)
+        if name is None and parameter in port.every_variable:
+            if port.schema_ids == "any" and not port.chosen_names(parameter, None, actual.variables):
+                kind = f"{required.dtype} " if required.dtype else ""
+                failures.append(ValidationFailure((parameter,), f"The input dataset has no {kind}variable.", "value_error"))
+            continue
         field = actual.variables.get(name)
         if port.schema_ids == "any" and (field is None or (
             field.dtype is not None and required.dtype is not None and field.dtype != required.dtype

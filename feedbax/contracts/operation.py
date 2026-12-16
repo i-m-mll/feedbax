@@ -233,9 +233,28 @@ class DatasetInputPort(DatasetPort):
         default_factory=dict, exclude_if=lambda value: not value,
     )
     """Settings that select dimensions, coordinates or a coordinate member of this port."""
+    every_variable: tuple[SelectorSetting, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """Settings of ``selected_variables`` that, when absent, choose every variable of the input that meets their
+    requirement."""
+
+    def chosen_names(self, setting: str, value: str | None, available: Mapping[str, FieldDescriptor]) -> tuple[str, ...]:
+        """The variables of ``available`` that ``setting`` chooses: the one it names, or, when it is absent and listed
+        in ``every_variable``, each whose type, units and frame meet the setting's requirement."""
+        if value is not None:
+            return (value,)
+        if setting not in self.every_variable:
+            return ()
+        required = self.selected_variables[setting]
+        return tuple(
+            name for name, field in available.items()
+            if (required.dtype is None or field.dtype == required.dtype)
+            and all(getattr(required, attr) in (None, getattr(field, attr)) for attr in ("units", "frame"))
+        )
 
     @model_validator(mode="after")
     def _one_reading(self) -> "DatasetInputPort":
+        if unknown := set(self.every_variable) - self.selected_variables.keys():
+            raise ValueError(f"Every-variable settings that select no variable of this input: {sorted(unknown)}")
         if self.reads_across is not None:
             if self.takes != "all" or self.replicates != "map":
                 raise ValueError("An input that states what it reads across is not fed by takes or replicates.")
