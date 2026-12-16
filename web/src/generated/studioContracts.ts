@@ -11747,7 +11747,7 @@ export const DocumentPresentationSchema: z.ZodType<DocumentPresentation> = z.laz
 
 export const DocumentReferenceSchema: z.ZodType<DocumentReference> = z.lazy(() =>
   z.object({
-    "document": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "document": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.string().regex(new RegExp("^[A-Za-z_][A-Za-z0-9_]*\\.[A-Za-z0-9_][A-Za-z0-9_-]*$"))]),
     "pointer": z.union([PointerSchema, z.null()]).optional(),
     "unresolved": z.union([z.literal(true), z.null()]).optional(),
   }).strict()

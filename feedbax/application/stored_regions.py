@@ -19,6 +19,7 @@ from feedbax.contracts.training_document import TrainingDocument
 
 
 if TYPE_CHECKING:
+    from feedbax.contracts.project import RootDocument
     from feedbax.application.bundle import ApplicationRegistryBundle
 
 
@@ -64,6 +65,10 @@ class StoredRegionRegistries:
         except KeyError:
             return StoredRegion(None)
         return declared_stored_region(owner, field)
+
+    def packaged_document(self, name: str) -> RootDocument | None:
+        registered = self.registries.documents.get(name)
+        return registered.document if registered is not None else None
 
     def feedbax_models(self) -> Iterable[type[BaseModel]]:
         """Enumerate the declared defaults that belong in Feedbax's manifest."""
