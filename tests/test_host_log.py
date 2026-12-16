@@ -8,6 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 
+import pytest
+
 from feedbax.host import logs
 from tests.support.host import admit, held_until_released, job_row, run_job, wait_until
 
@@ -69,6 +71,7 @@ def test_reads_by_offset_join_exactly_across_deliveries_and_characters(tmp_path)
     assert logs.read(directory, limit=8)["text"] == "fin\n"
 
 
+@pytest.mark.real_process("A real job worker's two streams must reach one log, and a waiting read must return when it prints.")
 def test_a_job_writes_its_two_streams_to_one_log_and_a_waiting_read_returns_when_it_prints(local_host, tmp_path):
     release = tmp_path / "release"
     job = run_job("printing", f"""

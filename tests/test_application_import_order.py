@@ -10,6 +10,7 @@ import sys
 import pytest
 
 
+@pytest.mark.real_process("Each application module must import in a fresh interpreter that has loaded nothing before it.")
 @pytest.mark.parametrize(
     "module_name",
     (

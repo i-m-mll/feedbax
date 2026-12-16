@@ -11,6 +11,7 @@ import jax.numpy as jnp
 from jax._src.interpreters.mlir import make_ir_context
 from jaxlib.mlir import ir
 import numpy as np
+import pytest
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.computation_validity import (
@@ -175,6 +176,7 @@ def test_static_delay_digest_distinguishes_tree_types_with_identical_leaf_layout
     assert argument_signature((), static=list_delay) != argument_signature((), static=tuple_delay)
 
 
+@pytest.mark.real_process("A fresh process with another hash seed must compute the same argument digest.")
 def test_equinox_argument_digest_survives_a_new_worker_hash_seed():
     snippet = """
 import equinox as eqx
