@@ -51,7 +51,7 @@ def test_the_operation_is_labelled_and_what_it_returns_matches_the_port_planned_
     assert not isinstance(planned, tuple), planned
     (port,) = planned.values()
     assert port.variables[variable].dims == dims
-    result = run_operation(
+    (result,) = run_operation(
         operation, params, {}, {"dataset": dataset}, registry=bundle, artifacts=ImmutableArtifactBlobProvider(tmp_path),
-    )
+    ).values()
     assert result.descriptor.variables[variable].dims == dims

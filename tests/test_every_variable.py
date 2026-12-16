@@ -46,9 +46,9 @@ def _run(tmp_path, key: str, params, data: Dataset) -> tuple[Dataset, DatasetPor
     operation = application.operations.resolve(key)
     planned = operation.value.resolve_output({"dataset": _port(data)}, params)
     assert isinstance(planned, DatasetPort)
-    output = run_operation(
+    (output,) = run_operation(
         operation, params, {}, {"dataset": data}, registry=application, artifacts=ImmutableArtifactBlobProvider(tmp_path),
-    )
+    ).values()
     return output, planned
 
 

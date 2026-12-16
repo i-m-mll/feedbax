@@ -46,7 +46,10 @@ _BASES = MappingProxyType({
 """The symbol of each base dimension, in the order a composed spelling writes them."""
 
 _SYMBOLS = MappingProxyType(
-    {name: unit for name, unit in UNITS.items() if name and name not in ("1", "st") and not set(name) & {"*", "/"}}
+    {
+        spelling: UNITS[name] for spelling, name in UNIT_SPELLINGS.items()
+        if name not in ("1", "st") and not set(name) & {"*", "/"}
+    }
     | {symbol: Unit(Dimensions(**{dimension: 1})) for dimension, symbol in _BASES.items()}
 )
 """The single symbols a composed spelling is made of."""
@@ -70,9 +73,9 @@ def canonical_unit(dimensions: Dimensions) -> str:
 
 
 def unit_of(text: str) -> Unit | None:
-    """The unit a field's ``units`` names: a registered spelling, or symbols joined by ``*`` and ``/`` with whole
-    powers, as ``canonical_unit`` writes them. None for any other text."""
-    if (unit := UNITS.get(text)) is not None:
+    """The unit a field's ``units`` names: any spelling a number's unit can be typed as, or symbols joined by ``*``
+    and ``/`` with whole powers, as ``canonical_unit`` writes them. None for any other text."""
+    if (unit := UNITS.get(UNIT_SPELLINGS.get(text, text))) is not None:
         return unit
     parts = re.split(r"([*/])", text)
     dimensions, scale = DIMENSIONLESS, 1.0

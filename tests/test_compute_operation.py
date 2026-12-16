@@ -54,10 +54,11 @@ _GAINS = Dataset.from_arrays({"gain": _field(_GAIN, ("replicate",))}, schema_id=
 def _compute(tmp_path, values, names=None, inputs=None):
     operation = application_registries().operations.resolve("feedbax.compute")
     params = operation.value.parameter_model.model_validate({"values": values} | ({"names": names} if names else {}))
-    return run_operation(
+    (computed,) = run_operation(
         operation, params, {}, {"dataset": _ROLLOUTS, **(inputs or {})},
         registry=application_registries(), artifacts=ImmutableArtifactBlobProvider(tmp_path),
-    )
+    ).values()
+    return computed
 
 
 def test_formulas_equal_the_arithmetic_written_out(tmp_path):
@@ -209,19 +210,21 @@ def test_a_compute_runs_on_the_host_over_a_stored_rollout(inline_host, tmp_path)
     np.testing.assert_allclose(speed, np.sqrt(velocity[..., 0] ** 2 + velocity[..., 1] ** 2) * 2, rtol=1e-12)
 
 
-def test_an_input_in_degrees_gives_numbers_in_the_unit_its_result_states(tmp_path):
+@pytest.mark.parametrize("spelling", ["°", "deg"])
+def test_an_input_in_degrees_gives_numbers_in_the_unit_its_result_states(tmp_path, spelling):
     """Caught: a value stored in degrees or centimetres is computed with as if it were in radians or metres, so a
-    result's numbers are not in the unit its field states."""
+    result's numbers are not in the unit its field states; or a field stored in a spelling a formula accepts for
+    degrees is refused."""
     degrees = np.array([0.0, 90.0, 180.0, 270.0, 45.0])
-    angles = Dataset.from_arrays({"heading": _field(degrees, ("trial",), units="°")}, schema_id="tests.angles")
+    angles = Dataset.from_arrays({"heading": _field(degrees, ("trial",), units=spelling)}, schema_id="tests.angles")
     operation = application_registries().operations.resolve("feedbax.compute")
     params = operation.value.parameter_model.model_validate({"values": {
         "turned": "heading + 90°", "east": "cos(heading)", "reach": "size * 1",
     }, "names": {"size": {"input": "rollouts", "variable": "size"}}})
-    result = run_operation(
+    (result,) = run_operation(
         operation, params, {}, {"dataset": angles, "rollouts": _ROLLOUTS},
         registry=application_registries(), artifacts=ImmutableArtifactBlobProvider(tmp_path),
-    )
+    ).values()
     fields = result.descriptor.variables
     turned = np.asarray(result.data("turned")) * unit_of(fields["turned"].units).scale
     np.testing.assert_allclose(turned, (degrees + 90) * np.pi / 180)
@@ -237,9 +240,9 @@ def test_a_dimension_named_in_shape_is_part_of_each_value(tmp_path):
     units = Dataset.from_arrays({"hidden": _field(hidden, ("replicate", "trial", "unit"))}, schema_id="tests.hidden")
     operation = application_registries().operations.resolve("feedbax.compute")
     params = operation.value.parameter_model.model_validate({"values": {"size": "norm(hidden)"}, "shape": ["unit"]})
-    result = run_operation(
+    (result,) = run_operation(
         operation, params, {}, {"dataset": units},
         registry=application_registries(), artifacts=ImmutableArtifactBlobProvider(tmp_path),
-    )
+    ).values()
     assert result.descriptor.variables["size"].dims == ("replicate", "trial")
     np.testing.assert_allclose(result.data("size"), np.sqrt((hidden ** 2).sum(axis=-1)))
