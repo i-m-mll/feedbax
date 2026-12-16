@@ -24,6 +24,7 @@ from feedbax.plugins.declarations import UnknownDeclaration, missing_declaration
 from feedbax.contracts import request_identity
 from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.analysis_document import (
+    element_path,
     AnalysisInputs, AnalyzeDatasetInput, AnalyzeDefinitionInput, AnalyzeInput, AnalyzeModelInput, AnalyzeTaskInput,
 )
 from feedbax.contracts.base import diagnostic_detail, sha256_bytes, validation_failures
@@ -267,8 +268,7 @@ class ElementKey:
     member: str | None = None
 
     def payload_path(self, kind: RequestKind) -> str:
-        family = "operations" if kind == "analyze" else "views"
-        return f"payload.{family}.{self.name}"
+        return element_path("operations" if kind == "analyze" else "views", self.name)
 
 
 @dataclass(frozen=True)
@@ -8744,40 +8744,64 @@ class _Compiler:
     ) -> tuple[Payload, tuple[ProjectDiagnostic, ...], dict[str, str]]:
         """The Analyze payload with each operation parameter that follows a producer row resolved to its value, the
         Problems of those that cannot, and what a Problem of each resolved one's type says instead of the validator,
-        by its path."""
-        operations = payload.get("operations")
-        if not isinstance(operations, dict):
-            return payload, (), {}
-        resolved: dict[str, Any] = {}
-        problems = []
+        by its path. Inside a composite, ``of`` names the composite's input, read through the step input it is wired
+        to."""
+        problems: list[ProjectDiagnostic] = []
         misfits: dict[str, str] = {}
-        for element, operation in operations.items():
-            params = operation.get("params") if isinstance(operation, dict) else None
-            if not isinstance(params, dict):
-                continue
-            followed = {
-                parameter: value for parameter, raw in params.items() if (value := _followed_value_shape(raw)) is not None
-            }
-            if not followed:
-                continue
-            written = dict(params)
-            for parameter, value in followed.items():
-                read = self.followed_value(inputs, value)
-                if isinstance(read, str):
-                    problems.append(ProjectDiagnostic(
-                        ResolutionCode.BAD_REFERENCE, f"payload.operations.{element}.params.{parameter}", read,
-                        key.step, row=key.row, variant=key.variant, element=element,
-                    ))
+
+        def follow(payload: Payload, at: tuple[str, ...], roles: Mapping[str, str | None] | None, prefix: str) -> Payload:
+            """``roles`` maps a composite's input to the step input it is wired to; ``None`` at the top level."""
+            operations = payload.get("operations")
+            if not isinstance(operations, dict):
+                return payload
+
+            def step_role(name: str) -> str | None:
+                return name if roles is None else roles.get(name)
+
+            resolved: dict[str, Any] = {}
+            for element, operation in operations.items():
+                if not isinstance(operation, dict):
                     continue
-                written[parameter] = read
-                self.record_followed(key, f"operations.{element}.params.{parameter}", read)
-                misfits[f"payload.operations.{element}.params.{parameter}"] = (
-                    f"The {value.value} that {value.of!r}'s run has does not fit this parameter."
-                )
-            resolved[element] = operation | {"params": written}
-        if not resolved:
-            return payload, tuple(problems), misfits
-        return payload | {"operations": operations | resolved}, tuple(problems), misfits
+                here = (*at, "operations", element)
+                if isinstance(base := operation.get("base"), dict) and isinstance(inline := base.get("inline"), dict):
+                    wires = operation.get("inputs")
+                    inner = {
+                        role: step_role(wire["input"]) for role, wire in wires.items()
+                        if isinstance(wire, dict) and isinstance(wire.get("input"), str)
+                    } if isinstance(wires, dict) else {}
+                    followed_inline = follow(inline, (*here, "base", "inline"), inner, f"{prefix}{element}/")
+                    if followed_inline is not inline:
+                        resolved[element] = operation | {"base": base | {"inline": followed_inline}}
+                    continue
+                params = operation.get("params")
+                if not isinstance(params, dict):
+                    continue
+                followed = {
+                    parameter: value for parameter, raw in params.items() if (value := _followed_value_shape(raw)) is not None
+                }
+                if not followed:
+                    continue
+                written = dict(params)
+                for parameter, value in followed.items():
+                    path = ".".join((*here, "params", parameter))
+                    role = step_role(value.of)
+                    read = (
+                        self.followed_value(inputs, value.model_copy(update={"of": role})) if role is not None
+                        else f"The composite does not wire its input {value.of!r} to a step input."
+                    )
+                    if isinstance(read, str):
+                        problems.append(ProjectDiagnostic(
+                            ResolutionCode.BAD_REFERENCE, f"payload.{path}", read,
+                            key.step, row=key.row, variant=key.variant, element=prefix + element,
+                        ))
+                        continue
+                    written[parameter] = read
+                    self.record_followed(key, path, read)
+                    misfits[f"payload.{path}"] = f"The {value.value} that {value.of!r}'s run has does not fit this parameter."
+                resolved[element] = operation | {"params": written}
+            return payload | {"operations": operations | resolved} if resolved else payload
+
+        return follow(payload, (), None, ""), tuple(problems), misfits
 
     def record_subsets(self, variant: str, step: str, subsets: Mapping[str, PlannedSubset]) -> None:
         for input_id, subset in subsets.items():
@@ -9682,10 +9706,8 @@ def _authored_request_change(
     key: RunKey | ElementKey, old: request_identity.DecodedRequest, new: request_identity.DecodedRequest,
 ) -> tuple[str, tuple[str, ...]]:
     change = first_request_change(old, new)
-    prefix = ("payload",)
-    if isinstance(key, ElementKey):
-        prefix += ("operations" if new.kind == "analyze" else "views", key.name)
-    base = ".".join(prefix)
+    base = key.payload_path(new.kind) if isinstance(key, ElementKey) else "payload"
+    prefix = tuple(base.split("."))
     if change.path == "inputs":
         role = next(
             role for role in sorted(old.inputs.keys() | new.inputs.keys())

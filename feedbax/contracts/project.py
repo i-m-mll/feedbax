@@ -8,7 +8,6 @@ from typing import Annotated, Any, Literal, Protocol
 from pydantic import Field, JsonValue, StringConstraints, TypeAdapter, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
-from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA, check_analysis_labels
 from feedbax.contracts.artifact_custody import ContentTreeRef
 from feedbax.contracts.base import SharedModel, StrictModel
 from feedbax.contracts.loaded_model import ImportedModelSource, LoadedModelAsset
@@ -193,6 +192,7 @@ def check_document_schema(schema_id: str) -> None:
 
 
 def check_typed_payload(schema_id: str, payload: JsonValue) -> None:
+    from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA, check_analysis_labels
     from feedbax.contracts.document_kinds import document_kinds
 
     check_document_schema(schema_id)

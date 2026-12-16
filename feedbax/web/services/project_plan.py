@@ -406,8 +406,8 @@ class ProjectPlanRead:
             elif isinstance(row, PlannedAnalyzeRun):
                 places = tuple((element.request_id, Place(
                     variant=row.key.variant, step=row.key.step, row=row.key.row,
-                    path=f"payload.operations.{key.name}", part=definition_place(
-                        ("payload", "operations", key.name), lambda _slot: None, element=key.name, element_name=element.label,
+                    path=key.payload_path("analyze"), part=definition_place(
+                        tuple(key.payload_path("analyze").split(".")), lambda _slot: None, element=key.name, element_name=element.label,
                     ),
                 )) for key, element in row.elements.items())
             else:

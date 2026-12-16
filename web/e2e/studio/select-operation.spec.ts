@@ -1,7 +1,7 @@
 import { expect, test } from './fixtures/studio';
 import { type Locator } from '@playwright/test';
 import {
-  analysisDocumentSchemaId, type StudioAnalyzeAuthoring, type StudioProjectDocument,
+  analysisDocumentSchemaId, type OperationElement, type StudioAnalyzeAuthoring, type StudioProjectDocument,
 } from '../../src/generated/studioContracts';
 import { enter, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick, popupListbox, reveal } from './fixtures/controls';
@@ -49,7 +49,7 @@ test('a Select is authored by values, range and typed run-time values along the 
     const response = await saved;
     expect(response.ok(), await response.text()).toBe(true);
     const { snapshot } = await (await request.get(path + '/open')).json() as StudioProjectDocument;
-    return payloadOf(snapshot, 'analysis', analysisDocumentSchemaId).operations!.select.params;
+    return (payloadOf(snapshot, 'analysis', analysisDocumentSchemaId).operations!.select as OperationElement).params;
   }
   /** Chooses a class by its place in the schema: Position, Range, Values. */
   async function choose(trigger: Locator, position: number) {

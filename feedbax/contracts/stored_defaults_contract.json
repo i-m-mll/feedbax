@@ -536,6 +536,7 @@
   "feedbax.contracts.analysis_document.AnalysisPayload[Union[StoredFigureDocument, FigureTemplateRef, DocumentReference]]": {
     "inputs": {},
     "operations": {},
+    "outputs": {},
     "views": {}
   },
   "feedbax.contracts.analysis_document.AnalyzeDatasetInput": {
@@ -544,7 +545,14 @@
   "feedbax.contracts.analysis_document.AnalyzeDefinitionInput": {},
   "feedbax.contracts.analysis_document.AnalyzeModelInput": {},
   "feedbax.contracts.analysis_document.AnalyzeTaskInput": {},
+  "feedbax.contracts.analysis_document.CompositeElement": {
+    "differences": {},
+    "inputs": {},
+    "label": null,
+    "keep": null
+  },
   "feedbax.contracts.analysis_document.FigureElement[Union[StoredFigureDocument, FigureTemplateRef, DocumentReference]]": {},
+  "feedbax.contracts.analysis_document.InlineAnalysis": {},
   "feedbax.contracts.analysis_document.OperationDataset": {
     "unresolved": null
   },
