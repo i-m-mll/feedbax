@@ -1644,7 +1644,7 @@ def test_a_loaded_model_evaluate_names_its_components_by_their_labels(tmp_path):
         })
     assert shown.status_code == 200, shown.text
     measure = next(field for field in shown.json()["fields"] if field["path"] == f"/objective/terms/{term}/measure")
-    assert measure["text"] == 'sqnorm("Command readout.output")'
+    assert measure["text"] == "sqnorm('Command readout.output')"
 
 
 def test_editing_a_draw_bound_replaces_the_authored_expression(tmp_path):

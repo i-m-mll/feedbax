@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from enum import IntEnum, StrEnum
 from typing import Annotated, Literal
 
-from pydantic import ConfigDict, Field, FiniteFloat, StrictBool, StrictInt, model_validator
+from pydantic import ConfigDict, Field, FiniteFloat, StrictBool, StrictInt, StrictStr, model_validator
 
 from feedbax.contracts.base import SharedModel
 from feedbax.contracts.model_address import ModelAddress
@@ -20,6 +20,8 @@ class ValueBase(StrEnum):
     REAL = "real"
     INTEGER = "integer"
     BOOLEAN = "boolean"
+    TEXT = "text"
+    """Compared only, with ``==`` and ``!=``, and only in a Compute's formula."""
 
 
 class Level(IntEnum):
@@ -108,10 +110,13 @@ class ScopedValue(ScopedValueBase):
 
 
 class Site(ValueRecord):
-    expected: ValueType
     finest: Level
+    expected: ValueType | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The type the field requires. With none, a check infers the type from the expression alone."""
     names: tuple[ScopedValue, ...] = ()
     structural: bool = False
+    analysis: bool = Field(default=False, exclude_if=lambda value: not value)
+    """A Compute's formula, over arrays read from results: text and NaN are read here and nowhere else."""
     list_count: Annotated[StrictInt, Field(gt=0)] | None = None
     repeat_count: Annotated[StrictInt, Field(gt=0)] | None = None
 
@@ -164,8 +169,15 @@ def normal_literal_number(value: Scalar) -> Scalar:
 
 class LiteralValue(ValueRecord):
     kind: Literal["literal"] = "literal"
-    value: Scalar
+    value: Scalar | StrictStr
+    """A number, a boolean, or text, which is written in double quotes."""
     unit: str | None = None
+
+    @model_validator(mode="after")
+    def _text_has_no_unit(self) -> LiteralValue:
+        if isinstance(self.value, str) and self.unit is not None:
+            raise ValueError("Text has no unit.")
+        return self
 
 
 class NameValue(ValueRecord):
@@ -264,7 +276,7 @@ def scope_problems(site: Site, path: NodePath = ()) -> tuple[Problem, ...]:
     return tuple(problems)
 
 
-CONSTANTS = frozenset({"pi"})
+CONSTANTS = frozenset({"pi", "nan"})
 """The functions of no argument that are written as a bare name. No document declares one of these names, and a name
 spelled like one, such as a Model output's, is written quoted."""
 RESERVED_NAMES = frozenset({"time", "t", "T", "u", "i"}) | CONSTANTS

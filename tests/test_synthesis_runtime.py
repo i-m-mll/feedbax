@@ -44,6 +44,7 @@ from tests.support.inline_host import inline_host_at
 from tests.support.saved_project import save_project
 from tests.support.synthesis_runtime import synthesis_project
 from tests.support.application_registry import application_registries
+from tests.support.light_job import computed
 
 
 def test_synthesize_and_evaluate_plan_from_authored_documents():
@@ -379,9 +380,9 @@ def test_analyze_reads_a_declared_synthesis_dataset(tmp_path, monkeypatch):
         return decoded, store_request(store, encode_request(decoded.spec, decoded.inputs))
 
     source, source_object = request(source_id)
-    role, provider = light_jobs.validate_light_request(source, registry=light_worker.operation_application())
+    outputs, provider = light_jobs.validate_light_request(source, registry=light_worker.operation_application())
     with jax.enable_x64():
-        products = light_worker._compute_products(store, source, {}, role, provider)()
+        products = computed(store, source, {}, outputs, provider)
     published = light_jobs.publish_light_success(
         light_jobs.LightDelivery(
             project_id="test", manifest_root=store.root,
@@ -389,7 +390,7 @@ def test_analyze_reads_a_declared_synthesis_dataset(tmp_path, monkeypatch):
                 request=source_object, declaration=light_jobs.AdmittedDeclaration.of(provider), produces={"model": True, "diagnostic": True},
             ),),
         ),
-        "synthesized", delivered({"kind": "light", "model": None, "origins": {}}), products,
+        source_object.id, "synthesized", delivered({"kind": "light", "model": None, "origins": {}}), products,
         provider=asdict(provider.source),
     )
     assert set(products) == {"model", "diagnostic"}

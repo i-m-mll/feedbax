@@ -317,7 +317,7 @@ def test_fixed_points_coordinate_port_matches_the_task_members_in_the_result(tmp
     operation = registry.operations.resolve("feedbax.fixed_points")
     params = operation.value.parameter_model(max_updates=1)
     with jax.enable_x64(True):
-        dataset = run_operation(operation, params, bindings, {}, registry=registry, artifacts=store)
+        (dataset,) = run_operation(operation, params, bindings, {}, registry=registry, artifacts=store).values()
     expected = {DISTANCE: [0.25, 0.25, 0.75, 0.75], BEARING: [-1, 1, -1, 1], HELD_OUT: [False, True, False, True]}
     for name in expected:
         assert port.coordinates[name].dims == dataset.descriptor.coords[name].dims == ("condition",)
@@ -380,7 +380,7 @@ def test_task_port_conditions_and_seed_come_from_the_members_an_operation_receiv
     def sample(seed, previous=None):
         datasets = {} if previous is None else {"previous": previous}
         key = "test.sampled" if previous is None else "test.replay"
-        return run_operation(ops.resolve(key), Settings(seed=seed), bindings, datasets, registry=registry, artifacts=store)
+        return next(iter(run_operation(ops.resolve(key), Settings(seed=seed), bindings, datasets, registry=registry, artifacts=store).values()))
 
     first = sample(7)
     assert first.data(DRAW).tolist() == first.data("used", (0,)).tolist()

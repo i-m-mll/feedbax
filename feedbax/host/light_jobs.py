@@ -34,7 +34,9 @@ from feedbax.contracts.model_input import (
     OBJECTIVE_INPUT_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE, DocumentInput, model_port_reference,
 )
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE, SemanticModelEncoding
-from feedbax.contracts.operation import DatasetPort, ModelPort, OperationDefinition, TaskPort
+from feedbax.contracts.operation import (
+    DatasetInputPort, DatasetOutputPort, DatasetPort, ModelPort, OperationDefinition, TaskPort,
+)
 from feedbax.contracts.request_identity import DecodedRequest
 from feedbax.contracts.request_refs import ContentRef, ProductRef, RequestId
 from feedbax.contracts.request_specs import (
@@ -113,12 +115,6 @@ class LightDelivery(StrictModel):
     operations: tuple[LightOperation, ...] = Field(min_length=1)
     """The operations the job runs, one for each request it answers."""
 
-    def only(self) -> LightOperation:
-        """The operation of a delivery that has one; a delivery of several is a defect where this is asked."""
-        if len(self.operations) != 1:
-            raise ValueError(f"A delivery of {len(self.operations)} operations where one was expected.")
-        return self.operations[0]
-
     def operation(self, request: RequestId) -> LightOperation:
         """The operation that answers ``request``."""
         for operation in self.operations:
@@ -185,7 +181,7 @@ def _dataset_product(reference) -> bool:
 def validate_light_request(
     request: DecodedRequest, *, registry: ApplicationRegistryBundle,
     read_document: Callable[[ContentRef], DocumentInput] | None = None,
-) -> tuple[str, LightDeclaration | None]:
+) -> tuple[tuple[str, ...], LightDeclaration | None]:
     """Check declaration and binding metadata before managed dataset delivery."""
     from feedbax.analysis.operation_inputs import require_task_source
 
@@ -200,7 +196,7 @@ def validate_light_request(
         settings = operation.value.declaration.settings_model.model_validate(spec.settings)
         if settings.model_dump(mode="json") != spec.settings:
             raise ValueError("Synthesis settings differ from their validated values.")
-    output = validate_light_requirements(request, operation.value.definition if operation is not None else None)
+    outputs = validate_light_requirements(request, operation.value.definition if operation is not None else None)
     if isinstance(spec, AnalysisRequestSpec) and operation is not None and read_document is not None:
         for role, port in operation.value.definition.inputs.items():
             if isinstance(port, TaskPort):
@@ -214,18 +210,19 @@ def validate_light_request(
             params = operation.value.parameter_model.model_validate(spec.params)
             if not definition.requires_objective(params):
                 raise ValueError("This operation does not read an Objective with these settings.")
-    return output, operation
+    return outputs, operation
 
 
-def light_outputs(role: str, definition: LightDefinition | None) -> tuple[str, ...]:
-    """The outputs a light run makes, its request's own ``role`` first."""
-    if isinstance(definition, SynthesisMethodExecution):
-        return (role, *sorted(set(definition.outputs) - {role}))
-    return (role,)
+def light_produces(request: DecodedRequest, outputs: tuple[str, ...], keep: bool) -> dict[str, bool | None]:
+    """Each output a light run makes, and whether the Store keeps it: every output of an Analyze operation, and the
+    first output of any other run, as its step keeps them; the rest kept."""
+    following = outputs if request.kind == "analyze" else outputs[:1]
+    return {name: (Custody.KEPT if keep or name not in following else Custody.NOT_KEPT).stored for name in outputs}
 
 
-def validate_light_requirements(request: DecodedRequest, definition: LightDefinition | None) -> str:
-    """Validate admitted ports from declaration metadata and authored input references."""
+def validate_light_requirements(request: DecodedRequest, definition: LightDefinition | None) -> tuple[str, ...]:
+    """Validate admitted ports from declaration metadata and authored input references, and return the outputs the
+    run makes: an operation's in their declared order, a synthesis method's Model first."""
     spec = request.spec
     if isinstance(spec, SynthesisRequestSpec):
         if not isinstance(definition, SynthesisMethodExecution) or definition.key != spec.method:
@@ -236,30 +233,33 @@ def validate_light_requirements(request: DecodedRequest, definition: LightDefini
             raise ValueError("Managed Synthesize requires the declared 64-bit environment.")
         if request.inputs.keys() != definition.inputs.keys():
             raise ValueError("Synthesize reads exactly its method's declared Dataset inputs.")
-        return "model"
+        return ("model", *sorted(set(definition.outputs) - {"model"}))
     if isinstance(definition, SynthesisMethodExecution) or definition is not None and not isinstance(spec, AnalysisRequestSpec):
         raise ValueError("Only managed Analyze accepts operation metadata.")
     objective_input = False
+    family = None
     if isinstance(spec, AnalysisRequestSpec):
         if definition is None or definition.key != spec.analysis_type:
             raise ValueError("Managed Analyze requires metadata for its canonical operation.")
-        roles = set(definition.inputs)
+        fixed = {role for role, port in definition.inputs.items() if not (isinstance(port, DatasetInputPort) and port.family)}
+        family = next((port for port in definition.inputs.values() if isinstance(port, DatasetInputPort) and port.family), None)
+        roles = fixed | (request.inputs.keys() - fixed - {"objective"} if family is not None else set())
         objective_input = (
             definition.objective_requirement is not None and "objective" in request.inputs and "objective" not in roles
         )
         if objective_input:
             roles.add("objective")
-        (output,) = definition.outputs
+        outputs = tuple(definition.outputs)
     elif isinstance(spec, RenderRequestSpec):
         if isinstance(spec.document, TableDocument):
             roles = (spec.document.dataset,)
-            output = TABLE_ROLE
+            outputs = (TABLE_ROLE,)
         else:
             roles = spec.document.data
-            output = PLOTLY_FIGURE_ROLE
+            outputs = (PLOTLY_FIGURE_ROLE,)
     elif isinstance(spec, ReportRequestSpec):
         roles = spec.document.product_roles
-        output = "report"
+        outputs = ("report",)
     else:
         raise ValueError("Expected a registered operation, dataset Figure, or Report document")
     if spec.numerical_settings != NumericalSettings():
@@ -276,7 +276,8 @@ def validate_light_requirements(request: DecodedRequest, definition: LightDefini
             ):
                 raise ValueError("Objective input requires one immutable Objective document.")
         elif definition is not None:
-            port = definition.inputs[role]
+            port = definition.inputs.get(role, family)
+            assert port is not None
             if not _typed_operation_input(port, members):
                 raise ValueError(f"Operation input {role!r} differs from its declared {port.kind} port")
         if isinstance(spec, ReportRequestSpec):
@@ -302,7 +303,7 @@ def validate_light_requirements(request: DecodedRequest, definition: LightDefini
                 PlotlyFigureProduct(content=reference)
                 continue
             raise ValueError(f"Input {member.key!r} requires a typed producer product")
-    return output
+    return outputs
 
 
 def report_artifacts(
@@ -385,25 +386,43 @@ def report_artifacts(
 
 def _verify_dataset_output(
     store: ImmutableArtifactBlobProvider, product: ReceiptProduct, port: DatasetPort, *,
-    restriction_of: Dataset | None = None,
+    carried: Dataset | None = None,
 ) -> None:
+    """Check a dataset against its declared output: an operation's restriction against the ``carried`` input it
+    narrows, its resolved output for its schema and the type of every field, and declared fields, which every
+    Synthesize output has, for those fields."""
     # Opening a dataset loads JAX; the Host admits light jobs and must not pay for it.
     from feedbax.analysis.operation_inputs import dataset_port, require_dtype, verify_dataset
     from feedbax.contracts.operation import require_restricted_output
     from feedbax.dataset_replicates import replicate_ids, select_replicate
     from feedbax.persistence.dataset import dataset_member, open_stored_dataset
 
+    fields = port.fields if isinstance(port, DatasetOutputPort) else "declared"
     with open_stored_dataset(store, dataset_member(product)) as dataset:
-        if restriction_of is not None:
-            source = dataset_port(restriction_of)
+        if fields == "input":
+            assert carried is not None
+            source = dataset_port(carried)
             require_restricted_output(source, dataset_port(dataset))
             for name in source.variables.keys() | source.coordinates.keys():
-                require_dtype(dataset, name, restriction_of.field_dtype(name))
-            before, after = restriction_of.descriptor.dimensions, dataset.descriptor.dimensions
+                require_dtype(dataset, name, carried.field_dtype(name))
+            before, after = carried.descriptor.dimensions, dataset.descriptor.dimensions
             if before.keys() != after.keys() or any(
                 size > before[dim] or (size == 0 and before[dim] != 0) for dim, size in after.items()
             ):
                 raise ValueError("The operation's restricted output must narrow its input dimensions.")
+            return
+        if fields == "resolved":
+            descriptor = dataset.descriptor
+            schema = (descriptor.schema_id or descriptor.schema_version)
+            expected = port.schema_ids if carried is None else (
+                carried.descriptor.schema_id or carried.descriptor.schema_version,
+            )
+            if schema not in expected:
+                raise ValueError(f"Operation dataset requires one of {expected}, got {schema!r}")
+            if untyped := sorted(
+                name for name, field in (descriptor.variables | descriptor.coords).items() if field.dtype is None
+            ):
+                raise ValueError(f"Resolved output fields must state their types: {untyped}")
             return
         if not port.uses_replicate_axis and replicate_ids(dataset) is not None:
             dataset = select_replicate(dataset, 0)
@@ -484,20 +503,21 @@ def _verify_operation_output(
     store: ImmutableArtifactBlobProvider, output: ImmutableArtifactBlobProvider, request: DecodedRequest, bindings: Bindings, product: ReceiptProduct,
     definition: LightDefinition, port: DatasetPort, held: ImmutableArtifactBlobProvider | None,
 ) -> None:
-    if port.schema_ids == "input":
+    if isinstance(port, DatasetOutputPort) and port.schema_ids == "input":
         from contextlib import ExitStack
         from feedbax.host.light_worker import _dataset_inputs
 
         assert isinstance(definition, OperationDefinition) and port.carries is not None
         with ExitStack() as stack:
             inputs = _dataset_inputs(store, request, {port.carries: bindings[port.carries]}, stack, held=held)
-            _verify_dataset_output(output, product, port, restriction_of=inputs[port.carries])
+            _verify_dataset_output(output, product, port, carried=inputs[port.carries])
     else:
         _verify_dataset_output(output, product, port)
 
 
 def publish_light_success(
     delivery: LightDelivery,
+    request_id: RequestId,
     job_id: str,
     inputs: JobInputs,
     products: Products,
@@ -508,27 +528,26 @@ def publish_light_success(
     scratch: Path | None = None,
     held: ImmutableArtifactBlobProvider | None = None,
 ) -> PublishedSuccess:
-    """Check ``products``, which the light job ``job_id`` made, against its request and the delivered ``inputs``, and
-    commit its receipt; the caller holds the Store's lock.
+    """Check ``products``, which the light job ``job_id`` made for ``request_id``, against that request and the
+    delivered ``inputs``, and commit its receipt; the caller holds the Store's lock.
 
     A product not kept is verified in the delivery's `scratch`; `held` holds the not-kept outputs the job reads."""
     from feedbax.host.model_checkpoint_input import bind_managed_inputs
 
     store = ImmutableArtifactBlobProvider(delivery.manifest_root)
-    step = delivery.only()
+    step = delivery.operation(request_id)
     result = products
     with store._exclusive_lock():
         view = SuccessView(store)
         request = view.read_request(step.request)
         declaration = step.declaration
         definition = declaration.definition if declaration is not None else None
-        role = validate_light_requirements(request, definition)
+        order = validate_light_requirements(request, definition)
         if (declaration is None) != (provider is None):
             raise ValueError("Managed operation success requires its executed provider provenance")
         provider_trace = _PROVIDER.validate_python(provider) if provider is not None else None
         if declaration is not None and provider_trace != declaration.provider:
             raise ValueError("The provider that computed this result differs from the admitted declaration.")
-        order = light_outputs(role, definition)
         if result.keys() != set(order) or any(len(items) != 1 or items[0].name != name for name, items in result.items()):
             raise ValueError(f"Managed {request.kind} success requires one member for each product in {sorted(order)!r}.")
         ordered = tuple(result[name][0] for name in order)

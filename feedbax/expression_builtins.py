@@ -40,6 +40,7 @@ from feedbax.contracts.expression_registry import (
 _BOOL = ValueBase.BOOLEAN
 _INT = ValueBase.INTEGER
 _REAL = ValueBase.REAL
+_TEXT = ValueBase.TEXT
 _SHAPE = FunctionClass.SHAPE
 _DRAW = FunctionClass.DRAW
 _PENALTY = FunctionClass.PENALTY
@@ -47,6 +48,14 @@ _PENALTY = FunctionClass.PENALTY
 
 @dataclass(frozen=True)
 class CallContext:
+    """What a function's evaluation reads besides its arguments.
+
+    ``xp`` is the array namespace it computes with: ``jax.numpy`` where a Task or Objective is traced, ``numpy`` where
+    a formula is evaluated over stored arrays. A value holds one member's shape, followed by ``batch`` axes over which
+    the formula is evaluated for every member at once, which are 1 where the value does not vary along them.
+    """
+
+    xp: Any
     axis: Mapping[str, Any]
     key: Any
     state: Any
@@ -55,6 +64,21 @@ class CallContext:
     step: Any
     discrete_uniform: bool
     sequences: tuple[bool, ...] = ()
+    batch: int = 0
+
+    def members(self, value) -> tuple[int, ...]:
+        """The axes of ``value`` that hold one member's shape."""
+        return tuple(range(self.xp.ndim(value) - self.batch))
+
+    def broadcast(self, *values) -> tuple:
+        """``values`` broadcast along the batch axes, keeping each one's own member shape."""
+        if not self.batch:
+            return values
+        xp = self.xp
+        shape = xp.broadcast_shapes(*(xp.shape(value)[xp.ndim(value) - self.batch:] for value in values))
+        return tuple(
+            xp.broadcast_to(value, (*xp.shape(value)[:xp.ndim(value) - self.batch], *shape)) for value in values
+        )
 
 
 def _type(reason: str) -> SignatureError:
@@ -112,17 +136,31 @@ def _elementwise(
     actual_base = base or (
         _BOOL if boolean else _REAL if any(arg.base == _REAL for arg in args) else _INT
     )
+    space = _arithmetic_space(operation, args) if operation is not None else None
+    if isinstance(space, SignatureError):
+        return space
     return ValueType(
         base=actual_base,
         shape=next(iter(shapes), ()),
         dimensions=DIMENSIONLESS if actual_base == _BOOL else unit,
-        space=_arithmetic_space(operation, args) if operation is not None else None,
+        space=space,
     )
 
 
-def _arithmetic_space(operation: str, args: tuple[ValueType, ...]) -> SignalSpace | None:
+def _arithmetic_space(operation: str, args: tuple[ValueType, ...]) -> SignalSpace | SignatureError | None:
+    """The space of a result from its operands' stated spaces: a point moved by a free vector is a point, the
+    difference of two points is free, and a free vector scaled by a number is free. A sum of two points, and a free
+    vector less a point, are refused; any other combination states no space."""
+    if len(args) == 1:
+        return "free" if operation in ("neg", "pos") and args[0].space == "free" else None
     left, right = args
     match operation, left.space, right.space:
+        case "add", "point", "point":
+            return _on_argument(
+                _type("Two points cannot be added. Subtract one from the other for the displacement between them."), 1,
+            )
+        case "sub", "free", "point":
+            return _on_argument(_type("A point cannot be subtracted from a free vector."), 1)
         case "sub", "point", "point":
             return "free"
         case "add" | "sub", "point", "free":
@@ -131,9 +169,9 @@ def _arithmetic_space(operation: str, args: tuple[ValueType, ...]) -> SignalSpac
             return "point"
         case "add" | "sub", "free", "free":
             return "free"
-        case "mul", _, "free" if not left.shape and left.dimensions == DIMENSIONLESS:
+        case "mul", _, "free" if not left.shape:
             return "free"
-        case "mul", "free", _ if not right.shape and right.dimensions == DIMENSIONLESS:
+        case "mul" | "div", "free", _ if not right.shape:
             return "free"
         case _:
             return None
@@ -188,6 +226,13 @@ def _where(
 def _equality(
     operation: str, args: tuple[ValueType, ...], kwargs: Mapping[str, ValueType]
 ) -> ValueType | SignatureError:
+    texts = [arg.base == _TEXT for arg in args]
+    if any(texts):
+        if not all(texts):
+            return _on_argument(_type("Text is compared only with text."), texts.index(False))
+        if len({arg.shape for arg in args if arg.shape}) > 1:
+            return _type("Argument shapes differ.")
+        return ValueType(base=_BOOL, shape=next((arg.shape for arg in args if arg.shape), ()))
     return _elementwise(
         args, kwargs, base=_BOOL, boolean=all(arg.base == _BOOL for arg in args), operation=operation,
     )
@@ -350,69 +395,97 @@ def _region(
     return ValueType(base=_REAL, shape=(2,), dimensions=center.dimensions)
 
 
-def _operation(op: str, _context: CallContext, *args, **kwargs):
-    import jax.numpy as jnp
-
-    return getattr(jnp, op)(*args, **kwargs)
+def _operation(op: str, context: CallContext, *args, **kwargs):
+    return getattr(context.xp, op)(*args, **kwargs)
 
 
-def _real_operation(op: str, _context: CallContext, value):
-    import jax.numpy as jnp
-
-    return getattr(jnp, op)(jnp.asarray(value, dtype=jnp.result_type(value, 1.0)))
-
-
-def _pi(_context: CallContext):
-    import jax.numpy as jnp
-
-    return jnp.asarray(jnp.pi, dtype=float)
+def _real_operation(op: str, context: CallContext, value):
+    xp = context.xp
+    return getattr(xp, op)(xp.asarray(value, dtype=xp.result_type(value, 1.0)))
 
 
-def _power(_context: CallContext, base, exponent):
-    import jax.numpy as jnp
+def _pi(context: CallContext):
+    xp = context.xp
+    return xp.asarray(xp.pi, dtype=float)
 
-    return jnp.power(jnp.asarray(base, dtype=jnp.result_type(base, 1.0)), exponent)
+
+def _nan(context: CallContext):
+    xp = context.xp
+    return xp.asarray(xp.nan, dtype=float)
+
+
+def _isnan_type(args: tuple[ValueType, ...], _kwargs: Mapping[str, ValueType]) -> ValueType | SignatureError:
+    (value,) = args
+    if value.base not in (_REAL, _INT):
+        return _on_argument(_type("Expected a numeric argument."), 0)
+    return ValueType(base=_BOOL, shape=value.shape)
+
+
+def _power(context: CallContext, base, exponent):
+    xp = context.xp
+    return xp.power(xp.asarray(base, dtype=xp.result_type(base, 1.0)), exponent)
+
+
+def _sigmoid(context: CallContext, value):
+    xp = context.xp
+    return 0.5 + 0.5 * xp.tanh(0.5 * value)
+
+
+def _softplus(context: CallContext, value):
+    return context.xp.logaddexp(value, 0.0)
 
 
 def _stack(context: CallContext, *args):
-    import jax.numpy as jnp
-
+    xp = context.xp
     if context.sequences:
-        return jnp.concatenate(tuple(
-            arg if sequence else jnp.expand_dims(arg, 0)
+        return xp.concatenate(context.broadcast(*(
+            arg if sequence else xp.expand_dims(arg, 0)
             for arg, sequence in zip(args, context.sequences, strict=True)
-        ))
-    return jnp.stack(args)
+        )))
+    return xp.stack(context.broadcast(*args))
 
 
-def _at(_context: CallContext, array, index):
-    import jax.numpy as jnp
+def _at(context: CallContext, array, index):
+    xp = context.xp
+    if not context.batch:
+        return xp.take(array, index, axis=0)
+    rank = xp.ndim(index) - context.batch
+    if all(size == 1 for size in xp.shape(index)[rank:]):
+        return xp.take(array, xp.reshape(index, xp.shape(index)[:rank]), axis=0)
+    member = xp.ndim(array) - context.batch - 1
+    positions = xp.reshape(index, (1,) * (1 + member) + xp.shape(index))
+    return xp.take_along_axis(array, positions, axis=0)[0]
 
-    return jnp.take(array, index, axis=0)
+
+def _polar_value(context: CallContext, radius, angle):
+    xp = context.xp
+    return radius * xp.stack([xp.cos(angle), xp.sin(angle)])
 
 
-def _polar_value(_context: CallContext, radius, angle):
-    import jax.numpy as jnp
-
-    return radius * jnp.stack([jnp.cos(angle), jnp.sin(angle)])
-
-
-def _norm_value(power: int, _context: CallContext, value, other=None):
-    import jax.numpy as jnp
-
+def _norm_value(power: int, context: CallContext, value, other=None):
+    xp = context.xp
     vector = value if other is None else value - other
-    squared = jnp.sum(jnp.square(vector))
-    return squared if power == 2 else jnp.sqrt(squared)
+    squared = xp.sum(xp.square(vector), axis=context.members(vector))
+    return squared if power == 2 else xp.sqrt(squared)
+
+
+def _dot(context: CallContext, left, right):
+    return context.xp.vecdot(left, right, axis=0)
+
+
+def _cross(context: CallContext, left, right):
+    if context.xp.shape(left)[0] == 2:
+        return left[0] * right[1] - left[1] * right[0]
+    return context.xp.cross(*context.broadcast(left, right), axis=0)
 
 
 def _huber(context: CallContext, value, delta=1.0):
-    import jax.numpy as jnp
-
-    valid = jnp.isfinite(delta) & (delta > 0)
-    delta = jnp.where(valid, delta, 1.0)
-    absolute = jnp.abs(value)
-    penalties = jnp.where(absolute <= delta, 0.5 * jnp.square(value), delta * (absolute - 0.5 * delta))
-    return Evaluation(jnp.sum(penalties), valid & _all_defined(context))
+    xp = context.xp
+    valid = xp.isfinite(delta) & (delta > 0)
+    delta = xp.where(valid, delta, 1.0)
+    absolute = xp.abs(value)
+    penalties = xp.where(absolute <= delta, 0.5 * xp.square(value), delta * (absolute - 0.5 * delta))
+    return Evaluation(xp.sum(penalties, axis=context.members(penalties)), valid & _all_defined(context))
 
 
 def _hold(_context: CallContext, value):
@@ -420,10 +493,10 @@ def _hold(_context: CallContext, value):
 
 
 def _interpolate(minimum_jerk: bool, context: CallContext, start, stop, *, over=None):
-    import jax.numpy as jnp
+    xp = context.xp
 
     duration = context.axis["T"] if over is None else over
-    fraction = jnp.clip(context.axis["t"] / duration, 0, 1)
+    fraction = xp.clip(context.axis["t"] / duration, 0, 1)
     if minimum_jerk:
         fraction = fraction**3 * (10 + fraction * (-15 + 6 * fraction))
     return start + (stop - start) * fraction
@@ -437,7 +510,7 @@ def _truncexp_quantile(mean, low, high, quantile):
 
 
 def _nominal_sample(family: str, context: CallContext, *args, weights=None):
-    import jax.numpy as jnp
+    xp = context.xp
 
     match family:
         case "uniform" if context.discrete_uniform:
@@ -448,25 +521,25 @@ def _nominal_sample(family: str, context: CallContext, *args, weights=None):
             return low + (high - low) / 2
         case "loguniform":
             low, high = args
-            return jnp.exp((jnp.log(low) + jnp.log(high)) / 2)
+            return xp.exp((xp.log(low) + xp.log(high)) / 2)
         case "normal":
             mean, sd = args
-            return jnp.broadcast_to(mean, jnp.broadcast_shapes(jnp.shape(mean), jnp.shape(sd)))
+            return xp.broadcast_to(mean, xp.broadcast_shapes(xp.shape(mean), xp.shape(sd)))
         case "bernoulli":
             return args[0] > 0.5
         case "choice":
             members = _stack(context, *args)
             if context.sequences:
-                eligible = jnp.concatenate(tuple(
-                    jnp.broadcast_to(jnp.all(defined), (jnp.shape(arg)[0] if sequence else 1,))
+                eligible = xp.concatenate(tuple(
+                    xp.broadcast_to(xp.all(defined), (xp.shape(arg)[0] if sequence else 1,))
                     for arg, defined, sequence in zip(args, context.defined, context.sequences, strict=True)
                 ))
             else:
-                eligible = jnp.asarray(context.defined, dtype=bool)
-            parts = jnp.ones(members.shape[0]) if weights is None else weights
+                eligible = xp.asarray(context.defined, dtype=bool)
+            parts = xp.ones(members.shape[0]) if weights is None else weights
             eligible = eligible & (parts > 0)
-            winner = jnp.argmax(jnp.where(eligible, parts, -1))
-            return Evaluation(members[winner], jnp.any(eligible))
+            winner = xp.argmax(xp.where(eligible, parts, -1))
+            return Evaluation(members[winner], xp.any(eligible))
         case "truncexp":
             return _truncexp_quantile(*args, 0.5)
         case "uniform_region":
@@ -475,7 +548,7 @@ def _nominal_sample(family: str, context: CallContext, *args, weights=None):
 
 
 def _sample(family: str, context: CallContext, *args, weights=None):
-    import jax.numpy as jnp
+    xp = context.xp
     import jax.random as random
 
     key = context.key
@@ -485,14 +558,14 @@ def _sample(family: str, context: CallContext, *args, weights=None):
             return random.randint(key, (), low, high + 1)
         case "uniform" | "loguniform":
             lo, hi = args
-            shape = jnp.broadcast_shapes(jnp.shape(lo), jnp.shape(hi))
+            shape = xp.broadcast_shapes(xp.shape(lo), xp.shape(hi))
             if family == "uniform":
                 return random.uniform(key, shape, minval=lo, maxval=hi)
-            return jnp.exp(random.uniform(key, shape, minval=jnp.log(lo), maxval=jnp.log(hi)))
+            return xp.exp(random.uniform(key, shape, minval=xp.log(lo), maxval=xp.log(hi)))
         case "normal":
             center, sd = args
             return center + sd * random.normal(
-                key, jnp.broadcast_shapes(jnp.shape(center), jnp.shape(sd))
+                key, xp.broadcast_shapes(xp.shape(center), xp.shape(sd))
             )
         case "bernoulli":
             return random.bernoulli(key, args[0])
@@ -503,14 +576,14 @@ def _sample(family: str, context: CallContext, *args, weights=None):
             return members[random.randint(key, (), 0, members.shape[0])]
         case "truncexp":
             mean, lo, hi = args
-            shape = jnp.broadcast_shapes(*(jnp.shape(arg) for arg in args))
+            shape = xp.broadcast_shapes(*(xp.shape(arg) for arg in args))
             return _truncexp_quantile(mean, lo, hi, random.uniform(key, shape))
         case "uniform_region":
             center, radius = args
             radial_key, angular_key = random.split(key)
-            angle = 2 * jnp.pi * random.uniform(angular_key)
+            angle = 2 * xp.pi * random.uniform(angular_key)
             return center + _polar_value(
-                context, radius * jnp.sqrt(random.uniform(radial_key)), angle
+                context, radius * xp.sqrt(random.uniform(radial_key)), angle
             )
     raise AssertionError(family)
 
@@ -544,39 +617,39 @@ def _truncexp_density(mean: float, low: float, high: float) -> Density | None:
 
 
 def _choose(context: CallContext, condition, yes, no):
-    import jax.numpy as jnp
+    xp = context.xp
 
     test_defined, yes_defined, no_defined = context.defined
     return Evaluation(
-        jnp.where(condition, yes, no),
-        test_defined & jnp.all(jnp.where(condition, yes_defined, no_defined)),
+        xp.where(condition, yes, no),
+        test_defined & xp.all(xp.where(condition, yes_defined, no_defined)),
     )
 
 
 def _held_value(context: CallContext, condition, duration):
-    import jax.numpy as jnp
+    xp = context.xp
 
     from feedbax.runtime.timing import runtime_time_steps
 
     condition = condition & context.defined[0] & context.defined[1]
-    start = jnp.where(condition, jnp.where(context.state < 0, context.step, context.state), -1)
+    start = xp.where(condition, xp.where(context.state < 0, context.step, context.state), -1)
     steps = runtime_time_steps(duration, context.period_seconds)
-    valid = (duration == 0) | ((duration > 0) & (steps > 0) & jnp.isfinite(duration))
+    valid = (duration == 0) | ((duration > 0) & (steps > 0) & xp.isfinite(duration))
     return condition & valid & (context.step - start >= steps), start
 
 
 def _filtered(ou: bool, context: CallContext, value, tau, *, nominal=False):
-    import jax.numpy as jnp
+    xp = context.xp
     import jax.random as random
 
-    previous = jnp.broadcast_to(context.state, value.shape)
-    mix = -jnp.expm1(-context.period_seconds / tau)
+    previous = xp.broadcast_to(context.state, value.shape)
+    mix = -xp.expm1(-context.period_seconds / tau)
     if ou:
         innovation = 0 if nominal else random.normal(context.key, value.shape)
-        result = (1 - mix) * previous + value * jnp.sqrt(mix * (2 - mix)) * innovation
+        result = (1 - mix) * previous + value * xp.sqrt(mix * (2 - mix)) * innovation
     else:
         result = previous + mix * (value - previous)
-    return result, jnp.where(context.defined[0] & context.defined[1], result, previous)
+    return result, xp.where(context.defined[0] & context.defined[1], result, previous)
 
 
 def _difference_type(order, derivative, args, _kwargs):
@@ -601,7 +674,7 @@ def _difference_state(order, value):
 
 def _difference(order, derivative, context, value):
     import jax.lax as lax
-    import jax.numpy as jnp
+    xp = context.xp
 
     history, present = context.state
 
@@ -610,7 +683,7 @@ def _difference(order, derivative, context, value):
         previous, available = predecessor
         return (value - previous, defined & available), current
 
-    current = (jnp.asarray(value, dtype=history.dtype), context.defined[0])
+    current = (xp.asarray(value, dtype=history.dtype), context.defined[0])
     (value, defined), history = lax.scan(subtract, current, (history, present))
     if derivative:
         value = value / context.period_seconds**order
@@ -629,6 +702,37 @@ def _difference_dimensions(order, derivative, known):
     if derivative and dimension is not None:
         return dimension.combine(TIME, -order)
     return dimension
+
+
+def _power_type(power: int, args, kwargs):
+    result = _elementwise(args, kwargs, base=_REAL, dimensions="base")
+    if isinstance(result, SignatureError):
+        return result
+    return result.model_copy(update={"dimensions": result.dimensions.raised(power)})
+
+
+def _power_context(power: int, expected: OperandHint, known, keywords):
+    base = None
+    if expected.dimensions is not None and power:
+        exponents = expected.dimensions.model_dump()
+        if not any(exponent % power for exponent in exponents.values()):
+            base = Dimensions(**{name: exponent // power for name, exponent in exponents.items()})
+    return (OperandHint(base, _REAL), OperandHint(DIMENSIONLESS, _REAL)), {}
+
+
+def _bind_power(function, node):
+    """A whole-number exponent written as a constant raises the base's unit to that power; any other exponent needs a
+    base without units."""
+    try:
+        power = structural_integer(node.args[1])
+    except ValueError:
+        return function, node
+    return replace(
+        function,
+        infer=partial(_power_type, power),
+        argument_context=partial(_power_context, power),
+        result_dimensions=lambda known: known[0].raised(power) if known[0] is not None else None,
+    ), node
 
 
 def _bind_difference(derivative, function, node):
@@ -666,13 +770,13 @@ def _lag_state(steps, value_type):
 
 
 def _lag(context, value):
-    import jax.numpy as jnp
+    xp = context.xp
 
     history, present = context.state
-    value = jnp.asarray(value, dtype=history.dtype)
+    value = xp.asarray(value, dtype=history.dtype)
     state = (
-        jnp.concatenate((history[1:], value[None])),
-        jnp.concatenate((present[1:], jnp.all(jnp.asarray(context.defined[0]))[None])),
+        xp.concatenate((history[1:], value[None])),
+        xp.concatenate((present[1:], xp.all(xp.asarray(context.defined[0]))[None])),
     )
     return Evaluation(history[0], present[0]), state
 
@@ -708,10 +812,10 @@ def _pulse_type(args, kwargs):
 
 
 def _pulse(context, low, high, at, width, *, every=None):
-    import jax.numpy as jnp
+    xp = context.xp
 
     def steps(seconds):
-        return jnp.rint(seconds / context.period_seconds)
+        return xp.rint(seconds / context.period_seconds)
 
     offset = steps(context.axis["t"]) - steps(at)
     local = offset
@@ -720,9 +824,9 @@ def _pulse(context, low, high, at, width, *, every=None):
     if every is not None:
         interval = steps(every)
         valid = valid & (interval > 0)
-        local = jnp.mod(offset, jnp.maximum(interval, 1))
+        local = xp.mod(offset, xp.maximum(interval, 1))
     high_now = (offset >= 0) & (local < rounded_width)
-    return Evaluation(jnp.where(high_now, high, low), valid & _all_defined(context))
+    return Evaluation(xp.where(high_now, high, low), valid & _all_defined(context))
 
 
 def _points_type(mode, args, kwargs):
@@ -790,42 +894,42 @@ def _all_defined(context):
 
 
 def _points(mode, context, at, values, *, over=None):
-    import jax.numpy as jnp
+    xp = context.xp
 
     from feedbax._interpolation import catmull_rom
 
     duration = context.axis["T"] if over is None else over
-    u = jnp.clip(context.axis["t"] / duration, at[0], at[-1])
+    u = xp.clip(context.axis["t"] / duration, at[0], at[-1])
     count = at.shape[0]
-    valid = (duration > 0) & jnp.all(at[1:] > at[:-1]) & _all_defined(context)
+    valid = (duration > 0) & xp.all(at[1:] > at[:-1]) & _all_defined(context)
     if count == 1:
         return Evaluation(values[0], valid)
-    left = jnp.searchsorted(at, u, side="right") - 1
+    left = xp.searchsorted(at, u, side="right") - 1
     if mode == "hold":
         return Evaluation(values[left], valid)
-    left = jnp.minimum(left, count - 2)
+    left = xp.minimum(left, count - 2)
     right = left + 1
     interval = at[right] - at[left]
-    fraction = (u - at[left]) / jnp.where(interval > 0, interval, 1)
+    fraction = (u - at[left]) / xp.where(interval > 0, interval, 1)
     start, stop = values[left], values[right]
     if mode == "linear":
         value = start + (stop - start) * fraction
     else:
         value = catmull_rom(
-            values[jnp.maximum(left - 1, 0)],
+            values[xp.maximum(left - 1, 0)],
             start,
             stop,
-            values[jnp.minimum(right + 1, count - 1)],
+            values[xp.minimum(right + 1, count - 1)],
             fraction,
         )
     return Evaluation(value, valid)
 
 
 def _noise(context, mean, sd):
-    import jax.numpy as jnp
+    xp = context.xp
     import jax.random as random
 
-    shape = jnp.broadcast_shapes(mean.shape, sd.shape)
+    shape = xp.broadcast_shapes(mean.shape, sd.shape)
     return mean + sd * random.normal(context.key, shape)
 
 
@@ -939,6 +1043,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
         variadic_parameter=None,
         density=None,
         nominal=None,
+        analysis=False,
     ):
         minimum, maximum = count if isinstance(count, tuple) else (count, count)
         if signature is None:
@@ -965,6 +1070,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
                     stateful=initial_state is not None,
                     requires_period=requires_period,
                     reset=reset,
+                    analysis=analysis,
                 ),
                 infer,
                 evaluate,
@@ -1022,6 +1128,8 @@ def register_builtins(registry: FunctionRegistry) -> None:
         _power,
         argument_context=partial(_operand_context, base=_REAL, dimensionless=True),
         result_dimensions=lambda _: DIMENSIONLESS,
+        bind=_bind_power,
+        binding_value_argument=0,
         label="Power",
     )
     for name, label, operator in (("eq", "Equal", "equal"), ("ne", "Not equal", "not_equal")):
@@ -1054,7 +1162,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
             name,
             value,
             1,
-            _elementwise,
+            partial(_elementwise, operation=name),
             partial(_operation, operator),
             display_class=_PENALTY if name == "abs" else FunctionClass.MATH,
             label=label,
@@ -1126,13 +1234,7 @@ def register_builtins(registry: FunctionRegistry) -> None:
         bind=_bind_huber,
         label="Huber loss",
     )
-    for name, label in (("sigmoid", "Sigmoid"), ("softplus", "Softplus")):
-
-        def nonlinear(context, value, *, name=name):
-            from jax import nn
-
-            return getattr(nn, name)(value)
-
+    for name, label, nonlinear in (("sigmoid", "Sigmoid", _sigmoid), ("softplus", "Softplus", _softplus)):
         add(
             name,
             value,
@@ -1144,6 +1246,11 @@ def register_builtins(registry: FunctionRegistry) -> None:
             label=label,
         )
     add("pi", (), 0, lambda _args, _kwargs: ValueType(base=_REAL), _pi, result_dimensions=lambda _: DIMENSIONLESS, label="Pi")
+    # NaN has no unit of its own: like a number written without one, it takes the unit of the value beside it.
+    add("nan", (), 0, lambda _args, _kwargs: ValueType(base=_REAL), _nan, result_dimensions=lambda _: None,
+        analysis=True, label="Not a number")
+    add("isnan", value, 1, _isnan_type, partial(_operation, "isnan"), result_dimensions=lambda _: DIMENSIONLESS,
+        analysis=True, label="Is not a number")
     for name, label, operator, angle, result in (
         ("exp", "Exponential", "exp", False, DIMENSIONLESS),
         ("log", "Natural logarithm", "log", False, DIMENSIONLESS),
@@ -1201,13 +1308,13 @@ def register_builtins(registry: FunctionRegistry) -> None:
         result_dimensions=lambda _: DIMENSIONLESS,
         label="Sign",
     )
-    for name, label in (("dot", "Dot product"), ("cross", "Cross product")):
+    for name, label, product in (("dot", "Dot product", _dot), ("cross", "Cross product", _cross)):
         add(
             name,
             operands,
             2,
             partial(_vector_product, cross=name == "cross"),
-            partial(_operation, name),
+            product,
             argument_context=_arithmetic_context,
             result_dimensions=partial(_known_arithmetic, power=1),
             label=label,
@@ -1406,5 +1513,5 @@ def sample_draw(function: Function, key, shape: tuple[int, ...], *args):
     """One sample of ``shape`` from the draw ``function`` at its numeric parameters ``args``."""
     import jax.numpy as jnp
 
-    context = CallContext(axis={}, key=key, state=None, period_seconds=None, defined=(), step=None, discrete_uniform=False)
+    context = CallContext(xp=jnp, axis={}, key=key, state=None, period_seconds=None, defined=(), step=None, discrete_uniform=False)
     return function.evaluate(context, *(jnp.broadcast_to(jnp.asarray(arg, dtype=float), shape) for arg in args))

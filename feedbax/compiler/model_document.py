@@ -38,7 +38,7 @@ from feedbax.contracts.acausal_interface import (
     PLANAR_STATE_ONLY_QUANTITIES, derive_acausal_interface, is_acausal_type,
 )
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.expression_units import UNITS
+from feedbax.contracts.expression_units import unit_of
 from feedbax.contracts.expression_values import Level, LiteralValue, ScopedValue, UnresolvedValue, ValueBase, ValueType
 from feedbax.contracts.graph import (
     ComponentSpec, DerivedDimensionRuleSpec, GraphSpec, StudioTaskBinding, StudioTaskBindingSpec, WireSpec,
@@ -1157,7 +1157,7 @@ def _resolved_delay_links(
         })
         layout = resolution.delay_layouts[wire.target_node, wire.target_port]
         leaf = layout.leaves[0]
-        unit = UNITS.get(delay.units or "1")
+        unit = unit_of(delay.units or "1")
         if len(layout.leaves) != 1 or leaf.path or any(not size for size in leaf.shape) or unit is None:
             raise ModelCompilationProblem(address, "Delay Initial needs a Task variable with the delayed signal's numeric type.")
         base = {"b": ValueBase.BOOLEAN, "i": ValueBase.INTEGER, "u": ValueBase.INTEGER, "f": ValueBase.REAL}

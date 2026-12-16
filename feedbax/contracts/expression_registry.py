@@ -65,6 +65,8 @@ class FunctionInfo(ValueRecord):
     random: bool = False
     stateful: bool = False
     reset: StateReset = StateReset.TRIAL
+    analysis: bool = Field(default=False, exclude_if=lambda value: not value)
+    """Read only in a Compute's formula, as NaN is: anywhere else the value is traced, and NaN there is a fault."""
 
 
 @dataclass(frozen=True)

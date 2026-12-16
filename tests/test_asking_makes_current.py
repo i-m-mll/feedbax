@@ -239,7 +239,7 @@ def test_a_long_failed_attempt_or_another_long_run_of_the_step_needs_confirming(
 
         assert run_budgets(host, folders, review, "source")[0]["state"] == "succeeded"
         with monkeypatch.context() as broken:
-            broken.setattr(light_worker, "_compute_products", fail)
+            broken.setattr(light_worker, "run_job", fail)
             never = ask("never-attempted", *trains, threshold=long)
             assert {key: job["state"] for key, job in never.items()} == {first: "failed", last: "failed"}
             assert refused("failed") == {first.row: "failed", last.row: "failed"}

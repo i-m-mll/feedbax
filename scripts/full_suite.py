@@ -42,6 +42,9 @@ GROUPS: tuple[Group, ...] = ("in-process", "real-process", "timed")
 PROCESS_MARKS = ("real_process", "timed")
 """The marks of the tests that may start real processes and read the real clock, each with one sentence."""
 NO_TESTS_COLLECTED = 5
+ADMIT_REFUSED = 75
+"""The exit code of `admit acquire`, and of a pytest the `admit_pytest` plugin started, when `admit` waited its bound
+and did not grant the lease."""
 
 
 def lease_root() -> Path:
@@ -49,13 +52,16 @@ def lease_root() -> Path:
 
     The root is deleted when the lease ends, even if this process is killed, so nothing here removes it. The
     pytest processes it starts take their own leases and roots for their test files, so the controller's root
-    holds only its own small files.
+    holds only its own small files. A refusal (`ADMIT_REFUSED`) is a wait that `admit` bounded, so it asks again.
     """
-    result = subprocess.run(
-        ["admit", "acquire", "--pid", str(os.getpid()), "--want", "1", "--min", "1", "--mem", "256MiB",
-         "--disk", "64MiB", "--json"],
-        stdout=subprocess.PIPE, text=True, check=True,
-    )
+    command = [
+        "admit", "acquire", "--pid", str(os.getpid()), "--want", "1", "--min", "1", "--mem", "256MiB",
+        "--disk", "64MiB", "--json",
+    ]
+    while (result := subprocess.run(command, stdout=subprocess.PIPE, text=True, check=False)).returncode == ADMIT_REFUSED:
+        pass
+    if result.returncode != 0:
+        raise subprocess.CalledProcessError(result.returncode, command, result.stdout)
     return Path(json.loads(result.stdout)["root"])
 
 

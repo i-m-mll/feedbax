@@ -214,8 +214,10 @@ def test_a_not_kept_output_that_changes_with_equal_code_is_a_problem_until_a_run
     original = light_worker.run_operation
 
     def run_operation(*args, **kwargs):
-        result = original(*args, **kwargs)
-        return result.inherit_coordinates(result, attrs={"made": made[0]})
+        return {
+            name: result.inherit_coordinates(result, attrs={"made": made[0]})
+            for name, result in original(*args, **kwargs).items()
+        }
 
     monkeypatch.setattr(light_worker, "run_operation", run_operation)
 

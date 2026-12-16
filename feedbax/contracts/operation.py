@@ -1,9 +1,9 @@
 """Portable discovery of operations and their typed ports."""
 
 from collections.abc import Collection, Iterable, Mapping
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, Field, JsonValue, field_validator
+from pydantic import BaseModel, Field, JsonValue, field_validator, model_validator
 
 from feedbax.contracts._request_codec import same_typed_value
 
@@ -46,6 +46,10 @@ class DatasetPort(SharedModel):
     """Declared scientific axes preserved when present in the bound dataset."""
     singleton_dimensions: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     """Axes Plan knows contain exactly one member."""
+    element_sizes: dict[str, int] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """The size of a dimension where it is known: a planned port knows those that index a field's elements, such as
+    ``xy`` and ``{key}:axis{i}``, and an operation's output keeps those of its inputs that it does not read across;
+    the port of a bound dataset knows every dimension's."""
 
     @field_validator("coordinates")
     @classmethod
@@ -95,10 +99,10 @@ class DatasetPort(SharedModel):
             "coordinates": {REPLICATE_DIM: coordinate, **self.coordinates},
         })
 
-    def for_dimensions(self, dimensions: Collection[str]) -> "DatasetPort":
+    def for_dimensions(self, dimensions: Collection[str]) -> Self:
         return self._without_dimensions(set(self.optional_dimensions) - set(dimensions))
 
-    def _without_dimensions(self, absent: set[str]) -> "DatasetPort":
+    def _without_dimensions(self, absent: set[str]) -> Self:
         if not absent:
             return self
 
@@ -180,7 +184,7 @@ class CoordinateValues(SharedModel):
 
 
 type DirectDatasetSelector = Literal[
-    "dimension", "dimensions", "coordinate", "coordinates", "coordinate_value", "task_variable", "task_variables",
+    "dimension", "dimensions", "coordinate", "coordinates", "coordinate_value", "field", "task_variable", "task_variables",
 ]
 type SelectorSetting = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_][A-Za-z0-9_-]*)*$")]
 
@@ -195,29 +199,83 @@ class DependentDatasetSelector(SharedModel):
 
 type DatasetSelector = DirectDatasetSelector | CoordinateValues | DependentDatasetSelector
 """What a setting of a dataset port names: one dimension, several dimensions, several coordinates, a coordinate and
-one of its values, values of one fixed coordinate, or one or several Task variables by the ids their Task document
+one of its values, values of one fixed coordinate, one variable or coordinate, or one or several Task variables by the ids their Task document
 gives them, whether the dataset holds each as a coordinate or a variable."""
+
+
+class ReadsAcross(SharedModel):
+    """The dimensions an operation reads across of one dataset input, from its settings. Along every other dimension
+    it is a map: the result for one member does not depend on the others, so it may be given that dimension whole, in
+    blocks, or one member per request."""
+
+    settings: tuple[SelectorSetting, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """Settings of this input's selectors. One that chooses dimensions reads across them; one that chooses
+    coordinates or variables reads across their dimensions."""
+    dimensions: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """Dimensions it reads across under any settings."""
+    accepts_counts: bool = Field(default=False, exclude_if=lambda value: not value)
+    """Whether it weights members by a counts coordinate along a dimension it reads across, keeping the counts'
+    other dimension. Without, it is run once per draw of the counts, on the members gathered."""
 
 
 class DatasetInputPort(DatasetPort):
     schema_ids: Annotated[tuple[str, ...], Field(min_length=1)] | Literal["any"]
     label: str = Field(pattern=r"\S")
     kind: Literal["dataset"] = "dataset"
+    reads_across: ReadsAcross | None = Field(default=None, exclude_if=lambda value: value is None)
+    """What the operation reads across, stated by an operation that is a map along every other dimension and is
+    given those dimensions whole. Plan takes such an input's stack whole. An input that does not state it is read by
+    a function written for fixed data, fed as ``takes`` and ``replicates`` say."""
     takes: Takes = "all"
     replicates: Literal["map", "all"] = Field(default="map", exclude_if=lambda value: value == "map")
+    family: bool = Field(default=False, exclude_if=lambda value: not value)
+    """Whether the port stands for one input per name its operation's settings give, each a role of its own."""
     selectors: dict[SelectorSetting, DatasetSelector] = Field(
         default_factory=dict, exclude_if=lambda value: not value,
     )
     """Settings that select dimensions, coordinates or a coordinate member of this port."""
+    every_variable: tuple[SelectorSetting, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """Settings of ``selected_variables`` that, when absent, choose every variable of the input that meets their
+    requirement."""
+
+    def chosen_names(self, setting: str, value: str | None, available: Mapping[str, FieldDescriptor]) -> tuple[str, ...]:
+        """The variables of ``available`` that ``setting`` chooses: the one it names, or, when it is absent and listed
+        in ``every_variable``, each whose type, units and frame meet the setting's requirement."""
+        if value is not None:
+            return (value,)
+        if setting not in self.every_variable:
+            return ()
+        required = self.selected_variables[setting]
+        return tuple(
+            name for name, field in available.items()
+            if (required.dtype is None or field.dtype == required.dtype)
+            and all(getattr(required, attr) in (None, getattr(field, attr)) for attr in ("units", "frame"))
+        )
+
+    @model_validator(mode="after")
+    def _one_reading(self) -> "DatasetInputPort":
+        if unknown := set(self.every_variable) - self.selected_variables.keys():
+            raise ValueError(f"Every-variable settings that select no variable of this input: {sorted(unknown)}")
+        if self.reads_across is not None:
+            if self.takes != "all" or self.replicates != "map":
+                raise ValueError("An input that states what it reads across is not fed by takes or replicates.")
+            if unknown := set(self.reads_across.settings) - self.selectors.keys() - self.selected_variables.keys():
+                raise ValueError(f"Reads across settings that select nothing of this input: {sorted(unknown)}")
+        return self
 
     @property
     def uses_replicate_axis(self) -> bool:
-        return self.replicates == "all" or super().uses_replicate_axis
+        return self.reads_across is not None or self.replicates == "all" or super().uses_replicate_axis
 
 
 class DatasetOutputPort(DatasetPort):
     schema_ids: Annotated[tuple[str, ...], Field(min_length=1)] | Literal["input"]
-    """An unresolved restriction inherits the concrete schema of its carried dataset."""
+    """``"input"``: the output has the concrete schema of its carried dataset, once resolved."""
+    fields: Literal["declared", "input", "resolved"] = Field(
+        default="declared", exclude_if=lambda value: value == "declared",
+    )
+    """Where the output's fields come from: the names declared here, which a resolver may fit; its carried input's,
+    with fewer members; or wholly its resolver."""
     label: str = Field(pattern=r"\S")
     carries: str | None = Field(default=None, exclude_if=lambda value: value is None)
     """The input role whose surviving coordinates and labelled entries this output carries."""
@@ -225,6 +283,12 @@ class DatasetOutputPort(DatasetPort):
     """The output dimension that indexes a carried Task's trials."""
     model_state_dimension: str | None = Field(default=None, exclude_if=lambda value: value is None)
     """The output dimension partitioned by the bound Model's independent state fields."""
+
+    @model_validator(mode="after")
+    def _schema_follows_fields(self) -> "DatasetOutputPort":
+        if self.schema_ids == "input" and (self.fields == "declared" or self.carries is None):
+            raise ValueError("An output in its input's schema carries that input, and its fields are not declared.")
+        return self
 
 
 type ModelSelector = Literal["model_states", "model_signals", "model_wires"]

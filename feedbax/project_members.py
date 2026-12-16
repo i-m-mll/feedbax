@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
+from dataclasses import dataclass
 from functools import partial
 from itertools import count
 import json
@@ -607,3 +608,184 @@ def merge_cards(
     if "steps" in shown:
         shown["steps"] = {name: entry for name, entry in shown["steps"].items() if name not in others}
     return merged, shown
+
+
+type _Edge = tuple[str, str]
+
+
+@dataclass(frozen=True)
+class Regrouped:
+    """An Analysis payload after Group or Ungroup, with what moved in it.
+
+    ``outputs`` maps each output ``(element, product)`` that is read under another name afterwards to that name, so a
+    step that reads it through its card can follow. ``paths`` rewrites a path relative to the payload,
+    ``operations.<key>...``, to where the value it addresses now is; it raises ValueError for a value that no longer
+    exists.
+    """
+
+    payload: dict[str, _Json]
+    outputs: dict[_Edge, _Edge]
+    paths: _Rename
+
+
+def _read_edges(payload: dict[str, _Json], outside: set[str]) -> set[_Edge]:
+    """The outputs ``(element, product)`` that the members ``outside`` of ``payload`` read."""
+    return {
+        (source["element"], source["product"])
+        for family in ELEMENT_FAMILIES for name, element in payload.get(family, {}).items() if name in outside
+        for source in element.get("inputs", {}).values()
+        if "element" in source and not source.get("unresolved")
+    }
+
+
+def _placed(members: dict[str, _Json], at: str, replacement: dict[str, _Json]) -> dict[str, _Json]:
+    """``members`` with ``at`` replaced by the members ``replacement``, in its place."""
+    placed: dict[str, _Json] = {}
+    for name, member in members.items():
+        if name == at:
+            placed.update(replacement)
+        else:
+            placed[name] = member
+    return placed
+
+
+def group_elements(
+    payload: dict[str, _Json], elements: set[str], key: str, label: str | None, read: set[_Edge],
+) -> Regrouped:
+    """``payload`` with its operations ``elements`` moved into a composite ``key`` placed where the first of them was.
+
+    Each source outside the group that an element reads becomes an input of the composite wired to it; each output of
+    an element that something outside reads (a member of ``payload``, or the edges ``read`` from other steps) becomes an
+    output of the composite, and those readers read it there. No request changes.
+    """
+    operations = payload.get("operations", {})
+    if not elements or not elements <= operations.keys():
+        raise ValueError("Choose operations of the Analysis to group.")
+    outer = payload.get("inputs", {})
+    declared: dict[str, _Json] = {}
+    wires: dict[str, _Json] = {}
+    named: dict[_Edge, str] = {}
+
+    def inward(_: str, source: _Json) -> _Json:
+        if "input" in source:
+            role = source["input"]
+            if role not in wires:
+                if role in outer:
+                    declared[role] = deepcopy(outer[role])
+                wires[role] = {"input": role}
+            return source
+        if source.get("unresolved") or source["element"] in elements:
+            return source
+        edge = source["element"], source["product"]
+        if edge not in named:
+            named[edge] = role = generated_name(edge[1], lambda name: name in wires or name in outer)
+            declared[role] = {"kind": "dataset", "cardinality": "one"}
+            wires[role] = {"element": edge[0], "product": edge[1]}
+        return {"input": named[edge]}
+
+    interior = {name: _wired(element, inward) for name, element in operations.items() if name in elements}
+    rest = {name for family in ELEMENT_FAMILIES for name in payload.get(family, {}) if name not in elements}
+    exported = sorted(
+        edge for edge in _read_edges(payload, rest) | read if edge[0] in elements
+    )
+    outputs: dict[str, _Json] = {}
+    moved: dict[_Edge, _Edge] = {}
+    for edge in exported:
+        name = generated_name(edge[1], outputs.__contains__)
+        outputs[name] = {"element": edge[0], "product": edge[1]}
+        moved[edge] = key, name
+    composite = {
+        "base": {"inline": {
+            **({"inputs": declared} if declared else {}), "operations": interior, **({"outputs": outputs} if outputs else {}),
+        }},
+        **({"inputs": wires} if wires else {}),
+        **({"label": label} if label is not None else {}),
+    }
+    first = next(name for name in operations if name in elements)
+    grouped = {name: element for name, element in operations.items() if name not in elements or name == first}
+
+    def outward(_: str, source: _Json) -> _Json:
+        if "element" in source and not source.get("unresolved") and (edge := (source["element"], source["product"])) in moved:
+            return {"element": moved[edge][0], "product": moved[edge][1]}
+        return source
+
+    regrouped = {**payload}
+    regrouped["operations"] = {
+        name: _wired(element, outward) for name, element in _placed(grouped, first, {key: composite}).items()
+    }
+    if "views" in payload:
+        regrouped["views"] = {name: _wired(view, outward) for name, view in payload["views"].items()}
+
+    def paths(path: str) -> str:
+        parts = path.split(".")
+        if parts[:1] == ["operations"] and len(parts) > 1 and parts[1] in elements:
+            return ".".join(["operations", key, "base", "inline", *parts])
+        return path
+
+    return Regrouped(regrouped, moved, paths)
+
+
+def ungroup_element(
+    payload: dict[str, _Json], key: str, interior: dict[str, _Json], taken: Callable[[str], bool],
+) -> Regrouped:
+    """``payload`` with the composite ``key``, whose composed content is ``interior``, replaced by its operations.
+
+    An operation keeps its key unless ``payload`` or ``taken`` holds it. A wire from an input of the composite reads
+    what the composite's input was wired to, and a reader of one of its outputs reads the operation that gives it. An
+    output's operation that sets no ``keep`` takes the composite's. No request changes.
+    """
+    operations = payload.get("operations", {})
+    composite = operations.get(key)
+    if not isinstance(composite, dict) or "base" not in composite:
+        raise ValueError("Choose a composite to ungroup.")
+    wires = composite.get("inputs", {})
+    held = {name for family in ELEMENT_FAMILIES for name in payload.get(family, {}) if name != key}
+    renamed: dict[str, str] = {}
+    for name in interior.get("operations", {}):
+        renamed[name] = generated_name(name, lambda new: new in held or new in renamed.values() or taken(new))
+
+    def outward(_: str, source: _Json) -> _Json:
+        if "input" in source:
+            if source["input"] not in wires:
+                raise ValueError(f"The composite's input {source['input']!r} is not wired.")
+            return deepcopy(wires[source["input"]])
+        if not source.get("unresolved") and source["element"] in renamed:
+            return {**source, "element": renamed[source["element"]]}
+        return source
+
+    given = {
+        (key, name): (renamed[output["element"]], output["product"])
+        for name, output in interior.get("outputs", {}).items() if output["element"] in renamed
+    }
+    keep = composite.get("keep")
+    exported = {element for element, _ in given.values()}
+    released = {}
+    for name, element in interior.get("operations", {}).items():
+        element = _wired(element, outward)
+        if keep is not None and renamed[name] in exported and element.get("keep") is None:
+            element = {**element, "keep": keep}
+        released[renamed[name]] = element
+
+    def reread(_: str, source: _Json) -> _Json:
+        if "element" in source and not source.get("unresolved") and (edge := (source["element"], source["product"])) in given:
+            return {"element": given[edge][0], "product": given[edge][1]}
+        return source
+
+    ungrouped = {**payload}
+    ungrouped["operations"] = {
+        name: element if name in released else _wired(element, reread)
+        for name, element in _placed(operations, key, released).items()
+    }
+    if "views" in payload:
+        ungrouped["views"] = {name: _wired(view, reread) for name, view in payload["views"].items()}
+    inside = ["operations", key, "base", "inline", "operations"]
+
+    def paths(path: str) -> str:
+        parts = path.split(".")
+        if parts[:2] != ["operations", key]:
+            return path
+        if parts[:5] == inside and len(parts) > 5 and parts[5] in renamed:
+            return ".".join(["operations", renamed[parts[5]], *parts[6:]])
+        raise ValueError(f"{path} addresses the composite itself.")
+
+    return Regrouped(ungrouped, given, paths)

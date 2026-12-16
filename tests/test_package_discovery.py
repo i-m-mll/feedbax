@@ -155,6 +155,7 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
             [sys.executable, "-c", "from feedbax.host.light_worker import main; raise SystemExit(main([]))"],
             env=_child_environment(installed_site) | {
                 "FEEDBAX_HOST_JOB_ID": "test-attempt",
+                "FEEDBAX_HOST_REQUESTS": json.dumps({request.id: "kept"}),
                 "FEEDBAX_HOST_EVENT_LOG": str(log),
                 "FEEDBAX_HOST_INPUT": str(payload),
                 "FEEDBAX_HOST_STOP_FILE": str(tmp_path / "stop"),
@@ -171,7 +172,7 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
         """Publish the worker's products again as another attempt, stating ``provider``."""
         products = SuccessView(store).read_attempt("test-attempt").receipt.products
         return publish_light_success(
-            delivery, "other-attempt", delivered({"kind": "light", "model": None, "origins": origins}), products,
+            delivery, request.id, "other-attempt", delivered({"kind": "light", "model": None, "origins": origins}), products,
             provider=provider,
         )
 

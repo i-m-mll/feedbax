@@ -796,11 +796,8 @@ def _typed(text, functions, **types):
 
 
 def _inferred(text, names, functions):
-    from feedbax.contracts.expression_check import _checker
-
-    scope = Site(expected=ValueType(base=ValueBase.REAL), finest=Level.RUN, names=names)
-    run, _, _ = _checker(scope, functions)
-    result = run(parsed(text, scope), match_expected=False)
+    scope = Site(finest=Level.RUN, names=names)
+    result = check(parsed(text, scope), scope, functions)
     assert isinstance(result, Checked), result
     return result, result.root.type
 
@@ -870,6 +867,24 @@ def test_pi_is_a_constant_and_a_quoted_name_is_not():
     assert parsed(print_field(tree, names), names) == tree
     stored = NameValue(reference="pi")
     assert parse_stored_expression(print_stored_expression(stored)).value == stored
+
+
+def test_a_quoted_name_and_text_read_back_exactly():
+    """Caught: a name that is not an identifier and a text value are read as each other, so that tree to text to tree
+    turns a comparison with text into one with a field, in stored or shown text."""
+    text = 'where(\'cell:unit\' == "sensed-velocity" or entry != "it\'s \\"x\\"", 0 s, nan)'
+    tree = parse_stored_expression(text).value
+    (comparison, other) = tree.args[0].args
+    assert comparison.args == (NameValue(reference="cell:unit"), LiteralValue(value="sensed-velocity"))
+    assert other.args[1] == LiteralValue(value='it\'s "x"')
+    assert tree.args[2] == CallValue(function="nan")
+    assert print_stored_expression(tree) == text
+    shown = Site(finest=Level.RUN, analysis=True, names=tuple(
+        ScopedValue(id=ref, name=name, type=ValueType(base=ValueBase.TEXT), level=Level.RUN)
+        for ref, name in (("cell:unit", "cell:unit"), ("entry", "entry"))
+    ))
+    assert print_field(tree, shown) == text
+    assert parsed(text, shown) == tree
 
 
 @pytest.mark.parametrize("text", [

@@ -12,7 +12,8 @@ Analyze node's, or the outputs an Evaluate run's Scene and replay read.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from hashlib import sha256
@@ -30,15 +31,22 @@ from feedbax.contracts.project import (
     step_keep, step_kept_outputs, step_lineage,
 )
 from feedbax.contracts.project_sources import pointer
-from feedbax.contracts.refusal import NotAnOperation, Place, ReadByHeavyStep, Refusal, Refused, ReleaseRefused, UnknownResult
+from feedbax.contracts.dataset import OutputNotKept
+from feedbax.contracts.refusal import (
+    NoSuchOutput, NotAnOperation, OutputUnreadable, Place, ProducerHasNoResult, ReadByHeavyStep, Refusal, Refused,
+    ReleaseRefused, UnknownAddress, UnknownResult,
+)
 from feedbax.contracts.request_refs import BestRank, InputMember, ProductRef
 from feedbax.contracts.result_keeping import StudioKeptResults, StudioPlannedOutput, StudioResultOutput
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch, StudioProjectPatchBatch
 from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document
 from feedbax.contracts.stored_regions import StoredRegionResolver
+from feedbax.dataset import Dataset
+from feedbax.host.held_outputs import HELD_DIRECTORY
 from feedbax.jobs import JobService, run_label
 from feedbax.job_status import host_absent
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.dataset import dataset_member, open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.outputs import HostFacts, read_result
 from feedbax.persistence.receipt_summaries import ReceiptSummaries
@@ -740,6 +748,43 @@ class ResultKeeping:
                     ))
             found.append(ResultOutputs(key, node.request_id, tuple(outputs)))
         return plan, found
+
+    @contextmanager
+    def open_output(
+        self, project_id: str, key: RunKey | ElementKey, role: str, name: str, *, address: str,
+    ) -> Iterator[Dataset]:
+        """The values of output ``role``/``name`` of the current result of ``key``, from the Store, or from the Host
+        when the Store does not keep it. Makes nothing: an output that is neither kept nor held is refused as
+        `output_not_kept`, and one that is not a dataset as an unknown address (``address`` is the text that named it)."""
+        run = key.run if isinstance(key, ElementKey) else key
+        revision = self.folders.read_authored_snapshot(project_id, revision=None).revision
+        settled = self.folders.read_plan(project_id, revision=revision, steps={(run.variant, run.step)})
+        node = settled.plan.light_request(key) if isinstance(key, ElementKey) else settled.plan.row(key)
+        assert isinstance(node, PlannedElement | PlannedRun)
+        request, output = node.request_id, f"{role}/{name}"
+        store = ImmutableArtifactBlobProvider(settled.store_path)
+        view = SuccessView(store)
+        if (ref := view.authored_ref(request)) is None:
+            raise Refused(ProducerHasNoResult(producer=request))
+        item = read_result(view, ref, self._host_facts(settled.project_id, settled.store_path, {request: ref})).item(role, name)
+        if item is None:
+            raise Refused(NoSuchOutput(producer=request, output=output))
+        if item.state == "not_kept":
+            raise Refused(OutputNotKept(producer=request, outputs=(output,)))
+        try:
+            member = dataset_member(item.product)
+        except ValueError as error:
+            raise Refused(UnknownAddress(detail=f"{output} is not a dataset.", at=Place(path=address))) from error
+        if item.state == "held":
+            store = ImmutableArtifactBlobProvider(self.jobs.host.root / HELD_DIRECTORY)
+        with ExitStack() as opened:
+            try:
+                dataset = opened.enter_context(open_stored_dataset(store, member))
+            except FileNotFoundError as error:
+                if item.state == "held":
+                    raise Refused(OutputNotKept(producer=request, outputs=(output,))) from error
+                raise Refused(OutputUnreadable(producer=request, output=output)) from error
+            yield dataset
 
     def _host_facts(self, project: str, store: Path, current: Mapping[str, object]) -> HostFacts | None:
         """What the Host holds of the requests ``current``, or None with no Host running."""

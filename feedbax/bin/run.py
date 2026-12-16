@@ -27,14 +27,14 @@ def select_runs(plan, selectors: Sequence[str]) -> tuple[list, set[str]]:
             raise Refused(UnknownRun(detail=str(error), at=Place(path=selector))) from error
         matches = [
             key for key in keys
-            if address.card is None and key.step == address.name
+            if address.path == (key.step,)
             and (address.row is None or key.row == address.row)
             and selects(address.labels, row_names(rows[key].axis_keys, rows[key].coordinates))
         ]
-        if not matches and address.card is None and any(
-            problem.step == address.name for problem in plan.diagnostics
+        if not matches and len(address.path) == 1 and any(
+            problem.step == address.path[0] for problem in plan.diagnostics
         ):
-            refused_steps.add(address.name)
+            refused_steps.add(address.path[0])
             continue
         if not matches:
             raise Refused(UnknownRun(detail=f"No runnable saved rows match {selector!r}.", at=Place(path=selector)))

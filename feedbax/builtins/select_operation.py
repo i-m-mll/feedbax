@@ -7,10 +7,10 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from feedbax.analysis.operation_inputs import OperationParametersInvalid, dataset_port
-from feedbax.analysis.operations import DatasetOutput, operation
+from feedbax.analysis.operations import DatasetOutput, Restriction, operation
 from feedbax.contracts.base import StrictModel, ValidationFailure
 from feedbax.contracts.dataset import CoordinateScalar, FieldDescriptor, Name
-from feedbax.contracts.operation import DatasetInputPort, DatasetPort, DependentDatasetSelector, with_coordinate_value_labels
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort, DependentDatasetSelector, ReadsAcross, with_coordinate_value_labels
 from feedbax.dataset import Dataset, Variable
 
 
@@ -54,7 +54,7 @@ class SelectParameters(StrictModel):
 
 
 _INPUT = DatasetInputPort(
-    label="Dataset", schema_ids="any", replicates="all",
+    label="Dataset", schema_ids="any", reads_across=ReadsAcross(settings=("dimension",)),
     selectors={
         "dimension": "dimension",
         "selection.range.coordinate": DependentDatasetSelector(setting="dimension", selector="coordinate"),
@@ -180,7 +180,7 @@ def _select_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -> Da
 def select(
     dataset: Annotated[Dataset, _INPUT],
     params: SelectParameters,
-) -> Annotated[Dataset, DatasetOutput("dataset", None, label="Selected dataset", carries="dataset", resolve=_select_port)]:
+) -> Annotated[Dataset, DatasetOutput("dataset", Restriction(), label="Selected dataset", carries="dataset", resolve=_select_port)]:
     """Keep the matching members in input order, with every field of the dataset."""
     descriptor = dataset.descriptor
     dimension, selection = params.dimension, params.selection
