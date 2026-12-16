@@ -2149,6 +2149,16 @@ class ProjectFolder:
             self.locations.named(project_id), revision=revision, declaration=declaration, exact=exact,
         )
 
+    def opened_with_store(self, project_id: str, store: Path) -> Path | None:
+        """The folder of ``project_id``, if this process has opened it and the Store it names now is ``store``."""
+        if (location := self.locations.opened(project_id)) is None:
+            return None
+        try:
+            text = self._read_authored_snapshot(location, revision=None, declaration=None)
+        except (OSError, ValueError, Refused):
+            return None
+        return text.root if text.store_path == store else None
+
     def _read_authored_snapshot(
         self, location: ProjectFolderLocation, *, revision: str | None, declaration: str | None, exact: bool = False,
     ) -> TextProject:

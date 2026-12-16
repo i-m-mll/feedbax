@@ -87,7 +87,7 @@ from feedbax.contracts.refusal import (
 from feedbax.jobs import JobService, stream_events
 from feedbax.web.api.projects import _project_response
 from feedbax.web.reads import StudioRoute, read
-from feedbax.web.services.job_activity import HostEvent, JobActivity, studio_cursor
+from feedbax.web.services.job_activity import EarlierRows, HostEvent, JobActivity, studio_cursor
 from feedbax.web.services.plan_step_events import PlanStepEvent
 from feedbax.web.services.project_plan import (
     MACHINES, VenuesMoved, admit_run_selection, saved_step_guards,
@@ -594,8 +594,9 @@ def saved_evaluation_objective(
 @router.get("/jobs")
 @read
 def list_jobs(request: Request, project: str | None = None, machines: bool = False) -> StudioJobSnapshot:
-    """The Activity of this Mac, and with ``machines`` that of the machines, which a window asks for only while it
-    shows them."""
+    """The Activity of this Mac: at first the jobs that have not ended and the ended ones not yet seen, with the count
+    of the rest, which follow as ``earlier_jobs`` events; and with ``machines`` that of the machines, which a window
+    asks for only while it shows them."""
     snapshot = _activity(request).snapshot(project=project)
     remote = request.app.state.remote_runs if machines else None
     return remote.snapshot(snapshot, project=project) if remote is not None else snapshot
@@ -851,9 +852,9 @@ async def job_events(
 ) -> StreamingResponse:
     """The backend's journal after ``after`` (or the browser's ``Last-Event-ID``), one frame per append with the
     backend's cursor as its id, with no end: job events of the named projects (and every Activity row on a machine
-    stream), and the steps and authored files of the named folders. With ``machines``, which a window asks for only
-    while it shows what reads the machines, the stream follows their state while it lasts: a ``machines_changed``
-    frame for each move, and the named projects' events of each venue. A cursor the journal cannot answer from gets
+    stream), the earlier jobs a snapshot counts (``earlier_jobs``), and the steps and authored files of the named
+    folders. With ``machines``, which a window asks for only while it shows what reads the machines, the stream follows
+    their state while it lasts: a ``machines_changed`` frame for each move, and the named projects' events of each venue. A cursor the journal cannot answer from gets
     one ``read_again`` frame and the stream ends; the window reads again and opens at that read's cursor.
 
     A connection that names only folders sends no job events.
@@ -877,6 +878,7 @@ async def job_events(
             cursor = start
             wait = 0.0
             appends: asyncio.Future | None = None
+            waiting: asyncio.Future | None = None
             try:
                 while True:
                     if appends is None:
@@ -927,6 +929,13 @@ async def job_events(
                                 for event in stream_events((value.entry,), projects=projects, machine=machine):
                                     yield f"id: {_frame_id(append.cursor)}\ndata: {event.model_dump_json()}\n\n"
                                     sent = append.cursor
+                            elif isinstance(value, EarlierRows):
+                                if follows_jobs:
+                                    rows = value.sent(projects if projects and not machine else None)
+                                    if remote is not None and rows.jobs:
+                                        rows = await run_in_threadpool(remote.earlier, rows)
+                                    yield f"id: {_frame_id(append.cursor)}\nevent: earlier_jobs\ndata: {rows.model_dump_json()}\n\n"
+                                    sent = append.cursor
                             elif isinstance(value, StudioProjectDocumentsChanged | StudioProjectReadAgain):
                                 if value.project_id in folders:
                                     yield folder_event(value, append.cursor)
@@ -938,8 +947,9 @@ async def job_events(
                     if sent != cursor or not answer.appends:
                         yield _watermark_event("heartbeat", cursor)
             finally:
-                if appends is not None:
-                    appends.cancel()
+                for pending in (appends, waiting):
+                    if pending is not None:
+                        pending.cancel()
 
     return StreamingResponse(
         journal_frames(),

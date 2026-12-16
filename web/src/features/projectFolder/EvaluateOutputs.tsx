@@ -19,7 +19,7 @@ export function outputName(output: Pick<StudioPlannedOutput, 'label'>) {
 export function usePlannedOutputs(project: string, revision: string | undefined, variant: string | null, step: string | undefined) {
   const read = useQuery({
     queryKey: ['planned-outputs', project, revision, variant, step],
-    queryFn: () => plannedOutputs(project, { revision: revision!, variant: variant!, step: step! }),
+    queryFn: ({ signal }) => plannedOutputs(project, { revision: revision!, variant: variant!, step: step! }, signal),
     enabled: !!revision && !!variant && !!step, staleTime: Infinity,
     // An edit's new revision keeps the step's outputs on screen until they are read again.
     placeholderData: (previous, query) => query?.queryKey[3] === variant && query.queryKey[4] === step ? previous : undefined,
@@ -82,7 +82,7 @@ export function ResultOutputs({ project, run, request, labels, stepLabel }: {
 }) {
   const read = useQuery({
     queryKey: ['result-outputs', project, run.variant, run.step, run.row, request],
-    queryFn: () => resultOutputs(project, { key: run }),
+    queryFn: ({ signal }) => resultOutputs(project, { key: run }, signal),
   });
   const named = new Map(labels.map((output) => [output.name, output]));
   const data = read.data;

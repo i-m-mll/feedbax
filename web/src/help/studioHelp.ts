@@ -26,10 +26,10 @@ function notify() {
 }
 
 /** Reads the loaded packages' help from the Service. */
-export async function loadStudioHelp() {
+export async function loadStudioHelp(signal: AbortSignal) {
   const path = '/api/help';
   try {
-    service = parseContract('StudioHelp', await requestJson(path));
+    service = parseContract('StudioHelp', await requestJson(path, { signal }));
   } catch (error) {
     throw asApiRequestError(error, path);
   }
@@ -63,8 +63,14 @@ export function helpAttributes(id: HelpId | undefined) {
 /** The shell's tooltips, with the help line while the Help setting is on. */
 export function installStudioTooltips() {
   const remove = installTooltips(document, { help: (id) => helpShown() ? studioHelpText(id) : undefined });
-  void loadStudioHelp().catch((error: unknown) => console.error('Studio help could not be read', error));
-  return remove;
+  const reading = new AbortController();
+  void loadStudioHelp(reading.signal).catch((error: unknown) => {
+    if (!reading.signal.aborted) console.error('Studio help could not be read', error);
+  });
+  return () => {
+    reading.abort();
+    remove();
+  };
 }
 
 export function subscribeStudioHelp(listener: () => void) {
@@ -81,7 +87,7 @@ export async function saveStudioHelp(id: HelpId, text: string) {
   const path = '/api/help/pending';
   try {
     service = parseContract('StudioHelp', await requestJson(path, {
-      method: 'PUT', body: sentBody('StudioHelpEdit', { id, text }, path, 'PUT'),
+      method: 'PUT', writes: true, body: sentBody('StudioHelpEdit', { id, text }, path, 'PUT'),
     }));
   } catch (error) {
     throw asApiRequestError(error, path);

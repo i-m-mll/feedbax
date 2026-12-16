@@ -31,7 +31,7 @@ from feedbax.contracts.execution_target import (
 from feedbax.contracts.request_refs import RequestId, RequestKind
 from feedbax.contracts.jobs import (
     JobStatus, RemoteMachine, RemoteOpening, RemoteOpeningRow, RemoteQuoteRequest, RemoteRunsState,
-    StopMode, StudioActivityJob, StudioJobEvent, StudioJobEventHistory, StudioJobSnapshot, StudioJobStopItem,
+    StopMode, StudioActivityJob, StudioJobEvent, StudioJobEventHistory, StudioEarlierJobs, StudioJobSnapshot, StudioJobStopItem,
     StudioMachineQuote, StudioMachineQuoteRow, StudioRemoteSession, StudioSavedMachineQuoteRequest, StudioVenueCursor,
     StudioSavedTrainKey, StudioSpending, StudioSpendingChange, StudioVenueStream,
     RunPodAccountCandidate, RunPodAccountOutcome, RunPodAccountProblem, RunPodConnectMethod, RunPodEmailCode,
@@ -277,16 +277,21 @@ def remote_snapshot(
     for item in held:
         if project is None or item.project == project:
             jobs[str(item.attempt["id"])] = held_activity(item.attempt, item.store)
-    for attempt in remote_continued(state):
-        if (job := jobs.get(attempt)) is not None and job.can_resume:
-            jobs[attempt] = job.model_copy(update={
-                "can_resume": False, "allowed_actions": [action for action in job.allowed_actions if action != "resume"],
-            })
     return local.model_copy(update={
-        "jobs": list(jobs.values()), "sessions": machines, "remote_version": state.version,
+        "jobs": without_continued_resume(state, jobs.values()), "sessions": machines, "remote_version": state.version,
         "machine_catalog_version": state.catalog_version, "venue_cursors": list(state.cursors),
         "spending": state.spending, "runpod": state.runpod,
     })
+
+
+def without_continued_resume(state: RemoteRunsState, jobs: Iterable[StudioActivityJob]) -> list[StudioActivityJob]:
+    """``jobs``, with no Resume on one that a machine continues."""
+    continued = remote_continued(state)
+    return [
+        job.model_copy(update={
+            "can_resume": False, "allowed_actions": [action for action in job.allowed_actions if action != "resume"],
+        }) if job.can_resume and job.job_id in continued else job for job in jobs
+    ]
 
 
 def _admitted_over(attempt: Mapping[str, Any] | None) -> ContentObjectRef | None:
@@ -1584,6 +1589,10 @@ class ProjectRemoteRuns:
             ) for item in self._held(*at)
         )
         return remote_snapshot(state, held, local, project=project, now_ms=time_ns() // 1_000_000)
+
+    def earlier(self, rows: StudioEarlierJobs) -> StudioEarlierJobs:
+        """``rows`` as ``snapshot`` gives them to a window that shows the machines."""
+        return rows.model_copy(update={"jobs": without_continued_resume(self._read(), rows.jobs)})
 
     def plan_facts(
         self, reviewed: SettledProjectPlan,

@@ -186,11 +186,11 @@ export function useProjectDocuments({ editor, documents: shown, stepId, run, sco
   async function load(model: string, archive: File) {
     setUnfit(undefined);
     try {
-      const outcome = await editor.publishingCommand(studioAccessibleName('load', studioName('loaded_model')), async (before, signal) => {
+      const outcome = await editor.publishingCommand(studioAccessibleName('load', studioName('loaded_model')), async (before) => {
         const { id: name, label } = await editor.nameMember({
           kind: 'document', schema_id: loadedModelDocumentSchemaId, label: archive.name.replace(/\.[^.]*$/, '') || undefined,
         }, before.revision);
-        const result = await importLoadedModel(projectId, { revision: before.revision, name, label, model }, archive, signal);
+        const result = await importLoadedModel(projectId, { revision: before.revision, name, label, model }, archive);
         return { outcome: result, members: result.status === 'imported' ? result.members : undefined };
       });
       if (outcome.status === 'imported') onLoaded?.(outcome.document);

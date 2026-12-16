@@ -2,7 +2,8 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it } from 'vitest';
-import type { StoredFigureDocument, StoredPointsLayer, StudioFigureBinding, StudioFigurePort } from '@/generated/studioContracts';
+import type { StoredFigureDocument, StoredPointsLayer, StudioFigureBinding } from '@/generated/studioContracts';
+import type { FigurePort } from '@/api/analyzeCatalog';
 import { FigureLayers, figureEdits, type FigureEdit } from './FigureLayers';
 import { heldBindings, heldPartNames, type BindingStatus } from './figureNames';
 import { studioName } from '@/components/activity/studioVocabulary';
@@ -35,7 +36,7 @@ it('removes a layer by its key, and writes the order only when kept layers move'
  * Two members stacked along a dimension of another name, in an order their keys do not sort in, with an axis of two
  * values that the Service offers by its value as a position and by its ids as a group.
  */
-const stacked: StudioFigurePort = {
+const stacked: FigurePort = {
   fields: {
     position: { dims: ['stack', 'xy', 'step'], label: 'Hand position' },
     member: { dims: ['stack'], label: 'Member', stack_kind: 'member' },

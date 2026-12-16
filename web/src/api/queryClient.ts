@@ -11,7 +11,7 @@ onlineManager.setEventListener((setOnline) => {
 });
 
 export function createStudioQueryClient() {
-  return new QueryClient({
+  const queries = new QueryClient({
     defaultOptions: {
       queries: {
         retry: (_count, error) => isUnanswered(error),
@@ -20,6 +20,13 @@ export function createStudioQueryClient() {
       mutations: { networkMode: 'always', retry: false },
     },
   });
+  // A query aborts its read when its last observer leaves. One that stays with its query disabled shows the read no more.
+  queries.getQueryCache().subscribe((event) => {
+    if (event.type !== 'observerOptionsUpdated') return;
+    const { query } = event;
+    if (query.state.fetchStatus !== 'idle' && !query.isActive()) void query.cancel({ revert: true });
+  });
+  return queries;
 }
 
 /** The data most recently read by a query under `prefix` that `matches`, drawn while a newer revision's read is pending. */

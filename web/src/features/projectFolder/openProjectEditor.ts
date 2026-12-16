@@ -9,12 +9,12 @@ import type { PresentationDocument, StudioProjectOpened } from '@/generated/stud
 import { watchProjectFolder } from '@/jobs/watchProjectFolder';
 import { ProjectEditController } from './projectEditController';
 
-export async function openProjectEditor(projectId: string, signal?: AbortSignal) {
+export async function openProjectEditor(projectId: string, signal: AbortSignal) {
   return bindProjectEditor(await openProjectFolder(projectId, signal), signal);
 }
 
-export async function newProjectEditor(name: string, signal?: AbortSignal) {
-  const created = await createProjectFolder({ name }, signal);
+export async function newProjectEditor(name: string, signal: AbortSignal) {
+  const created = await createProjectFolder({ name });
   return openProjectEditor(created.snapshot.project_id, signal);
 }
 
@@ -80,13 +80,13 @@ export function bindProjectEditor(initial: StudioProjectOpened, signal?: AbortSi
   return {
     editor,
     close,
-    async savePresentation(presentation: PresentationDocument, writeSignal?: AbortSignal) {
+    async savePresentation(presentation: PresentationDocument) {
       if (closed) throw new Error('The project editor is closed.');
       const { saved, outside } = editor.getSnapshot();
       const result = await writeProjectPresentation(projectId, {
         revision: (outside ?? saved).presentation_revision,
         presentation,
-      }, writeSignal);
+      });
       void editor.presentationSaved(result).catch(() => {});
       return result;
     },

@@ -34,7 +34,7 @@ from feedbax.contracts.document_kinds import document_kinds
 from feedbax.contracts.step_kinds import STEP_KINDS
 from feedbax.contracts.graph import ComponentSpec, GraphMetadata, StudioValueSpec
 from feedbax.contracts.jobs import (
-    GPU_COMPUTE_SLOTS, StudioEventWatermark, StudioMachinesChanged, StudioPlanCheckFailed, StudioPlanStepChecked,
+    GPU_COMPUTE_SLOTS, StudioEarlierJobs, StudioEventWatermark, StudioMachinesChanged, StudioPlanCheckFailed, StudioPlanStepChecked,
     StudioTrainMetricInterval,
 )
 from feedbax.contracts.expression_registry import FunctionInfo
@@ -79,7 +79,7 @@ HAND_WRITTEN = frozenset({"JsonValue"})
 # body, every declared refusal, authored documents the page reads from files, the rules process's records, and the
 # specs the refinement helpers below name.
 ROOT_MODELS: tuple[type[BaseModel], ...] = (
-    StudioEventWatermark, StudioMachinesChanged, StudioPlanCheckFailed, StudioPlanStepChecked,
+    StudioEarlierJobs, StudioEventWatermark, StudioMachinesChanged, StudioPlanCheckFailed, StudioPlanStepChecked,
     StudioProjectDocumentsChanged, StudioProjectReadAgain, StudioProjectRevision, StudioTrainMetricInterval, StudioFieldView, TrialRecord,
     AnalysisDocument, SetDocument, SetInterventionKey, ReportDocument, LoadedModelDocument, FigureProduct,
     TableContent, TableProduct, FieldTextResult, FunctionInfo, StudioRemovedName,

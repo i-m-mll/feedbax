@@ -50,12 +50,13 @@ function document(project = 'reaches', data = snapshot()) {
 /** The open read's reply: the document and the backend's cursor before the read. */
 const opened = (project = 'reaches', data = snapshot()) => ({ ...document(project, data), cursor: { instance: 'backend', position: 3 } });
 
+const { signal } = new AbortController();
+
 describe('Studio project folder HTTP contracts', () => {
   it('keeps authored aliases, omissions and JSON keys through a validated read', async () => {
     const response = opened();
     const fetch = vi.fn().mockResolvedValue(Response.json(response));
     vi.stubGlobal('fetch', fetch);
-    const signal = new AbortController().signal;
 
     const { snapshot: read } = await openProjectFolder('reaches', signal);
     expect(read.project.steps?.train.sweep?.rows?.reference?.from).toBe('baseline');
@@ -79,15 +80,15 @@ describe('Studio project folder HTTP contracts', () => {
     expect(fetch).toHaveBeenNthCalledWith(1, '/api/projects', expect.objectContaining({
       method: 'POST', body: JSON.stringify({ name: 'reaches' }),
     }));
-    await expect(openProjectFolder('reaches')).resolves.toEqual(distinct);
-    await expect(readProjectFolder('reaches')).rejects.toMatchObject({ kind: 'response' });
+    await expect(openProjectFolder('reaches', signal)).resolves.toEqual(distinct);
+    await expect(readProjectFolder('reaches', signal)).rejects.toMatchObject({ kind: 'response' });
   });
 
   it('answers a read of revisions the Service no longer holds with their addresses, not a project conflict', async () => {
     const address = { kind: 'document' as const, id: 'model' };
     const unavailable = { code: 'file_revision_unavailable', addresses: [address] };
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ refusals: [unavailable] }, { status: 422 })));
-    await expect(readProjectFiles('reaches', { files: [{ address, revision }] })).resolves.toEqual(unavailable);
+    await expect(readProjectFiles('reaches', { files: [{ address, revision }] }, signal)).resolves.toEqual(unavailable);
   });
 
   it('rejects an unvalidated write operation before sending it', async () => {
@@ -112,7 +113,7 @@ describe('Studio project folder HTTP contracts', () => {
       .mockResolvedValueOnce(Response.json({ refusals }, { status: 409 }));
     vi.stubGlobal('fetch', fetch);
 
-    await expect(openProjectFolder('reaches')).rejects.toMatchObject({ kind: 'response' });
+    await expect(openProjectFolder('reaches', signal)).rejects.toMatchObject({ kind: 'response' });
     await expect(writeProjectPresentation('reaches', {
       revision: presentationRevision,
       presentation: { groups: [{ name: 'Calibration', collapsed: true }] },
