@@ -19,10 +19,11 @@ from pydantic import TypeAdapter
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import LightOrigins
 from feedbax.contracts.execution_target import attempt_target
+from feedbax.contracts.outputs import Custody, custody
 from feedbax.contracts.job_inputs import Edge, Pinned, subject_binding
 from feedbax.persistence.checkpoint_selection import CheckpointSelection
 from feedbax.persistence.outputs import HostFacts, launch_checkpoint, read_result, unmade
-from feedbax.host.bindings import readers
+from feedbax.host.bindings import read_items, readers
 from feedbax.host.job_requests import JOB, produces_of, sole_request
 from feedbax.host.live_evaluate import PLACEMENT_EVENT
 from feedbax.contracts.jobs import ExplicitRunRequired, RunNotConfirmed, host_defect, job_failed
@@ -211,11 +212,13 @@ class DeferredAdmissions:
                     self._settle_on_demand(row, SuccessView(store))
 
     def _released(self, row: sqlite3.Row, published: PublishedSuccess, view: SuccessView) -> bool:
-        """Whether the reserved result lacks an output the reservation's run makes, which are what its step keeps and
-        what its readers name: one the Store does not keep and the Host does not hold, or one it does not state."""
-        # The whole of `produces`, not the items the queued readers name: `job_reads` states which request a job
-        # reads, not which of its items, so the Host cannot ask the per-item question here ([issue:ac1bcff]).
+        """Whether the reserved result lacks an output that its step keeps or that a job that may still run reads of
+        it (`read_items`): one the Store does not keep and the Host does not hold, or one it does not state."""
         produces = produces_of(json.loads(row["launch"])["payload"], sole_request(row))
+        if (read := read_items(self.db, row["store_id"], sole_request(row))) is not None:
+            produces = {
+                name: value for name, value in produces.items() if custody(produces, name) is not Custody.NOT_KEPT
+            } | {name: Custody.NOT_KEPT.stored for name in read if custody(produces, name) is Custody.NOT_KEPT}
         held = HostFacts(scratch=frozenset(digest for (digest,) in self.db.execute(
             "SELECT sha256 FROM held_outputs WHERE store_id=? AND request=?", (row["store_id"], sole_request(row)),
         )))

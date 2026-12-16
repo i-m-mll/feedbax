@@ -1041,7 +1041,8 @@ def _step_19(db: sqlite3.Connection) -> None:
     now writes; record the digest of each delivery's bound inputs; and state what each job answers in `job_requests`,
     each the attempt its job's id names, with the receipt its job's outcome named as that request's outcome and only
     there; name in each edge the one request of its parent, and in each blocked job's failure the request it waited
-    for; and state each light launch's request and what computes it as the one operation of its launch."""
+    for; state each light launch's request and what computes it as the one operation of its launch; and give
+    `job_reads` the items a job reads of each request, which a job admitted before states as all of them."""
     (deleted,) = db.execute("SELECT count(*) FROM jobs WHERE before_conversion").fetchone()
     run_script(db, _STEP_19_BEFORE_CONVERSION)
     failures = db.execute(
@@ -1063,6 +1064,8 @@ def _step_19(db: sqlite3.Connection) -> None:
     if orphaned:
         raise ValueError(f"{orphaned} edges name a job the Host does not hold, whose request no edge can name.")
     run_script(db, _STEP_19_JOB_REQUESTS)
+    # What a job reads of each request is stated from its admission on; an earlier job reads all of it.
+    db.execute("ALTER TABLE job_reads ADD COLUMN items TEXT")
     light = db.execute(
         "SELECT id, launch FROM jobs WHERE json_extract(launch, '$.warm_entrypoint') = ?", (LIGHT_ENTRYPOINT,),
     ).fetchall()

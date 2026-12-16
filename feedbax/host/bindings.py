@@ -10,7 +10,7 @@ the newest attempt of each reader that ended without success.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 import json
 import sqlite3
 from typing import Any
@@ -18,7 +18,7 @@ from typing import Any
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import RequestObject
 from feedbax.contracts.job_bindings import JobBinding
-from feedbax.contracts.job_inputs import EdgeRow, JobInputs, decode, kind_of
+from feedbax.contracts.job_inputs import EdgeRow, Excluded, JobInputs, Pinned, decode, kind_of
 from feedbax.host.job_requests import operation_of, requests_column, sole_request
 from feedbax.host.protocol import LIGHT_ENTRYPOINT
 
@@ -38,13 +38,43 @@ def readers(request: str, reader: str = "reader") -> str:
     )
 
 
-def record_reads(db: sqlite3.Connection, job: str, request: str, launch: dict[str, Any]) -> None:
+def record_reads(
+    db: sqlite3.Connection, job: str, request: str, launch: dict[str, Any], edges: Sequence[Mapping[str, Any]] = (),
+) -> None:
     """Write the requests whose results the job ``job`` names (`JobInputs.named`) into `job_reads`, once its edges are
-    written."""
+    written, each with the items the job reads of it: the union of those its submitted ``edges`` to the request name,
+    or null for all of them when one of its reads of the request names none or is not on an edge."""
+    decoded = inputs(db, job, request, launch)
+    named: dict[str, frozenset[str] | None] = {
+        item.producer: None for item in decoded.all() if isinstance(item, Pinned | Excluded)
+    }
+    for edge in edges:
+        producer = edge.get("request")
+        if producer is None or (before := named.get(producer, frozenset())) is None:
+            continue
+        stated = edge.get("items")
+        named[producer] = None if stated is None else before | frozenset(stated)
     db.executemany(
-        "INSERT INTO job_reads(job, request, store_id) SELECT ?, ?, store_id FROM jobs WHERE id = ?",
-        [(job, read, job) for read in sorted(inputs(db, job, request, launch).named)],
+        "INSERT INTO job_reads(job, request, store_id, items) SELECT ?, ?, store_id, ? FROM jobs WHERE id = ?",
+        [
+            (job, read, json.dumps(sorted(items)) if (items := named.get(read)) is not None else None, job)
+            for read in sorted(decoded.named)
+        ],
     )
+
+
+def read_items(db: sqlite3.Connection, store_id: str | None, request: str) -> frozenset[str] | None:
+    """The items of ``request`` that the jobs that may still run read, in the Store ``store_id``: the union of what
+    each names, or None when one reads all of them."""
+    named: set[str] = set()
+    for (items,) in db.execute(
+        "SELECT job_reads.items FROM job_reads INDEXED BY job_reads_by_request WHERE request = ? AND store_id IS ?",
+        (request, store_id),
+    ):
+        if items is None:
+            return None
+        named.update(json.loads(items))
+    return frozenset(named)
 
 
 def forget_reads(db: sqlite3.Connection, job: str) -> None:
