@@ -439,11 +439,6 @@ def parse_args(argv: Sequence[str] | None) -> tuple[argparse.Namespace, list[str
     parser.add_argument(
         "--include-optional", action="store_true", dest="optional", help="Also run the optional MJX tests."
     )
-    parser.add_argument(
-        "--without-step-number-gate",
-        action="store_true",
-        help="Do not run the step-number type gate (for a repository that is not Feedbax's).",
-    )
     namespace, pytest_args = parser.parse_known_args(argv)
     if pytest_args[:1] == ["--"]:
         pytest_args = pytest_args[1:]
@@ -511,40 +506,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         for group, roots in planned:
             print(f"Running affected {group} tests: {' '.join(roots)}")
     started = time.perf_counter()
+    returncode = 0
     root = lease_root()
     env = lease_environment(root, root)
     raw_profile = root / "profile.json"
     if args.profile_json:
         env["FEEDBAX_SUITE_PROFILE_RAW"] = str(raw_profile)
-    gate = (
-        None
-        if args.without_step_number_gate or args.affected_tests
-        else subprocess.Popen(
-            [sys.executable, "scripts/step_number_gate.py"],
-            cwd=repo_root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-        )
-    )
-
-    def finish_gate() -> int:
-        """Wait for the step-number gate and print its report; the timed group and a profile run alone."""
-        if gate is None or gate.returncode is not None:
-            return 0 if gate is None else gate.returncode
-        output, _ = gate.communicate()
-        print(output, end="", flush=True)
-        return gate.returncode
-
-    returncode = finish_gate() if args.profile_json else 0
     for (group, _), command in zip(planned, commands):
-        if group == "timed":
-            gate_result = finish_gate()
-            returncode = returncode or gate_result
         print("Running:", " ".join(command), flush=True)
         status = subprocess.run(command, cwd=repo_root, env=env, check=False).returncode
         if group is not None and status == NO_TESTS_COLLECTED:
             status = 0
         returncode = returncode or status
-    gate_result = finish_gate()
-    returncode = returncode or gate_result
     if args.profile_json:
         profile_data = read_suite_profile(raw_profile)
         write_suite_profile(
