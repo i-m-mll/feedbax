@@ -34,7 +34,7 @@ it('keeps a joined request for the runs still shown, and aborts it when none is'
   third.abort();
   expect(requests[0].signal.aborted).toBe(false);
   requests[0].answer();
-  await expect(kept).resolves.toMatchObject({ key: key('second') });
+  await expect(kept).resolves.toMatchObject({ run: { key: key('second') } });
   await expect(left).rejects.toBe(first.signal.reason);
   await last;
 

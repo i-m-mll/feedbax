@@ -1,13 +1,13 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { useQueries } from '@tanstack/react-query';
 import { fetchRunDetails } from '@/api/jobs';
-import type { StudioRunDetail, StudioSavedTrainKey } from '@/generated/studioContracts';
+import type { StudioSavedTrainKey } from '@/generated/studioContracts';
 import { ofShare, savedRunId, sharesOf } from './planShares';
-import { resultsRead, withRunDetails, type ShownEvaluationRow, type ShownPlan } from './shownPlan';
+import { resultsRead, withRunDetails, type RunDetail, type ShownEvaluationRow, type ShownPlan } from './shownPlan';
 
 interface Batch {
   readonly asked: { readonly key: StudioSavedTrainKey; readonly signal: AbortSignal }[];
-  readonly reply: Promise<ReadonlyMap<string, StudioRunDetail>>;
+  readonly reply: Promise<ReadonlyMap<string, RunDetail>>;
 }
 
 /** The reads of each project's revision asked since the last was sent, which are sent together as one. */
@@ -25,7 +25,7 @@ function allAborted(signals: readonly AbortSignal[]) {
  * The detail of the run `key`, until `signal` aborts. Reads asked together are one request, which carries those still
  * wanted when it is sent, and is aborted once none of them is.
  */
-export function readDetail(project: string, revision: string, key: StudioSavedTrainKey, signal: AbortSignal): Promise<StudioRunDetail> {
+export function readDetail(project: string, revision: string, key: StudioSavedTrainKey, signal: AbortSignal): Promise<RunDetail> {
   const id = JSON.stringify([project, revision]);
   let batch = batches.get(id);
   if (!batch) {
@@ -34,18 +34,18 @@ export function readDetail(project: string, revision: string, key: StudioSavedTr
       batches.delete(id);
       const wanted = asked.filter((read) => !read.signal.aborted);
       if (!wanted.length) return new Map();
-      const { runs } = await fetchRunDetails(project, { revision, keys: wanted.map((read) => read.key) },
+      const { runs, notices = [] } = await fetchRunDetails(project, { revision, keys: wanted.map((read) => read.key) },
         allAborted(wanted.map((read) => read.signal)));
-      return new Map(runs.map((run) => [savedRunId(run.key), run]));
+      return new Map(runs.map((run) => [savedRunId(run.key), { run, notices }]));
     });
     batches.set(id, batch = { asked, reply });
   }
   batch.asked.push({ key, signal });
   return batch.reply.then((runs) => {
     signal.throwIfAborted();
-    const run = runs.get(savedRunId(key));
-    if (!run) throw new Error(`The reply has no detail of run ${savedRunId(key)}.`);
-    return run;
+    const detail = runs.get(savedRunId(key));
+    if (!detail) throw new Error(`The reply has no detail of run ${savedRunId(key)}.`);
+    return detail;
   });
 }
 
@@ -117,7 +117,7 @@ export function useRunDetails(project: string, plan: ShownPlan | undefined) {
     queryFn: ({ signal }: { signal: AbortSignal }) => readDetail(project, revision!, key, signal),
     staleTime: Infinity,
   })) });
-  const kept = useRef(new Map<string, { readonly project: string; readonly results: string; readonly detail: StudioRunDetail }>());
+  const kept = useRef(new Map<string, { readonly project: string; readonly results: string; readonly detail: RunDetail }>());
   const read = reads.map(({ data }) => data);
   const version = reads.map(({ dataUpdatedAt }) => dataUpdatedAt).join();
   const details = useMemo(() => {
@@ -125,7 +125,7 @@ export function useRunDetails(project: string, plan: ShownPlan | undefined) {
       const detail = read[index];
       if (detail) kept.current.set(id, { project, results, detail });
     });
-    const held = new Map<string, StudioRunDetail>();
+    const held = new Map<string, RunDetail>();
     for (const [id, last] of kept.current) {
       if (last.project === project && last.results === detailed.get(id)?.results) held.set(id, last.detail);
     }

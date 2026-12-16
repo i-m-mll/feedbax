@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from functools import partial
+from functools import cached_property, partial
 from itertools import groupby
 from math import isfinite
 from typing import Any, NamedTuple, Protocol
@@ -226,6 +226,27 @@ class DocumentTask:
     conditions: tuple[_Field | None, ...]
     reads_model: bool = False
     paired_trial_ids: Mapping[str, str] | None = None
+
+    @cached_property
+    def field_literals(self) -> Mapping[tuple[str, ...], tuple[jax.Array, ...]]:
+        """The literals of every field with any, by the field's address: what `TaskParameters.fields` gives a draw so
+        that its numbers are arguments of the program and not constants of it."""
+        fields = (
+            *(field for _, field in self.variable_fields), *self.length_fields, *self.conditions,
+            *(signal.absent for signal in self.signals),
+            *(cell.field for signal in self.signals for cell in signal.cells),
+        )
+        found: dict[tuple[str, ...], _Field] = {}
+        for field in fields:
+            if field is None or not field.code.literals:
+                continue
+            kept = found.setdefault(field.address, field)
+            if kept is not field and not (
+                len(kept.code.literals) == len(field.code.literals)
+                and all(np.array_equal(a, b) for a, b in zip(kept.code.literals, field.code.literals))
+            ):
+                raise ValueError(f"Two fields at {field.address} have different literals.")
+        return {address: field.code.parameters for address, field in found.items()}
 
     def init(self, parameters, run_key, trial_key, *, entry_key=None):
         values = {}

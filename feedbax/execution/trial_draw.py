@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Hashable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from typing import Protocol
 
@@ -31,7 +31,7 @@ from feedbax.execution.trial_resolution import (
 )
 from feedbax.objectives.document import ObjectiveExecutor, ObjectiveUse, TermTrace, compile_objective
 from feedbax.runtime._graph_key_schedule import map_trial_samples, model_initialization_key, sample_training_trials
-from feedbax.tasks.document import TaskParameters, Trial, TrialSource
+from feedbax.tasks.document import DocumentTask, TaskParameters, Trial, TrialSource
 from feedbax.tasks.registry import PythonTaskRegistry
 
 _DTYPES = {ValueBase.BOOLEAN: jnp.bool_, ValueBase.INTEGER: jnp.int32, ValueBase.REAL: jnp.float32}
@@ -39,7 +39,8 @@ _DTYPES = {ValueBase.BOOLEAN: jnp.bool_, ValueBase.INTEGER: jnp.int32, ValueBase
 
 class _TracedDraw(Protocol):
     def __call__(
-        self, key: jax.Array, model_key: jax.Array | None, rows: EvaluationTrials | None, *, count: int,
+        self, fields: Mapping[tuple[str, ...], tuple[jax.Array, ...]], key: jax.Array, model_key: jax.Array | None,
+        rows: EvaluationTrials | None, *, count: int,
     ) -> tuple[Trial, Mapping[str, TermTrace]]: ...
 
 
@@ -61,6 +62,9 @@ class TrialDraw:
     term_problems: Mapping[str, tuple[Problem, ...]]
     """The Problems of each reported term of the Objective."""
     _traced: _TracedDraw
+    fields: Mapping[tuple[str, ...], tuple[jax.Array, ...]] = field(default_factory=dict)
+    """The literals of the Task's fields by address, given to each call as arguments so that an edit to a number
+    changes no program. A Python Task has none."""
 
     def __call__(
         self, seed: int, count: int, trial_ids: tuple[str, ...] | None,
@@ -71,7 +75,7 @@ class TrialDraw:
         rows = None if trial_ids is None else evaluation_trials(self.task, key=key, trial_ids=trial_ids)
         model_key = model_initialization_key(seed) if self.task.reads_model else None
         try:
-            return jax.device_get(self._traced(key, model_key, rows, count=count))
+            return jax.device_get(self._traced(self.fields, key, model_key, rows, count=count))
         except _ModelRefused as refused:
             return refused.problems
 
@@ -145,8 +149,9 @@ def _trial_draw(
     functions: FunctionRegistry, anchors: Mapping, *, nominal: bool,
 ) -> TrialDraw:
     task = source.task
+    fields = task.field_literals if isinstance(task, DocumentTask) else {}
     if objective is None:
-        return TrialDraw(task, TrialPlacePlan(), {}, _traced_draw(task, execution, None, TrialPlacePlan(), {}))
+        return TrialDraw(task, TrialPlacePlan(), {}, _traced_draw(task, execution, None, TrialPlacePlan(), {}), fields)
     problems: list[Problem] = []
     scorer = compile_objective(
         objective, (*source.outputs, *task.interface.variables, *task.interface.signals), functions, task=task,
@@ -165,7 +170,9 @@ def _trial_draw(
         for output in scorer.names if output.level == Level.STEP and output in source.outputs
     }
     places = bind_trial_places(scorer, task, anchors, unobserved=frozenset(unobserved))
-    return TrialDraw(task, places, dict(term_problems), _traced_draw(task, execution, scorer, places, unobserved))
+    return TrialDraw(
+        task, places, dict(term_problems), _traced_draw(task, execution, scorer, places, unobserved), fields,
+    )
 
 
 def _traced_draw(
@@ -176,8 +183,8 @@ def _traced_draw(
     drawn."""
 
     @partial(jax.jit, static_argnames="count")
-    def draw_trials(key, model_key, rows, *, count):
-        parameters = TaskParameters()
+    def draw_trials(fields, key, model_key, rows, *, count):
+        parameters = TaskParameters(fields=fields)
         if rows is None:
             samples, keys = sample_training_trials(
                 lambda sample: (sample_trial(task, parameters, key, sample), sample), key, count,

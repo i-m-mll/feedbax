@@ -149,8 +149,8 @@ async function withDetails(request: APIRequestContext, projectPath: string, runs
   // A save between the two reads refuses the details as it would the runs; `trainPlan` reads both again.
   if (reply.status() === 409) throw new TrainRunsRefused(409, await reply.text());
   expect(reply.ok(), await reply.text()).toBe(true);
-  const { runs: details } = await reply.json() as StudioRunDetails;
-  const byRun = new Map(details.map((detail) => [JSON.stringify([detail.key.variant, detail.key.step, detail.key.row]), detail]));
+  const { runs: details, notices = [] } = await reply.json() as StudioRunDetails;
+  const byRun = new Map(details.map((run) => [JSON.stringify([run.key.variant, run.key.step, run.key.row]), { run, notices }]));
   return withRunDetails(runs, byRun) as DetailedTrainRuns;
 }
 

@@ -122,8 +122,9 @@ def _notices(session) -> list[dict]:
         "revision": revision, "keys": [{"variant": "default", "step": "analyze", "row": "default"}],
     })
     assert response.status_code == 200, response.text
-    (run,) = response.json()["runs"]
-    return run.get("notices", [])
+    reply = response.json()
+    (run,) = reply["runs"]
+    return [item | {"notice": reply["notices"][item["notice"]]} for item in run.get("notices", [])]
 
 
 def _keeping(session) -> ResultKeeping:
