@@ -95,3 +95,32 @@ it('reads older runs where the last read ended, keeps what it holds, and Dismiss
   expect(port.sent).toContainEqual({ type: 'seen', jobIds: ['old-1', 'old-2'] });
   delete snapshot.after;
 });
+
+// Catches: a Dismiss All Runs made elsewhere that leaves a listed run unseen, marks one still running or one of
+// another project than the one dismissed, or leaves older runs to read once every project's are seen.
+it('marks seen the ended runs a Dismiss All Runs covers, and no other', async () => {
+  const held = snapshot.jobs;
+  const line = (job_id: string, project_id: string, ended: boolean) =>
+    ({ ...job(ended ? 'failed' : 'running'), job_id, project_id, ended_at_ms: ended ? 2 : null });
+  snapshot.jobs = [line('a', 'training', true), line('b', 'other', true), line('c', 'training', false)];
+  snapshot.after = { ended_at_ms: 2, position: 10 };
+  function Shown() {
+    const { data } = useStudioJobs();
+    return <p data-testid="shown">{data && `${data.jobs.filter(({ seen }) => seen).map(({ job_id }) => job_id).join()} ${data.after?.position ?? '-'}`}</p>;
+  }
+  render(<QueryClientProvider client={new QueryClient()}>
+    <StudioJobsProvider projectId="training"><Shown /></StudioJobsProvider>
+  </QueryClientProvider>);
+  const deliver = (data: StudioJobMessage) => act(() => port.current!.onmessage?.({ data }));
+  const dismissedAll = (cursor: number, data: StudioJobEvent['data']): StudioJobEvent => ({
+    cursor, job_id: 'a', project_id: 'training', request_id: 'fit', kind: 'seen_all', data,
+  });
+  deliver({ type: 'attached' });
+  await waitFor(() => expect(screen.getByTestId('shown').textContent).toBe(' 10'));
+  deliver({ type: 'event', event: dismissedAll(6, { project: 'training' }), frame: at(6) });
+  await waitFor(() => expect(screen.getByTestId('shown').textContent).toBe('a 10'));
+  deliver({ type: 'event', event: dismissedAll(7, {}), frame: at(7) });
+  await waitFor(() => expect(screen.getByTestId('shown').textContent).toBe('a,b -'));
+  snapshot.jobs = held;
+  delete snapshot.after;
+});

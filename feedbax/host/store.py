@@ -2162,33 +2162,42 @@ class Store:
         }
 
     def see(self, job_ids: list[str]) -> list[str]:
-        """Mark seen each of the ended jobs ``job_ids`` not seen yet, which forgets what it read, each with a `seen`
-        event; the jobs marked."""
+        """Mark seen each of the ended jobs ``job_ids`` not seen yet, each with a `seen` event; the jobs marked."""
         now = time.time()
         with self.db:
-            marked = self.db.execute(
-                """UPDATE jobs SET seen_at_ms=? WHERE id IN (SELECT value FROM json_each(?))
-                   AND ended_at_ms IS NOT NULL AND seen_at_ms IS NULL RETURNING id, project""",
-                (int(now * 1000), dump(job_ids)),
-            ).fetchall()
+            marked = self._mark_seen("jobs", "id IN (SELECT value FROM json_each(?))", [dump(job_ids)], now)
             for row in marked:
-                forget_reads(self.db, row["id"])
                 self.append(row, "seen", {}, now)
-        if marked:
-            self.held.changed = True
         return [row["id"] for row in marked]
 
     def see_all(self, project: str | None) -> list[str]:
-        """Mark seen every ended job of ``project``, or of every project with none, that is not seen yet; the jobs
-        marked."""
-        index, scope, params = (
-            ("jobs_shown_everywhere", "", []) if project is None else ("jobs_shown", "project=? AND", [project])
+        """Mark seen every ended job of ``project``, or of every project with none, that is not seen yet, with one
+        `seen_all` event: every job of its scope that ended before it is seen. It is the event of the job last ended
+        of those marked, and states ``project`` when there is one. The jobs marked."""
+        now = time.time()
+        table, scope, params = (
+            ("jobs INDEXED BY jobs_shown_everywhere", "1", []) if project is None
+            else ("jobs INDEXED BY jobs_shown", "project=?", [project])
         )
-        ids = [job for (job,) in self.db.execute(
-            f"SELECT id FROM jobs INDEXED BY {index} WHERE {scope} seen_at_ms IS NULL AND ended_at_ms IS NOT NULL",
-            params,
-        )]
-        return self.see(ids) if ids else []
+        with self.db:
+            marked = self._mark_seen(table, scope, params, now)
+            if marked:
+                last = max(marked, key=lambda row: (row["ended_at_ms"], row["seq"]))
+                self.append(last, "seen_all", {} if project is None else {"project": project}, now)
+        return [row["id"] for row in marked]
+
+    def _mark_seen(self, table: str, where: str, params: list, now: float) -> list[sqlite3.Row]:
+        """Mark seen the ended jobs of ``table`` not seen yet that ``where`` selects, and forget what each read."""
+        marked = self.db.execute(
+            f"""UPDATE {table} SET seen_at_ms=? WHERE {where} AND ended_at_ms IS NOT NULL AND seen_at_ms IS NULL
+                RETURNING id, project, ended_at_ms, seq""",
+            [int(now * 1000), *params],
+        ).fetchall()
+        for row in marked:
+            forget_reads(self.db, row["id"])
+        if marked:
+            self.held.changed = True
+        return marked
 
     def events(self, after: HostCursor, projects: list[str], limit: int) -> dict:
         """The events after ``after`` of ``projects`` (all with none), at most ``limit`` and about 8 MiB of them, with

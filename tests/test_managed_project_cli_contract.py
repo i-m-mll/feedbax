@@ -886,7 +886,11 @@ def test_a_finished_job_is_dismissed_from_the_command_line(inline_host, tmp_path
     code, _, problems = call("jobs", "dismiss", item.job_id, "--project-dir", declaration, "--json")
     assert code == 2 and problems[0].code == "job_conflict"
     ended(inline_host, item.job_id)
-    assert call("jobs", "dismiss", "--all", "--project-dir", declaration) == (0, f"{item.job_id}\tdismissed\n", "")
+    other = projects / "other" / "other.feedbax"
+    save_project(other.parent, managed_train_project(batches=10), name="other")
+    assert call("jobs", "dismiss", "--all", "--project-dir", other) == (0, "", "")
+    code, out, _ = command(state, "jobs", "dismiss", "--all", cwd=tmp_path)
+    assert code == 0 and f"{item.job_id}\tdismissed" in out.splitlines()
     assert call("jobs", "dismiss", "--all", "--project-dir", declaration) == (0, "", "")
     code, out, _ = call("jobs", "dismiss", item.job_id, "--project-dir", declaration, "--json")
     assert code == 0 and StudioActivityJob.model_validate_json(out).seen

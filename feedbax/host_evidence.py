@@ -79,6 +79,9 @@ class _Evidence:
         full = set(snapshot.get("requests", read))
         jobs: dict[RequestId, list[str]] = {request: [] for request in full}
         for row in rows:
+            # Whether a run is seen is Activity's; no evidence reads it, and Dismiss All Runs changes it with one event
+            # that names no request.
+            row.pop("seen_at_ms", None)
             self.rows[row["id"]] = row
             if row["request"] in jobs:
                 jobs[row["request"]].append(row["id"])

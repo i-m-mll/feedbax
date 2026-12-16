@@ -1,5 +1,5 @@
-"""Dismiss a finished job, every finished job of a project, or a run whose machine opening failed, in the project's
-backend."""
+"""Dismiss a finished job, every finished job of a project or of every project, or a run whose machine opening failed,
+in the backend of the project it names."""
 
 from __future__ import annotations
 
@@ -23,7 +23,11 @@ def run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend
         return 0
     if args.all:
         state = backend.state
-        dismissed = dismissed_all(state, state.project_folders.project_id(backend.open_project(args.project_dir)))
+        dismissed = dismissed_all(
+            state,
+            None if args.project_dir is None
+            else state.project_folders.project_id(backend.open_project(args.project_dir)),
+        )
         if output.json:
             output.response(dismissed)
         else:

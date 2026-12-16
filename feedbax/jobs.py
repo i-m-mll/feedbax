@@ -142,6 +142,11 @@ _LIVE_STATES = frozenset(LIVE_STATES)
 _ROW_EVENTS = frozenset({"continued", "redefined", "seen"})
 """The kinds that say only that their job's Activity row changed, by another admission or by Dismiss, and that are
 none of its run's."""
+SEEN_ALL = "seen_all"
+"""The kind that says every run of its project, or of every project when it states none, that ended before it is
+seen; it is about no run, and only the job it is filed under."""
+_NOT_THE_RUNS = _ROW_EVENTS | {SEEN_ALL}
+"""The kinds of event that are none of their run's."""
 _HOST_ONLY_EVENTS = frozenset({"dependency_bound", "kept"}) | _ROW_EVENTS
 _CHECKPOINT_ACTIVITY_EVENTS = frozenset({LIVE_EVALUATE_POINT, DELEGATION_EVENT})
 _ACTIVITY_EVENTS = frozenset(
@@ -278,10 +283,16 @@ class ActivityPage:
 def stream_events(
     entries: Sequence[ActivityEntry], *, projects: tuple[str, ...], machine: bool,
 ) -> list[StudioJobEvent]:
-    """Project visible events for one stream: detail for its projects, Activity rows for every project on a machine stream."""
+    """Project visible events for one stream: detail for its projects, Activity rows for every project on a machine
+    stream, and each Dismiss All Runs whose scope holds runs the stream shows."""
     events = []
     for entry in entries:
         event = entry.event
+        if event["kind"] == SEEN_ALL:
+            scope = event["data"].get("project")
+            if machine or not projects or scope is None or scope in projects:
+                events.append(_project_event(event))
+            continue
         if not machine and projects and event["project"] not in projects:
             continue
         detail = not machine or event["project"] in projects
@@ -2348,7 +2359,7 @@ class JobService(PlanJobReader):
         after = 0
         while True:
             page = self.host.job_events(job_id, after=after)
-            events.extend(_project_event(event) for event in page["events"] if event["kind"] not in _ROW_EVENTS)
+            events.extend(_project_event(event) for event in page["events"] if event["kind"] not in _NOT_THE_RUNS)
             if not page["more"]:
                 return events
             after = page["events"][-1]["cursor"]
@@ -2364,7 +2375,7 @@ class JobService(PlanJobReader):
     def _visible_events(
         self, events: list[dict[str, Any]], *, activity: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
-        visible = [event for event in events if activity or event["kind"] not in _ROW_EVENTS]
+        visible = [event for event in events if activity or event["kind"] not in _NOT_THE_RUNS]
         if not visible:
             return [], {}
         ids = tuple(dict.fromkeys(event["job_id"] for event in visible))

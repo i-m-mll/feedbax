@@ -867,3 +867,40 @@ def test_a_window_holds_what_activity_lists_and_dismissing_takes_runs_off_it(tmp
         assert {job.job_id for job in service.activity("a").rows} == {"a-live"}
     finally:
         activity.close()
+
+
+def test_dismiss_all_runs_writes_one_event_whatever_the_runs_it_dismisses(tmp_path):
+    """Caught: Dismiss All Runs writes an event for each run it dismisses (329 at the first on rlrmp3 on 16 Dec), each
+    stored, sent to every window and mirrored to every session; or it marks a live run, or a run of another project
+    than the one asked."""
+
+    def dismissed(name: str, project: str | None, count: int) -> tuple[int, set[str]]:
+        """How many runs Dismiss All Runs of ``project`` marks, writing one event, and the runs left unseen, on a Host
+        whose projects p and q each hold ``count`` ended runs not yet seen and one live run."""
+        opened = open_requests(tmp_path / name, readers=0, ended=0, held=0)
+        store = Store(opened.database)
+        with closing(store.db):
+            with store.db:
+                job_rows(store.db).executemany(
+                    """INSERT INTO job_rows(id, project, request, launch, slot, data, state, submitted_at_ms, ended_at_ms, outcome)
+                       VALUES (?, ?, ?, '{}', 'compute', ?, ?, 1, ?, ?)""",
+                    [
+                        (job, scope, f"train:{job}", json.dumps(_row_data(job, opened.store)), *(
+                            ("queued", None, None) if n == count else ("failed", 2 + n, '{"outcome": "failed"}')
+                        ))
+                        for scope in "pq" for n in range(count + 1) for job in (f"{scope}-{n}",)
+                    ],
+                )
+            head = store.head()
+            marked = store.see_all(project)
+            events = store.db.execute("SELECT kind, data FROM events WHERE cursor > ?", (head,)).fetchall()
+            unseen = {job for (job,) in store.db.execute("SELECT id FROM jobs WHERE seen_at_ms IS NULL AND id != 'producer'")}
+        assert [(kind, json.loads(data)) for kind, data in events] == [
+            ("seen_all", {} if project is None else {"project": project}),
+        ], name
+        return len(marked), unseen
+
+    for count in (2, 1000):
+        live = {f"p-{count}", f"q-{count}"}
+        assert dismissed(f"p-{count}", "p", count) == (count, live | {f"q-{n}" for n in range(count)})
+        assert dismissed(f"all-{count}", None, count) == (2 * count, live)
