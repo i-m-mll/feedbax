@@ -14,7 +14,7 @@ from feedbax.analysis.selector_settings import (
     ChoicePredicate, SettingPath, dependent_choice_failures, register_choices, stated_step_failures,
 )
 from feedbax.contracts.base import ValidationFailure
-from feedbax.contracts.dataset import FieldDescriptor
+from feedbax.contracts.dataset import FieldDescriptor, without_stack_kind
 from feedbax.contracts.operation import (
     CoordinateValues, DatasetInputPort, DatasetOutputPort, DatasetPort, JaxOperation, ModelPort, ObjectiveWhen, OperationDefinition,
     OperationInputPort, TaskPort, WholeDimensions, require_restricted_output, with_coordinate_value_labels,
@@ -201,7 +201,7 @@ class RegisteredOperation:
                 if declared.dtype is not None and present is not None and present.dtype != declared.dtype:
                     raise TypeError(f"resolved output field {name!r} must preserve its declared dtype")
         fitted = output.model_copy(update={
-            "schema_ids": resolved.schema_ids, "variables": resolved.variables, "coordinates": resolved.coordinates,
+            "schema_ids": resolved.schema_ids, "variables": without_stack_kind(resolved.variables), "coordinates": resolved.coordinates,
             "optional_dimensions": resolved.optional_dimensions, "singleton_dimensions": resolved.singleton_dimensions,
         })
         source = inputs.get(output.carries)

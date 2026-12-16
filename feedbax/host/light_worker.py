@@ -49,7 +49,7 @@ from feedbax.contracts.trial_clock import TrialMeanOptions, TrialMeanSelection
 from feedbax.contracts.table_document import TABLE_MEDIA_TYPE, TableDocument
 from feedbax.dataset import Dataset
 from feedbax.contracts.member_stack import labelled_members
-from feedbax.dataset_sweep import check_step_fields, dataset_entries, renumbered, stack_dataset_members, stack_updates
+from feedbax.dataset_sweep import dataset_entries, numbered_output, renumbered, stack_dataset_members, stack_updates
 from feedbax.persistence.checkpoint_publication import checkpoint_series_members
 from feedbax.persistence.completion import read_bound_inputs, refused_error
 from feedbax.persistence.store_damage import Unreadable, opening
@@ -357,7 +357,7 @@ def _compute(
                     ))
                     for update, member in progress.track(members)
                 ])
-            check_step_fields(dataset, datasets.values())
+            dataset = numbered_output(dataset, datasets.values())
             if output is not None:
                 return _publish_not_kept(store, output, dataset, attempt, role)
             encoded = encode_dataset(dataset)
@@ -438,9 +438,10 @@ def _compute_products(
             problem = prepared[0]
             address = problem.model_address
             raise CannotRun(pointer(("model", *address.stored_path()) if address is not None else problem.path), problem.reason)
-        for dataset in prepared.datasets.values():
-            check_step_fields(dataset, datasets.values())
-        encoded = {name: encode_dataset(dataset) for name, dataset in sorted(prepared.datasets.items())}
+        encoded = {
+            name: encode_dataset(numbered_output(dataset, datasets.values()))
+            for name, dataset in sorted(prepared.datasets.items())
+        }
     products = {}
     with store._exclusive_lock():
         for name, dataset in encoded.items():
