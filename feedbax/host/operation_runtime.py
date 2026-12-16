@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from feedbax.contracts.model_input import read_document_input
 from feedbax.contracts.operation import ModelPort, TaskPort
@@ -87,10 +87,10 @@ def run_operation(
     registry: ApplicationRegistryBundle,
     artifacts: ImmutableArtifactBlobProvider,
     admission: Admission | None = None,
-) -> Dataset:
-    """Run an operation on every replicate of its inputs.
+) -> dict[str, Dataset]:
+    """Run an operation on every replicate of its inputs, and return each of its outputs by name.
 
-    An operation that returns a Dataset runs once per replicate, counted. One that returns a `DatasetCall` runs as
+    An operation that returns its Datasets runs once per replicate, counted. One that returns a `DatasetCall` runs as
     one mapped call over every replicate, in the blocks `admission`'s memory allows, which reports its own progress.
     """
     definition = operation.value.definition
@@ -181,10 +181,9 @@ def run_operation(
             raise ValueError(f"Dataset input {role!r} has different replicate IDs from the operation inputs")
         mapped[role] = {key: position for position, key in enumerate(coordinates)}
 
-    ((output_role, output),) = definition.outputs.items()
     choices = parameters.model_dump(mode="json", by_alias=True) if operation.value.setting_paths else {}
 
-    def begin(inputs) -> tuple[Dataset | DatasetCall, Callable[[Dataset], Dataset]]:
+    def begin(inputs) -> tuple[Dataset | Mapping[str, Dataset] | DatasetCall, Callable[[Dataset | Mapping[str, Dataset]], dict[str, Dataset]]]:
         ports = {}
         for name, value in inputs.items():
             if isinstance(value, Dataset):
@@ -194,14 +193,14 @@ def run_operation(
                     if port.schema_ids == "any" or setting in operation.value.variable_refusals
                 ])
                 coordinates = selected_coordinates(port, choices, operation.value.setting_paths) if choices else ()
-                if output.fields == "resolved" and output.carries == name:
+                if any(output.fields == "resolved" and output.carries == name for output in definition.outputs.values()):
                     coordinates = tuple(value.descriptor.coords)
                 reader = operation.value.reader(name, parameters)
                 read = (*value.descriptor.variables, *value.descriptor.coords) if reader is None else tuple(
                     reader.settings_read,
                 )
                 ports[name] = dataset_port(value, selected=(*selected, *read), selected_coordinates=(*coordinates, *read))
-        fitted = operation.value.resolve_output(ports, parameters, output_role)
+        fitted = operation.value.resolve_outputs(ports, parameters)
         if isinstance(fitted, tuple):
             raise OperationParametersInvalid(fitted)
         sampled = seed = None
@@ -215,17 +214,28 @@ def run_operation(
             if task_port.seed_input is not None:
                 _check_members(task_port.seed_input, inputs[task_port.seed_input], sampled.ids)
             inputs = inputs | {role: sampled}
-        if output.model_state_dimension is not None:
+        if any(output.model_state_dimension is not None for output in definition.outputs.values()):
             assert pair is not None
             if pair.retained_state.opaque_owners:
                 raise ValueError("The Model has a state without a declared layout.")
-        returned = operation.defining_object(params=parameters, **operation.value.arguments(inputs, parameters))
-        expected = DatasetCall if operation.value.returns_call else Dataset
-        if not isinstance(returned, expected):
-            raise TypeError(f"Operation {definition.key!r} returned a value that is not a {expected.__name__}")
-        return returned, lambda result: finish(result, inputs, sampled, fitted, seed)
+        returned: Any = operation.defining_object(params=parameters, **operation.value.arguments(inputs, parameters))
+        if operation.value.returns_call:
+            expected = isinstance(returned, DatasetCall)
+        elif len(definition.outputs) == 1:
+            expected = isinstance(returned, Dataset)
+        else:
+            expected = isinstance(returned, Mapping) and returned.keys() == definition.outputs.keys() and all(
+                isinstance(value, Dataset) for value in returned.values()
+            )
+        if not expected:
+            raise TypeError(f"Operation {definition.key!r} returned a value other than its declared outputs")
+        return returned, lambda result: {
+            role: finish(role, value, inputs, sampled, fitted[role], seed)
+            for role, value in (result.items() if isinstance(result, Mapping) else ((next(iter(definition.outputs)), result),))
+        }
 
-    def finish(result: Dataset, inputs, sampled, fitted, seed) -> Dataset:
+    def finish(output_role: str, result: Dataset, inputs, sampled, fitted, seed) -> Dataset:
+        output = definition.outputs[output_role]
         if output.member_dimension is not None:
             assert sampled is not None and pair is not None
             import numpy as np
@@ -284,17 +294,19 @@ def run_operation(
         assert all(isinstance(call, DatasetCall) for call in calls)
         results = _run_calls(calls, admission or Admission())  # type: ignore[arg-type]
         finished = [complete(result) for (_, complete), result in zip(begun, results, strict=True)]
-        return finished[0] if ids is None else stack_replicates(ids, finished)
-    if ids is None:
+    elif ids is None:
         returned, complete = begin(arguments)
-        assert isinstance(returned, Dataset)
+        assert not isinstance(returned, DatasetCall)
         return complete(returned)
-    results = []
-    for position, key in progress.track(tuple(enumerate(ids))):
-        returned, complete = begin(replicate(position, key))
-        assert isinstance(returned, Dataset)
-        results.append(complete(returned))
-    return stack_replicates(ids, results)
+    else:
+        finished = []
+        for position, key in progress.track(tuple(enumerate(ids))):
+            returned, complete = begin(replicate(position, key))
+            assert not isinstance(returned, DatasetCall)
+            finished.append(complete(returned))
+    if ids is None:
+        return finished[0]
+    return {role: stack_replicates(ids, [each[role] for each in finished]) for role in definition.outputs}
 
 
 def _run_calls(calls: list[DatasetCall], admission: Admission) -> list[Dataset]:

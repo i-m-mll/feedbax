@@ -126,8 +126,8 @@ def test_registered_summary_resolves_each_producers_dimensions_and_units(tmp_pat
         planned = operation.value.resolve_output({"dataset": dataset_port(data)}, params)
         assert isinstance(planned, DatasetPort)
         assert set(planned.variables) == {"mean", "standard_deviation", "standard_error", "lower", "upper", "maximum", "count"}
-        output = run_operation(operation, params, {}, {"dataset": data}, registry=application,
-                               artifacts=ImmutableArtifactBlobProvider(tmp_path))
+        (output,) = run_operation(operation, params, {}, {"dataset": data}, registry=application,
+                               artifacts=ImmutableArtifactBlobProvider(tmp_path)).values()
         assert (planned.variables["mean"].dims, planned.variables["mean"].units) == (result_dims, units)
         assert output.descriptor.variables["mean"] == planned.variables["mean"]
         np.testing.assert_array_equal(output.data("mean"), means)
@@ -155,8 +155,8 @@ def test_summary_pools_replicates_with_trials_and_preserves_empty_group_cells(tm
     assert isinstance(planned, DatasetPort)
     assert (planned.coordinates["level"].label, planned.coordinates["level"].inline_values) == ("Level", (1, 2))
     assert planned.coordinates["kind"].inline_values is None
-    output = run_operation(operation, params, {}, {"dataset": data}, registry=application,
-                           artifacts=ImmutableArtifactBlobProvider(tmp_path))
+    (output,) = run_operation(operation, params, {}, {"dataset": data}, registry=application,
+                           artifacts=ImmutableArtifactBlobProvider(tmp_path)).values()
     assert output.descriptor.variables["mean"].dims == ("condition", "level", "kind")
     assert "replicate" not in output.descriptor.dimensions
     np.testing.assert_array_equal(output.data("level"), [1, 2])

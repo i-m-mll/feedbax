@@ -541,6 +541,15 @@ class Admission:
     def __init__(self) -> None:
         self.bytes: int | None = None
 
+    def hold(self, need: int, least: int) -> int | Refused | Stopped:
+        """Claim the memory of a whole job before its calls run: ``need`` bytes, or at least ``least``. The bytes
+        granted are held for the job's calls, which run within them."""
+        granted = memory.claim(need, least)
+        if not isinstance(granted, memory.Grant):
+            return granted
+        self.bytes = granted.bytes
+        return granted.bytes
+
     def run(
         self, prepared: Prepared, *, observe: Callable[[Block], None] | None = None,
         stopped: Callable[[], bool] | None = None,

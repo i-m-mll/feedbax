@@ -95,10 +95,10 @@ def replicated(tmp_path_factory):
 def _run(replicated, key, admission=None):
     registry, store, bindings, _ = replicated
     with jax.enable_x64(True):
-        return run_operation(
+        return next(iter(run_operation(
             registry.operations.resolve(f"test.{key}"), _Settings(), bindings, {}, registry=registry, artifacts=store,
             admission=admission,
-        )
+        ).values()))
 
 
 @pytest.fixture

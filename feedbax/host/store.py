@@ -863,7 +863,7 @@ class Store:
                         "error": {"code": "publication_failed", "message": str(error)},
                     }
             if json.loads(row["launch"])["warm_entrypoint"] == LIGHT_ENTRYPOINT:
-                outcome.pop("products", None)
+                outcome.pop("requests", None)
             outcome.pop("execution_evidence", None)
             if self.get(job_id)["train_entry_error"] is not None:
                 self._advance_train_entry(row)
@@ -1054,18 +1054,21 @@ class Store:
     def _publish_light_result(self, row: sqlite3.Row, outcome: dict) -> dict:
         from feedbax.host.light_jobs import draft_products, publish_light_success
 
-        if not {"outcome", "products"} <= outcome.keys() <= {"outcome", "products", "provider", "execution_evidence"}:
+        if not {"outcome", "requests"} <= outcome.keys() <= {"outcome", "requests", "execution_evidence"}:
+            raise ValueError("Managed success must state the outcome of each request it answers.")
+        answered = outcome["requests"][row["request"]]
+        if not {"products"} <= answered.keys() <= {"products", "provider"}:
             raise ValueError("Managed success must supply draft products and optional provider provenance.")
         payload = json.loads(row["launch"])["payload"]
         scratch = self.scratch(row) if self.scratch is not None else None
         published = publish_light_success(
-            payload, row["id"], row["request"], self.delivered(row), outcome["products"],
-            provider=outcome.get("provider"),
+            payload, row["id"], row["request"], self.delivered(row), answered["products"],
+            provider=answered.get("provider"),
             target=attempt_target(json.loads(row["data"]).get("target")),
             execution_evidence=self._execution_evidence(outcome),
             scratch=scratch, held=self.held.provider(),
         )
-        self._hold_not_kept(row, draft_products(outcome["products"]))
+        self._hold_not_kept(row, draft_products(answered["products"]))
         return {
             "outcome": "succeeded",
             "receipt": {"manifest_id": row["id"], "manifest_sha256": published.ref.sha256},

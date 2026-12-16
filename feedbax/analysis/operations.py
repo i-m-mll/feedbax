@@ -224,6 +224,21 @@ class RegisteredOperation:
                 read.update(field.dims)
         return frozenset(read) & present
 
+    def maps_along(self, role: str, params: BaseModel, dimension: str) -> bool:
+        """Whether the operation is a map along ``dimension`` of the input bound to ``role`` under ``params``, whatever
+        fields that input holds: its declaration does not read across it, and no setting it reads across chooses it
+        or chooses a field, whose dimensions only the input would tell."""
+        expected = self.port(role, params)
+        if (across := expected.reads_across) is None:
+            return dimension == REPLICATE_DIM and not expected.uses_replicate_axis
+        if dimension in across.dimensions:
+            return False
+        data = params.model_dump(mode="json", by_alias=True)
+        return not any(
+            setting in across.settings and (chosen == dimension or not _names_dimensions(expected, setting))
+            for setting, chosen in selector_field_reads(expected, data, self.setting_paths)
+        )
+
     def fields_read(
         self, params: BaseModel, inputs: Mapping[str, DatasetPort], wanted: Mapping[str, Collection[str] | None],
     ) -> dict[str, frozenset[str] | None]:
