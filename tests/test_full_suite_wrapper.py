@@ -400,3 +400,47 @@ def test_profile_rejects_unknown_diagnostic_schema(tmp_path) -> None:
         )
 
 
+
+
+@pytest.mark.parametrize(
+    ("argv", "scope", "recorded", "leaves_out"),
+    [
+        (["--affected-base", "HEAD"], "all", True, True),
+        (["--affected-base", "HEAD"], "all", False, False),
+        (["--affected-base", "HEAD", "--whole"], "all", True, False),
+        (["--affected-base", "HEAD"], "selected", True, False),
+        (["--affected-tests", "tests/test_quick_tier.py"], None, True, False),
+    ],
+    ids=["make-test", "no-record", "make-test-all", "changed-tests-only", "named"],
+)
+def test_only_make_test_of_the_whole_group_runs_the_quick_tier(
+    monkeypatch, tmp_path: Path, argv: list[str], scope: str | None, recorded: bool, leaves_out: bool
+) -> None:
+    """Caught: `make test` running the whole in-process group although a record exists, or `make test-all`, a run
+    of the changed test files only or of named tests leaving any test out."""
+    from scripts import test_costs
+
+    full_suite = load_full_suite_module()
+    record = tmp_path / "costs.json"
+    if recorded:
+        test_costs.write(record, {"schema": test_costs.SCHEMA, "head": "abc", "tests": {}, "count": []})
+    lease = tmp_path / "admit.1"
+    lease.mkdir()
+    commands = []
+    monkeypatch.setattr(test_costs, "RECORD", record)
+    monkeypatch.setattr(full_suite, "repo_root_from", lambda start: Path(__file__).resolve().parents[1])
+    monkeypatch.setattr(full_suite, "lease_root", lambda: lease)
+    monkeypatch.setattr(full_suite, "collects_tests", lambda command, cwd: True)
+    tests = ["tests/test_quick_tier.py"]
+    monkeypatch.setattr(
+        full_suite, "affected_test_selection",
+        lambda root, base: {"python": {"scope": scope, "tests": [] if scope == "all" else tests, "changed": tests}},
+    )
+    monkeypatch.setattr(
+        full_suite.subprocess, "run", lambda command, **_: commands.append(command) or subprocess.CompletedProcess(command, 0)
+    )
+
+    assert full_suite.main(argv) == 0
+    [in_process] = [command for command in commands if any(arg.endswith("not real_process and not timed") for arg in command)]
+    # As one argument: a path given apart from its option is read as a test path, which moves pytest's rootdir.
+    assert any(arg.startswith("--leave-out=") for arg in in_process) == leaves_out

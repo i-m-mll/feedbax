@@ -1,9 +1,12 @@
-.PHONY: test test-release check lint lint-fatal typecheck format test-record compile-profile first-read-profile edit-profile window-reads
+.PHONY: test test-all test-release check lint lint-fatal typecheck format test-record compile-profile first-read-profile edit-profile window-reads
 
 BASE ?= $(shell git merge-base HEAD develop)
 
 test:
-	scripts/full_suite.sh $(if $(T),--affected-tests $(T),--affected-base $(BASE))
+	scripts/full_suite.sh $(if $(FAILED),--failed,$(if $(T),--affected-tests $(T),--affected-base $(BASE)))
+
+test-all:
+	scripts/full_suite.sh --whole --affected-base $(BASE)
 
 test-release:
 	uv lock --check

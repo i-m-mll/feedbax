@@ -20,6 +20,7 @@ import psutil
 import pytest
 
 from scripts.full_suite import PROCESS_MARKS, PROFILE_SCHEMA_ID, PROFILE_SCHEMA_VERSION
+from scripts.test_costs import COUNT_MARK
 from scripts.process_memory import memory_reader
 from feedbax.host import launcher
 
@@ -274,6 +275,8 @@ class SuiteProfiler:
         outcome = yield
         if call.when == "teardown" and _starts_processes(item):
             outcome.get_result().feedbax_real_process = True
+        if call.when == "teardown" and item.get_closest_marker(COUNT_MARK) is not None:
+            outcome.get_result().feedbax_count = True
         if call.when == "teardown" and self.test_start is not None:
             report = outcome.get_result()
             report.feedbax_cpu = Meter.between(self.test_start, self.meter.read())
@@ -313,6 +316,8 @@ class SuiteProfiler:
             test["servers"] = servers
         if getattr(report, "feedbax_real_process", False):
             test["real_process"] = True
+        if getattr(report, "feedbax_count", False):
+            test["count"] = True
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_testnodedown(self, node, error):
