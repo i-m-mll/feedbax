@@ -31,6 +31,8 @@ from tests.support.hang import HANG_SECONDS
 from tests.support.host import vm_steps, wait_until
 from tests.support.inline_host import inline_host_at
 
+pytestmark = pytest.mark.count
+
 GROWTH = 400
 """Rows added along one dimension at a time: a cost that follows them grows by at least this many steps."""
 

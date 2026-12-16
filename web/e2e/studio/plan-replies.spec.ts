@@ -52,7 +52,7 @@ test('after an edit, unchanged runs keep their statuses, changed ones have none,
 
 // Catches: results that cannot be read taking the map away, stated in several places or nowhere, or leaving Run
 // available; and cards that change size when their statuses arrive.
-test('a plan whose results fail to read keeps its map, and is one Problem of the project', async ({ page, studio }) => {
+test('a plan whose results fail to read keeps its map, and is one Problem of the project', { tag: '@slow' }, async ({ page, studio }) => {
   const { project } = await populated(studio.home, 'plan-replies-failed');
   const fault = await holdSource(studio, 'check-fault');
   await page.goto(`/?project=${encodeURIComponent(project)}`);
@@ -78,7 +78,7 @@ test('a plan whose results fail to read keeps its map, and is one Problem of the
 });
 
 // Catches: a clicked step whose Inspector waits for the plan to show what its author wrote.
-test('a clicked step shows its authored fields while the plan is read', async ({ page, studio }) => {
+test('a clicked step shows its authored fields while the plan is read', { tag: '@slow' }, async ({ page, studio }) => {
   const { project } = await populated(studio.home, 'plan-replies-held');
   const compiles = await holdSource(studio, 'compile-gate');
   await page.goto(`/?project=${encodeURIComponent(project)}`);

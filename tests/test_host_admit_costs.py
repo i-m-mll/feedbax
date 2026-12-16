@@ -30,6 +30,8 @@ from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.persistence.effective_success import PublicationConflict, SuccessView, run_ref_name, store_request
 from feedbax.persistence.store_sync import import_packet, sync_store
 
+pytestmark = pytest.mark.count
+
 SMALL = 4
 LARGE = 2 * SMALL
 PROJECT = "project"

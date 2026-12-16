@@ -36,6 +36,9 @@ from tests.support.saved_project import save_project
 from tests.support.application_registry import application_registries, new_application_registry_bundle
 
 
+pytestmark = pytest.mark.xdist_group("store retire")
+
+
 @dataclass(frozen=True)
 class Stores:
     """Copies of one Store at the stages of the module's runs, and the attempts of each run."""

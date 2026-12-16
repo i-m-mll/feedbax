@@ -9,7 +9,7 @@ import { tab, windowInspector } from './fixtures/page';
 
 // Catches a member chosen by label that is stored by its label, which a rename of its step would break: the selection
 // rewritten, no longer matched, or shown under the old name.
-test('a figure layer selects a stack member by label and keeps it when the member is renamed', async ({ page, request, studio }) => {
+test('a figure layer selects a stack member by label and keeps it when the member is renamed', { tag: '@slow' }, async ({ page, request, studio }) => {
   const project: string = JSON.parse(await runProjectFixture(
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed-member-figure', studio.home, 'figure-member',
   ));

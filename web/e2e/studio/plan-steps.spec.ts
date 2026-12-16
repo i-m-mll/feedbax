@@ -21,7 +21,7 @@ declare global {
 // Catches: a step drawn only once every step has compiled; a compiled step's Inspector waiting for the others; other
 // steps losing what they showed, or Run acting before they compile; a compiled step's status waiting for the others; and
 // cards that move as the other steps arrive.
-test('a step compiled first is drawn and inspected while the others keep what they showed', async ({ page, studio }) => {
+test('a step compiled first is drawn and inspected while the others keep what they showed', { tag: '@slow' }, async ({ page, studio }) => {
   test.setTimeout(300_000);
   const project: string = JSON.parse(await runProjectFixture(module, 'seed', studio.home, 'plan-steps'));
   await runProjectFixture(module, 'results', studio.home, 'plan-steps', '5');
@@ -75,7 +75,7 @@ test('a step compiled first is drawn and inspected while the others keep what th
 
 // Catches: a step whose event arrives before an older reply that lists it as pending, left pending until something
 // reads the plan again.
-test('a step whose event arrives before an older reply is drawn when the reply arrives', async ({ page, studio }) => {
+test('a step whose event arrives before an older reply is drawn when the reply arrives', { tag: '@slow' }, async ({ page, studio }) => {
   test.setTimeout(300_000);
   const project: string = JSON.parse(await runProjectFixture(module, 'seed', studio.home, 'plan-steps-race'));
   const projectPath = `/api/projects/${project}`;

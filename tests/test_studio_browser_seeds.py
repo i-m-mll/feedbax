@@ -257,15 +257,12 @@ def _dump_seeds(*arguments: str) -> object:
     return json.loads(done.stdout)
 
 
-@cache
-def _typescript_seed_plan() -> dict:
-    return _dump_seeds("bases")
-
-
-@cache
-def _typescript_seeds() -> dict[str, object]:
+@pytest.fixture(scope="module")
+def typescript_seeds() -> dict[str, object]:
+    """The files of every registered TypeScript seed, by sample id, from one Bun run for the plan and one for the files."""
+    plan = _dump_seeds("bases")
     bases = {}
-    for base in _typescript_seed_plan()["bases"]:
+    for base in plan["bases"]:
         action = import_module(base["module"]).ACTIONS[base["action"]]
         assert isinstance(action, FileSeed), f"{base['module']}:{base['action']} is not a file seed."
         key = json.dumps([base["module"], base["action"], *base["arguments"]], separators=(",", ":"))
@@ -273,13 +270,22 @@ def _typescript_seeds() -> dict[str, object]:
     with tempfile.NamedTemporaryFile("w", suffix=".json") as given:
         json.dump(bases, given)
         given.flush()
-        return _dump_seeds("files", given.name)
+        files = _dump_seeds("files", given.name)
+    assert sorted(files) == sorted(plan["samples"]) and files, "Bun made files for exactly the registered samples."
+    return files
 
 
 @pytest.mark.real_process("Bun must really build the TypeScript seeds and draw their map.")
-@pytest.mark.parametrize("name", _typescript_seed_plan()["samples"])
-def test_browser_typescript_seed(name, registries, tmp_path):
-    _create_files(tmp_path, registries, _typescript_seeds()[name])
+def test_browser_typescript_seeds(typescript_seeds, registries, tmp_path):
+    """Every sample is one test, as its ids come from Bun, which collection does not start."""
+    refused = {}
+    for name, files in typescript_seeds.items():
+        (tmp_path / name).mkdir()
+        try:
+            _create_files(tmp_path / name, registries, files)
+        except Exception as error:
+            refused[name] = f"{type(error).__name__}: {error}"
+    assert not refused, "\n".join(f"{name}: {why}" for name, why in refused.items())
 
 
 @dataclass(frozen=True)

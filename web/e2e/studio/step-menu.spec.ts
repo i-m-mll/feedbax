@@ -15,7 +15,7 @@ async function expectStepMenu(page: Page) {
   await expect(items.nth(1)).toHaveText(studioName('duplicateStep'));
 }
 
-test('a step\'s context menu opens on its card, its drawer row and its name in Runs, and acts on that step', async ({ page, request, studio }) => {
+test('a step\'s context menu opens on its card, its drawer row and its name in Runs, and acts on that step', { tag: '@slow' }, async ({ page, request, studio }) => {
   const projectId: string = JSON.parse(await runProjectFixture(
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed-step-rename', studio.home, 'step-menu',
   ));

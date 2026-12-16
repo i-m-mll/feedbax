@@ -17,6 +17,8 @@ from tests.support.conversion_record import write_conversion
 from tests.support.host import vm_steps
 from tests.support.open_requests import launch as naming
 
+pytestmark = pytest.mark.count
+
 LAUNCH = Launch((sys.executable, "-c", ""))
 
 

@@ -1,3 +1,6 @@
+import { join } from 'node:path';
+import { recordFolder, type DurationRecord, type ReporterRecord } from '../e2e/studio/durations';
+
 const allowed = [
   'PATH',
   'TMPDIR',
@@ -32,12 +35,41 @@ if (env.FEEDBAX_E2E_PORT === undefined) {
   probe.stop(true);
 }
 
-// The browser suite runs only on a tree that passes the static checks.
-const check = Bun.spawn([process.execPath, 'run', 'check'], { stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' });
-if (await check.exited !== 0) process.exit(1);
+const args = process.argv.slice(2);
+const studioConfig = 'playwright.studio.config.ts';
+const studio = args.includes(studioConfig) || args.includes(`--config=${studioConfig}`);
+const folder = recordFolder(import.meta.dir);
+const pending = join(folder, `pending-${process.pid}.json`);
+if (studio) env.FEEDBAX_STUDIO_RECORD = pending;
 
+const started = new Date();
 const runner = Bun.spawn(
-  [process.execPath, '--no-env-file', '--bun', 'playwright', 'test', ...process.argv.slice(2)],
+  [process.execPath, '--no-env-file', '--bun', 'playwright', 'test', ...args],
   { env, stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' },
 );
-process.exitCode = await runner.exited;
+const exitCode = await runner.exited;
+process.exitCode = exitCode;
+
+if (studio) {
+  const file = Bun.file(pending);
+  if (!await file.exists()) {
+    console.error('No duration record: the run replaced the configured reporters or ended before it reported.');
+  } else {
+    const tier = process.env.FEEDBAX_STUDIO_TIER ?? 'iteration';
+    const whole = args.length === 2 && args[0] === '--config';
+    const record: DurationRecord = {
+      tier,
+      whole,
+      args,
+      started: started.toISOString(),
+      wallSeconds: Math.round((Date.now() - started.getTime()) / 100) / 10,
+      exitCode,
+      ...await file.json() as ReporterRecord,
+    };
+    const text = JSON.stringify(record);
+    await Bun.write(join(folder, 'latest.json'), text);
+    if (whole) await Bun.write(join(folder, `whole-${tier}.json`), text);
+    await file.delete();
+    console.log(`Studio browser run: ${record.wallSeconds} s on ${record.workers} workers; record in ${folder}`);
+  }
+}

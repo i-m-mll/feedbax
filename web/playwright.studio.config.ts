@@ -13,10 +13,16 @@ const tiers = ['iteration', 'all', 'release'] as const;
 const tier = (process.env.FEEDBAX_STUDIO_TIER ?? 'iteration') as (typeof tiers)[number];
 if (!tiers.includes(tier)) throw new Error(`FEEDBAX_STUDIO_TIER must be one of ${tiers.join(', ')}.`);
 const jobWorkers = 3;
+const record = process.env.FEEDBAX_STUDIO_RECORD;
 
 export default defineConfig({
   testDir: './e2e/studio',
   outputDir: './node_modules/.cache/studio-e2e-results',
+  // The runner names the file of the run's duration record (`e2e/studio/durations.ts`); a listing writes none.
+  reporter: [
+    [process.env.CI ? 'dot' : 'list'],
+    ...record === undefined ? [] : [['./e2e/studio/durations.ts', { outputFile: record }] as const],
+  ],
   globalSetup: './e2e/studio/globalSetup.ts',
   fullyParallel: true,
   workers: tier === 'release' ? 1 : Number(process.env.FEEDBAX_STUDIO_E2E_WORKERS ?? Math.max(1, Math.floor(availableParallelism() / 2))),
