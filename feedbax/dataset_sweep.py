@@ -422,12 +422,23 @@ def renumbered(dataset: Dataset, numbers: Sequence[StepNumber]) -> Dataset:
     )
 
 
-def check_step_fields(output: Dataset, inputs: Iterable[Dataset]) -> None:
-    """Refuse an output whose step fields hold a value none of its request's datasets holds: its request gives that
-    value no number, so nothing says what it names."""
+def numbered_output(output: Dataset, inputs: Iterable[Dataset]) -> Dataset:
+    """An operation's ``output``, each integer coordinate named by a step label stating its dtype and so its step.
+    Refused when a step field holds a value none of its request's datasets holds: its request gives that value no
+    number, so nothing says what it names."""
+    descriptor = output.descriptor
+    undeclared = {
+        name: field.model_copy(update={"dtype": "int"}) for name in STEP_LABELS
+        if (field := descriptor.coords.get(name)) is not None and field.dtype is None and output.field_dtype(name) == "int"
+    }
+    if undeclared:
+        output = Dataset.bind(
+            descriptor.model_copy(update={"coords": descriptor.coords | undeclared}),
+            tensor_shapes={name: descriptor.shape(name) for name in descriptor.tensor_names}, load_tensor=output.data,
+        )
     stated = {name: _step_values(output, name) for name in output.descriptor.steps}
     if not stated:
-        return
+        return output
     known = {
         value for dataset in inputs for name in dataset.descriptor.steps
         for value in _step_values(dataset, name) if type(value) is int
@@ -437,3 +448,4 @@ def check_step_fields(output: Dataset, inputs: Iterable[Dataset]) -> None:
             type(value) is int and value in known
         )), None)) is not None:
             raise ValueError(f"The output's field {name!r} holds {unknown!r}, which its request does not number.")
+    return output
