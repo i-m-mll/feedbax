@@ -207,7 +207,8 @@ class StudioResultNotice(StrictModel):
     present ones."""
 
     job_id: str
-    notice: VersionNotice
+    notice: int = Field(ge=0)
+    """The place of the notice in the reply's ``notices``."""
 
 
 class StudioRunDetail(StrictModel):
@@ -228,7 +229,10 @@ class StudioRunDetailsRead(StrictModel):
 
 
 class StudioRunDetails(StrictModel):
+    """The detail of the runs a window shows. Each distinct notice is stated once, in ``notices``."""
+
     runs: list[StudioRunDetail]
+    notices: list[VersionNotice] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class StudioPlanEvaluationRow(StrictModel):

@@ -6220,7 +6220,7 @@ export type StudioResultKeepRequest = {
 
 export type StudioResultNotice = {
   "job_id": string;
-  "notice": VersionNotice;
+  "notice": number;
 };
 
 export type StudioResultOutput = {
@@ -6263,6 +6263,7 @@ export type StudioRunDetail = {
 
 export type StudioRunDetails = {
   "runs": Array<StudioRunDetail>;
+  "notices"?: Array<VersionNotice>;
 };
 
 export type StudioRunDetailsRead = {
@@ -18742,7 +18743,7 @@ export const StudioResultKeepRequestSchema: z.ZodType<StudioResultKeepRequest> =
 export const StudioResultNoticeSchema: z.ZodType<StudioResultNotice> = z.lazy(() =>
   z.object({
     "job_id": z.string(),
-    "notice": VersionNoticeSchema,
+    "notice": z.number().int().safe().min(0),
   }).strict()
 );
 
@@ -18799,6 +18800,7 @@ export const StudioRunDetailSchema: z.ZodType<StudioRunDetail> = z.lazy(() =>
 export const StudioRunDetailsSchema: z.ZodType<StudioRunDetails> = z.lazy(() =>
   z.object({
     "runs": z.array(StudioRunDetailSchema),
+    "notices": z.array(VersionNoticeSchema).optional(),
   }).strict()
 );
 

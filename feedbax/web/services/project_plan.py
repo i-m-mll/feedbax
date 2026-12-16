@@ -151,6 +151,7 @@ from feedbax.planner.plan_requests import run_key
 from feedbax.planner.stored_step_names import Maker, RemovedName, StoredName, stored_step_names
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_labels
 from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode, diagnostic_refusal
+from feedbax.contracts.receipt_validity import VersionNotice
 from feedbax.contracts.refusal import defect_ref, CannotRunRequest, DatasetFieldMissing, JobMissing, NotReproducible, ObjectInTrash, PlanHasNoRun, PlanHasNoStep, Place, Refusal, Refused, UndeclaredMetric
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import parse_labels
@@ -2500,6 +2501,8 @@ class ProjectPlanService:
             settled, jobs, reads.view, [row for row in rows if isinstance(row, PlannedRun) and row.kind == "train"],
         )
 
+        stated: dict[VersionNotice, int] = {}
+
         def detail(row: PlannedRun | PlannedAnalyzeRun) -> StudioRunDetail:
             if isinstance(row, PlannedRun) and row.kind == "evaluate":
                 success, previous = _evaluation_successes(row, jobs)
@@ -2521,12 +2524,13 @@ class ProjectPlanService:
                     for request in _row_requests(row)
                 ]
             notices = [
-                StudioResultNotice(job_id=attempt.job_id, notice=notice) for attempt in shown
+                StudioResultNotice(job_id=attempt.job_id, notice=stated.setdefault(notice, len(stated))) for attempt in shown
                 if attempt is not None and attempt.notice is not None and (notice := attempt.notice.read()) is not None
             ]
             return found.model_copy(update={"notices": notices}) if notices else found
 
-        return StudioRunDetails(runs=[detail(row) for row in rows])
+        runs = [detail(row) for row in rows]
+        return StudioRunDetails(runs=runs, notices=list(stated))
 
     def _saved_light_receipt(self, project: str, revision: str, job_id: str, role: str) -> _SavedLightReceipt:
         """Read a result the saved Plan shows, without reading the Plan's other results."""

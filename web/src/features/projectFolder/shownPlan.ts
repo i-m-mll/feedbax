@@ -46,6 +46,12 @@ export interface ShownPlan {
   notices?: ReadonlyMap<string, VersionNotice>;
 }
 
+/** The detail of one run, with the notices of the reply that stated it, which its results name by index. */
+export interface RunDetail {
+  readonly run: StudioRunDetail;
+  readonly notices: readonly VersionNotice[];
+}
+
 /** Whether the results of a planned row or request have been read. */
 export function resultsRead<T extends { status?: unknown }>(planned: T): planned is Extract<T, { status: unknown }> {
   return planned.status !== undefined;
@@ -83,12 +89,12 @@ const sameItems = (left: readonly unknown[], right: readonly unknown[]) =>
  * `plan` with the detail of each run `details` holds, by run ID: its results' notices, and an Evaluate run's detail
  * merged into its row.
  */
-export function withRunDetails(plan: ShownPlan, details: ReadonlyMap<string, StudioRunDetail>): ShownPlan {
+export function withRunDetails(plan: ShownPlan, details: ReadonlyMap<string, RunDetail>): ShownPlan {
   if (!details.size) return plan;
   const notices = new Map<string, VersionNotice>();
   const byStep = new Map<string, StudioRunDetail[]>();
-  for (const detail of details.values()) {
-    for (const { job_id, notice } of detail.notices ?? []) notices.set(job_id, notice);
+  for (const { run: detail, notices: stated } of details.values()) {
+    for (const { job_id, notice } of detail.notices ?? []) notices.set(job_id, stated[notice]);
     const step = stepAddressId(detail.key.variant, detail.key.step);
     const held = byStep.get(step);
     if (held) held.push(detail);

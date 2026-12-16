@@ -5092,8 +5092,10 @@ def test_the_notices_of_shown_runs_parse_and_compare_each_changed_source_once_wh
     traced = traced_feedbax_files(tmp_path / PAIRS / "results")
     url = f"/api/projects/{PAIRS}"
 
-    def details(cache: Path, pairs: int, edited: Path | None = None) -> tuple[list[dict], Counter, Counter, Counter]:
-        """The runs' details as a new backend on ``cache`` reads them, the contents it parses, the comparisons it makes
+    def details(
+        cache: Path, pairs: int, edited: Path | None = None,
+    ) -> tuple[list[list[dict]], Counter, Counter, Counter]:
+        """The notices of each run as a new backend on ``cache`` reads them, the contents it parses, the comparisons it makes
         and the archived sources it reads. What it keeps is written when this returns. The file ``edited`` gains a
         function once the backend has named the code it keeps its reads under."""
         parsed: Counter[str] = Counter()
@@ -5131,7 +5133,11 @@ def test_the_notices_of_shown_runs_parse_and_compare_each_changed_source_once_wh
                 response = client.post(f"{url}/run-details", json={"revision": revision, "keys": keys})
                 assert response.status_code == 200, response.text
                 client.app.state.project_folders.compiles.writer.flush()
-        return response.json()["runs"], parsed, compared, archived
+        reply = response.json()
+        runs = [
+            [reply["notices"][item["notice"]] for item in run.get("notices", ())] for run in reply["runs"]
+        ]
+        return runs, parsed, compared, archived
 
     for count in (0, 2, 8):
         changed = traced[:count]
@@ -5141,8 +5147,8 @@ def test_the_notices_of_shown_runs_parse_and_compare_each_changed_source_once_wh
                 runs, parsed, compared, _ = details(cache, pairs)
                 for run in runs:
                     noticed = {
-                        difference["path"]["path"] for item in run.get("notices", ())
-                        for difference in (*item["notice"].get("code", ()), *item["notice"].get("outside_computation", ()))
+                        difference["path"]["path"] for notice in run
+                        for difference in (*notice.get("code", ()), *notice.get("outside_computation", ()))
                         if difference["kind"] == "source"
                     }
                     assert noticed == set(changed), (count, pairs, noticed)
@@ -5154,7 +5160,55 @@ def test_the_notices_of_shown_runs_parse_and_compare_each_changed_source_once_wh
                 current = tmp_path / f"changed-{count}" / "feedbax" / changed[0]
                 runs, parsed, _, _ = details(cache, 4, edited=current)
                 assert len(parsed) == 2 and sha256(current.read_bytes()).hexdigest() in parsed, (count, parsed)
-                assert all("_installed_later" in json.dumps(run["notices"]) for run in runs), runs
+                assert all("_installed_later" in json.dumps(run) for run in runs), runs
+
+
+def test_run_details_state_each_distinct_notice_once_whatever_the_runs(tmp_path, monkeypatch, inline_host):
+    """Caught: the reply repeats the changed files for each shown run with the same notice, so its size grows with the
+    runs times the files; or a run made in another environment is given the notice of the others.
+
+    Varies the Train runs shown (one and four) with 2 traced Feedbax files changed, then the states the four runs were
+    made in (one and two, the second with another jax)."""
+    from feedbax.validity import project_admission
+    from tests.support.changed_sources import changed_feedbax, traced_feedbax_files
+    from tests.support.trained_pairs import NAME as PAIRS, trained_pairs
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
+    trained_pairs(tmp_path, inline_host, pairs=4, history=False)
+    plan = ProjectFolderService(tmp_path, application_registries()).read_plan(PAIRS, revision=None).plan
+    (other,) = (run.request_id for run in plan.runs if run.key.step == "train-2")
+    url = f"/api/projects/{PAIRS}"
+    traces = project_admission.receipt_traces
+
+    def elsewhere(view, receipt):
+        made = traces(view, receipt)
+        return made if receipt.request.id != other else tuple(
+            trace.model_copy(update={"environment": {**trace.environment, "jax": "0.0.1"}}) for trace in made
+        )
+
+    def details(pairs: int) -> tuple[dict, int]:
+        with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+            revision = client.get(url).json()["revision"]
+            keys = [{"variant": "default", "step": f"train-{index}", "row": "default"} for index in range(pairs)]
+            response = client.post(f"{url}/run-details", json={"revision": revision, "keys": keys})
+            assert response.status_code == 200, response.text
+            return response.json(), len(response.content)
+
+    with changed_feedbax(tmp_path / "changed", traced_feedbax_files(tmp_path / PAIRS / "results")[:2]):
+        one, small = details(1)
+        four, large = details(4)
+        monkeypatch.setattr(project_admission, "receipt_traces", elsewhere)
+        mixed, _ = details(4)
+    (notice,) = one["notices"]
+    assert four["notices"] == [notice]
+    assert large - small < len(json.dumps(notice)), (small, large)
+    assert len(mixed["notices"]) == 2, mixed["notices"]
+    for index, run in enumerate(mixed["runs"]):
+        (item,) = run["notices"]
+        environment = mixed["notices"][item["notice"]].get("environment", [])
+        assert [change["before"] for change in environment] == (["0.0.1"] if index == 2 else []), run
 
 
 def _edited_analyses(steps: int, edited: int, *, wide: bool = False, variants: int = 0) -> Project:
