@@ -218,9 +218,11 @@ def step_runs(
 @read
 def step_trials(
     project_id: ProjectName, revision: Sha256, variant: str, step: str, request: Request, response: Response,
+    row: Annotated[list[str], Query()] = [],
 ) -> StudioStepTrials:
+    """A step's trials, and those recorded by the results a window shows of its runs ``row``."""
     return _project_response(response, lambda: request.app.state.project_plan.step_trials(
-        project_id, revision=revision, variant=variant, step=step,
+        project_id, revision=revision, variant=variant, step=step, rows=row,
     ))
 
 

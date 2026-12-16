@@ -379,6 +379,7 @@ const planRoute = /^\/api\/projects\/([^/]+)\/train-runs$/;
 async function generatedIds(origin: string, project: string, { revision, window_map: map }: StudioSavedTrainRuns) {
   const lists = await Promise.all((map?.steps ?? []).map(async ({ variant, step_id: step }) => {
     const query = new URLSearchParams({ revision, variant, step });
+    for (const { key } of map?.evaluations ?? []) if (key.variant === variant && key.step === step) query.append('row', key.row);
     // A test can leave its Studio stopped, or its project at a later revision than its last plan.
     const response = await fetch(`${origin}/api/projects/${encodeURIComponent(project)}/step-trials?${query}`).catch(() => undefined);
     if (!response?.ok) return [];

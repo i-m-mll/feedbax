@@ -4617,7 +4617,7 @@ def test_a_steps_trials_are_compared_and_named_once_whatever_the_runs_and_result
         ),) for number, row in enumerate(rows)}
         _CountedId.compared = 0
         with counting(trial_labels) as counts:
-            answer = step_trials(plan, rows, PlanJobAttempts(attempts, True), registries.python_tasks)
+            answer = step_trials(plan, rows, registries.python_tasks, rows, PlanJobAttempts(attempts, True))
         compared = _CountedId.compared
         assert [trial.id for trial in answer.conditions] == ids[:-1]
         assert [[trial.id for trial in recorded] for recorded in answer.recorded] == [ids[:-1]]
@@ -4627,6 +4627,47 @@ def test_a_steps_trials_are_compared_and_named_once_whatever_the_runs_and_result
     small, more_runs, more_trials = read(50, 3), read(50, 6), read(100, 3)
     assert small == more_runs, (small, more_runs)
     assert 0 < more_trials[0] <= 2.1 * small[0] and more_trials[1] == small[1], (small, more_trials)
+
+
+def test_a_steps_trials_read_the_saved_results_of_the_runs_asked_alone(tmp_path, monkeypatch):
+    """Caught: a read of a step's trials that reads the saved results of runs the window does not show."""
+    root = tmp_path / "projects"
+    for runs in (4, 8):
+        save_project(root / f"runs-{runs}", shared_rows(runs), name=f"runs-{runs}")
+    read: list[str] = []
+
+    def attempts(*, requests, addresses, **_):
+        def attempt(request):
+            def detail():
+                read.append(request)
+                return EvaluationDetail(None, "ordinary", trials=("trial-0",))
+
+            return PlanJobAttempt(
+                f"job-{request}", JobStatus.SUCCEEDED, None, None, None, object(), output_size_bytes=1,
+                detail=SimpleNamespace(read=detail),
+            )
+
+        return PlanJobAttempts({request: (attempt(request),) for request in requests}, True)
+
+    with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
+        monkeypatch.setattr(client.app.state.job_service, "read_plan_attempts", attempts)
+
+        def details(runs: int, asked: int) -> int:
+            project = f"runs-{runs}"
+            revision = client.get(f"/api/projects/{project}").json()["revision"]
+            plan = client.app.state.project_folders.read_plan(project, revision=revision).plan
+            rows = [row for row in plan.rows if row.key.step == "conditions"]
+            assert len(rows) == runs
+            read.clear()
+            answer = client.get(f"/api/projects/{project}/step-trials", params={
+                "revision": revision, "variant": "default", "step": "conditions",
+                "row": [row.key.row for row in rows[:asked]],
+            })
+            assert answer.status_code == 200, answer.text
+            assert set(answer.json()["results"]) == {f"job-{row.request_id}" for row in rows[:asked]}
+            return len(read)
+
+        assert [details(runs, asked) for runs in (4, 8) for asked in (0, 1, 4)] == [0, 1, 4, 0, 1, 4]
 
 
 def test_a_figures_listed_values_are_compared_once_whatever_their_number():

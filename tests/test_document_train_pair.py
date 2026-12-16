@@ -350,7 +350,7 @@ def test_saved_window_reuses_encoded_document_conditions(authored, tmp_path, mon
         plan = view.settled.plan
         return (
             view.window_map(evaluation_tasks=evaluation_tasks).model_dump(mode="json"),
-            window_service.step_trials(plan, plan.rows, None, evaluation_tasks).model_dump(mode="json")["conditions"],
+            window_service.step_trials(plan, plan.rows, evaluation_tasks).model_dump(mode="json")["conditions"],
         )
 
     def read():
