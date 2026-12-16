@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from contextlib import ExitStack
+from dataclasses import replace
 import json
 
 from fastapi.testclient import TestClient
@@ -81,6 +82,16 @@ def _definition() -> dict:
         "views": {"fastest": {
             "label": "Fastest", "inputs": {"peaks": {"element": "peaks", "product": "dataset"}},
             "table": {"rows": ["element", "checkpoint"], "columns": [{"value": "element"}, {"value": "peak_at"}]},
+        }, "drawn": {
+            "label": "Drawn", "inputs": {"peaks": {"element": "peaks", "product": "dataset"}},
+            "figure": {
+                "data": ["peaks"], "theme": "plotly_white", "layout": {"peaks": {"row": 1, "col": 1}},
+                "color_scales": {"step": {"kind": "ordinal"}},
+                "layers": {"peaks": {
+                    "mark": "points", "role": "peaks", "panel": "peaks", "group": ["member"],
+                    "encode": {"x": "peak", "y": "peak", "color": {"field": "peak_at", "scale": "step"}},
+                }},
+            },
         }},
     }}
     steps["peaks"] = {"label": "Peaks", "kind": "analyze", "base": {"document": "peaks-analysis"}, "inputs": {"peaks": [
@@ -107,7 +118,7 @@ def _with_forward(**operations: dict) -> dict:
 
 
 def _rewritten(run_operation):
-    """``run_operation``, where a Summarize with a ``bounds_scale`` of 2 returns its step label as an array, and a Peak
+    """``run_operation``, where a Summarize with a ``bounds_scale`` of 2 returns its step label as an array of no stated dtype, and a Peak
     of the mean states step 70."""
     def run(operation, parameters, *args, **kwargs):
         data = run_operation(operation, parameters, *args, **kwargs)
@@ -122,6 +133,8 @@ def _rewritten(run_operation):
              for key, field in fields.items()}
             for fields in (data.descriptor.variables, data.descriptor.coords)
         )
+        if name in coords:
+            coords[name] = replace(coords[name], dtype=None, step=None)
         return Dataset.from_arrays(variables, coords=coords, schema_id=data.descriptor.schema_id)
 
     return run
@@ -195,6 +208,8 @@ def test_requests_that_number_the_same_steps_in_opposite_orders_each_show_their_
             client.get(results["fastest"].products["table"]).raise_for_status().content,
         )
         assert table.rows == (("Peak forward", fastest), ("Peak backward", fastest))
+        figure = client.get(results["drawn"].products["figure"]).raise_for_status().json()
+        assert figure["layout"]["coloraxis"]["colorbar"]["ticktext"] == [fastest]
 
         with service._operation_dataset(project, revision, results["peak_forward"].job_id, "peak") as (_, dataset):
             header = dataset.descriptor.json_value()
@@ -216,6 +231,14 @@ def test_a_step_label_is_stored_without_stating_its_step():
         '"schema_version":"feedbax.dataset.v1","variables":{}}'
     )
     assert Dataset.bind(json.loads(dataset.descriptor.to_json()), tensor_shapes={}, load_tensor=dataset.data).descriptor == dataset.descriptor
+
+
+@pytest.mark.parametrize("values", [
+    Variable(np.array(["left", "right"]), ("model",), dtype="text"), Variable(np.array([1, 2], dtype=object), ("model",)),
+])
+def test_only_an_integer_coordinate_named_by_a_step_label_is_a_step(values):
+    """Caught: a Train metric's own ``model`` coordinate is renumbered and named as a Train step."""
+    assert Dataset.from_arrays({}, coords={"model": values}).descriptor.steps == {}
 
 
 MEANS = {"element": "means_forward", "product": "summary"}
