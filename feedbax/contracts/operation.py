@@ -3,12 +3,12 @@
 from collections.abc import Collection, Iterable, Mapping
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, JsonValue
+from pydantic import BaseModel, Field, JsonValue, field_validator
 
 from feedbax.contracts._request_codec import same_typed_value
 
 from feedbax.contracts.base import SharedModel, StrictModel
-from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replicate_axis_index
+from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replicate_axis_index, stated_steps
 from feedbax.contracts.graph import ParamSchema
 from feedbax.contracts.worker_environment import worker_environment
 
@@ -46,6 +46,11 @@ class DatasetPort(SharedModel):
     """Declared scientific axes preserved when present in the bound dataset."""
     singleton_dimensions: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     """Axes Plan knows contain exactly one member."""
+
+    @field_validator("coordinates")
+    @classmethod
+    def _state_steps(cls, coordinates: dict[str, FieldDescriptor]) -> dict[str, FieldDescriptor]:
+        return stated_steps(coordinates)
 
     def chosen_variables(self, parameters: BaseModel) -> dict[str, FieldDescriptor]:
         """The selected variables' requirements, by the field each setting in ``parameters`` chooses."""

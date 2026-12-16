@@ -19,7 +19,7 @@ from feedbax.contracts.request_refs import InputMember
 from feedbax.contracts.step_numbers import STEP_LABELS
 
 MEMBER = "member"
-COMPARED_MEMBERS = ("dims", "dtype", "units", "quantity", "space", "frame", "trial_time")
+COMPARED_MEMBERS = ("dims", "dtype", "units", "quantity", "space", "frame", "trial_time", "step")
 """The descriptor members that, with a field's name, kind and shape, make members' fields alike."""
 PRESENTATION_MEMBERS = ("label", "inline_values", "stack_kind")
 """The descriptor members a stack does not compare."""
@@ -186,7 +186,7 @@ class StackLayout:
                 tuple(member.coordinates.get(name) for member in self.members)
             )
             if name in STEP_LABELS:
-                fields[name] = FieldDescriptor(dims=dims, dtype="int", stack_kind="step_identity")
+                fields[name] = FieldDescriptor(dims=dims, dtype="int", stack_kind="step_identity", step=name)
                 continue
             known = [coordinate for coordinate in axis if coordinate is not None]
             label = sweep_axis_name(known) if any(coordinate.axis_label for coordinate in known) else (

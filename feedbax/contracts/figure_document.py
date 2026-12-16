@@ -529,6 +529,10 @@ def layer_bindings(figure: FigureDocument, layer: FigureLayer) -> tuple[FigureBi
     return tuple(bindings)
 
 
+STEP_VALUE_STATED = "Choose a coordinate whose values are not steps."
+"""The Problem of a setting that states a value of a step field: a step's number means nothing outside its request."""
+
+
 def figure_field_label(name: str, field: FieldDescriptor) -> str:
     return field.label or field.quantity or (
         name.rsplit("/", 1)[-1].replace("~1", " ").replace("~0", "~").replace("_", " ").replace("-", " ").capitalize()
@@ -544,6 +548,8 @@ def figure_binding_refusal(
     field = fields[name]
     if field.stack_kind == "step_identity":
         return "Choose Member to identify a stacked dataset member."
+    if field.step is not None and kind == "selection":
+        return STEP_VALUE_STATED
     quantity = kind in ("position", "continuous_color")
     label = figure_field_label(name, field)
     if field.stack_kind == "axis" and quantity and f"{name}.value" in coords:

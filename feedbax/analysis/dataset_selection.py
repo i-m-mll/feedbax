@@ -8,7 +8,6 @@ import numpy as np
 from feedbax.contracts.dataset import REPLICATE_DIM, DatasetDescriptor
 from feedbax.contracts.figure_document import IndexSelection, Selection, coordinate_dimension, matches_coordinate_value
 from feedbax.contracts.member_stack import MEMBER
-from feedbax.contracts.step_numbers import STEP_LABELS
 from feedbax.dataset import Dataset
 from feedbax.dataset_replicates import replicate_ids
 
@@ -23,7 +22,7 @@ class DatasetViewSource:
     descriptor: DatasetDescriptor
     names: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
     """The printed name of each value of a coordinate whose values name things of the project, as its request states
-    them: every value of a step label, by its number as text."""
+    them. Under a step label, the name of every number a field of that step holds, by the number as text."""
     values: dict[str, np.ndarray] = field(default_factory=dict)
 
     def read(self, name: str) -> np.ndarray:
@@ -46,8 +45,8 @@ class DatasetViewSource:
         return dimension, labels
 
     def printed(self, name: str, value: Label) -> Label:
-        if name in STEP_LABELS and value is not None:
-            return self.names[name][str(value)]
+        if (step := self.descriptor.field(name).step) is not None and value is not None:
+            return self.names[step][str(value)]
         return self.names.get(name, {}).get(value, value) if isinstance(value, str) else value
 
     def group_names(self, group: Mapping[str, Label]) -> dict[str, Label]:

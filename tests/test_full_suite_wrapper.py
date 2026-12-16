@@ -49,7 +49,6 @@ def test_affected_run_omits_unselected_tests_in_both_groups(tmp_path: Path) -> N
     command = [
         sys.executable,
         str(Path(__file__).resolve().parents[1] / "scripts" / "full_suite.py"),
-        "--without-step-number-gate",
     ]
     environment = {
         **os.environ,
@@ -219,7 +218,7 @@ def test_main_runs_every_group_in_its_lease_root_and_leaves_removal_to_the_lease
 
     monkeypatch.setattr(full_suite.subprocess, "run", run_pytest)
 
-    assert full_suite.main(["--without-step-number-gate"]) == returncode
+    assert full_suite.main([]) == returncode
     assert observed
     assert set(observed) == {(str(lease), str(lease), "ADMIT_LEASE" in os.environ)}
     assert (lease / "written-by-a-group").is_file()
@@ -373,7 +372,7 @@ def test_profile_records_its_execution_and_redacts_argument_values(
 
     monkeypatch.setattr(full_suite.subprocess, "run", run_pytest)
     output = tmp_path / "diagnostics.json"
-    assert full_suite.main(["--without-step-number-gate", "--profile-json", str(output), str(repo)]) == returncode
+    assert full_suite.main(["--profile-json", str(output), str(repo)]) == returncode
     text = output.read_text()
     assert str(repo) not in text
     data = json.loads(text)

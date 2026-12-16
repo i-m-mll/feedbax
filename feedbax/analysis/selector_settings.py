@@ -8,7 +8,8 @@ from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.dataset_selectors import (
     TASK_VARIABLE_SELECTORS, SettingPath, selector_field_reads, setting_members, setting_path, setting_value,
 )
-from feedbax.contracts.operation import DatasetInputPort, DatasetPort, DependentDatasetSelector
+from feedbax.contracts.figure_document import STEP_VALUE_STATED
+from feedbax.contracts.operation import CoordinateValues, DatasetInputPort, DatasetPort, DependentDatasetSelector
 from feedbax.contracts.rollout_dataset import trial_variable_id
 
 
@@ -69,6 +70,22 @@ def register_choices(
 def selected_coordinates(port: DatasetInputPort, data: dict[str, Any], paths: Mapping[str, SettingPath]) -> set[str]:
     """The coordinates a setting reads from the concrete dataset."""
     return {field for setting, field in selector_field_reads(port, data, paths) if setting not in port.selected_variables}
+
+
+def stated_step_failures(
+    expected: DatasetInputPort, actual: DatasetPort, data: dict[str, Any], paths: Mapping[str, SettingPath],
+) -> tuple[ValidationFailure, ...]:
+    """Each setting that picks values of a step field, whose numbers a document cannot state."""
+    def picks_values(setting: str) -> bool:
+        selector = expected.selectors.get(setting)
+        kind = selector.selector if isinstance(selector, DependentDatasetSelector) else selector
+        return kind == "coordinate_value" or isinstance(kind, CoordinateValues)
+
+    return tuple(
+        ValidationFailure(tuple(setting.split(".")), STEP_VALUE_STATED, "value_error")
+        for setting, name in selector_field_reads(expected, data, paths)
+        if picks_values(setting) and (field := actual.coordinates.get(name)) is not None and field.step is not None
+    )
 
 
 def dependent_choice_failures(

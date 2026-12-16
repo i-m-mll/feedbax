@@ -32,7 +32,7 @@ from feedbax.analysis.report_document import PLOTLY_SCRIPT_NAME, REPORT_HTML_NAM
 from feedbax.execution.trial_resolution import evaluation_conditions
 from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
-from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor, OutputNotKept
+from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor, FieldDescriptor, OutputNotKept
 from feedbax.contracts.effective_success import (
     BoundMember, NotKeptProduct, ReceiptProduct, Success, read_effective_request, success_content_ref,
 )
@@ -1741,9 +1741,10 @@ def _source_trial_names(plan: ProjectPlan, key: RunKey | ElementKey | None) -> d
 
 def _labelled_operation_descriptor(
     saved: _SavedLightReceipt, descriptor: DatasetDescriptor,
-) -> DatasetDescriptor:
-    """The descriptor of an output of ``saved`` with each coordinate value the Plan names read as its name, and trials as
-    their labels. A step or operation the project no longer holds is a `StudioRemovedName`."""
+) -> tuple[DatasetDescriptor, Callable[[str, JsonValue], JsonValue]]:
+    """The descriptor of an output of ``saved`` with each value the Plan names, of a coordinate or a step field, read as
+    its name, and trials as their labels; and how it reads a value of a field, for those the descriptor does not hold. A
+    step or operation the project no longer holds is a `StudioRemovedName`."""
     plan, elements = saved.plan, saved.elements
     names: dict[str, dict[str, str]] = {}
     for element in elements:
@@ -1752,7 +1753,8 @@ def _labelled_operation_descriptor(
                 continue
             for value_id, name in values.items():
                 names.setdefault(axis, {}).setdefault(value_id, name.outside)
-    steps = saved.step_names() if STEP_LABELS & descriptor.coords.keys() else None
+    labels = descriptor.steps
+    steps = saved.step_names() if labels else None
     removed: dict[str, list[RemovedName]] = {}
     if (trial := descriptor.coords.get("trial")) is not None and trial.inline_values is not None:
         trials = tuple(dict.fromkeys(value for value in trial.inline_values if isinstance(value, str)))
@@ -1766,11 +1768,11 @@ def _labelled_operation_descriptor(
         }
 
     def read(name: str, value: JsonValue) -> JsonValue:
-        if name in STEP_LABELS:
+        if (label := labels.get(name)) is not None:
             if value is None:
                 return None
             assert steps is not None and isinstance(value, int)
-            named = steps[name, StepNumber(value)]
+            named = steps[label, StepNumber(value)]
             if isinstance(named, LabelName):
                 return named.outside
             if named not in (others := removed.setdefault(named.kind, [])):
@@ -1778,12 +1780,17 @@ def _labelled_operation_descriptor(
             return StudioRemovedName(removed=named.kind, number=others.index(named) + 1).model_dump(mode="json")
         return names[name].get(value, value) if name in names and isinstance(value, str) else value
 
-    coords = {
-        name: field.model_copy(update={"inline_values": tuple(read(name, value) for value in field.inline_values)})
-        if (name in names or name in STEP_LABELS) and field.inline_values is not None else field
-        for name, field in descriptor.coords.items()
-    }
-    return descriptor.model_copy(update={"coords": coords})
+    def named(fields: Mapping[str, FieldDescriptor], chosen: Collection[str]) -> dict[str, FieldDescriptor]:
+        return {
+            name: field.model_copy(update={"inline_values": tuple(read(name, value) for value in field.inline_values)})
+            if name in chosen and field.inline_values is not None else field
+            for name, field in fields.items()
+        }
+
+    return descriptor.model_copy(update={
+        "coords": named(descriptor.coords, names.keys() | labels.keys()),
+        "variables": named(descriptor.variables, labels.keys()),
+    }), read
 
 
 def _check_base_rule(rule: str, runs: tuple[tuple[str, Mapping[str, SweepCoordinate]], ...]) -> StudioRunRuleCheck:
@@ -2706,9 +2713,9 @@ class ProjectPlanService:
                 descriptor = read_descriptor_object(saved.store, product.descriptor_object)
             except (OSError, TypeError, ValueError, KeyError) as error:
                 raise JobConflict("The saved operation product could not be authenticated.") from error
-            return _labelled_operation_descriptor(saved, descriptor)
+            return _labelled_operation_descriptor(saved, descriptor)[0]
         with self._operation_dataset(project, revision, job_id, role) as (saved, dataset):
-            return _labelled_operation_descriptor(saved, dataset.descriptor)
+            return _labelled_operation_descriptor(saved, dataset.descriptor)[0]
 
     def operation_dataset_page(
         self, project: str, revision: str, job_id: str, role: str, *, field: str, offset: int, limit: int,
@@ -2717,8 +2724,9 @@ class ProjectPlanService:
             descriptor = dataset.descriptor
             if field not in descriptor.variables and field not in descriptor.coords:
                 raise Refused(DatasetFieldMissing(field=field))
-            if field in descriptor.coords:
-                descriptor = _labelled_operation_descriptor(saved, descriptor)
+            read = None
+            if field in descriptor.coords or field in descriptor.steps:
+                descriptor, read = _labelled_operation_descriptor(saved, descriptor)
             shape = descriptor.shape(field)
             total = prod(shape)
             stop = min(total, offset + limit)
@@ -2729,6 +2737,8 @@ class ProjectPlanService:
                 values = list(inline[offset:stop])
             else:
                 values = _operation_values(dataset, field, shape, offset, stop)
+                if read is not None:
+                    values = [read(field, value) for value in values]
             return StudioOperationDatasetPage(field=field, offset=offset, total=total, values=values)
 
     def figure_mean(self, project: str, body: StudioSavedFigureMeanRequest) -> SavedLightProduct:
