@@ -1416,6 +1416,7 @@ def lower_analyze(
 ) -> tuple[
     dict[ElementKey, PlannedElement], list[EncodedRequest], list[ProjectDiagnostic], dict[str, FigureDocument],
     dict[str, DatasetPort], dict[str, dict[str, DatasetPort]], bool, ModelSelectorChoices,
+    Mapping[str, Mapping[str, OperationDataset]],
 ]:
     lower = _Lowerer(
         key, document_ids, document_pointers, read_document, step_inputs, datasets, upstream, operations, regions,
@@ -1436,7 +1437,7 @@ def lower_analyze(
                 else None
             )
             lower.problem(failure.path("payload"), failure.message, element)
-        return lower.planned, lower.encoded, lower.problems, lower.figures, {}, {}, False, {}
+        return lower.planned, lower.encoded, lower.problems, lower.figures, {}, {}, False, {}, {}
 
     flat = lower.of_analysis(("flat",), lambda: flatten_analysis(document))
     lower.declarations = document.inputs
@@ -1495,5 +1496,5 @@ def lower_analyze(
     inputs, outputs = lower.dataset_ports()
     return (
         lower.planned, lower.encoded, lower.problems, lower.figures, inputs, outputs,
-        lower.objective_required, lower.model_selector_choices,
+        lower.objective_required, lower.model_selector_choices, lower.composites,
     )

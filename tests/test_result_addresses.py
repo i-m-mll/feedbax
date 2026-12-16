@@ -5,7 +5,7 @@ import json
 from fastapi.testclient import TestClient
 import pytest
 
-from feedbax.contracts.project import BasedDocument, RootDocument
+from feedbax.contracts.project import BasedDocument, DocumentReference, RootDocument
 from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.contracts.project_resolution import ResolutionCode
 from feedbax.host import HostClient
@@ -82,15 +82,18 @@ def test_a_card_qualifier_that_no_longer_holds_the_element_resolves_by_element()
     )
 
 
-def test_a_key_held_by_two_unrelated_documents_is_a_diagnostic(studio):
+def test_a_key_held_by_two_unrelated_documents_that_steps_run_is_a_diagnostic(studio):
+    """Caught: a document no step runs, such as one only placed as a composite, refused for a key a step's document
+    holds; or the Problem missing once a step runs it."""
     project = report_project()
     analysis = project.documents["velocity-analysis"]
     project.documents["velocity-analysis-b"] = BasedDocument.model_validate({
         "label": "Velocity analysis b",
         "schema": analysis.schema_id, "base": {"document": "velocity-analysis"},
     })
-    assert not compile_project(project, application_registries(operations=_operations())).diagnostics
     project.documents["zz-analysis"] = RootDocument.model_validate(analysis.model_dump(by_alias=True))
+    assert not compile_project(project, application_registries(operations=_operations())).diagnostics
+    project.steps["zz"] = project.steps["analyze"].model_copy(update={"base": DocumentReference(document="zz-analysis")})
     problems = compile_project(project, application_registries(operations=_operations())).diagnostics
     assert {(problem.document, problem.element) for problem in problems} == {
         ("zz-analysis", name) for name in ("align", "summarize", "profile")
@@ -136,3 +139,17 @@ def test_status_by_card_element_and_by_element_agree(tmp_path, monkeypatch, back
     assert code == 0 and len(out.splitlines()) == 1 + 4
     assert run("status", "nothing")[0] == 2
     assert json.loads((root / "steps/report.json").read_bytes())["inputs"]["velocity_summary"]["step"] == "analyze"
+
+
+def test_an_interior_element_address_names_a_planned_element():
+    """Caught: an element inside a composite planned under a key no address resolves to."""
+    from feedbax.contracts.result_address import ResultAddress, ResultTarget, project_holders
+    from tests.support.composite_projects import STATES, composite_project, interior, placed
+
+    project = composite_project(placed(first={"base": {"document": "packaged"}, "inputs": STATES}), packaged=interior())
+    plan = compile_project(project, application_registries(operations=_operations()))
+    assert not plan.diagnostics, plan.diagnostics
+    holders = project_holders(project)
+    for text in ("first/summarize", "analyze/first/summarize"):
+        assert holders.resolve(ResultAddress.parse(text), project.steps) == ResultTarget("analyze", "first/summarize")
+    assert any(key.run.step == "analyze" and key.name == "first/summarize" for key in plan.elements)
