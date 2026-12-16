@@ -45,6 +45,7 @@ from feedbax.contracts.studio_analyze import (
     StudioAnalyzeEdit,
     StudioAnalyzeFigureValues,
     StudioAnalyzeGroup,
+    StudioInputSource,
     StudioAnalyzeRegroup,
     StudioAnalyzeSaveAsDocument,
     StudioAnalyzeUngroup,
@@ -156,34 +157,37 @@ _KIND_NAMES = {"dataset": "Dataset", "model": "Model", "task": "Task", "definiti
 def _input_names(
     project: Project, step: str, analysis: AnalysisDocument | None, registry: OperationRegistry,
     regions: StoredRegionResolver,
-) -> dict[str, str]:
+) -> dict[str, list[StudioInputSource]]:
     """Each declared input's name: the steps, card outputs or document the step binds it to, or its kind."""
     if analysis is None:
         return {}
     inputs = project.steps[step].inputs
 
-    def read(reference) -> str | None:
+    def read(reference) -> StudioInputSource | None:
         if isinstance(reference, StepReference):
-            card = member_name(project.steps, reference.step)
+            card = project.steps.get(reference.step)
+            if card is None:
+                return None
             if reference.element is None or reference.product is None:
-                return card
-            base = project.steps[reference.step].base if reference.step in project.steps else None
-            source = _catalog_analysis(project, base.document, regions) if isinstance(base, DocumentReference) else None
+                return StudioInputSource(group=card.group, name=card.label)
+            source = _catalog_analysis(project, card.base.document, regions) if isinstance(card.base, DocumentReference) else None
             if source is None or (element := source.operations.get(reference.element)) is None:
                 return None
             try:
                 output = registry.resolve(element.operation).value.definition.outputs[reference.product]
             except KeyError:
                 return None
-            return " · ".join((card, element.label, output.label))
+            return StudioInputSource(group=card.group, name=card.label, output=[element.label, output.label])
         source = getattr(reference, "source", None)
-        return member_name(project.documents, source.document) if isinstance(source, DocumentReference) else None
+        if not isinstance(source, DocumentReference):
+            return None
+        return StudioInputSource(name=member_name(project.documents, source.document))
 
     names = {}
     for name, declaration in analysis.inputs.items():
         bound = inputs.get(name)
         read_names = [read(reference) for reference in (bound if isinstance(bound, list) else [bound] if bound else [])]
-        names[name] = ", ".join(read_names) if read_names and None not in read_names else _KIND_NAMES[declaration.kind]
+        names[name] = read_names if read_names and None not in read_names else [StudioInputSource(name=_KIND_NAMES[declaration.kind])]
     return names
 
 

@@ -5,6 +5,7 @@ import type {
 import { seedManagedProject } from './canonicalTrain';
 import type { Seed } from './seeds/registry';
 import { readSaved } from './page';
+import { inputNameText } from '../../../src/features/projectFolder/inputName';
 
 // The Service's own reads of a project, for specs whose claim is a value rather than the form a document stores it in.
 
@@ -63,7 +64,8 @@ export async function storedProject(request: APIRequestContext, files: readonly 
 export async function analyzeInputNames(page: Page): Promise<Readonly<Record<string, string>>> {
   const response = await page.waitForResponse((reply) => reply.request().method() === 'POST' &&
     new URL(reply.url()).pathname.endsWith('/authoring/analyze') && reply.ok());
-  return (await response.json() as StudioAnalyzeAuthoring).input_names ?? {};
+  const names = (await response.json() as StudioAnalyzeAuthoring).input_names ?? {};
+  return Object.fromEntries(Object.entries(names).map(([input, sources]) => [input, inputNameText(sources)]));
 }
 
 /** What the Service says of the Analyze `step` as saved: its data's choices, and its figures' names and statuses. */

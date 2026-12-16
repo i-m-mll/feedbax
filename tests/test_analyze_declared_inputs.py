@@ -89,6 +89,6 @@ def test_each_declared_input_is_named_by_what_it_reads(tmp_path):
     assert response.status_code == 200, response.text
     names = response.json()["input_names"]
     assert {key: names[key] for key in ("states", "model", "task")} == {
-        "states": "Swept rollout", "model": "Trained net", "task": "Reaches task",
+        "states": [{"name": "Swept rollout"}], "model": [{"name": "Trained net"}], "task": [{"name": "Reaches task"}],
     }
-    assert names["spare"] not in {"spare", ""}
+    assert names["spare"] == [{"name": "Model"}]
