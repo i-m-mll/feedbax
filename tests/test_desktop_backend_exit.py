@@ -12,6 +12,7 @@ import pytest
 from feedbax.contracts.refusal import Refused
 from feedbax.desktop.backends import KEPT_LOGS
 from feedbax.desktop.control import call, call_ticket
+from feedbax.backends import end_group
 from feedbax.desktop.release import addressed_home
 from feedbax.desktop.service import service_at
 from feedbax.host import HostClient
@@ -19,6 +20,7 @@ from tests.support.environment_project import environment_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.home_service import end_service
 from tests.support.host import wait_until
+from tests.support.process_groups import group_with_an_unreaped_member
 
 
 def _terminate(pid: int, _repository: Path) -> Callable[[], None]:
@@ -36,6 +38,14 @@ def _remove(_pid: int, repository: Path) -> Callable[[], None]:
     away = repository.with_name(repository.name + "-removed")
     repository.rename(away)
     return lambda: away.rename(repository)
+
+
+@pytest.mark.real_process("macOS itself must refuse to signal a group that holds only an exited, unreaped process.")
+def test_a_backend_whose_last_child_has_exited_and_is_not_reaped_has_ended():
+    """Caught: ending a backend failed on the refusal ([issue:41a717d])."""
+    with group_with_an_unreaped_member() as leader:
+        end_group(leader)
+        assert leader.returncode == -signal.SIGTERM
 
 
 @pytest.mark.real_process(
