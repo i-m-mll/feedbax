@@ -1,6 +1,6 @@
 """Exercise installed declarations through the Studio backend and managed worker."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from hashlib import sha256
 import json
 import os
@@ -166,10 +166,10 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
         )
 
     def publish(provider):
-        result = _result(log)
+        """Publish the worker's products again as another attempt, stating ``provider``."""
+        products = SuccessView(store).read_attempt("test-attempt").receipt.products
         return publish_light_success(
-            delivery.model_dump(mode="json"), "test-attempt", request.id,
-            delivered({"kind": "light", "model": None, "origins": origins}), result["products"],
+            delivery, "other-attempt", delivered({"kind": "light", "model": None, "origins": origins}), products,
             provider=provider,
         )
 
@@ -183,23 +183,22 @@ def _result(log):
 
 
 @pytest.mark.real_process("A real managed worker process must run the installed operation.")
-def test_managed_worker_runs_the_installed_operation_and_the_host_commits_only_its_provider(
+def test_managed_worker_runs_the_installed_operation_and_commits_only_its_provider(
     installed_site, monkeypatch, tmp_path,
 ):
-    """Caught: the Host committing a result whose provider is not the one the job was admitted with."""
+    """Caught: a result committed with a provider that is not the one the job was admitted with."""
     monkeypatch.syspath_prepend(str(installed_site))
     store, run_worker, publish, log = _shift_delivery(installed_site, tmp_path)
     worker = run_worker()
     assert worker.returncode == 0, worker.stderr
-    result = _result(log)
-    assert result["outcome"] == "succeeded"
+    assert _result(log)["outcome"] == "succeeded"
+    receipt = SuccessView(store).read_attempt("test-attempt").receipt
+    admitted = asdict(receipt.provider)
     with pytest.raises(ValueError):
-        publish(result["provider"] | {"version": "9.9.9"})
+        publish(admitted | {"version": "9.9.9"})
     with pytest.raises(ValueError):
         publish(None)
-    assert SuccessView(store).attempt_ref("test-attempt") is None
-    publish(result["provider"])
-    receipt = SuccessView(store).read_attempt("test-attempt").receipt
+    assert SuccessView(store).attempt_ref("other-attempt") is None
     provider = receipt.provider
     assert provider is not None
     assert (provider.package, provider.distribution, provider.version) == (

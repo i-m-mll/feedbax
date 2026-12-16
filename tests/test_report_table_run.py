@@ -91,7 +91,7 @@ def test_saved_table_keeps_the_exact_selected_values(tmp_path):
             key: (BoundMember(key=request.inputs[key][0].key, content=content, descriptor=descriptor),)
             for key, (content, descriptor) in inputs.items()
         }
-        product = _compute(store, request, bindings, name, role, operation)
+        product = _compute(store, request, bindings, role, operation)()
         _verify_product(store, request, bindings, product, operation.value.definition if operation else None)
         return product
 

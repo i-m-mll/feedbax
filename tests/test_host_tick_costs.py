@@ -1,9 +1,14 @@
 """What the Host's scheduler costs per tick and per ending job, while the Host's history and its other queued jobs vary
 separately, and that the jobs it starts and blocks stay right wherever a job ends, publishes or gains an edge."""
 
+import builtins
+from collections import Counter
 from contextlib import closing
+import io
 import json
+import os
 import sys
+import threading
 
 import pytest
 
@@ -308,3 +313,86 @@ def test_a_store_converted_while_jobs_are_queued_is_settled_before_the_next_pass
             conversions.settle_reached(store.db, path)
         assert _states(store, "first", "second") == ["failed", "running"]
         assert named.roots() == [] and store.ready() == []
+
+
+def _path_of(descriptor: int) -> str:
+    if sys.platform == "darwin":
+        import fcntl
+
+        return fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(1024)).rstrip(b"\0").decode()
+    return os.readlink(f"/proc/self/fd/{descriptor}")
+
+
+def test_a_worker_writes_its_result_in_one_hold_and_the_host_reads_none_of_the_store(
+    inline_host, tmp_path, monkeypatch,
+):
+    """Caught: the Host publishing a result on its writer, which holds the Store's lock and reads the Store while no
+    job is admitted, stopped or assigned; and a worker that takes the Store's lock again for each thing it writes."""
+    from feedbax.host.delivery import current_delivery
+    from feedbax.jobs import JobService
+    from feedbax.persistence import artifact_custody
+    from feedbax.web.services.project_folder import ProjectFolderService
+    from tests.support.application_registry import application_registries, new_application_registry_bundle
+    from tests.support.host import run_rows
+    from tests.support.project_analyze_plan import _project
+    from tests.support.saved_project import save_project
+
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    results = tmp_path / "results"
+    folders = ProjectFolderService(tmp_path / "projects", application_registries())
+    save_project(folders.root / "p", _project(), store=str(results))
+    jobs = JobService(inline_host, new_application_registry_bundle())
+    root = str(ImmutableArtifactBlobProvider(results).root)
+    ingesting = threading.local()
+    holds: Counter[str] = Counter()
+    touched: list[str] = []
+    exclusive, shared = artifact_custody._exclusive_store_lock, artifact_custody._shared_store_lock
+
+    def held(lock):
+        def acquire(store_root, *args, **kwargs):
+            if str(store_root) == root:
+                if getattr(ingesting, "terminal", False):
+                    touched.append(f"{lock.__name__} during ingestion")
+                elif lock is exclusive and root not in getattr(artifact_custody._store_lock_state, "held", {}):
+                    try:
+                        holds[current_delivery().job_id] += 1
+                    except KeyError:
+                        holds["outside a delivery"] += 1
+            return lock(store_root, *args, **kwargs)
+        return acquire
+
+    def watched(original, descriptor):
+        def opened(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if getattr(ingesting, "terminal", False) and _path_of(descriptor(result)).startswith(root):
+                touched.append(_path_of(descriptor(result)))
+            return result
+        return opened
+
+    ingest = Store.ingest
+
+    def ingest_terminal(self, row, kind, data):
+        ingesting.terminal = kind == "terminal"
+        try:
+            return ingest(self, row, kind, data)
+        finally:
+            ingesting.terminal = False
+
+    monkeypatch.setattr(artifact_custody, "_exclusive_store_lock", held(exclusive))
+    monkeypatch.setattr(artifact_custody, "_shared_store_lock", held(shared))
+    monkeypatch.setattr(os, "open", watched(os.open, lambda result: result))
+    monkeypatch.setattr(io, "open", watched(io.open, lambda result: result.fileno()))
+    monkeypatch.setattr(builtins, "open", watched(io.open, lambda result: result.fileno()))
+    monkeypatch.setattr(Store, "ingest", ingest_terminal)
+
+    def run(step: str) -> list[str]:
+        plan = folders.read_plan("p", revision=None)
+        row = next(row for row in plan.plan.rows if row.key.step == step)
+        return [job["id"] for job in run_rows(jobs, folders, plan, (row.key,), name=step)]
+
+    (train,) = run("train")
+    (evaluate,) = run("baseline")
+    light = run("analyze")
+    assert touched == []
+    assert holds[evaluate] == 1 and [holds[job] for job in light] == [1] * len(light), holds
+    assert holds[train] > 0

@@ -39,7 +39,7 @@ class Delivery:
     live_evaluate: Pinned | None = None
     held: Path | None = None
     """The Host's held outputs, which a light job reads where its input is not kept."""
-    attempt: dict = field(default_factory=dict)
+    attempt: dict = field(default_factory=dict, hash=False)
     """What the job's receipt states of the attempt beyond its inputs: its `target` and the `predecessor` it
     supersedes, as the job's data names them."""
 

@@ -248,7 +248,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
         finished = Store.finished
         publish_ref = SuccessView._publish_run_ref
 
-        def interrupt(self, row, outcome):
+        def interrupt(self, row, outcome, **settled):
             marker = Path({str(marker)!r})
             if {damage_committed_state!r} and row['id'] == {attempt!r} and 'store_success' in outcome and not marker.exists():
                 store = ImmutableArtifactBlobProvider(Path({str(reviewed.store_path)!r}))
@@ -256,7 +256,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
                 store.object_path(receipt.continuation.state.extra.object).unlink()
                 marker.touch()
                 os._exit(81)
-            return finished(self, row, outcome)
+            return finished(self, row, outcome, **settled)
 
         def interrupt_ref(self, request_id, *args, **kwargs):
             marker = Path({str(marker)!r})
