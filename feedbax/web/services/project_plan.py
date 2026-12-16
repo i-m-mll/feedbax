@@ -32,7 +32,7 @@ from feedbax.analysis.report_document import PLOTLY_SCRIPT_NAME, REPORT_HTML_NAM
 from feedbax.execution.trial_resolution import evaluation_conditions
 from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
-from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor, OutputNotKept
+from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor, FieldDescriptor, OutputNotKept
 from feedbax.contracts.effective_success import (
     BoundMember, NotKeptProduct, ReceiptProduct, Success, read_effective_request, success_content_ref,
 )
@@ -40,6 +40,7 @@ from feedbax.contracts.expression_values import Expression
 from feedbax.contracts.execution_target import LOCAL_TARGET_ID, SessionTarget, TargetId
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, FigureDocument, PlotlyFigurePort
 from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
+from feedbax.contracts.step_numbers import STEP_LABELS, StepNames, StepNumber
 from feedbax.contracts.studio_figure import FigureTaskNames
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.table_document import (
@@ -128,7 +129,7 @@ from feedbax.contracts.project_inputs import (
     BatchCheckpoint, BoundRank, FollowedReference, InputBinding, SelectedAxisValue, StepReference, SubsetTerms,
     producer_member_key, step_selections, subset_to_rows,
 )
-from feedbax.contracts.studio_analyze import StudioOperationDatasetPage
+from feedbax.contracts.studio_analyze import StudioOperationDatasetPage, StudioRemovedName
 from feedbax.contracts.studio_place import (
     StudioStepPlace, definition_place, document_path, path_parts, variation_targets,
 )
@@ -139,7 +140,7 @@ from feedbax.contracts.studio_subset import (
 )
 from feedbax.contracts.project_io import project_declaration_name
 from feedbax.planner.project_plan import (
-    DefinitionMember, ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedInput, PlannedRow, PlannedRun, PlannedSubset,
+    DefinitionMember, ElementKey, LabelName, PlannedAnalyzeRun, PlannedElement, PlannedInput, PlannedRow, PlannedRun, PlannedSubset,
     ProjectPlan, RunKey, row_inputs,
     RunProblem,
     authored_request_change, common_train_metrics, planned_input_groups,
@@ -147,6 +148,7 @@ from feedbax.planner.project_plan import (
 from feedbax.planner.compile_session import Advanced, CompiledSteps, StepAt
 from feedbax.planner.figure_names import dataset_view_names
 from feedbax.planner.plan_requests import run_key
+from feedbax.planner.stored_step_names import Maker, RemovedName, StoredName, stored_step_names
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_labels
 from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode, diagnostic_refusal
 from feedbax.contracts.refusal import defect_ref, CannotRunRequest, DatasetFieldMissing, JobMissing, NotReproducible, ObjectInTrash, PlanHasNoRun, PlanHasNoStep, Place, Refusal, Refused, UndeclaredMetric
@@ -163,7 +165,7 @@ from feedbax.contracts.run_rule import (
 )
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import (
-    BatchMember, BatchSetMember, BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, RequestId,
+    BatchMember, BatchSetMember, BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, RequestId, RequestInputs,
     UpdateSeriesMember, is_synthesized_model_product,
 )
 from feedbax.contracts.request_specs import (
@@ -937,6 +939,14 @@ def _address_step(address: str) -> StepAt | None:
     return None
 
 
+def _address_maker(address: str | None) -> Maker | None:
+    """The step, and for an element's address the element, of a job's address (`plan_attempt_key`)."""
+    run, _, element = (address or "").partition("]/elements/")
+    if (at := _address_step(f"{run}]" if element else run)) is None:
+        return None
+    return Maker(*at, element.partition("/members/")[0] or None)
+
+
 @dataclass
 class _SessionStructure:
     """What one compile session has said of its revision's plan structure, and its latest statuses."""
@@ -1672,18 +1682,49 @@ def _analysis_status(
 @dataclass(frozen=True)
 class _SavedLightReceipt:
     settled: SettledProjectPlan
-    store: ImmutableArtifactBlobProvider
+    view: ResultView
     ref: ContentObjectRef
     receipt: Success
-    elements: tuple[PlannedElement, ...]
-    """The planned elements whose current or previous result this is."""
+    nodes: tuple[PlannedRun | PlannedElement, ...]
+    """The planned runs and elements whose current or previous result this is."""
+    made_at: Callable[[Collection[RequestId]], Mapping[RequestId, Collection[Maker]]]
 
     @property
     def plan(self) -> ProjectPlan:
         return self.settled.plan
 
+    @property
+    def store(self) -> ImmutableArtifactBlobProvider:
+        return self.view.store
+
+    @property
+    def elements(self) -> tuple[PlannedElement, ...]:
+        return tuple(node for node in self.nodes if isinstance(node, PlannedElement))
+
     def view_names(self) -> dict[str, FigureTaskNames]:
         return dataset_view_names(self.plan.row, self.elements)
+
+    def step_names(self) -> StepNames[LabelName] | StepNames[StoredName]:
+        """What the step labels in this result's outputs name: as the plan made its request, or one that states the same
+        inputs and so numbers them alike; otherwise as the requests it read say."""
+        if (node := next((node for node in self.nodes if node.request_id == self.receipt.request.id), None)) is not None:
+            return node.step_names
+        stated = self.view.read_request(self.receipt.request).inputs
+        if (node := next((node for node in self.nodes if self._planned_inputs(node.request_id) == stated), None)) is not None:
+            return node.step_names
+        return stored_step_names(self.plan, stated, read_inputs=self._inputs, made_at=self.made_at)
+
+    def _planned_inputs(self, request: RequestId) -> RequestInputs:
+        return decode_request(self.plan.requests[request], self.plan.documents.__getitem__).inputs
+
+    def _inputs(self, request: RequestId) -> RequestInputs:
+        """What a request this result follows from states: as the plan has it, or as its stored result does."""
+        if request in self.plan.requests:
+            return self._planned_inputs(request)
+        ref = self.view.result_ref(request)
+        if ref is None or (receipt := self.view.held_receipt(ref)) is None:
+            raise ValueError(f"The Store holds no result of {request}, which a saved result read.")
+        return self.view.read_request(receipt.request).inputs
 
 
 def _source_trial_names(plan: ProjectPlan, key: RunKey | ElementKey | None) -> dict[str, tuple[str, ...]]:
@@ -1699,14 +1740,22 @@ def _source_trial_names(plan: ProjectPlan, key: RunKey | ElementKey | None) -> d
 
 
 def _labelled_operation_descriptor(
-    plan: ProjectPlan, elements: Sequence[PlannedElement], descriptor: DatasetDescriptor,
-) -> DatasetDescriptor:
-    """The descriptor with each coordinate value the Plan names read as its name, and trials as their labels."""
+    saved: _SavedLightReceipt, descriptor: DatasetDescriptor,
+) -> tuple[DatasetDescriptor, Callable[[str, JsonValue], JsonValue]]:
+    """The descriptor of an output of ``saved`` with each value the Plan names, of a coordinate or a step field, read as
+    its name, and trials as their labels; and how it reads a value of a field, for those the descriptor does not hold. A
+    step or operation the project no longer holds is a `StudioRemovedName`."""
+    plan, elements = saved.plan, saved.elements
     names: dict[str, dict[str, str]] = {}
     for element in elements:
         for axis, values in element.names.items():
+            if axis in STEP_LABELS:
+                continue
             for value_id, name in values.items():
                 names.setdefault(axis, {}).setdefault(value_id, name.outside)
+    labels = descriptor.steps
+    steps = saved.step_names() if labels else None
+    removed: dict[str, list[RemovedName]] = {}
     if (trial := descriptor.coords.get("trial")) is not None and trial.inline_values is not None:
         trials = tuple(dict.fromkeys(value for value in trial.inline_values if isinstance(value, str)))
         parts = {
@@ -1717,13 +1766,31 @@ def _labelled_operation_descriptor(
             named.id: named.name for named in _named_trials(trials, parts or numbered_trial_parts(trials))
             if named.name is not None
         }
-    coords = {
-        name: field.model_copy(update={"inline_values": tuple(
-            names[name].get(value, value) if isinstance(value, str) else value for value in field.inline_values
-        )}) if name in names and field.inline_values is not None else field
-        for name, field in descriptor.coords.items()
-    }
-    return descriptor.model_copy(update={"coords": coords})
+
+    def read(name: str, value: JsonValue) -> JsonValue:
+        if (label := labels.get(name)) is not None:
+            if value is None:
+                return None
+            assert steps is not None and isinstance(value, int)
+            named = steps[label, StepNumber(value)]
+            if isinstance(named, LabelName):
+                return named.outside
+            if named not in (others := removed.setdefault(named.kind, [])):
+                others.append(named)
+            return StudioRemovedName(removed=named.kind, number=others.index(named) + 1).model_dump(mode="json")
+        return names[name].get(value, value) if name in names and isinstance(value, str) else value
+
+    def named(fields: Mapping[str, FieldDescriptor], chosen: Collection[str]) -> dict[str, FieldDescriptor]:
+        return {
+            name: field.model_copy(update={"inline_values": tuple(read(name, value) for value in field.inline_values)})
+            if name in chosen and field.inline_values is not None else field
+            for name, field in fields.items()
+        }
+
+    return descriptor.model_copy(update={
+        "coords": named(descriptor.coords, names.keys() | labels.keys()),
+        "variables": named(descriptor.variables, labels.keys()),
+    }), read
 
 
 def _check_base_rule(rule: str, runs: tuple[tuple[str, Mapping[str, SweepCoordinate]], ...]) -> StudioRunRuleCheck:
@@ -2473,9 +2540,41 @@ class ProjectPlanService:
             nodes = self._nodes_showing(settled, receipt, view)
             if not nodes:
                 raise job_missing(job_id)
-        return _SavedLightReceipt(
-            settled, view.store, ref, receipt, tuple(node for node in nodes if isinstance(node, PlannedElement)),
-        )
+        return _SavedLightReceipt(settled, view, ref, receipt, tuple(nodes), partial(self._made_at, settled))
+
+    def _made_at(
+        self, settled: SettledProjectPlan, requests: Collection[RequestId],
+    ) -> Mapping[RequestId, Collection[Maker]]:
+        """Where the project made each of ``requests``: the address each of its jobs was admitted at, whether or not the
+        plan still has it, and the planned addresses that were given one of those jobs' results."""
+        wanted = {request.partition(":")[0] for request in requests}
+        planned: dict[str, Maker] = {
+            plan_attempt_key(run.key): Maker(run.key.variant, run.key.step)
+            for run in settled.plan.runs if run.kind in wanted
+        } | {
+            plan_attempt_key(key): Maker(key.run.variant, key.run.step, key.name)
+            for key in settled.plan.elements if "analyze" in wanted
+        }
+        read = partial(self.jobs.host.jobs_snapshot, project=settled.project_id, start_host=False)
+        try:
+            jobs = {
+                job["id"]: job for job in read(requests=sorted(requests))["jobs"]
+                if job["request"] in requests and job["data"].get("manifest_root") == str(settled.store_path)
+            }
+            given = read(
+                job_ids=sorted(jobs), attempt_addresses=(str(settled.store_path), sorted(planned)),
+            ).get("attempt_addresses", {}) if jobs else {}
+        except Refused as error:
+            if not host_absent(error):
+                raise
+            return {}
+        makers: dict[RequestId, set[Maker]] = {}
+        for id, job in jobs.items():
+            found = makers.setdefault(job["request"], set())
+            found.update(planned[address] for address in given.get(id, ()))
+            if (maker := _address_maker(job["data"].get("run_key"))) is not None:
+                found.add(maker)
+        return makers
 
     def _nodes_showing(
         self, settled: SettledProjectPlan, receipt: Success, view: ResultView,
@@ -2544,7 +2643,7 @@ class ProjectPlanService:
 
                 TableProduct(content=product.content)
                 stored = StoredTableContent.model_validate(strict_json_loads(store.get_object(content)))
-                table = project_table(stored, document, names[document.dataset])
+                table = project_table(stored, document, names[document.dataset], own_names=request.spec.names)
                 return SavedLightProduct(table.model_dump_json().encode(), TABLE_MEDIA_TYPE)
             if role != PLOTLY_FIGURE_ROLE or not isinstance(document, FigureDocument):
                 raise ValueError("The saved view request does not match the product.")
@@ -2573,7 +2672,7 @@ class ProjectPlanService:
     @contextmanager
     def _operation_dataset(
         self, project: str, revision: str, job_id: str, role: str,
-    ) -> Iterator[tuple[Dataset, DatasetDescriptor]]:
+    ) -> Iterator[tuple[_SavedLightReceipt, Dataset]]:
         """The product's values, from the Store, or from the Host's custody when the Store did not keep it; an output
         the Host no longer holds for this Store is refused as `output_not_kept`."""
         saved, product = self._operation_product(project, revision, job_id, role)
@@ -2594,7 +2693,7 @@ class ProjectPlanService:
             store = ImmutableArtifactBlobProvider(self.jobs.host.root / HELD_DIRECTORY)
         try:
             with open_stored_dataset(store, dataset_member(product)) as dataset:
-                yield dataset, _labelled_operation_descriptor(saved.plan, saved.elements, dataset.descriptor)
+                yield saved, dataset
         except FileNotFoundError as error:
             if not isinstance(product, NotKeptProduct):
                 raise JobConflict("The saved operation product could not be authenticated.") from error
@@ -2614,16 +2713,20 @@ class ProjectPlanService:
                 descriptor = read_descriptor_object(saved.store, product.descriptor_object)
             except (OSError, TypeError, ValueError, KeyError) as error:
                 raise JobConflict("The saved operation product could not be authenticated.") from error
-            return _labelled_operation_descriptor(saved.plan, saved.elements, descriptor)
-        with self._operation_dataset(project, revision, job_id, role) as (_, descriptor):
-            return descriptor
+            return _labelled_operation_descriptor(saved, descriptor)[0]
+        with self._operation_dataset(project, revision, job_id, role) as (saved, dataset):
+            return _labelled_operation_descriptor(saved, dataset.descriptor)[0]
 
     def operation_dataset_page(
         self, project: str, revision: str, job_id: str, role: str, *, field: str, offset: int, limit: int,
     ) -> StudioOperationDatasetPage:
-        with self._operation_dataset(project, revision, job_id, role) as (dataset, descriptor):
+        with self._operation_dataset(project, revision, job_id, role) as (saved, dataset):
+            descriptor = dataset.descriptor
             if field not in descriptor.variables and field not in descriptor.coords:
                 raise Refused(DatasetFieldMissing(field=field))
+            read = None
+            if field in descriptor.coords or field in descriptor.steps:
+                descriptor, read = _labelled_operation_descriptor(saved, descriptor)
             shape = descriptor.shape(field)
             total = prod(shape)
             stop = min(total, offset + limit)
@@ -2634,6 +2737,8 @@ class ProjectPlanService:
                 values = list(inline[offset:stop])
             else:
                 values = _operation_values(dataset, field, shape, offset, stop)
+                if read is not None:
+                    values = [read(field, value) for value in values]
             return StudioOperationDatasetPage(field=field, offset=offset, total=total, values=values)
 
     def figure_mean(self, project: str, body: StudioSavedFigureMeanRequest) -> SavedLightProduct:

@@ -26,6 +26,7 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes, validate_c
 from feedbax.contracts.identity import freeze_json
 from feedbax.contracts.refusal import Key, Name as RefusalName, Refusal, absent
 from feedbax.contracts.request_refs import ContentRef, ReferenceValue, Sha256
+from feedbax.contracts.step_numbers import STEP_LABELS, StepLabel
 
 
 DATASET_MEDIA_TYPE = "application/vnd.safetensors"
@@ -45,6 +46,9 @@ type Name = Annotated[StrictStr, AfterValidator(_valid_name)]
 type DimensionSize = Annotated[int, Field(ge=0, strict=True)]
 type FieldDType = Literal["bool", "int", "float", "complex", "text"]
 type StackCoordinateKind = Literal["member", "axis", "axis_value", "step_identity"]
+
+
+_STEP_VALUES = "a step field holds integers without units"
 
 
 class TrialFigureTime(SharedModel):
@@ -71,6 +75,16 @@ class FieldDescriptor(SharedModel):
     inline_values: tuple[JsonValue, ...] | None = None
     stack_kind: StackCoordinateKind | None = Field(default=None, exclude_if=lambda value: value is None)
     """The role of a coordinate on a planned stack port."""
+    step: StepLabel | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The step label whose numbers the field holds. Its values are then renumbered for each request that reads them,
+    checked against that request's inputs, and shown by name. An operation that copies them into a field that does not
+    state it, or into ``attrs``, makes plain integers of them: nothing can tell those from a count."""
+
+    @model_validator(mode="after")
+    def _step_holds_numbers(self) -> FieldDescriptor:
+        if self.step is not None and (self.dtype != "int" or self.units is not None):
+            raise ValueError(_STEP_VALUES)
+        return self
 
     @field_validator("inline_values", mode="before")
     @classmethod
@@ -90,6 +104,28 @@ class FieldDescriptor(SharedModel):
         if len(set(dims)) != len(dims):
             raise ValueError("a field cannot use the same dimension twice")
         return dims
+
+
+def stated_steps(coordinates: dict[str, FieldDescriptor]) -> dict[str, FieldDescriptor]:
+    """``coordinates`` with each integer one named by a step label stating it. Any other of that name, as a Train
+    metric's text coordinate ``model``, holds no step."""
+    named = {
+        name: field for name in STEP_LABELS
+        if (field := coordinates.get(name)) is not None and field.dtype == "int"
+    }
+    if other := sorted(name for name, field in named.items() if field.step not in (None, name)):
+        raise ValueError(f"coordinates named by a step label state another: {other}")
+    if measured := sorted(name for name, field in named.items() if field.units is not None):
+        raise ValueError(f"{_STEP_VALUES}: {measured}")
+    stated = {name: field.model_copy(update={"step": name}) for name, field in named.items() if field.step is None}
+    return coordinates | stated if stated else coordinates
+
+
+def without_stack_kind(variables: dict[str, FieldDescriptor]) -> dict[str, FieldDescriptor]:
+    """``variables``, refused when one states the role of a coordinate in a stack."""
+    if stacked := sorted(name for name, field in variables.items() if field.stack_kind is not None):
+        raise ValueError(f"variables state the role of a stack's coordinate: {stacked}")
+    return variables
 
 
 def element_axes(key: str, shape: tuple[int, ...]) -> tuple[str, ...]:
@@ -117,6 +153,16 @@ class DatasetDescriptor(SharedModel):
     attrs: dict[str, JsonValue] = Field(default_factory=dict)
     schema_id: Name | None = None
 
+    @field_validator("coords")
+    @classmethod
+    def _state_steps(cls, coords: dict[str, FieldDescriptor]) -> dict[str, FieldDescriptor]:
+        return stated_steps(coords)
+
+    @field_validator("variables")
+    @classmethod
+    def _unstacked(cls, variables: dict[str, FieldDescriptor]) -> dict[str, FieldDescriptor]:
+        return without_stack_kind(variables)
+
     @field_validator("attrs", mode="before")
     @classmethod
     def _validate_attrs_json(cls, value: object) -> object:
@@ -141,6 +187,13 @@ class DatasetDescriptor(SharedModel):
         if name in self.variables:
             return self.variables[name]
         return self.coords[name]
+
+    @property
+    def steps(self) -> dict[str, StepLabel]:
+        """The label of each step field, by the field's name."""
+        return {
+            name: field.step for name, field in (*self.coords.items(), *self.variables.items()) if field.step is not None
+        }
 
     def shape(self, name: str) -> tuple[int, ...]:
         """Derive a field shape from the sizes of its labelled dimensions."""
@@ -169,8 +222,12 @@ class DatasetDescriptor(SharedModel):
                 raise ValueError(f"tensor {name!r} has shape {actual}, expected {expected_shape}")
 
     def json_value(self) -> dict[str, JsonValue]:
-        """The semantic metadata value embedded by the array container."""
-        return self.model_dump(mode="json", exclude_none=True)
+        """The semantic metadata value embedded by the array container. A coordinate named by its step label does not
+        state it again."""
+        value = self.model_dump(mode="json", exclude_none=True)
+        for name in STEP_LABELS & value["coords"].keys():
+            value["coords"][name].pop("step", None)
+        return value
 
     def to_json(self) -> bytes:
         return canonical_json_v2_bytes(self.json_value())

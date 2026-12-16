@@ -27,7 +27,7 @@ from _pytest.mark.expression import Expression
 
 pytest_plugins = [
     "scripts.pytest_jax_cache", "tests.support.collection", "tests.support.commands", "tests.support.host", "tests.support.jax_caches",
-    "tests.support.probe_plugin", "tests.support.served",
+    "tests.support.bytecode_store", "tests.support.probe_plugin", "tests.support.served",
     "tests.support.worker_exit",
 ]
 

@@ -16,6 +16,7 @@ from feedbax.backends import end_group
 from feedbax.desktop.release import addressed_home
 from feedbax.desktop.service import service_at
 from feedbax.host import HostClient
+from tests.support.bytecode_store import share_store
 from tests.support.environment_project import environment_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.home_service import end_service
@@ -53,7 +54,7 @@ def test_a_backend_whose_last_child_has_exited_and_is_not_reaped_has_ended():
     " Service starts another for that project's next ticket while the other backend keeps running."
 )
 @pytest.mark.parametrize("end", [_terminate, _kill, _remove], ids=["clean exit", "dies", "folder removed"])
-def test_a_backends_exit_ends_only_that_backend_and_the_next_ticket_starts_another(tmp_path, end):
+def test_a_backends_exit_ends_only_that_backend_and_the_next_ticket_starts_another(tmp_path, end, shared_bytecode_store):
     """Caught: a backend's exit stops the Service and every other project's backend, or leaves its project refused
     until the Service restarts."""
     kept_folder = environment_project(tmp_path / "kept")
@@ -61,7 +62,7 @@ def test_a_backends_exit_ends_only_that_backend_and_the_next_ticket_starts_anoth
     ended_folder = environment_project(ended_repository)
     with TemporaryDirectory(prefix="fbx-", dir="/tmp") as root:
         home = addressed_home(Path(root))
-        paths = home.paths
+        paths = share_store(home.paths, shared_bytecode_store)
         service = service_at(home)
         try:
             def ticket(folder: Path) -> dict:
@@ -97,14 +98,14 @@ def test_a_backends_exit_ends_only_that_backend_and_the_next_ticket_starts_anoth
     "A real backend must fail to start: its environment stops it before it answers, and what it wrote is read from"
     " the log the Service's refusal names."
 )
-def test_a_backend_that_exits_before_it_answers_is_refused_as_failed_with_its_log(tmp_path):
+def test_a_backend_that_exits_before_it_answers_is_refused_as_failed_with_its_log(tmp_path, shared_bytecode_store):
     """Caught: a backend that never answered is refused as one that stopped, its refusal names no log or one without
     its traceback, or an environment's logs grow without end."""
     repository = tmp_path / "failing"
     folder = environment_project(repository)
     with TemporaryDirectory(prefix="fbx-", dir="/tmp") as root:
         home = addressed_home(Path(root))
-        paths = home.paths
+        paths = share_store(home.paths, shared_bytecode_store)
         service = service_at(home)
         try:
             def ticket() -> dict:

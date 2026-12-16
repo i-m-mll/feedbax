@@ -2,7 +2,6 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-import re
 
 import numpy as np
 
@@ -22,7 +21,8 @@ class DatasetViewSource:
     dataset: Dataset
     descriptor: DatasetDescriptor
     names: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
-    """The printed name of each value ID of a coordinate whose values name things of the project."""
+    """The printed name of each value of a coordinate whose values name things of the project, as its request states
+    them. Under a step label, the name of every number a field of that step holds, by the number as text."""
     values: dict[str, np.ndarray] = field(default_factory=dict)
 
     def read(self, name: str) -> np.ndarray:
@@ -45,12 +45,9 @@ class DatasetViewSource:
         return dimension, labels
 
     def printed(self, name: str, value: Label) -> Label:
-        if isinstance(value, str):
-            if (label := self.names.get(name, {}).get(value)) is not None:
-                return label
-            if re.fullmatch(r"members-[0-9a-f]{64}(?:-\d+)?", value):
-                return None
-        return value
+        if (step := self.descriptor.field(name).step) is not None and value is not None:
+            return self.names[step][str(value)]
+        return self.names.get(name, {}).get(value, value) if isinstance(value, str) else value
 
     def group_names(self, group: Mapping[str, Label]) -> dict[str, Label]:
         labels = {name: self.printed(name, value) for name, value in group.items()}

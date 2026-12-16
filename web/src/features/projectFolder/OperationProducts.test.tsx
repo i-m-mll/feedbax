@@ -20,15 +20,21 @@ const descriptor: DatasetDescriptor = {
 };
 const long: DatasetDescriptor = { dimensions: { sample: 300 }, variables: { gain: { dims: ['sample'] } } };
 
+const removed: DatasetDescriptor = {
+  dimensions: { source: 3 }, variables: { error: { dims: ['source'] } },
+  coords: { source: { dims: ['source'], inline_values: ['Baseline', { removed: 'step', number: 1 }, { removed: 'step', number: 2 }] } },
+};
+
 function serve() {
   vi.stubGlobal('fetch', vi.fn(async (input: string) => {
     const at = new URL(input, 'http://studio');
     const body = (() => {
       if (at.pathname === url) return descriptor;
       if (at.pathname === '/long') return long;
+      if (at.pathname === '/removed') return removed;
       const offset = Number(at.searchParams.get('offset'));
       const limit = Number(at.searchParams.get('limit'));
-      const total = at.pathname === url + '/values' ? 15 : 300;
+      const total = { [url + '/values']: 15, '/removed/values': 3 }[at.pathname] ?? 300;
       return {
         field: at.searchParams.get('field'), offset, total,
         values: Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, index) => offset + index),
@@ -77,4 +83,15 @@ it('pages a variable longer than a page without skipping or repeating values', a
   expect(within(section as HTMLElement).getByRole('button', { name: studioName('nextPage') }).hasAttribute('disabled')).toBe(true);
   const firstRow = within(values).getAllByRole('row')[1];
   expect(within(firstRow).getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['256', '256']);
+});
+
+it('tells the steps a previous result read and the project no longer has apart by name', async () => {
+  serve();
+  render(<QueryClientProvider client={new QueryClient()}>
+    <OperationProducts project="project" operations={[
+      { name: 'errors', label: 'Errors', keeps: true, history: { previous: result({ error: '/removed' }) } }]} />
+  </QueryClientProvider>);
+  const values = await screen.findByRole('table', { name: 'Values Error' });
+  expect(within(values).getAllByRole('row').slice(1).map((row) => row.querySelector('td')!.textContent))
+    .toEqual(['Baseline', studioName('removedStep'), `${studioName('removedStep')} 2`]);
 });

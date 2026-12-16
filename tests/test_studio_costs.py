@@ -60,7 +60,7 @@ from feedbax.planner.compile_counts import UNDIGESTED, Derivation, Target, count
 from feedbax.planner.project_analyze import lower_analyze
 from feedbax.planner.project_plan import ProjectPlan, compile_project, row_inputs
 from feedbax.planner.trial_names import trial_labels
-from feedbax.project_folder import _SAVED_PLAN_CACHE_SIZE, ProjectFolder
+from feedbax.project_folder import _SAVED_PLAN_CACHE_SIZE, ProjectFolder, SavedPlanMemo
 from feedbax.result_accounts import EvaluationDetail
 from feedbax.web.app import create_app
 from feedbax.web.services.figure_choices import figure_port
@@ -975,12 +975,12 @@ def test_a_compile_keeps_one_of_each_document_value_whatever_its_seeds_and_adds_
     small = kept(2, 2)
     assert all(small.values()), small
     assert kept(4, 2) == small
-    # Each of the 2 Evaluates writes 2 more masses: a plant for each, with its label and named by its key, and the values
-    # that lead to it.
+    # Each of the 2 Evaluates writes 2 more masses: a plant for each as written, with its label and named by its key, and
+    # the values that lead to it.
     few, many = kept(2, 4), kept(2, 6)
     assert many - few == few - small
     grown = few - small
-    assert grown["LeafComponent"] == 8, grown
+    assert grown["LeafComponent"] == 12, grown
     assert grown.keys() == {
         "LeafComponent", "GraphInterior", "ModelDocument", "ComponentSpec", "GraphSpec",
     }, grown
@@ -3313,8 +3313,8 @@ def test_kept_work_is_not_used_once_a_store_object_it_read_reads_differently(kep
     reads = _PlanReads(BaseReaders(terminal_train=lambda _name: "before"), no_holding)
     readers = reads.recording(BaseReaders(terminal_train=lambda _name: "before"))
     _work(
-        None, work.group(at), "compositions", at, (), _AuthoredInputs(project), reads,
-        lambda _read, _previous: readers.terminal_train("run"),
+        None, work.group(at), "compositions", at, (), _AuthoredInputs(project), reads, [],
+        lambda _read: readers.terminal_train("run"),
     )
     kept.keep(work, (at,), complete=True)
     compiles.writer.flush()
@@ -3324,8 +3324,8 @@ def test_kept_work_is_not_used_once_a_store_object_it_read_reads_differently(kep
         group = _StepWork()
         _work(
             kept.read().groups.get(at), group, "compositions", at, (), _AuthoredInputs(project),
-            _PlanReads(BaseReaders(terminal_train=lambda _name, stored=stored: stored), no_holding),
-            lambda _read, _previous, stored=stored: stored,
+            _PlanReads(BaseReaders(terminal_train=lambda _name, stored=stored: stored), no_holding), [],
+            lambda _read, stored=stored: stored,
         )
         assert (group.computed == 0) == reused
 
@@ -5058,6 +5058,164 @@ def test_an_edit_of_a_swept_value_lowers_only_the_rows_that_read_it(tmp_path, si
     }
 
 
+_OF_A_MASS = (
+    "feedbax.compiler.model_attachment:lower_evaluate_attachments",
+    "feedbax.compiler.checkpoint_fit:learned_values_place",
+)
+_OF_NO_MASS = (
+    "feedbax.contracts.rollout:authored_rollout_settings",
+    "feedbax.contracts.rollout:resolve_trial_ids",
+    "feedbax.planner.project_plan:_lower_evaluation_task_edits",
+    "feedbax.planner.project_plan:_evaluation_field_port",
+    "feedbax.planner.trial_names:trial_name_parts",
+    "feedbax.compiler.graph_schema:validate_graph_connection_schema",
+    "feedbax.execution.trial_resolution:_compile_paired_task",
+    "feedbax.execution.evaluation_fields:FieldItems.read",
+)
+"""What the rows of an Evaluate, and of an Analyze of each of its runs, derive together, through `_Compiler.share` or as
+their pairs' Task: from each swept mass, and from nothing that states one."""
+_OF_A_RUN = {
+    "feedbax.contracts.member_stack:shared_dataset_port": 2,
+    "feedbax.contracts.operation:require_dataset_port": 2,
+    "feedbax.planner.project_analyze:_stack_port": 3,
+    "feedbax.planner.project_analyze:_fitted_outputs": 2,
+    "feedbax.planner.project_analyze:_indexed_output": 2,
+}
+"""What an Analyze of one run derives from a port that names the run: for each of its two operations, and once more to
+name it in the run's own port."""
+
+
+def _swept_folder(root: Path, steps: int, seeds: int, masses: int) -> ProjectFolder:
+    from tests.support.compile_projects import many_models
+
+    save_project(root / "edited", many_models(steps, 1, seeds, masses))
+    return ProjectFolder(root, application_registries())
+
+
+def _edit_masses(root: Path, values: int, number: int) -> None:
+    """Write ``values`` masses no revision before had in the sweep of ``evaluate-0``."""
+    file = root / "edited" / "steps" / "evaluate-0.json"
+    content = json.loads(file.read_text())
+    for index in range(values):
+        content["sweep"]["axes"]["mass"]["values"][index] = 100 + number + index / 8
+    with changing(file):
+        file.write_text(json.dumps(content))
+
+
+def _shared_after(root: Path, *, steps=1, seeds=2, masses=3, values=1, revisions=0) -> dict[str, Counter]:
+    """The calls of each shared derivation, by input, that an edit of ``values`` masses makes after ``revisions``
+    others."""
+    folders = _swept_folder(root, steps, seeds, masses)
+    folders.read_plan("edited", revision=folders.read("edited").revision)
+    for number in range(revisions + 1):
+        with counting(*(Derivation(target, key=distinct_arguments) for target in (*_OF_A_MASS, *_OF_NO_MASS, *_OF_A_RUN))) as counts:
+            _edit_masses(root, values, number)
+            folders.read_plan("edited", revision=folders.read("edited").revision)
+    folders.close()
+    return {name: count.inputs for name, count in counts.derivations.items()}
+
+
+def test_an_edit_of_a_swept_number_derives_again_only_what_its_number_is_in(tmp_path):
+    """Caught: rows that share work derive it again after an edit that left what it reads as it was, so that an edit
+    costs what the rows, the rest of the project or the edits before it cost."""
+    counts = {}
+    for name, sizes in {
+        "one": {}, "rows": {"seeds": 4}, "masses": {"masses": 5}, "project": {"steps": 3}, "history": {"revisions": 3},
+        "two": {"values": 2},
+    }.items():
+        derived = _shared_after(tmp_path / name, **sizes)
+        assert all(calls == 1 for inputs in derived.values() for calls in inputs.values()), (name, derived)
+        counts[name] = {name: len(inputs) for name, inputs in derived.items()}
+
+    def expected(values: int, seeds: int) -> dict[str, int]:
+        derivations = dict.fromkeys(_OF_NO_MASS, 0) | dict.fromkeys(_OF_A_MASS, values) | {
+            target: count * values * seeds for target, count in _OF_A_RUN.items()
+        }
+        return {target.rsplit(":")[-1]: count for target, count in derivations.items()}
+
+    assert counts.pop("two") == expected(2, 2)
+    assert counts.pop("rows") == expected(1, 4)
+    assert counts == dict.fromkeys(counts, expected(1, 2))
+
+
+def test_an_edit_of_one_run_does_not_join_again_the_ports_of_the_runs_it_is_stacked_with(tmp_path):
+    """Caught: an Analyze of every run derives its ports again from each run's, though the number edited changes only
+    the coordinate that the stack adds."""
+    from tests.support.compile_projects import swept_evaluate
+
+    made = {}
+    for name, sizes, revisions in (("one", (1, 2, 2), 0), ("runs", (2, 3, 4), 0), ("history", (1, 2, 2), 3)):
+        project = swept_evaluate(*sizes).model_dump(mode="json", by_alias=True, exclude_unset=True)
+        project["steps"]["evaluate-0"] = project["steps"].pop("evaluate")
+        project["steps"]["velocity"]["inputs"]["states"]["step"] = "evaluate-0"
+        root = tmp_path / name
+        save_project(root / "edited", Project.model_validate(project))
+        folders = ProjectFolder(root, application_registries())
+        folders.read_plan("edited", revision=folders.read("edited").revision)
+        for number in range(revisions + 1):
+            with counting(
+                Derivation("feedbax.contracts.member_stack:shared_dataset_port", key=lambda given: len(given["ports"])),
+                *(Derivation(target) for target in _OF_A_RUN if "project_analyze" in target),
+            ) as counts:
+                _edit_masses(root, 1, number)
+                plan = folders.read_plan("edited", revision=folders.read("edited").revision).plan
+            assert not plan.diagnostics
+        folders.close()
+        made[name] = {target: count.calls for target, count in counts.derivations.items()}
+        assert set(counts["shared_dataset_port"].inputs) == {1}, name
+    assert made["runs"] == made["history"] == made["one"]
+
+
+def _last_compiler(folders: ProjectFolder, project_id: str):
+    (*_, state) = folders.plan_memo(project_id).states.values()
+    return state.state.compiler
+
+
+def _shared_held(memo: SavedPlanMemo) -> int:
+    """How many shared entries the session holds, each of which the work of a held revision used, directly or through
+    another."""
+    compilers = [state.state.compiler for state in memo.states.values()]
+    pending = [entry for compiler in compilers for entry in compiler.using[0].values()]
+    for compiler in compilers:
+        for work in (compiler.work, compiler.previous):
+            for group in work.groups.values():
+                pending.extend(group.uses.values())
+                pending.extend(entry for entries in group.entry_uses.values() for entry in entries)
+    used = set()
+    while pending:
+        if (entry := pending.pop()) not in used:
+            used.add(entry)
+            pending.extend(entry.uses)
+    held = set(compilers[-1].work.shared.values())
+    assert held <= used
+    return len(held)
+
+
+def test_a_session_holds_the_shared_work_its_held_revisions_used_however_many_edits_come_before(tmp_path):
+    """Caught: a result rows share outlives the revisions that used it, so that a backend's memory grows with each
+    number edited and each step renamed or deleted."""
+    folders = _swept_folder(tmp_path, 2, 2, 2)
+    project_id = folders.read("edited").project_id
+    held = []
+    for number in range(4 * _SAVED_PLAN_CACHE_SIZE):
+        edited = folders.read("edited").project.model_copy(deep=True)
+        (spare,) = (name for name in edited.steps if name.startswith(("evaluate-1", "spare")))
+        step = edited.steps.pop(spare)
+        edited.steps.pop("velocity-1", None)
+        step.sweep.axes["mass"].values[0] = 50 + number
+        edited.steps[f"spare-{number}"] = step
+        _save_steps(tmp_path / "edited", edited)
+        _edit_masses(tmp_path, 1, number)
+        folders.read_plan("edited", revision=folders.read("edited").revision)
+        if number in (2 * _SAVED_PLAN_CACHE_SIZE, 4 * _SAVED_PLAN_CACHE_SIZE - 1):
+            wait_until(lambda: not any(thread.name == "compile-session" for thread in threading.enumerate()))
+            gc.collect()
+            held.append((_shared_held(folders.plan_memo(project_id)), len(PAIRED_TASKS)))
+    folders.close()
+    assert held[0] == held[1]
+    assert min(held[0]) > 0
+
+
 def _authored_rows(rows: dict) -> dict:
     return {"sweep": {"rows": rows}}
 
@@ -5100,6 +5258,81 @@ def test_a_plan_after_an_edit_of_a_step_is_that_of_a_compile_from_nothing(tmp_pa
     if step == "train" and "sweep" in after:
         places = {problem.authored_path for problem in plan.diagnostics if problem.authored_path is not None}
         assert places == {f"/sweep/axes/missing/values/{index}" for index in range(3)}
+
+
+@pytest.mark.parametrize(("fixture", "sizes", "kinds"), [
+    ("many_models", (1, 1, 1, 2), {"attachments", "task edits", "trial names", "trial value labels", "values place"}),
+    ("analyzed_model", (1,), {"trial", "address", "analysis"}),
+    ("swept_evaluate", (2, 1, 2), {
+        "stacked ports", "stack port", "required port", "operation ports", "indexed output",
+    }),
+])
+def test_rows_and_what_they_share_after_edits_of_documents_are_those_of_a_compile_from_nothing(
+    tmp_path, fixture, sizes, kinds,
+):
+    """Caught: the key of a shared result leaves out something it was made from, such as a name, so that a row shows
+    the result of an earlier revision."""
+    from feedbax._recent import forget_every_recent
+    from tests.support import compile_projects
+
+    save_project(tmp_path / "edited", getattr(compile_projects, fixture)(*sizes))
+    folders = ProjectFolder(tmp_path, application_registries())
+    shown = set()
+
+    def saved(reader: ProjectFolder) -> tuple[ProjectPlan, dict]:
+        read = reader.read_plan("edited", revision=reader.read("edited").revision)
+        return read.plan, dict(_last_compiler(reader, read.project_id).work.shared)
+
+    saved(folders)
+    plant = ("interior", "components", "plant")
+    for document, path, value in (
+        ("documents/point-mass", (*plant, "label"), "Hand"),
+        ("documents/point-mass", ("ports", "outputs", "effector", "label"), "Hand state"),
+        ("documents/point-mass", ("step_seconds",), "0.02 s"),
+        ("documents/simple-reaches-task", ("variables", "start", "label"), "from"),
+        ("documents/simple-reaches-task", ("signals", "goal", "label"), "aim"),
+        ("documents/simple-reaches-task", ("epochs", "move", "label"), "reach"),
+        ("documents/simple-reaches-task", ("validation_trials", "trial-1", "label"), "Near"),
+        ("documents/simple-reaches-task", ("variables", "start", "value"), "[U(-0.4, 0.6), U(-0.3, 0.45)]"),
+        ("documents/simple-reaches-objective", ("terms", "nn_output", "weight"), 2e-05),
+        ("documents/shots", ("entries", "shot-1", "label"), "Second"),
+        ("documents/shots", ("entries", "shot-1", "differences", "/interior/wires/target/attachments", "value", "shot",
+                   "operands", "factor", "value"), 30),
+        ("documents/velocity-analysis", ("operations", "align", "label"), "Align reaches"),
+        ("documents/bank", ("entries", "pulse-0", "label"), "Second pulse"),
+        ("steps/evaluate", ("label",), "Evaluate again"),
+        ("steps/evaluate", ("sweep", "axes", "mass", "label"), "Hand mass"),
+        ("steps/evaluate", ("sweep", "axes", "mass", "values"), [1.75, 1.25]),
+    ):
+        file = tmp_path / "edited" / f"{document}.json"
+        if not file.exists():
+            continue
+        content = json.loads(file.read_text())
+        holder = content.get("payload", content)
+        for part in path[:-1]:
+            holder = holder[part]
+        assert holder.get(path[-1]) != value
+        holder[path[-1]] = value
+        with changing(file):
+            file.write_text(json.dumps(content))
+        plan, shared = saved(folders)
+        forget_every_recent()
+        whole = ProjectFolder(tmp_path, application_registries())
+        fresh, made = saved(whole)
+        whole.close()
+        edit = document, path
+        assert Counter(plan.diagnostics) == Counter(fresh.diagnostics), edit
+        assert {row.key: content_digest(row) for row in plan.rows} == {
+            row.key: content_digest(row) for row in fresh.rows
+        }, edit
+        # A key that names a value by its identity is in one of the two only. A pair holds arrays, which have no digest.
+        both = {key for key in shared.keys() & made.keys() if key[0] != "pair"}
+        shown.update(key[0] for key in both)
+        assert {key: content_digest(shared[key].result) for key in both} == {
+            key: content_digest(made[key].result) for key in both
+        }, edit
+    folders.close()
+    assert shown >= kinds, shown
 
 
 def test_a_step_compiles_again_when_the_card_that_holds_its_element_changes(tmp_path):

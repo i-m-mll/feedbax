@@ -9,7 +9,7 @@ from fractions import Fraction
 from graphlib import CycleError, TopologicalSorter
 import math
 from types import MappingProxyType
-from typing import Annotated, Literal, TypeVar, get_args
+from typing import Annotated, Literal, TypeVar
 
 from pydantic import AfterValidator, Field, JsonValue, PrivateAttr, TypeAdapter, ValidationError, model_validator
 
@@ -25,6 +25,7 @@ from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.model_address import FieldElement, ModelAddress, ModelFieldTarget, authored_model_field_target
 from feedbax.contracts.model_attachment import SetField
 from feedbax.contracts.request_refs import UpdateRule, axis_values_id, series_updates
+from feedbax.contracts.step_numbers import STEP_LABELS
 from feedbax.contracts.project_inputs import (
     AuthoredValue,
     FollowedValue,
@@ -774,14 +775,6 @@ class SweepInputMember:
     document: bool = field(default=False, kw_only=True)
     checkpoint: JsonValue = field(default=None, kw_only=True)
     """The member's own checkpoint as a rule reads it (``last`` or an update), when it is one."""
-
-
-type StepLabel = Literal["source", "model", "element"]
-"""A member label whose values are named things of the project: ``source`` the step whose states the data came from,
-``model`` the Train step, ``element`` the operation output a listed member came from."""
-STEP_LABELS: frozenset[StepLabel] = frozenset(get_args(StepLabel.__value__))
-"""A request identifies each step label's values by content, so they belong to the role of the request that reads
-them and are comparable only within it: by what they name, never by value."""
 
 
 def differing_labels(outer: Mapping[str, SweepCoordinate], inner: Mapping[str, SweepCoordinate]) -> list[str]:

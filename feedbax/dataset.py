@@ -13,6 +13,7 @@ from pydantic import JsonValue
 from feedbax.contracts.expression_values import SignalSpace
 from feedbax.contracts.dataset import DatasetDescriptor, FieldDType, FieldDescriptor, TrialFigureTime
 from feedbax.contracts.operation import carried_coordinates
+from feedbax.contracts.step_numbers import StepLabel
 
 
 type Array = jax.Array | np.ndarray
@@ -36,12 +37,13 @@ class Variable:
     frame: str | None = field(default=None, kw_only=True)
     space: SignalSpace | None = field(default=None, kw_only=True)
     trial_time: TrialFigureTime | None = field(default=None, kw_only=True)
+    step: StepLabel | None = field(default=None, kw_only=True)
 
     @classmethod
     def from_field(cls, data: Array, field: FieldDescriptor, dims: Dimensions) -> Variable:
         return cls(
             data, dims, dtype=field.dtype, units=field.units, quantity=field.quantity, label=field.label, frame=field.frame,
-            space=field.space, trial_time=field.trial_time,
+            space=field.space, trial_time=field.trial_time, step=field.step,
         )
 
 
@@ -162,6 +164,7 @@ class Dataset:
                 frame=variable.frame,
                 space=variable.space,
                 trial_time=variable.trial_time,
+                step=variable.step,
                 inline_values=inline_values,
             )
 

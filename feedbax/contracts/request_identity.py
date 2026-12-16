@@ -222,8 +222,8 @@ def _validated_inputs(kind: RequestKind, inputs: RequestInputs) -> RequestInputs
 
 def _member_identity(member: InputMember) -> dict[str, Any]:
     """A member's key, unless it is read alone, and its labels, which decide how a stacked input is laid out and so
-    are part of what is computed."""
-    return member.model_dump(mode="json", include={"key", "labels"})
+    are part of what is computed, and the numbers it gives its dataset's step labels."""
+    return member.model_dump(mode="json", include={"key", "labels", "numbers"})
 
 
 def _request_preimage(
@@ -645,7 +645,7 @@ def effective_binding_id(
                     "key": member.key,
                     "content": member.content.model_dump(mode="json"),
                     "descriptor": member.descriptor,
-                    **sources[role][member.key].model_dump(mode="json", include={"labels"}),
+                    **sources[role][member.key].model_dump(mode="json", include={"labels", "numbers"}),
                 }
                 for member in members
             ]

@@ -64,7 +64,8 @@ def shared_task_names(sources: Iterable[FigureTaskNames]) -> FigureTaskNames:
 def dataset_view_names(
     row: Callable[[RunKey], PlannedRow | None], elements: Iterable[PlannedElement],
 ) -> dict[str, FigureTaskNames]:
-    """Resolve current names by data role, following Analyze elements to their Evaluate rows."""
+    """Resolve current names by data role, following Analyze elements to their Evaluate rows. A table's step labels are
+    named by its own request (`project_table`)."""
     source_names = source_task_names(row)
 
     roles: dict[str, list[FigureTaskNames]] = {}
@@ -77,7 +78,8 @@ def dataset_view_names(
                           (table.variables | table.coordinates).items()},
                     coordinates={
                         name: printed_names(members)
-                        for name, members in element.names.items() if name in table.coordinates
+                        for name, members in element.names.items()
+                        if name in table.coordinates and table.coordinates[name].step is None
                     } | table.value_labels,
                     variables={},
                 ))

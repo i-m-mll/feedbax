@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import cast
 
 import numpy as np
@@ -17,6 +17,7 @@ from feedbax.contracts.member_stack import (
 )
 from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember, differing_labels, entry_coordinates
 from feedbax.contracts.rollout_dataset import UPDATE, UPDATE_COORDINATE
+from feedbax.contracts.step_numbers import STEP_LABELS, StepNumber
 from feedbax.dataset import Dataset, Variable
 
 
@@ -33,15 +34,21 @@ def _scalar(value: JsonValue) -> np.ndarray:
     return array
 
 
+def _label_value(name: str, coordinate: SweepCoordinate) -> JsonValue:
+    """What a stack writes for a label: its value ID, or a step label's number."""
+    return int(coordinate.value_id) if name in STEP_LABELS else coordinate.value_id
+
+
 def _axis_fields(
     name: str, dim: str, coordinates: Sequence[SweepCoordinate | None]
 ) -> dict[str, Variable]:
-    ids = [coordinate.value_id if coordinate is not None else None for coordinate in coordinates]
+    ids = [_label_value(name, coordinate) if coordinate is not None else None for coordinate in coordinates]
     labels = [coordinate.label if coordinate is not None else None for coordinate in coordinates]
     values = [coordinate.value if coordinate is not None else None for coordinate in coordinates]
     axis_labels = {coordinate.axis_label for coordinate in coordinates if coordinate is not None}
     axis = axis_labels.pop() if len(axis_labels) == 1 else None
-    fields = {name: Variable(_host_values(ids), (dim,), label=axis)}
+    dtype = "int" if name in STEP_LABELS else None
+    fields = {name: Variable(_host_values(ids), (dim,), dtype=dtype, label=axis)}
     if any(label is not None for label in labels):
         fields[f"{name}.label"] = Variable(_host_values(labels), (dim,))
     if any(value is not None for value in values):
@@ -70,7 +77,8 @@ def _label_coords(layout: StackLayout) -> dict[str, Variable]:
         else:
             coords.update(_axis_fields(name, MEMBER, [member.coordinates.get(name) for member in layout.members]))
     for name, coordinate in layout.constant.items():
-        coords[name] = Variable(_scalar(coordinate.value_id), (), label=coordinate.axis_label)
+        dtype = "int" if name in STEP_LABELS else None
+        coords[name] = Variable(_scalar(_label_value(name, coordinate)), (), dtype=dtype, label=coordinate.axis_label)
         if coordinate.label is not None:
             coords[f"{name}.label"] = Variable(_scalar(coordinate.label), ())
         if coordinate.value is not None:
@@ -156,7 +164,7 @@ def _label_values(member: SweepInputMember) -> dict[str, JsonValue]:
     """A member's value of each coordinate a stack adds from its labels."""
     return {
         field: value for name, coordinate in member.coordinates.items() for field, value in (
-            (name, coordinate.value_id), (f"{name}.label", coordinate.label), (f"{name}.value", coordinate.value),
+            (name, _label_value(name, coordinate)), (f"{name}.label", coordinate.label), (f"{name}.value", coordinate.value),
         )
     }
 
@@ -301,7 +309,7 @@ def _stack(
 
 def _is_label(name: str, field: FieldDescriptor, axes: tuple[str, ...]) -> bool:
     return "." not in name and set(field.dims) <= set(axes) and field.inline_values is not None and all(
-        value is None or isinstance(value, str) for value in field.inline_values
+        value is None or isinstance(value, int if name in STEP_LABELS else str) for value in field.inline_values
     )
 
 
@@ -371,3 +379,73 @@ def dataset_entries(
             Dataset.bind(view, tensor_shapes={name: view.shape(name) for name in view.tensor_names}, load_tensor=load),
         ))
     return entries
+
+
+def _step_values(dataset: Dataset, name: str) -> list[JsonValue]:
+    return np.asarray(dataset.data(name)).ravel().tolist()
+
+
+def renumbered(dataset: Dataset, numbers: Sequence[StepNumber]) -> Dataset:
+    """``dataset`` with its step fields in its reader's numbers: ``numbers`` lists the reader's number for the
+    dataset's 1, 2, …, and is empty when they agree. Its step labels are read here, as a stack reads them; the array of
+    any other step field is mapped as it is read. No other field is read."""
+    descriptor = dataset.descriptor
+
+    def mapped(values: Iterable[JsonValue]) -> tuple[JsonValue, ...]:
+        return tuple(numbers[value - 1] if numbers and isinstance(value, int) else value for value in values)
+
+    inlined = {}
+    lazy = set()
+    for name in descriptor.steps:
+        field = descriptor.field(name)
+        if field.inline_values is not None:
+            if numbers:
+                inlined[name] = field.model_copy(update={"inline_values": mapped(field.inline_values)})
+        elif name in STEP_LABELS and name in descriptor.coords:
+            inlined[name] = field.model_copy(update={"inline_values": mapped(_step_values(dataset, name))})
+        elif numbers:
+            lazy.add(name)
+    if not inlined and not lazy:
+        return dataset
+    descriptor = descriptor.model_copy(update={
+        "variables": descriptor.variables | {name: inlined[name] for name in inlined.keys() & descriptor.variables.keys()},
+        "coords": descriptor.coords | {name: inlined[name] for name in inlined.keys() & descriptor.coords.keys()},
+    })
+    own = np.asarray(numbers)
+
+    def load(name: str, index: tuple[int | slice, ...]) -> np.ndarray:
+        values = dataset.data(name, index)
+        return own[np.asarray(values) - 1] if name in lazy else values
+
+    return Dataset.bind(
+        descriptor, tensor_shapes={name: descriptor.shape(name) for name in descriptor.tensor_names}, load_tensor=load,
+    )
+
+
+def numbered_output(output: Dataset, inputs: Iterable[Dataset]) -> Dataset:
+    """An operation's ``output``, each integer coordinate named by a step label stating its dtype and so its step.
+    Refused when a step field holds a value none of its request's datasets holds: its request gives that value no
+    number, so nothing says what it names."""
+    descriptor = output.descriptor
+    undeclared = {
+        name: field.model_copy(update={"dtype": "int"}) for name in STEP_LABELS
+        if (field := descriptor.coords.get(name)) is not None and field.dtype is None and output.field_dtype(name) == "int"
+    }
+    if undeclared:
+        output = Dataset.bind(
+            descriptor.model_copy(update={"coords": descriptor.coords | undeclared}),
+            tensor_shapes={name: descriptor.shape(name) for name in descriptor.tensor_names}, load_tensor=output.data,
+        )
+    stated = {name: _step_values(output, name) for name in output.descriptor.steps}
+    if not stated:
+        return output
+    known = {
+        value for dataset in inputs for name in dataset.descriptor.steps
+        for value in _step_values(dataset, name) if type(value) is int
+    }
+    for name, values in sorted(stated.items()):
+        if (unknown := next((value for value in values if value is not None and not (
+            type(value) is int and value in known
+        )), None)) is not None:
+            raise ValueError(f"The output's field {name!r} holds {unknown!r}, which its request does not number.")
+    return output

@@ -148,7 +148,9 @@ def _peak_port(inputs: Mapping[str, DatasetPort], parameters: BaseModel) -> Data
     dims = tuple(name for name in field.dims if name != dim)
     return _PEAK.model_copy(update={**_carried(source, dims), "variables": {
         "peak": _quantity(field, dims, "Peak"),
-        "peak_at": coordinate.model_copy(update={"dims": dims, "inline_values": None, "label": "Peak location"}),
+        "peak_at": coordinate.model_copy(update={
+            "dims": dims, "inline_values": None, "label": "Peak location", "stack_kind": None,
+        }),
     }})
 
 

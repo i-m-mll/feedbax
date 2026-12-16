@@ -628,10 +628,10 @@ def test_two_layers_select_distinct_stack_members_by_key_through_a_rename():
 
 
 def test_stack_member_axis_and_hover_print_labels_without_merging_values():
-    member_keys = ["members-" + digit * 64 for digit in ("a", "b", "c")]
+    member_keys = ["source=1", "source=2", "source=3"]
     data = stack_dataset_members([
         (
-            SweepInputMember(key, {"source": SweepCoordinate(key)}),
+            SweepInputMember(key, {"source": SweepCoordinate(str(index + 1))}),
             Dataset.from_arrays({"y": Variable(np.array(index), ())}),
         )
         for index, key in enumerate(member_keys)
@@ -641,9 +641,11 @@ def test_stack_member_axis_and_hover_print_labels_without_merging_values():
         "layers": [{"name": "points", "role": "values", "panel": "plot", "mark": "points",
                     "encode": {"x": "member", "y": "y"}}],
     })
-    drawn = render(figure, {"values": data}, names={"member": dict.fromkeys(member_keys[:2], "Replicated")})
+    drawn = render(figure, {"values": data}, names={
+        "member": dict.fromkeys(member_keys[:2], "Replicated") | {member_keys[2]: "Single"},
+    })
     assert list(drawn.data[0].x) == member_keys
-    assert list(drawn.layout.xaxis.ticktext) == ["Replicated", "Replicated", ""]
+    assert list(drawn.layout.xaxis.ticktext) == ["Replicated", "Replicated", "Single"]
     assert [sample[0] for sample in drawn.data[0].customdata] == list(drawn.layout.xaxis.ticktext)
     assert "%{customdata[0]}" in drawn.data[0].hovertemplate
 

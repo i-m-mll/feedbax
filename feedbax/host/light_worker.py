@@ -49,7 +49,7 @@ from feedbax.contracts.trial_clock import TrialMeanOptions, TrialMeanSelection
 from feedbax.contracts.table_document import TABLE_MEDIA_TYPE, TableDocument
 from feedbax.dataset import Dataset
 from feedbax.contracts.member_stack import labelled_members
-from feedbax.dataset_sweep import dataset_entries, stack_dataset_members, stack_updates
+from feedbax.dataset_sweep import dataset_entries, numbered_output, renumbered, stack_dataset_members, stack_updates
 from feedbax.persistence.checkpoint_publication import checkpoint_series_members
 from feedbax.persistence.completion import read_bound_inputs, refused_error
 from feedbax.persistence.store_damage import Unreadable, opening
@@ -144,10 +144,14 @@ def _dataset_inputs(
     labels; or its one unlabelled member. An input not kept is read from `held`."""
     datasets = {}
     for role, members in bindings.items():
-        labelled = {member.key: member for member in labelled_members(request.inputs[role])}
-        inputs = [
-            (labelled[key], _open_member(store, items, stack, held)) for key, items in by_member(members).items()
-        ]
+        stated = request.inputs[role]
+        labelled = {
+            member.key: (label, member.numbers) for member, label in zip(stated, labelled_members(stated), strict=True)
+        }
+        inputs = []
+        for key, items in by_member(members).items():
+            label, numbers = labelled[key]
+            inputs.append((label, renumbered(_open_member(store, items, stack, held), numbers)))
         if reads_alone(request.kind, request.inputs[role]):
             ((_, datasets[role]),) = inputs
         else:
@@ -353,6 +357,7 @@ def _compute(
                     ))
                     for update, member in progress.track(members)
                 ])
+            dataset = numbered_output(dataset, datasets.values())
             if output is not None:
                 return _publish_not_kept(store, output, dataset, attempt, role)
             encoded = encode_dataset(dataset)
@@ -427,15 +432,16 @@ def _compute_products(
     from feedbax.host.synthesis import synthesize_model
 
     with ExitStack() as stack:
-        prepared = synthesize_model(
-            spec, registry=operation_application(), artifacts=store,
-            datasets=_dataset_inputs(store, request, bindings, stack, input_names=input_names, held=held),
-        )
+        datasets = _dataset_inputs(store, request, bindings, stack, input_names=input_names, held=held)
+        prepared = synthesize_model(spec, registry=operation_application(), artifacts=store, datasets=datasets)
         if isinstance(prepared, tuple):
             problem = prepared[0]
             address = problem.model_address
             raise CannotRun(pointer(("model", *address.stored_path()) if address is not None else problem.path), problem.reason)
-        encoded = {name: encode_dataset(dataset) for name, dataset in sorted(prepared.datasets.items())}
+        encoded = {
+            name: encode_dataset(numbered_output(dataset, datasets.values()))
+            for name, dataset in sorted(prepared.datasets.items())
+        }
     products = {}
     with store._exclusive_lock():
         for name, dataset in encoded.items():

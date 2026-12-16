@@ -223,7 +223,7 @@ def test_same_condition_models_stack_on_labels_and_share_equal_coordinates():
 
     def member(model, mass):
         return SweepInputMember(f"{model}-{mass}", {
-            "source": SweepCoordinate("conditions"),
+            "source": SweepCoordinate("1"),
             "model": SweepCoordinate(model),
             "mass": SweepCoordinate(mass, value={"heavy": 2.0, "nominal": 1.0}[mass]),
         })
@@ -231,31 +231,32 @@ def test_same_condition_models_stack_on_labels_and_share_equal_coordinates():
     inputs = [
         (member(model, mass), rollout(model, mass, 10 * index))
         for index, (model, mass) in enumerate(
-            (model, mass) for model in ("fast", "slow") for mass in ("heavy", "nominal")
+            (model, mass) for model in ("2", "3") for mass in ("heavy", "nominal")
         )
     ]
     data = stack_dataset_members(inputs)
     assert reads == []
     assert data.descriptor.variables["v"].dims == ("model", "mass", "checkpoint", "condition", "trial", "state_time")
     assert data.descriptor.variables["v"].label is None
-    assert data.data("model").tolist() == ["fast", "slow"]
+    assert data.data("model").tolist() == [2, 3]
+    assert data.descriptor.coords["model"].dtype == "int"
     assert data.data("mass.value").tolist() == [2.0, 1.0]
-    assert data.data("source").item() == "conditions"
+    assert data.data("source").item() == 1
     assert data.descriptor.coords["trial"].dims == ("trial",)
     assert data.descriptor.coords["trial"].label is None
     assert data.descriptor.coords["condition"].dims == ("mass", "condition")
     assert data.data("condition").tolist() == [["heavy"], ["nominal"]]
     assert data.descriptor.attrs == {"state_lifetime": "trial"}
     assert data.descriptor.coords["source_graph_sha256"].dims == ("model",)
-    assert data.data("source_graph_sha256").tolist() == ["fast", "slow"]
+    assert data.data("source_graph_sha256").tolist() == ["2", "3"]
     np.testing.assert_array_equal(data.data("v", (1, 0, 0, 0, 1)), [23, 24, 25])
-    assert reads == [("slow", "heavy")]
+    assert reads == [("3", "heavy")]
 
     single = stack_dataset_members(inputs[:1])
     assert single.descriptor.variables["v"].dims == ("checkpoint", "condition", "trial", "state_time")
-    assert single.descriptor.variables["v"].label == "fast velocity"
-    assert single.descriptor.coords["trial"].label == "fast trial"
-    assert single.data("model").item() == "fast"
+    assert single.descriptor.variables["v"].label == "2 velocity"
+    assert single.descriptor.coords["trial"].label == "2 trial"
+    assert single.data("model").item() == 2
     with pytest.raises(ValueError, match="collide.*condition"):
         stack_dataset_members([(SweepInputMember("one", {"condition": SweepCoordinate("x")}), inputs[0][1])])
 

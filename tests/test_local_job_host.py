@@ -509,8 +509,7 @@ def test_shutdown_ends_the_host_with_its_live_jobs_and_workers(tmp_path):
         assert client.shutdown("defer") == {"status": "deferred", "jobs": [job.id], "foreign": False}
         assert job_row(client, job.id, "running")
         assert client.shutdown() == {"status": "exited", "jobs": [job.id]}
-        assert _exited(client)
-    assert wait_until(lambda: all(_ended(pid) for pid in workers))
+        _wait_until_ended(client, workers)
     assert HostClient(root, interpreter=None).shutdown() == {"status": "absent"}
     with inline_host_at(root, executor=None) as successor:
         assert job_row(successor, job.id)["outcome"]["error"]["code"] == "service_stopped"

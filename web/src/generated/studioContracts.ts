@@ -1171,6 +1171,7 @@ export type FieldDescriptor = {
   "trial_time"?: TrialFigureTime | null;
   "inline_values"?: Array<JsonValue> | null;
   "stack_kind"?: StackCoordinateKind | null;
+  "step"?: StepLabel | null;
 };
 
 export type FieldElement = {
@@ -4175,6 +4176,8 @@ export type StepInput = {
 
 export type StepKind = "train" | "synthesize" | "evaluate" | "analyze" | "report";
 
+export type StepLabel = "source" | "model" | "element";
+
 export type StepNote = {
   "issue"?: string | null;
   "reason"?: string | null;
@@ -6125,6 +6128,11 @@ export type StudioRemoveKeptRequest = {
   "steps": Array<string>;
   "element"?: string | null;
   "plan"?: Sha256 | null;
+};
+
+export type StudioRemovedName = {
+  "removed": "step" | "operation";
+  "number": number;
 };
 
 export type StudioRemovedRuns = {
@@ -11955,6 +11963,7 @@ export const FieldDescriptorSchema: z.ZodType<FieldDescriptor> = z.lazy(() =>
     "trial_time": z.union([TrialFigureTimeSchema, z.null()]).optional(),
     "inline_values": z.union([z.array(jsonValueSchema), z.null()]).optional(),
     "stack_kind": z.union([StackCoordinateKindSchema, z.null()]).optional(),
+    "step": z.union([StepLabelSchema, z.null()]).optional(),
   }).strict()
 );
 
@@ -16008,6 +16017,10 @@ export const StepKindSchema: z.ZodType<StepKind> = z.lazy(() =>
   z.union([z.literal("train"), z.literal("synthesize"), z.literal("evaluate"), z.literal("analyze"), z.literal("report")])
 );
 
+export const StepLabelSchema: z.ZodType<StepLabel> = z.lazy(() =>
+  z.union([z.literal("source"), z.literal("model"), z.literal("element")])
+);
+
 export const StepNoteSchema: z.ZodType<StepNote> = z.lazy(() =>
   z.object({
     "issue": z.union([z.string(), z.null()]).optional(),
@@ -18555,6 +18568,13 @@ export const StudioRemoveKeptRequestSchema: z.ZodType<StudioRemoveKeptRequest> =
     "steps": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).min(1),
     "element": z.union([z.string().min(1), z.null()]).optional(),
     "plan": z.union([Sha256Schema, z.null()]).optional(),
+  }).strict()
+);
+
+export const StudioRemovedNameSchema: z.ZodType<StudioRemovedName> = z.lazy(() =>
+  z.object({
+    "removed": z.union([z.literal("step"), z.literal("operation")]),
+    "number": z.number().int().safe().min(1),
   }).strict()
 );
 
@@ -21989,6 +22009,7 @@ export interface ContractTypeMap {
   StepCycle: StepCycle;
   StepInput: StepInput;
   StepKind: StepKind;
+  StepLabel: StepLabel;
   StepNote: StepNote;
   StepPresentation: StepPresentation;
   StepReference: StepReference;
@@ -22282,6 +22303,7 @@ export interface ContractTypeMap {
   StudioRemovalRestored: StudioRemovalRestored;
   StudioRemoveClassMember: StudioRemoveClassMember;
   StudioRemoveKeptRequest: StudioRemoveKeptRequest;
+  StudioRemovedName: StudioRemovedName;
   StudioRemovedRuns: StudioRemovedRuns;
   StudioRemovedRunsRequest: StudioRemovedRunsRequest;
   StudioReplayFile: StudioReplayFile;
@@ -23292,6 +23314,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StepCycle: StepCycleSchema,
   StepInput: StepInputSchema,
   StepKind: StepKindSchema,
+  StepLabel: StepLabelSchema,
   StepNote: StepNoteSchema,
   StepPresentation: StepPresentationSchema,
   StepReference: StepReferenceSchema,
@@ -23585,6 +23608,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioRemovalRestored: StudioRemovalRestoredSchema,
   StudioRemoveClassMember: StudioRemoveClassMemberSchema,
   StudioRemoveKeptRequest: StudioRemoveKeptRequestSchema,
+  StudioRemovedName: StudioRemovedNameSchema,
   StudioRemovedRuns: StudioRemovedRunsSchema,
   StudioRemovedRunsRequest: StudioRemovedRunsRequestSchema,
   StudioReplayFile: StudioReplayFileSchema,

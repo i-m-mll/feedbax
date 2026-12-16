@@ -33,6 +33,7 @@ from feedbax.project_environment import EnvironmentFailure, EnvironmentFault, Uv
 from feedbax.project_location import ProjectFolderLocation
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.checked_runs import checked_train_runs
+from tests.support.bytecode_store import share_store
 from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, analysis_step, environment_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.home_service import end_service
@@ -530,10 +531,12 @@ def test_a_backends_second_start_compiles_no_unchanged_module_and_runs_an_edited
     "a real uv sync supplies an editable package to the desktop service, a real worker computes with it, "
     "and a saved edit restarts the backend while keeping the existing browser session",
 )
-def test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_through_reload(tmp_path, studio_root):
+def test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_through_reload(
+    tmp_path, studio_root, shared_bytecode_store,
+):
     """Caught: a packaged window uses bundled declarations, or an editable package save disconnects the window."""
     folder = environment_project(tmp_path / "repository")
-    paths = AppPaths.resolve(instance_root=studio_root)
+    paths = share_store(AppPaths.resolve(instance_root=studio_root), shared_bytecode_store)
     client = build_opener(HTTPCookieProcessor(CookieJar()))
     host = HostClient(paths.host, interpreter=None)
 

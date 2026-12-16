@@ -58,7 +58,9 @@ def evaluate_table(
             if len(indices) != 1:
                 raise TableBindingError(f"columns.{index}.value", f"Select exactly one value of {dim!r}.")
             fixed[dim] = indices[0]
-        columns.append(StoredTableContentColumn(field=name, dtype=dtype, units=field.units))
+        columns.append(StoredTableContentColumn(
+            field=name, dtype=dtype, units=field.units, step=field.step if field.step != name else None,
+        ))
         output.append((field.dims, array, fixed))
 
     rows = []
@@ -80,8 +82,11 @@ def evaluate_table(
     return StoredTableContent(columns=tuple(columns), rows=tuple(rows))
 
 
-def project_table(stored: StoredTableContent, table: TableDocument, names: FigureNames) -> TableContent:
-    """Apply the producer's formats and the names supplied by the current reader."""
+def project_table(
+    stored: StoredTableContent, table: TableDocument, names: FigureNames, *, own_names: Mapping[str, Mapping[str, str]],
+) -> TableContent:
+    """Apply the producer's formats and the names supplied by the current reader. A step field's values are named by
+    ``own_names``, the names the table's own request states."""
     columns = []
     formats = []
     labels = []
@@ -90,7 +95,8 @@ def project_table(stored: StoredTableContent, table: TableDocument, names: Figur
         expected = authored.value.variable if isinstance(authored.value, VariableBinding) else authored.value
         if field != expected:
             raise ValueError("The stored table columns do not match the Table request.")
-        member_names = names.coordinates.get(field, {})
+        step = column.step_label
+        member_names = own_names[step] if step is not None else names.coordinates.get(field, {})
         columns.append(TableContentColumn(
             header=(authored.header or names.axes.get(field)
                     or table_header(field, FieldDescriptor(dims=(), units=column.units))),
@@ -105,7 +111,7 @@ def project_table(stored: StoredTableContent, table: TableDocument, names: Figur
         for value, column, specifier, member_names in zip(row, stored.columns, formats, labels, strict=True):
             if column.dtype == "float" and value is not None:
                 value = float(value)
-            if value is not None and str(value) in member_names:
+            if value is not None and (column.step_label is not None or str(value) in member_names):
                 value = member_names[str(value)]
             cells.append(_format_cell(value, specifier))
         rows.append(tuple(cells))

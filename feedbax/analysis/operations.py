@@ -10,9 +10,11 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, get_args, get_origin,
 from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 
 from feedbax.analysis.operation_inputs import VariableRefusal, selected_variable_failures
-from feedbax.analysis.selector_settings import ChoicePredicate, SettingPath, dependent_choice_failures, register_choices
+from feedbax.analysis.selector_settings import (
+    ChoicePredicate, SettingPath, dependent_choice_failures, register_choices, stated_step_failures,
+)
 from feedbax.contracts.base import ValidationFailure
-from feedbax.contracts.dataset import FieldDescriptor
+from feedbax.contracts.dataset import FieldDescriptor, without_stack_kind
 from feedbax.contracts.operation import (
     CoordinateValues, DatasetInputPort, DatasetOutputPort, DatasetPort, JaxOperation, ModelPort, ObjectiveWhen, OperationDefinition,
     OperationInputPort, TaskPort, WholeDimensions, require_restricted_output, with_coordinate_value_labels,
@@ -109,6 +111,9 @@ def operation(
     An operation with a Model and a prepared Task may drive Model inputs in place of the Task, as a training method
     does: declare their keys directly, or derive them from the validated settings. Each driven input keeps its default
     unless the operation overrides it in a rollout.
+
+    A field that holds the numbers of a step label states it (``FieldDescriptor.step``); copied into any other field, or
+    into ``attrs``, they are plain integers, which no reader renumbers or names.
     """
     declaration = OperationDeclaration(
         key=key, label=label, settings_model=settings,
@@ -165,11 +170,15 @@ class RegisteredOperation:
             if isinstance(port := self.definition.inputs[role], DatasetInputPort)
             for failure in selected_variable_failures(port, actual, params, self.variable_refusals)
         )
-        if self.choice_predicates:
+        ports = {role: port for role, port in self.definition.inputs.items() if isinstance(port, DatasetInputPort)}
+        if any(port.selectors for port in ports.values()):
+            data = params.model_dump(mode="json", by_alias=True)
+            failures += tuple(
+                failure for role, actual in inputs.items() if role in ports
+                for failure in stated_step_failures(ports[role], actual, data, self.setting_paths)
+            )
             failures += dependent_choice_failures(
-                {role: port for role, port in self.definition.inputs.items() if isinstance(port, DatasetInputPort)},
-                inputs, params.model_dump(mode="json", by_alias=True), self.named_settings, self.setting_paths,
-                self.choice_predicates,
+                ports, inputs, data, self.named_settings, self.setting_paths, self.choice_predicates,
             )
         if failures:
             return failures
@@ -192,7 +201,7 @@ class RegisteredOperation:
                 if declared.dtype is not None and present is not None and present.dtype != declared.dtype:
                     raise TypeError(f"resolved output field {name!r} must preserve its declared dtype")
         fitted = output.model_copy(update={
-            "schema_ids": resolved.schema_ids, "variables": resolved.variables, "coordinates": resolved.coordinates,
+            "schema_ids": resolved.schema_ids, "variables": without_stack_kind(resolved.variables), "coordinates": resolved.coordinates,
             "optional_dimensions": resolved.optional_dimensions, "singleton_dimensions": resolved.singleton_dimensions,
         })
         source = inputs.get(output.carries)
