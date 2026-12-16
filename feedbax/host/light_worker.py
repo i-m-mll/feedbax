@@ -592,6 +592,7 @@ def _compute(
         return {PLOTLY_FIGURE_ROLE: _draw(spec, datasets, step.input_names)}
     operation = _operation(step)
     assert parameters is not None
+    _drawn_alike(datasets)
     gathered = {
         role: fields for role, dataset in datasets.items()
         if (fields := operation.value.gathered(role, parameters, dataset.descriptor.coords))
@@ -629,6 +630,20 @@ def _operate(
         ]
         outputs = {role: stack_updates([(update, each[role]) for update, each in runs]) for role in operation.value.definition.outputs}
     return outputs
+
+
+def _drawn_alike(datasets: Mapping[str, Dataset]) -> None:
+    """Refuse inputs whose counts of one dimension differ: Plan knows that counts exist, not which draw made them."""
+    seen: dict[str, tuple[str, np.ndarray]] = {}
+    for role, dataset in datasets.items():
+        for name, each in counted(dataset.descriptor.coords).items():
+            counts = _along(np.asarray(dataset.data(name)), each.dims, (each.draws, each.counted))
+            first, earlier = seen.setdefault(each.counted, (role, counts))
+            if first != role and not np.array_equal(earlier, counts):
+                raise CannotRun("", (
+                    f"Inputs {first} and {role} are drawn differently over {each.counted}. "
+                    "Draw them together: wire the draw of one Resample or Split to the other."
+                ))
 
 
 def _per_draw(

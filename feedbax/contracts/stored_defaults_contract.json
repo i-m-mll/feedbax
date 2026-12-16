@@ -205,6 +205,29 @@
     "target_transition": -1
   },
   "feedbax.builtins.operations.TrialSpeedParameters": {},
+  "feedbax.builtins.resampling_operations.IntervalParameters": {
+    "variable": null,
+    "over": "resample",
+    "interval": {
+      "kind": "percentile",
+      "confidence": 0.95
+    }
+  },
+  "feedbax.builtins.resampling_operations.Percentile": {
+    "confidence": 0.95
+  },
+  "feedbax.builtins.resampling_operations.ResampleParameters": {
+    "method": "bootstrap",
+    "count": null,
+    "seed": null,
+    "variables": null
+  },
+  "feedbax.builtins.resampling_operations.SplitParameters": {
+    "folds": null,
+    "strata": null,
+    "variables": null
+  },
+  "feedbax.builtins.resampling_operations.StandardError": {},
   "feedbax.builtins.runtime.affine_composer._AffineValueComposerConfig": {
     "output_block_size": 1,
     "feature_rules": [
