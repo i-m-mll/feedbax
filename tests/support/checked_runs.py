@@ -89,7 +89,9 @@ def requested_train_runs(client: Any, project: str, revision: str, timeout: floa
             arrived.clear()
             for event in events():
                 if isinstance(event, StudioPlanStepChecked | StudioPlanCheckFailed):
-                    runs = with_step_event(runs, sent_event(event))
+                    runs = with_step_event(runs, sent_event(event), lambda: client.get(
+                        f"/api/projects/{quote(project)}/train-runs", params={"revision": revision, "start": False},
+                    ).json())
     return runs
 
 
@@ -130,9 +132,17 @@ def _settled(runs: dict) -> dict:
     return runs
 
 
-def with_step_event(runs: dict, event: dict) -> dict:
-    """``runs`` with a `plan_step_checked` or `plan_check_failed` event merged in."""
-    return with_check_failed(runs, event) if "steps" in event else with_step_checked(runs, event)
+def with_step_event(runs: dict, event: dict, read: Callable[[], dict] | None = None) -> dict:
+    """``runs`` with a `plan_step_checked` or `plan_check_failed` event merged in. An event that completes a part
+    ``runs`` does not hold is read again as the reply ``read`` gives, which starts no check."""
+    if "steps" in event:
+        return with_check_failed(runs, event)
+    if not _superseded(runs, event) and (since := event["runs"]["parts"][0].get("since")) is not None and since not in {
+        part["part"] for part in runs.get("parts", [])
+    }:
+        assert read is not None, "an event completes a part the reply does not hold"
+        return read() | {"started_check": runs["started_check"]}
+    return with_step_checked(runs, event)
 
 
 def with_check_failed(runs: dict, event: dict) -> dict:
@@ -153,44 +163,74 @@ def with_check_failed(runs: dict, event: dict) -> dict:
 
 
 def _without(runs: dict, step: tuple[str, str]) -> dict:
-    """``runs`` with nothing of ``step``: its share, and its place in `pending`, `step_checks` and `failed`."""
+    """``runs`` with nothing of ``step``: its share, and its place in each list of steps."""
     merged = dict(runs)
     merged["rows"] = [row for row in runs["rows"] if not _within(row, "rows", step)]
     merged["window_map"] = {
         name: value if name in _HEADER_ONLY else [item for item in value if not _within(item, name, step)]
         for name, value in runs["window_map"].items()
     }
-    for name in ("pending", "step_checks", "failed"):
+    for name in ("pending", "step_checks", "failed", "parts"):
         if name in runs:
             merged[name] = [item for item in runs[name] if _address(item) != step]
     return merged
 
 
-def with_step_checked(runs: dict, event: dict) -> dict:
-    """``runs`` with ``event``'s share in place of the step's, unless ``runs`` holds the step from a later check.
+def _superseded(runs: dict, event: dict) -> bool:
+    return event["revision"] != runs["revision"] or _held(runs, _address(event["step"])) >= event["check"]
 
-    The rule the page applies; an event of another revision changes nothing.
-    """
-    step = event["step"]["variant"], event["step"]["step_id"]
-    if event["revision"] != runs["revision"] or _held(runs, step) >= event["check"]:
+
+def with_step_checked(runs: dict, event: dict) -> dict:
+    """``runs`` with the part ``event`` gives of the step in place of the step's, unless ``runs`` holds the step from a
+    later check: the rule the page applies. An event of another revision changes nothing."""
+    if _superseded(runs, event):
         return runs
+    step = _address(event["step"])
     share = event["runs"]
-    merged = dict(runs)
-    merged["rows"] = [row for row in runs["rows"] if not _within(row, "rows", step)] + share["rows"]
-    held_map, shared = runs["window_map"], share["window_map"]
+    (stated,) = share["parts"]
+    own = {name: [item for item in runs["window_map"].get(name, []) if _within(item, name, step)]
+           for name in runs["window_map"] if name not in _HEADER_ONLY}
+    merged = _without(runs, step)
+    part = completed_part({"rows": [row for row in runs["rows"] if _within(row, "rows", step)], "window_map": own}, share)
+    merged["rows"] = merged["rows"] + part["rows"]
     merged["window_map"] = {
-        name: held_map[name] if name in _HEADER_ONLY else [
-            item for item in held_map.get(name, []) if not _within(item, name, step)
-        ] + shared.get(name, [])
-        for name in dict.fromkeys((*held_map, *shared))
+        name: value if name in _HEADER_ONLY else [
+            *value, *(item for item in part["window_map"].get(name, []) if name != "problems" or item not in value),
+        ] for name, value in ({name: [] for name in part["window_map"]} | merged["window_map"]).items()
     }
     merged["host_answered"] = runs["host_answered"] and share["host_answered"]
-    for name in ("pending", "failed"):
-        merged[name] = [item for item in runs.get(name, []) if _address(item) != step]
-    merged["step_checks"] = [
-        item for item in runs.get("step_checks", []) if _address(item) != step
-    ] + [{**event["step"], "check": event["check"]}]
+    merged["step_checks"] = merged.get("step_checks", []) + [{**event["step"], "check": event["check"]}]
+    merged["parts"] = merged.get("parts", []) + [{**event["step"], "part": stated["part"]}]
     return _settled(merged)
+
+
+def completed_part(held: dict, share: dict) -> dict:
+    """The whole part of one step that ``share`` completes ``held``, the part it names in ``since``, to."""
+    (stated,) = share["parts"]
+    if stated.get("since") is None:
+        return {"rows": share["rows"], "window_map": share["window_map"]}
+    had = [row["key"]["row"] for row in held["window_map"]["rows"]]
+    order = stated.get("rows", had)
+    changed = {row["key"]["row"] for row in share["window_map"]["rows"]}
+    same_edges = set(stated.get("same_edges", []))
+
+    def run(name: str, item: dict) -> str | None:
+        if name == "problems":
+            return row if (row := item.get("at", {}).get("row")) in order or row in had else None
+        return None if name == "steps" else item["to_key" if name == "edges" else "key"]["row"]
+
+    def joined(name: str, before: list, after: list) -> list:
+        own = after if name == "problems" and share["window_map"]["steps"] or name == "steps" and after else before
+        return [item for item in own if run(name, item) is None] + [
+            item for row in order
+            for item in (after if row in changed and not (name == "edges" and row in same_edges) else before) if run(name, item) == row
+        ]
+
+    maps = held["window_map"], share["window_map"]
+    return {"rows": joined("", held["rows"], share["rows"]), "window_map": {
+        name: joined(name, maps[0].get(name, []), maps[1].get(name, []))
+        for name in dict.fromkeys((*maps[0], *maps[1])) if name not in _HEADER_ONLY
+    }}
 
 
 def checked_train_runs(
@@ -204,15 +244,18 @@ def checked_train_runs(
     """
     with open(f"/projects/{quote(project)}/open") as response:
         cursor = json.load(response)["cursor"]
-    with open(f"/projects/{quote(project)}/train-runs?{urlencode({'revision': revision})}") as response:
-        runs = json.load(response)
+    def read(**query: str) -> dict:
+        with open(f"/projects/{quote(project)}/train-runs?{urlencode({'revision': revision} | query)}") as response:
+            return json.load(response)
+
+    runs = read()
     with open(f"/events?{urlencode({'folder': project, 'after': f'{cursor['instance']}:{cursor['position']}'})}") as events:
         lines = iter(events.readline, b"")
         while unchecked(runs):
             _, event = _until(lines, lambda kind, data: kind in {"plan_step_checked", "plan_check_failed"} and (
                 data["project_id"] == project
             ))
-            runs = with_step_event(runs, event)
+            runs = with_step_event(runs, event, lambda: read(start="false"))
     return runs
 
 

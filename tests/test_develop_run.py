@@ -11,8 +11,8 @@ import pytest
 
 from scripts import post_merge
 from scripts.develop_run import (
-    KEPT_RUNS, Checkout, Commit, Failure, Finding, Findings, Flaky, LaterMerge, Origin, Refused, RunRecord, Started, Told,
-    attribute, develop_run, new_run_folder, settle, when_quiet,
+    KEPT_RUNS, Checkout, Commit, Failure, Finding, Findings, Flaky, Origin, Refused, RunRecord, Started, Told,
+    attribute, develop_run, new_run_folder, settle,
 )
 from scripts.post_merge import Job, Run, trigger
 from scripts.pytest_watch import Ending, Result
@@ -406,21 +406,6 @@ def test_a_blamed_merge_is_filed_and_its_session_told_although_an_open_issue_nam
     assert len(ledger.issues[known].comments) == 1
     [finding] = Findings.load(findings.path).open
     assert (finding.issue, finding.tests) == (filed, [TEST])
-
-
-def test_a_timed_test_is_repeated_only_once_the_machine_is_quiet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("scripts.develop_run.QUIET_SECONDS", 0.01)
-    monkeypatch.setattr("os.cpu_count", lambda: 8)
-    job = Job("Develop run", tmp_path, ())
-    run, said = Run(job, tmp_path, "head"), []
-    script, loads = Script(head="F"), iter([9.0, 9.0, 5.0, 3.9])
-    assert when_quiet(run, script, said.append, lambda: next(loads))("head", {TEST}) == {TEST}
-    assert next(loads, None) is None and len(said) == 1
-
-    job.request.touch()
-    with pytest.raises(LaterMerge):
-        when_quiet(run, script, said.append, lambda: 9.0)("head", {TEST})
-    assert script.order == ["head"]
 
 
 class Suite:

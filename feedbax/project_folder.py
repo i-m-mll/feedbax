@@ -762,8 +762,13 @@ class SavedPlanMemo:
             if base is not None and changes is not None:
                 compiler_readers = readers
 
+                others = tuple(
+                    held.state.compiler for held in reversed(self.states.values())
+                    if held is not base and held.settle.key == settle.key and held.state.compiler is not None
+                )
+
                 def make(compiler: _Compiler) -> _Compiler:
-                    return advance(compiler, text.project, changes, compiler_readers)
+                    return advance(compiler, text.project, changes, compiler_readers, others)
 
                 def told(advanced: Advanced) -> None:
                     self._settles[advanced.session] = settle

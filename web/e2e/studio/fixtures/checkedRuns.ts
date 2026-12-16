@@ -1,7 +1,7 @@
 import type {
   StudioJobSnapshot, StudioPlanCheckFailed, StudioPlanStepChecked, StudioSavedTrainRuns,
 } from '../../../src/generated/studioContracts';
-import { withCheckFailed, withStepChecked } from '../../../src/features/projectFolder/planSteps';
+import { checkedStep, failedCheck, joinedReply, PlanParts, withStepChecked } from '../../../src/features/projectFolder/planParts';
 
 const waitMs = 120_000;
 
@@ -23,19 +23,28 @@ export async function checkedTrainRuns(origin: string, projectPath: string, revi
   if (!connection.ok || !connection.body) throw new Error(`The event connection was refused: ${connection.status}`);
   const events = serverSentEvents(connection.body);
   try {
-    const reply = await fetch(`${origin}${projectPath}/train-runs?${new URLSearchParams({ revision })}`, { signal });
-    if (!reply.ok) throw new TrainRunsRefused(reply.status, await reply.text());
-    let runs = await reply.json() as StudioSavedTrainRuns;
+    const parts = new PlanParts<StudioSavedTrainRuns>();
+    const ask = async (start: boolean) => {
+      const reply = await fetch(`${origin}${projectPath}/train-runs?${new URLSearchParams({ revision, start: String(start) })}`, { signal });
+      if (!reply.ok) throw new TrainRunsRefused(reply.status, await reply.text());
+      return parts.read(await reply.json() as StudioSavedTrainRuns, new Map());
+    };
+    let runs = await ask(true);
     // A step's outcome numbered below the check the request started was read before the request arrived.
-    const started = runs.started_check!;
-    while (runs.pending?.length || [...runs.step_checks ?? [], ...runs.failed ?? []].some(({ check }) => check < started)) {
+    const started = runs.reply.started_check!;
+    const waiting = ({ pending, step_checks, failed }: StudioSavedTrainRuns) =>
+      pending?.length || [...step_checks ?? [], ...failed ?? []].some(({ check }) => check < started);
+    while (waiting(runs.reply)) {
       const [kind, event] = await next(events, (kind, data) =>
         (kind === 'plan_step_checked' || kind === 'plan_check_failed') && (data as StudioPlanStepChecked).project_id === project);
-      runs = kind === 'plan_check_failed'
-        ? withCheckFailed(runs, event as StudioPlanCheckFailed)
-        : withStepChecked(runs, event as StudioPlanStepChecked);
+      if (kind === 'plan_check_failed') runs = failedCheck(event as StudioPlanCheckFailed).reduce(withStepChecked, runs);
+      else {
+        // An event that completes a part this read does not hold, such as another revision's, is read again as a reply.
+        const check = checkedStep(parts, event as StudioPlanStepChecked);
+        runs = check ? withStepChecked(runs, check) : await ask(false);
+      }
     }
-    return runs;
+    return joinedReply(runs);
   } finally {
     await events.return(undefined);
   }

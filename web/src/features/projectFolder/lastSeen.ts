@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { shellHost } from '@window-shell/browser/titlebar';
-import { queryOptions, useQuery } from '@tanstack/react-query';
+import { queryOptions, replaceEqualDeep, useQuery } from '@tanstack/react-query';
 import { windowStore } from '@/features/projectWindow/windowStore';
 import {
   StudioLastSeenSchema, type StudioLastSeen, type StudioPlanStructure, type StudioSavedTrainRuns,
@@ -33,29 +33,28 @@ export function useLastSeen(
   projectId: string, structure: StudioPlanStructure | undefined, full: StudioSavedTrainRuns | undefined,
 ): StudioLastSeen | undefined {
   const { data } = useQuery(lastSeenQuery(projectId));
-  const shown = useMemo(() => {
-    if (!structure || !full) return undefined;
-    const record: Omit<StudioLastSeen, 'seen_at'> = {
-      structure: { ...structure, window_map: { ...structure.window_map, problems: [] } },
-      runs: !full.host_answered ? [] : shownStatuses(full).flatMap(({ key, state }) => {
-        const seen = seenStatus(state);
-        return seen ? [{ key, status: seen }] : [];
-      }),
-    };
-    return { record, body: JSON.stringify(record) };
-  }, [structure, full]);
-  const latest = useRef(shown);
-  latest.current = shown;
-  const body = shown?.body;
+  const runs = useRef<StudioLastSeen['runs']>(undefined);
+  const statuses = useMemo(() => {
+    if (!full) return undefined;
+    return runs.current = replaceEqualDeep(runs.current, !full.host_answered ? [] : shownStatuses(full).flatMap(({ key, state }) => {
+      const seen = seenStatus(state);
+      return seen ? [{ key, status: seen }] : [];
+    }));
+  }, [full]);
   const written = useRef<string>(undefined);
   useEffect(() => {
-    if (body === undefined || body === written.current) return;
+    if (!structure || !statuses) return;
     const timer = window.setTimeout(() => {
-      const record: StudioLastSeen = { seen_at: new Date().toISOString(), ...latest.current!.record };
-      lastSeenStore(projectId).write(JSON.stringify(record)).then(() => { written.current = body; })
+      const record: Omit<StudioLastSeen, 'seen_at'> = {
+        structure: { ...structure, window_map: { ...structure.window_map, problems: [] } }, runs: statuses,
+      };
+      const body = JSON.stringify(record);
+      if (body === written.current) return;
+      lastSeenStore(projectId).write(JSON.stringify({ seen_at: new Date().toISOString(), ...record } satisfies StudioLastSeen))
+        .then(() => { written.current = body; })
         .catch((error: unknown) => console.error('What the window showed could not be recorded', error));
     }, recordAfterMs);
     return () => window.clearTimeout(timer);
-  }, [projectId, body]);
+  }, [projectId, structure, statuses]);
   return data ?? undefined;
 }

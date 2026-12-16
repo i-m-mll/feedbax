@@ -96,8 +96,16 @@ def _logged(write: Callable[[], None]) -> None:
         _LOG.error("What was derived could not be kept", exc_info=True)
 
 
-def _mapping_proxy(items: dict) -> MappingProxyType:
+def mapping_proxy(items: dict) -> MappingProxyType:
     return MappingProxyType(items)
+
+
+def reduced_type(cls: type) -> Any:
+    """How to pickle ``cls`` if it is a generic model of given types, which has no name of its own."""
+    if issubclass(cls, BaseModel) and (generic := cls.__pydantic_generic_metadata__)["origin"] is not None:
+        arguments = generic["args"]
+        return operator.getitem, (generic["origin"], arguments[0] if len(arguments) == 1 else arguments)
+    return NotImplemented
 
 
 class _Pickler(pickle.Pickler):
@@ -110,13 +118,8 @@ class _Pickler(pickle.Pickler):
 
     def reducer_override(self, obj: object) -> Any:
         if type(obj) is MappingProxyType:
-            return _mapping_proxy, (dict(obj),)
-        if isinstance(obj, type) and issubclass(obj, BaseModel):
-            generic = obj.__pydantic_generic_metadata__
-            if generic["origin"] is not None:
-                arguments = generic["args"]
-                return operator.getitem, (generic["origin"], arguments[0] if len(arguments) == 1 else arguments)
-        return NotImplemented
+            return mapping_proxy, (dict(obj),)
+        return reduced_type(obj) if isinstance(obj, type) else NotImplemented
 
 
 class _Unpickler(pickle.Unpickler):

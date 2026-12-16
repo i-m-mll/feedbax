@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, Field
 
-from feedbax.contracts.base import StrictModel
+from feedbax.contracts.base import SharedModel
 from feedbax.contracts.dataset_selectors import SettingPath, selector_field_reads
 from feedbax.contracts.figure_document import FigureDocument, VariableBinding, layer_bindings
 from feedbax.contracts.member_stack import MEMBER, OmittedField
@@ -23,7 +23,7 @@ class OperationReads:
 type DatasetReader = OperationReads | FigureDocument | TableDocument
 
 
-class DatasetInputNames(StrictModel):
+class DatasetInputNames(SharedModel):
     """The labels the current project shows for a dataset input's members and fields."""
 
     members: dict[str, str] = Field(default_factory=dict, exclude_if=lambda value: not value)

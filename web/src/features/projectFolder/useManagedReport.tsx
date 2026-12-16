@@ -20,7 +20,8 @@ import {
 import type { ProjectEditController, ProjectEditSnapshot } from './projectEditController';
 import { labelOf, nameIn, variantNames, type VariantNames } from './memberLabels';
 import { elementLabel } from './analysisElements';
-import { savedRunId, stepSourceRows } from './projectWindowPlan';
+import { stepSourceRows } from './projectWindowPlan';
+import { savedRunId } from './planShares';
 import { SavedReportResult } from './SavedLightProducts';
 import type { GestureFailures } from './refusals';
 import { StudioName, studioLabel } from '@/help/StudioName';

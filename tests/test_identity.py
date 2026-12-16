@@ -1,8 +1,12 @@
 """A content keeps its key whichever values are alive; a payload is checked when first read, and a refusal
 names its place; equal shared values are one object."""
 
+from dataclasses import dataclass
 import gc
+import os
 import pickle
+import subprocess
+import sys
 import weakref
 
 import pytest
@@ -10,8 +14,9 @@ from pydantic import BaseModel, ConfigDict, JsonValue
 
 from feedbax.contracts.base import SharedModel
 from feedbax.contracts.canonical_json import CanonicalJsonError, CanonicalJsonErrorCode
-from feedbax.contracts.identity import content_key, freeze_json, read_payload
+from feedbax.contracts.identity import NoContent, content_digest, content_key, freeze_json, read_payload
 from feedbax.planner.compile_counts import counting
+from tests.support.hang import HANG_SECONDS
 
 
 class _Frozen(BaseModel):
@@ -113,3 +118,78 @@ def test_equal_shared_values_are_one_object_and_values_that_spell_differently_ar
         one, other = _Value(value=first), _Value(value=second)
         assert one is not other and repr(one) != repr(other)
     assert _Value().model_fields_set == set() and _Value(value=0).model_fields_set == {"value"}
+
+
+def test_a_compiled_port_and_its_input_names_cannot_change():
+    """Caught: a port shared by every run that names it, or kept for a later process, changes in one of them."""
+    from feedbax.contracts.dataset import FieldDescriptor
+    from feedbax.contracts.dataset_readers import DatasetInputNames
+    from feedbax.contracts.operation import DatasetOutputPort
+
+    def port(**fields):
+        return DatasetOutputPort(
+            schema_ids=("states",), label="States", value_labels={"trial": {"0": "First"}},
+            variables={"x": FieldDescriptor(dims=("trial",), dtype="float")}, **fields,
+        )
+
+    made, names = port(), DatasetInputNames(fields={"x": "Position"})
+    for change in (
+        lambda: made.variables.update(y=made.variables["x"]), lambda: made.value_labels["trial"].update({"1": "Second"}),
+        lambda: names.fields.clear(), lambda: setattr(made, "label", "Other"),
+    ):
+        with pytest.raises((TypeError, ValueError)):
+            change()
+    assert port() is made and port(carries="states") is not made
+
+
+_KEYED = """
+from dataclasses import dataclass
+from types import MappingProxyType
+from feedbax.contracts.identity import content_digest
+
+@dataclass(frozen=True)
+class Row:
+    number: float
+    parts: object
+
+@dataclass(frozen=True)
+class Other:
+    number: float
+    parts: object
+
+VALUES = [
+    Row(1.0, b"a"), Row(1.0, "a"), Row(1, b"a"), Other(1.0, b"a"), Row(0.0, b"a"), Row(-0.0, b"a"), Row(1.0, Row),
+    Row(1.0, Other), Row(1.0, frozenset(("a", "b", "c", "d"))), Row(1.0, {"a", "b", "c", "d"}),
+    Row(1.0, ("a", "b", "c", "d")), Row(1.0, MappingProxyType({("a", 1): 2})), Row(1.0, MappingProxyType({("a", True): 2})),
+]
+"""
+
+
+@pytest.mark.real_process("A fresh interpreter must order its sets and import its classes itself.")
+def test_a_dataclass_is_named_by_its_class_and_its_members_types_and_values_in_every_process():
+    """Caught: two rows that differ are kept as one, or a row's name follows its process's order of a set."""
+    here: dict = {"__name__": "keyed"}
+    exec(_KEYED, here)
+    names = [here["content_digest"](value) for value in here["VALUES"]]
+    assert len(set(names)) == len(names)
+    for seed in "12":
+        told = subprocess.run(
+            [sys.executable, "-c", "__name__ = 'keyed'\n" + _KEYED + "print(*map(content_digest, VALUES))"],
+            env=os.environ | {"PYTHONHASHSEED": seed}, capture_output=True, text=True, check=True, timeout=HANG_SECONDS,
+        )
+        assert told.stdout.split() == names
+
+
+def test_what_holds_something_that_can_change_is_walked_again():
+    """Caught: a frozen dataclass keeps the name of what a mapping in it held earlier."""
+    @dataclass(frozen=True)
+    class Holder:
+        names: dict[str, str]
+
+    value = Holder({"a": "b"})
+    first = content_digest(value)
+    value.names["a"] = "c"
+    assert content_digest(value) != first
+    assert content_digest(value) == content_digest(Holder({"a": "c"}))
+    with pytest.raises(NoContent):
+        content_digest(Holder({"a": len}))  # type: ignore[dict-item]

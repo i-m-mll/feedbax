@@ -920,7 +920,9 @@ export class ProjectEditController {
       }
       this.abort.signal.throwIfAborted();
       await this.receive({ ...held, snapshot: this.merged(held.snapshot, members) });
-    }).catch(() => {});
+    }).catch(() => {}).finally(() => {
+      if (this.observation === change) this.observation = undefined;
+    });
   }
 
   /** The project's folder became readable or unreadable: it is read again, and the read states why. */

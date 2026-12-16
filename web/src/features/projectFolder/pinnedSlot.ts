@@ -7,7 +7,7 @@ import { modelDocumentId } from './authoredEdits';
 import { evaluateSubject } from './evaluateAuthoring';
 import { useStoredModel } from './managedProjectDetails';
 import type { ProjectEditController } from './projectEditController';
-import { savedRunId } from './projectWindowPlan';
+import { savedRunId } from './planShares';
 import { focusedResult } from './SavedResults';
 import { useTrialAuthoring } from './StudioTrialAuthoring';
 import { planHolds, viewOffer } from './viewContent';

@@ -732,6 +732,24 @@ class StudioPlanStepAddress(StrictModel):
     step_id: str
 
 
+class StudioPlanStepPart(StudioPlanStepAddress):
+    """Which part of a step a message's lists hold, by its number; a later part of the step has a higher one.
+
+    With ``since``, the lists complete the part of that number. They hold each run that differs from it, with all its
+    items but the edges it had (``same_edges``); the step's record, with the Problems that name the step and none of
+    its runs, when one of them differs; and nothing when the two parts are one. Without, they hold the whole part. A
+    part differs only by what it says: a step compiled or checked again with the same outcome keeps its part.
+    """
+
+    part: int = Field(ge=1)
+    since: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    rows: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The step's runs in order, when they are not those of ``since`` in the same order: a run not named has ended."""
+    same_edges: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """The runs held by the lists whose edges are those they have in ``since``, which the lists leave out: a run that
+    reads a whole project has an edge for each of its runs."""
+
+
 class StudioPlanStructure(StrictModel):
     """A revision's plan before its results are read: the steps compiled so far, and the others pending."""
 
@@ -742,6 +760,8 @@ class StudioPlanStructure(StrictModel):
     """Steps not compiled yet. Each arrives as a `plan_step` event, whose lists extend these."""
     order: list[StudioPlanStepAddress] = Field(default_factory=list, exclude_if=lambda value: not value)
     """Every step of the revision in pipeline order, which orders each list by step; a step's share has none."""
+    parts: list[StudioPlanStepPart] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """The part of each step that is not pending."""
 
 
 class StudioRunFollowedMember(StrictModel):
@@ -767,7 +787,8 @@ class StudioPlanStepCompiled(StrictModel):
     """One step's share of a revision's plan structure, sent on the event connection when the step compiles.
 
     Its structure holds the step, its rows, the edges that end at them, its Problems, requests, evaluations, Analyze
-    elements and figures; no variants and no pending steps.
+    elements and figures; no variants and no pending steps. It completes the part the structure before held of the
+    step, when that is known.
     """
 
     project_id: ProjectName
@@ -838,12 +859,15 @@ class StudioSavedTrainRuns(StrictModel):
     it was read after the request arrived."""
     order: list[StudioPlanStepAddress] = Field(default_factory=list, exclude_if=lambda value: not value)
     """Every step of the revision in pipeline order, which orders each list by step; a step's share has none."""
+    parts: list[StudioPlanStepPart] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """The part of each checked step."""
 
 
 class StudioPlanStepChecked(StrictModel):
     """One step's share of a revision's checked plan, sent on the event connection each time the step is checked.
 
     Its runs hold the step's Train rows and the step's part of the window map, with statuses and results; no variants.
+    They complete the part the check before gave of the step, in this revision or an earlier one, when that is known.
     """
 
     project_id: ProjectName

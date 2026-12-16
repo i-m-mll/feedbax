@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, JsonValue
 
 from feedbax.contracts._request_codec import same_typed_value
 
-from feedbax.contracts.base import StrictModel
+from feedbax.contracts.base import SharedModel, StrictModel
 from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replicate_axis_index
 from feedbax.contracts.graph import ParamSchema
 from feedbax.contracts.worker_environment import worker_environment
@@ -31,7 +31,7 @@ def chosen_field(name: str, required: FieldDescriptor) -> FieldDescriptor:
     })
 
 
-class DatasetPort(StrictModel):
+class DatasetPort(SharedModel):
     """Dataset schemas and fields accepted or produced by a port."""
 
     schema_ids: tuple[str, ...] = Field(min_length=1)
@@ -120,10 +120,12 @@ def with_coordinate_value_labels[P: DatasetPort](
         if not names or (field := port.coordinates.get(name)) is None:
             continue
         if field.inline_values is None:
-            labels[name] = dict(names)
+            labels[name] = names
         else:
             members = {str(value) for value in field.inline_values}
-            if selected := {key: label for key, label in names.items() if key in members}:
+            if names.keys() <= members:
+                labels[name] = names
+            elif selected := {key: label for key, label in names.items() if key in members}:
                 labels[name] = selected
     return port.model_copy(update={"value_labels": labels})
 
@@ -148,7 +150,7 @@ def common_coordinate_value_labels(
     return common
 
 
-class WholeDimensions(StrictModel):
+class WholeDimensions(SharedModel):
     """The operation parameter whose value lists the label dimensions the port takes whole."""
 
     parameter: str = Field(min_length=1)
@@ -160,7 +162,7 @@ type Takes = Literal["all", "one"] | WholeDimensions
 one element of."""
 
 
-class CoordinateValues(StrictModel):
+class CoordinateValues(SharedModel):
     """A setting selects values of one declared dataset coordinate."""
 
     kind: Literal["coordinate_value"] = "coordinate_value"
@@ -173,7 +175,7 @@ type DirectDatasetSelector = Literal[
 type SelectorSetting = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_][A-Za-z0-9_-]*)*$")]
 
 
-class DependentDatasetSelector(StrictModel):
+class DependentDatasetSelector(SharedModel):
     """A selector whose choices depend on another named setting of the operation."""
 
     kind: Literal["by_setting"] = "by_setting"

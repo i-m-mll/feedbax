@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, StringConstraints, model_validator
 
-from feedbax.contracts.base import StrictModel
+from feedbax.contracts.base import SharedModel, StrictModel
 from feedbax.contracts.dataset import CoordinateScalar, DatasetDescriptor, FieldDType, FieldDescriptor, Name
 from feedbax.contracts.figure_document import Encoding, Selection, VariableBinding, coordinate_dimension
 from feedbax.contracts.operation import DatasetPort
@@ -36,7 +36,7 @@ class TableDocument(StoredTable):
     dataset: Name
 
 
-class TablePort(StrictModel):
+class TablePort(SharedModel):
     kind: Literal["table"] = "table"
 
 

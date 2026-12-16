@@ -194,6 +194,15 @@ def _size(value) -> int:
 _timing: ContextVar[_Timing | None] = ContextVar("feedbax_host_timing", default=None)
 
 
+def _identity(path: Path) -> tuple[int, int] | None:
+    """Which file or folder is at `path`, if any is."""
+    try:
+        info = os.stat(path)
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino
+
+
 def _remove(folder: Path) -> None:
     """Remove a folder the Host is done with; what is already gone, as when the Host's root is being deleted, is
     removed."""
@@ -250,8 +259,7 @@ class Host:
         """`lock` is a descriptor of `host.lock` that the process starting this Host took for it; without one the
         Host takes the lock itself."""
         self.root = private_directory(root)
-        identity = os.stat(root)
-        self.root_identity = (identity.st_dev, identity.st_ino)
+        self.root_identity = _identity(root)
         if not local_filesystem(root):
             raise OSError(f"Host state root must be on a local filesystem: {root}")
         self.lock = (root / "host.lock").open("a") if lock is None else os.fdopen(lock, "a")
@@ -283,16 +291,13 @@ class Host:
         self.unreadable_stores: set[str] = set()
         try:
             self.store = self.writer.submit(self._open_store).result()
+            self.database_identity = _identity(self.database)
         except BaseException:
             self.writer.shutdown()
             self.lock.close()
             raise
-        self.readers = ThreadPoolExecutor(
-            READERS, thread_name_prefix="feedbax-host-reader", initializer=self._open_reader,
-        )
-        self.keyed_readers = ThreadPoolExecutor(
-            KEYED_READERS, thread_name_prefix="feedbax-host-keyed-reader", initializer=self._open_reader,
-        )
+        self.readers = ThreadPoolExecutor(READERS, thread_name_prefix="feedbax-host-reader")
+        self.keyed_readers = ThreadPoolExecutor(KEYED_READERS, thread_name_prefix="feedbax-host-keyed-reader")
         self.reader = threading.local()
         # The write running on the writer thread, and when it started, for `ping`.
         self.writing: tuple[str, float] | None = None
@@ -356,8 +361,12 @@ class Host:
             raise
         return store
 
-    def _open_reader(self) -> None:
-        self.reader.store = Store.reader(self.database)
+    def _reader(self) -> Store:
+        """This reader thread's connection, opened by its first read. An open that fails fails that read alone, and the
+        thread's next read opens again."""
+        if not hasattr(self.reader, "store"):
+            self.reader.store = Store.reader(self.database)
+        return self.reader.store
 
     def _notify(self) -> None:
         """Wake the scheduler, from any thread."""
@@ -367,7 +376,7 @@ class Host:
         """Run `operation(store)` on a reader thread, one of those for reads by id or cursor if `keyed`, in one read
         transaction."""
         def run():
-            store = self.reader.store
+            store = self._reader()
             with directory_operation(), store.reading():
                 return operation(store)
 
@@ -650,14 +659,13 @@ class Host:
     def _abandonment(self) -> str | None:
         """Why no client will use this Host or its jobs again, if none will.
 
-        Its root is gone from its path, so no client can reach it, or the process that owns it has exited.
+        Its root is gone from its path, so no client can reach it; or its database is, as when a deletion of the root
+        was interrupted, so no later Host could take over its jobs; or the process that owns it has exited.
         """
-        try:
-            info = os.stat(self.root)
-        except FileNotFoundError:
+        if _identity(self.root) != self.root_identity:
             return f"Host root {self.root} was removed"
-        if (info.st_dev, info.st_ino) != self.root_identity:
-            return f"Host root {self.root} was removed"
+        if _identity(self.database) != self.database_identity:
+            return f"Host database {self.database} was removed"
         if self.owner_exited:
             return f"Host owner {self.owner} exited"
         return None

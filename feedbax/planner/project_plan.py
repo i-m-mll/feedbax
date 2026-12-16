@@ -164,6 +164,7 @@ from feedbax.contracts.project_sweep import (
     input_target,
     model_field_target,
     sweep_patch,
+    set_field_target,
 )
 from feedbax.contracts.project_sources import (
     ExpressionSources, ValueSource, changed_sources, patch_source, place_source, pointer, source_at, source_shape,
@@ -696,7 +697,7 @@ class PlannedRun(PlannedRow):
         """Every role's members."""
         return {**{role: (binding,) for role, binding in self.inputs.items()}, **self.repeated}
 
-    @property
+    @cached_property
     def kept_bytes(self) -> int | None:
         """The bytes an Evaluate run stores of the outputs its step marks kept."""
         return self.kept_size.kept(self.produces) if self.kept_size is not None else None
@@ -1134,6 +1135,8 @@ class PartReads:
     """Each file, with the digest of its content or why it could not be read."""
     store: Mapping[StoreRead, object] = field(default_factory=lambda: MappingProxyType({}))
     """Each Store reader's read, with its value or its failure."""
+    holdings: Mapping[HoldingRead, str | AddressProblem] = field(default_factory=lambda: MappingProxyType({}))
+    """Each question of which Analyze card holds an element, with its answer."""
 
 
 @dataclass(frozen=True)
@@ -1206,7 +1209,7 @@ class PlanPart:
         return MappingProxyType({key: tuple(found) for key, found in problems.items()})
 
 
-type EdgeKind = Literal["readers", "holders", "authored", "files", "terminals", "packages"]
+type EdgeKind = Literal["readers", "holders", "authored", "files", "holdings", "terminals", "packages"]
 """What a step is named for in `PlanEdges`."""
 
 
@@ -1230,6 +1233,8 @@ class PlanEdges:
     """The steps whose compile read each document and each step's file, by variant, kind and name."""
     files: dict[FileRead, tuple[tuple[str, str], ...]] = field(default_factory=dict)
     """The steps whose compile read each file."""
+    holdings: dict[tuple[str, str], tuple[tuple[str, str], ...]] = field(default_factory=dict)
+    """The steps whose compile asked which Analyze card holds each element, by variant and element."""
     terminals: dict[RequestId, tuple[tuple[str, str], ...]] = field(default_factory=dict)
     """The steps whose compile read what the Store gave for each Train request."""
     packages: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
@@ -1250,6 +1255,7 @@ class PlanEdges:
             *(("holders", request, at) for request in part.held),
             *(("authored", (at[0], kind, name), at) for kind, name in part.reads.authored),
             *(("files", file, at) for file in part.reads.files),
+            *(("holdings", (read.variant, read.element), at) for read in part.reads.holdings),
             *(("terminals", request, at) for request in terminals),
             *(("packages", problem.package, at) for problem in part.diagnostics if problem.package is not None),
         )))
@@ -1923,6 +1929,19 @@ def _work[K: RunKey | tuple[str, str], T](
     held[key] = _WorkEntry(stamp, tuple(dependencies.items()), result, tuple(read.items()))
     current.computed += 1
     return result
+
+
+def _row_stamp(row: ExpandedRow, composition: StepComposition) -> bytes:
+    """What lowering reads of a row itself and of its step's sweep, so that another row's edit leaves it as it was. A
+    refusal, which names the place of the refused value in the sweep, reads the whole step for that."""
+    axes = composition.sweep.axes if composition.sweep is not None else {}
+    return to_json((
+        tuple(row.patches.items()), tuple(row.patch_origins.items()), tuple(row.patch_authors.items()),
+        tuple(row.input_keys.items()), tuple(row.set_variable_labels.items()),
+        tuple(entry.model_dump(mode="json") for entry in row.task_additions),
+        # A Set in trials is refused the name of an axis.
+        tuple(path for path in row.patches if (use := set_field_target(path)) is not None and use.name in axes),
+    ))
 
 
 def _analyze_model_identity(model: PlannedInput) -> Hashable:
@@ -3298,6 +3317,23 @@ class _ExpandedSweep:
     base_runs: tuple[tuple[str, Mapping[str, SweepCoordinate]], ...] | None = None
 
 
+class EarlierGroups(dict[tuple[str, str], _StepWork]):
+    """The work each step's compile starts from. A step with none here is asked of ``load`` once, which gives None when
+    it has none either."""
+
+    def __init__(
+        self, load: Callable[[tuple[str, str]], _StepWork | None],
+        groups: Mapping[tuple[str, str], _StepWork] = MappingProxyType({}),
+    ) -> None:
+        super().__init__(groups)
+        self.load = load
+
+    def get(self, at: tuple[str, str], default: object = None) -> _StepWork:  # type: ignore[override]
+        if at not in self:
+            self[at] = self.load(at) or _StepWork()
+        return self[at]
+
+
 @dataclass
 class _PlanWork:
     groups: dict[tuple[str, str], _StepWork] = field(default_factory=dict)
@@ -3346,9 +3382,20 @@ class AuthoredRead(NamedTuple):
     name: str
 
 
-type _FrameRead = PlanRead | AuthoredRead
+@dataclass(frozen=True)
+class HoldingRead:
+    """The question which Analyze card of a variant holds ``element``: ``card`` when it does, else the one that does
+    (`ElementHolders.card_of`). What answers it is read for the answer alone, so a change that leaves the answer as it
+    was changes nothing for the step that asked."""
+
+    variant: str
+    card: str | None
+    element: str
+
+
+type _FrameRead = PlanRead | AuthoredRead | HoldingRead
 type _Observed = FileObservation | tuple[type[Exception], str] | object
-"""What a read gave: a file's observation, a Store reader's value, or its failure."""
+"""What a read gave: a file's observation, a Store reader's value, its failure, or the card that holds an element."""
 
 
 class _PlanReads:
@@ -3359,11 +3406,13 @@ class _PlanReads:
     compiled. A read made with no frame open must be one the finished step's part names, as `named` states; a
     document or step read with neither a frame open nor a finished step's part named is the compiler's own, between
     steps, and is not recorded. A recorded read is verified by reading it again, each once per compile: a file by its
-    present observation, a Store reader by its value, a document or step by its digest. A reader of `PINNED_READERS`
+    present observation, a Store reader by its value, a document or step by its digest, the card that holds an element by
+    its name. A reader of `PINNED_READERS`
     is recorded only when it fails, with the asset files a success would recover from."""
 
-    def __init__(self, readers: BaseReaders) -> None:
+    def __init__(self, readers: BaseReaders, holding: Callable[[HoldingRead], str | AddressProblem]) -> None:
         self.files = readers.files
+        self._holding = holding
         self._readers = readers.inputs()
         self.frames: list[dict[_FrameRead, _Observed]] = []
         self.expected: PartReads | None = None
@@ -3397,15 +3446,29 @@ class _PlanReads:
             self.frames.pop()
 
     @contextmanager
-    def named(self, variant: str, reads: PartReads) -> Iterator[None]:
-        """Reads made for a finished step of ``variant``, each of which its part's ``reads`` must name, and none
-        recorded in a frame open for another step."""
-        frames, expected, expected_variant = self.frames, self.expected, self.expected_variant
-        self.frames, self.expected, self.expected_variant = [], reads, variant
+    def _within(
+        self, frames: list[dict[_FrameRead, _Observed]], expected: PartReads | None, variant: str | None,
+    ) -> Iterator[None]:
+        held = self.frames, self.expected, self.expected_variant
+        self.frames, self.expected, self.expected_variant = frames, expected, variant
         try:
             yield
         finally:
-            self.frames, self.expected, self.expected_variant = frames, expected, expected_variant
+            self.frames, self.expected, self.expected_variant = held
+
+    @contextmanager
+    def named(self, variant: str, reads: PartReads) -> Iterator[None]:
+        """Reads made for a finished step of ``variant``, each of which its part's ``reads`` must name, and none
+        recorded in a frame open for another step."""
+        with self._within([], reads, variant):
+            yield
+
+    @contextmanager
+    def apart(self) -> Iterator[dict[_FrameRead, _Observed]]:
+        """A frame whose reads no open frame records: what is computed in it is itself what a step reads."""
+        frame: dict[_FrameRead, _Observed] = {}
+        with self._within([frame], None, None):
+            yield frame
 
     def record(self, reads: Iterable[tuple[_FrameRead, _Observed]]) -> None:
         """Record ``reads`` in every open frame, as work that made them is used."""
@@ -3415,7 +3478,16 @@ class _PlanReads:
 
     def same(self, reads: Iterable[tuple[_FrameRead, _Observed]]) -> bool:
         """Whether each of ``reads`` gives what it gave when it was recorded."""
-        return all(self._now(read) == observed for read, observed in reads)
+        return all(self.now(read) == observed for read, observed in reads)
+
+    def holding(self, read: HoldingRead) -> str | AddressProblem:
+        """The answer to ``read``, recorded in every open frame; with none open, refused when a finished step's part
+        does not name it."""
+        if not self.frames and (expected := self.expected) is not None and read not in expected.holdings:
+            raise AssertionError(f"{read!r} was asked for a finished step whose record does not name it.")
+        answer = cast("str | AddressProblem", self.now(read))
+        self.record(((read, answer),))
+        return answer
 
     def authored(self, read: AuthoredRead) -> None:
         """Record ``read`` in every open frame; with none open, refuse it when a finished step's part does not name
@@ -3429,9 +3501,12 @@ class _PlanReads:
         ):
             raise AssertionError(f"{read!r} was read for a finished step whose record does not name it.")
 
-    def _now(self, read: _FrameRead) -> _Observed:
+    def now(self, read: _FrameRead) -> _Observed:
+        """What ``read`` gives in this compile."""
         if read not in self._observed:
-            if isinstance(read, AuthoredRead):
+            if isinstance(read, HoldingRead):
+                self._observed[read] = self._holding(read)
+            elif isinstance(read, AuthoredRead):
                 inputs = self.inputs.get(read.variant)
                 self._observed[read] = None if inputs is None else inputs.stamp(read.kind, read.name)
             elif isinstance(read, tuple):
@@ -3541,6 +3616,8 @@ class _StepOutput:
     requests: _Added[bytes] = field(default_factory=_Added)
     documents: _Added[bytes] = field(default_factory=_Added)
     diagnostics: list[ProjectDiagnostic] = field(default_factory=list)
+    sources: set[tuple[str, str]] = field(default_factory=set)
+    """The steps whose rows its selections read, whether or not they selected any."""
 
 
 class _Recorded[V](MutableMapping[str, V]):
@@ -3896,6 +3973,15 @@ def _reading(project: Project, names: dict[tuple[AuthoredKind, str], None]) -> P
 
 
 @dataclass(eq=False)
+class _Holdings:
+    """The Analyze cards of one variant, and what each card a step has asked about holds."""
+
+    cards: tuple[str, ...]
+    elements: dict[str, tuple[frozenset[str], Mapping[_FrameRead, _Observed]]] = field(default_factory=dict)
+    """By card, its elements and what composing it read."""
+
+
+@dataclass(eq=False)
 class _Expansion:
     """What expanding the project's variants read, and the Problems it reported, so that a later revision expands
     again only what a change reaches."""
@@ -3926,7 +4012,7 @@ class _Compiler:
         self.project = project
         self.registries = registries
         self.regions = StoredRegionRegistries(registries)
-        self.plan_reads = _PlanReads(readers)
+        self.plan_reads = _PlanReads(readers, self._card_of)
         self.readers = replace(
             self.plan_reads.recording(readers) if previous is not None else readers, stored_regions=self.regions,
         )
@@ -3969,6 +4055,9 @@ class _Compiler:
         self.subsets: _ByStep[tuple[str, str, str], PlannedSubset] = _ByStep(records, "subsets", rows=False)
         self.model_sources: _ByStep[RunKey, _ModelSource] = _ByStep(records, "model_sources", rows=True)
         self.analyze_sources: _ByStep[RunKey, DatasetStepSource] = _ByStep(records, "analyze_sources", rows=True)
+        self.step_labels: dict[tuple[str, str], LabelName] = {}
+        """The name of each step an Analyze row reads a run of, read before the row is compiled: the row reads no more
+        of that step's file."""
         self.definition_rows: _ByStep[RunKey, _DefinitionInputs] = _ByStep(records, "definition_rows", rows=True)
         self.definitions: _ByStep[RunKey, SelectedRunDefinition | None] = _ByStep(records, "definitions", rows=True)
         self.definition_templates: _ByStep[tuple[str, str], StepComposition | ProjectDiagnostic] = _ByStep(
@@ -3987,7 +4076,8 @@ class _Compiler:
         self.guard_problems: set[ProjectDiagnostic] = set()
         self.guard_checks: dict[tuple, list[tuple[str, str]]] = {}
         """Each distinct guard check's problems, by its method, guards, target and the identity of its Objective."""
-        self.element_holders: dict[str, ElementHolders] = {}
+        self.holdings: dict[str, _Holdings] = {}
+        """By variant, which Analyze cards hold which elements, as far as a step has asked."""
         self.parts: dict[tuple[str, str], PlanPart] = {}
         """Each compiled step's part: the parts carried, then the steps this compile completed, in that order."""
         self.edges = shared.edges
@@ -4311,29 +4401,63 @@ class _Compiler:
         )
         return (*self.packages.unavailable(sorted(named)), *found) if named else found
 
-    def holders(self, variant: str) -> ElementHolders:
-        self.plan_reads.authored(AuthoredRead(variant, "step", EVERY))
-        if variant not in self.element_holders:
-            project = self.variants[variant]
-            learned: dict[str, tuple[frozenset[str], tuple[tuple[_FrameRead, _Observed], ...]]] = {}
+    def _card_of(self, read: HoldingRead) -> str | AddressProblem:
+        holdings = self.holdings.get(read.variant)
+        if holdings is None:
+            project = self.variants.authored(read.variant)
+            assert project is not None
+            holdings = self.holdings[read.variant] = _Holdings(analyze_cards(project))
+        return ElementHolders(
+            holdings.cards, partial(self._elements_of, read.variant, holdings),
+        ).card_of(read.card, read.element)
 
-            def elements_of(card: str) -> frozenset[str]:
-                if (known := learned.get(card)) is None:
-                    with self.plan_reads.frame() as reads:
-                        elements = self.card_elements(variant, project, card)
-                    known = learned[card] = elements, tuple(reads.items())
-                self.plan_reads.record(known[1])
-                return known[0]
+    def _elements_of(self, variant: str, holdings: _Holdings, card: str) -> frozenset[str]:
+        if (known := holdings.elements.get(card)) is None:
+            with self.plan_reads.apart() as reads:
+                elements = self.card_elements(variant, self.variants[variant], card)
+            known = holdings.elements[card] = elements, reads
+        return known[0]
 
-            self.element_holders[variant] = ElementHolders(analyze_cards(project), elements_of)
-        return self.element_holders[variant]
+    def carry_holdings(
+        self, variant: str, base: _Holdings, named: Collection[tuple[str, str]], files: Collection[FileRead] | None,
+    ) -> set[str]:
+        """Take what ``base``, the holdings of an earlier revision's ``variant``, knows of each card whose composition
+        read none of the documents and steps ``named`` nor of ``files`` (None for any file), and learn the others again:
+        the elements a card gained or lost."""
+        project = self.variants.authored(variant)
+        assert project is not None
+        kinds = {kind for kind, _ in named}
+
+        def changed(read: _FrameRead) -> bool:
+            if isinstance(read, AuthoredRead):
+                return (read.kind, read.name) in named or read.name == EVERY and read.kind in kinds
+            return isinstance(read, tuple | HoldingRead) or files is None or read in files
+
+        self.holdings[variant] = holdings = _Holdings(analyze_cards(project) if "step" in kinds else base.cards)
+        cards = frozenset(holdings.cards)
+        again: list[str] = []
+        for card, known in base.elements.items():
+            if card in cards and not any(map(changed, known[1])):
+                holdings.elements[card] = known
+            else:
+                again.append(card)
+        if holdings.cards is not base.cards:
+            again.extend(cards.difference(base.cards))
+        moved: set[str] = set()
+        for card in again:
+            before = base.elements[card][0] if card in base.elements else frozenset()
+            moved |= before ^ (self._elements_of(variant, holdings, card) if card in cards else frozenset())
+        return moved
 
     def card_elements(self, variant: str, project: Project, card: str) -> frozenset[str]:
-        """The elements Analyze card ``card`` holds, its composition's documents read as the open frames' own."""
+        """The elements Analyze card ``card`` holds, its composition's documents and steps read as the open frames'
+        own."""
         composition = self.compose(variant, card)
         if self.previous is not None:
             for name, _ in self.work.group((variant, card)).compositions[variant, card].documents:
                 self.plan_reads.authored(AuthoredRead(variant, "document", name))
+            for name, _ in self.authored_inputs[variant].step_chain(card):
+                self.plan_reads.authored(AuthoredRead(variant, "step", name))
         if isinstance(composition, ProjectDiagnostic):
             return frozenset()
         try:
@@ -4406,16 +4530,21 @@ class _Compiler:
         external = {**self.prepared_reads, **reads}
         files: dict[FileRead, FileObservation] = {}
         store: dict[StoreRead, object] = {}
+        holdings: dict[HoldingRead, str | AddressProblem] = {}
         for made, observed in external.items():
-            if isinstance(made, AuthoredRead):
-                if made.variant != at[0]:
-                    raise AssertionError(f"Step {at!r} read {made!r} of another variant.")
+            if isinstance(made, AuthoredRead | HoldingRead) and made.variant != at[0]:
+                raise AssertionError(f"Step {at!r} read {made!r} of another variant.")
+            if isinstance(made, HoldingRead):
+                holdings[made] = cast("str | AddressProblem", observed)
+            elif isinstance(made, AuthoredRead):
                 authored.setdefault((made.kind, made.name), cast(str | None, observed))
             elif isinstance(made, tuple):
                 store[made] = observed
             else:
                 files[made] = cast(FileObservation, observed)
-        read = PartReads(MappingProxyType(authored), MappingProxyType(files), MappingProxyType(store))
+        read = PartReads(
+            MappingProxyType(authored), MappingProxyType(files), MappingProxyType(store), MappingProxyType(holdings),
+        )
         numbered = {
             key: replace(row, number=number, step_name=step.name if len(rows) == 1 else None)
             for number, (key, row) in enumerate(rows.items(), 1)
@@ -4432,7 +4561,7 @@ class _Compiler:
             diagnostics, *((matches,) if matches is not None else ()), reads=read,
         )
         return replace(part, sources=frozenset((
-            *authored_sources(self.variants, *at),
+            *authored_sources(self.variants, *at), *output.sources,
             *((source.variant, source.step) for source in part.read_from),
         )) - {at})
 
@@ -4892,7 +5021,7 @@ class _Compiler:
             variant_sources=self.variant_sources.get(key.variant),
             read_document=reader, training_methods=self.registries.training_methods,
         ).resolve(
-            row, include_sources=sources, partial_figures=project.steps[key.step].kind == "analyze",
+            row, include_sources=sources, partial_figures=composition.kind == "analyze",
             trial_resolution=trial_resolution, check_requires=check_requires,
         )
         if not row.task_additions or isinstance(resolved, ProjectDiagnostic):
@@ -5272,10 +5401,9 @@ class _Compiler:
             "rows",
             (key.variant, key.step),
             key,
-            (kind, basis, to_json(tuple(row.patches.items())), tuple(sorted(inputs.items())), source_stamp,
+            (kind, basis, _row_stamp(row, composition), tuple(sorted(inputs.items())), source_stamp,
              printed_names, tuple(sorted(repeated.items())), tuple(sorted((role, tuple(names.items())) for role, names in repeat_names.items())),
              to_json(dict(sorted(composition.inputs.items()))),
-             to_json(tuple(entry.model_dump(mode="json") for entry in row.task_additions)),
              to_json({name: value.model_dump(mode="json") for name, value in step_fields.items()})),
             self.authored_inputs[key.variant],
             lower,
@@ -5619,14 +5747,10 @@ class _Compiler:
                 key,
                 (
                     template.row_basis,
+                    _row_stamp(row, template),
                     to_json((
                         dict(template.inputs),
-                        tuple(row.patches.items()),
-                        tuple(row.patch_origins.items()),
-                        tuple(row.patch_authors.items()),
                         tuple(row.coordinates.items()),
-                        tuple(row.input_keys.items()),
-                        tuple(entry.model_dump(mode="json") for entry in row.task_additions),
                         {name: value.model_dump(mode="json")
                          for name, value in self.set_fields(key.variant, key.step).items()},
                     )),
@@ -7838,14 +7962,14 @@ class _Compiler:
             )}
         else:
             ports = {"states": row.dataset_port} if row.dataset_port is not None else {}
-        step = self.variants[row.key.variant].steps[row.key.step]
+        if (step := self.step_labels.get((producer.variant, producer.step))) is None:
+            step = step_label_name(self.variants[producer.variant].steps[producer.step], producer.step)
         name = LabelName(row.key.row, row.label, kind="row")
         if isinstance(spec, DocumentTrainingRequestSpec):
             printed = step.label if row.key.row == DEFAULT_SWEEP_ROW else f"{step.label} · {row.label or 'Run'}"
-            name = LabelName(row.key.row, printed, kind="row", group=tuple(step.group))
+            name = LabelName(row.key.row, printed, kind="row", group=step.group)
         source = self.analyze_sources[producer] = DatasetStepSource(
-            spec, name, ports, member_name(self.variants[row.key.variant].steps, row.key.step),
-            step_label_name(step, row.key.step), row.field_items,
+            spec, name, ports, step_text(step.group, step.label or ""), step, row.field_items,
             self.rollout_condition(spec) if isinstance(spec, EvaluationRequestSpec)
             and spec.evaluation_type == ROLLOUT_TYPE else None,
         )
@@ -7918,12 +8042,14 @@ class _Compiler:
         self, template: StepComposition, key: RunKey, inputs: Mapping[str, tuple[PlannedInput, ...]],
         resolved: SelectedRunDefinition | ResolvedStep, *, objective_bound: bool,
     ) -> _LoweredAnalyzeRow:
+        project = self.variants[key.variant]
+        keep = step_keep(project.steps, key.step)
+
         def lower(read_document, _previous=None):
             return self.lower_analyze_row(
-                template, key, inputs, resolved, read_document, objective_bound=objective_bound,
+                template, key, inputs, resolved, read_document, objective_bound=objective_bound, keep=keep,
             )
 
-        project = self.variants[key.variant]
         if self.previous is None:
             return lower(project.documents.get)
         upstream = []
@@ -7938,15 +8064,16 @@ class _Compiler:
                 else:
                     producer = cast(PlannedRun, self.rows[binding.producer])
                     model = self.model_sources.get(binding.producer)
+                    step = producer.key.step
+                    named = self.step_labels[key.variant, step] = step_label_name(project.steps[step], step)
                     upstream.append((
-                        producer.dataset_port, producer.label,
-                        member_name(project.steps, producer.key.step),
+                        producer.dataset_port, producer.label, named,
                         model.evaluation_stamp if model is not None else None,
                     ))
         return self.kept_work(
             "analyze_rows", (key.variant, key.step), key,
             (
-                self.rows[key], objective_bound, step_keep(project.steps, key.step), tuple(inputs.items()),
+                self.rows[key], objective_bound, keep, tuple(inputs.items()),
                 tuple(source_facts), tuple(upstream), resolved.payload, resolved.document_ids, resolved.document_pointers,
                 resolved.document_uses, resolved.document_problems, resolved.input_documents,
             ),
@@ -7962,6 +8089,7 @@ class _Compiler:
         read_document: Callable[[str], Document | None],
         *,
         objective_bound: bool,
+        keep: bool,
     ) -> _LoweredAnalyzeRow:
         from feedbax.compiler.model_document import inspect_model_signals, lower_model_document
         from feedbax.compiler.model_ports import ModelRegistryPorts
@@ -8087,7 +8215,7 @@ class _Compiler:
             self.regions,
             figure_templates=self.registries.figure_templates,
             objective_bound=objective_bound,
-            keep=step_keep(self.variants[key.variant].steps, key.step),
+            keep=keep,
             task_trial_fields=trial_fields,
             model_state_field=state_field,
             model_address_choices=address_choices,
@@ -8697,7 +8825,7 @@ class _Compiler:
                 "this input selects a step row without an element or product", name,
             )
         if element_input:
-            card = self.holders(variant).card_of(reference.step, reference.element)
+            card = self.plan_reads.holding(HoldingRead(variant, reference.step, reference.element))
             if isinstance(card, AddressProblem):
                 return ProjectDiagnostic(
                     ResolutionCode.BAD_REFERENCE, f"{path}.element", card.detail, name,
@@ -8776,6 +8904,7 @@ class _Compiler:
                 )
             product_roles.add(accepted[producer.kind])
             self.step(*target, active)
+            self.outputs[-1].sources.add(target)
             runs += self.step_rows(*target)
         if len(product_roles) != 1:
             return ProjectDiagnostic(ResolutionCode.BAD_REFERENCE, path, "The selected steps publish different products.", name)
@@ -9058,40 +9187,43 @@ class ProjectChanges:
     """Whether a Store read made before any step reads differently now."""
 
 
-class _LatestGroups(dict[tuple[str, str], _StepWork]):
-    """Each step's latest work group: the newer, else the older's, which may be read from disk as it is asked."""
-
-    def __init__(self, newer: Mapping[tuple[str, str], _StepWork], older: Mapping[tuple[str, str], _StepWork]) -> None:
-        super().__init__(newer)
-        self.older = older
-
-    def get(self, at: tuple[str, str], default: Any = None) -> Any:  # type: ignore[override]
-        group = super().get(at)
-        if group is None:
-            group = self.older.get(at)
-        return group if group is not None else default
+def _earlier_group(compiler: _Compiler, at: tuple[str, str]) -> _StepWork | None:
+    """The latest work ``compiler`` holds of step ``at``: its own, else what it started from; nothing is read from
+    disk."""
+    group = compiler.work.groups.get(at)
+    if group is None and compiler.previous is not None:
+        group = dict.get(compiler.previous.groups, at)
+    return group
 
 
-def advance(base: _Compiler, project: Project, changes: ProjectChanges, readers: BaseReaders) -> _Compiler:
+def advance(
+    base: _Compiler, project: Project, changes: ProjectChanges, readers: BaseReaders,
+    held: Iterable[_Compiler] = (),
+) -> _Compiler:
     """The compile of ``project``, the revision after ``base``'s, prepared: each step of ``base`` whose compile read
-    nothing that ``changes`` names, and no step it reads did, is carried as the same part and record, and the others
-    compile when asked, from ``base``'s work.
+    only values that ``changes`` left as they were, as did each step it reads, is carried as the same part and record,
+    and the others compile when asked, from ``base``'s work. A step ``base`` does not have compiles from the work of the
+    first of ``held``, the session's other revisions, that has it. The compile holds no work of a step its project does
+    not have, so a deleted step's work ends with the last revision that has it.
 
     ``base`` is not changed, and is not compiling while this runs. Variants are expanded again only when ``changes``
     names what the expansion read; a variant row whose application read nothing named keeps its project, with the
     changed documents and steps put in."""
-    held = base.previous.groups if base.previous is not None else {}
-    if isinstance(held, _LatestGroups):
-        latest = _LatestGroups({**held, **base.work.groups}, held.older)
-    else:
-        latest = _LatestGroups(base.work.groups, held)
+    earlier = base.previous.groups if base.previous is not None else {}
+    groups = EarlierGroups(
+        earlier.load if isinstance(earlier, EarlierGroups) else lambda _: None, {**earlier, **base.work.groups},
+    )
     compiler = open_compiler(
         project, readers, base.registries, _PlanWork(
-            latest, inline_origins=base.work.inline_origins, request_documents=base.work.request_documents,
+            groups, inline_origins=base.work.inline_origins, request_documents=base.work.request_documents,
         ),
         retain_definitions=base.retain_definitions, shared=base.shared_maps, packages=base.packages,
     )
-    named = {(kind, name) for kind, name in changes.authored if kind in ("document", "step")}
+    families = {"document": (base.project.documents, project.documents), "step": (base.project.steps, project.steps)}
+    named = {
+        (kind, name) for kind, name in changes.authored
+        if kind in families and families[kind][0].get(name) is not families[kind][1].get(name)
+    }
     kinds = {kind for kind, _ in named}
 
     def reads_changed(read: Mapping[tuple[AuthoredKind, str], None]) -> bool:
@@ -9147,6 +9279,15 @@ def advance(base: _Compiler, project: Project, changes: ProjectChanges, readers:
             compiler.expansion.shared_keys = base.expansion.shared_keys
         compiler.diagnostics.extend((*compiler.expansion.problems.values(), *compiler.expansion.shared_keys))
 
+    if expand:
+        steps = {(variant, name) for variant, inputs in compiler.variants.inputs.items() for name in inputs.project.steps}
+        for at in groups.keys() - steps:
+            del groups[at]
+        others = tuple(held)
+        for at in steps - groups.keys():
+            if (group := next(filter(None, (_earlier_group(other, at) for other in others)), None)) is not None:
+                groups[at] = group
+
     parts = base.parts
     edges = base.edges
     if everything:
@@ -9169,6 +9310,14 @@ def advance(base: _Compiler, project: Project, changes: ProjectChanges, readers:
                 at for at in parts
                 if (variant_project := compiler.variants.get(at[0])) is None or at[1] not in variant_project.steps
             )
+        for variant, holdings in base.holdings.items():
+            if variant not in compiler.variants:
+                continue
+            for element in compiler.carry_holdings(variant, holdings, changed[variant], changes.files):
+                dirty.update(
+                    at for at, read, card in _holding_readers(edges, parts, variant, element)
+                    if at not in dirty and compiler.plan_reads.now(read) != card
+                )
         pending = list(dirty)
         while pending:
             for reader in _step_readers(edges, parts, pending.pop()):
@@ -9181,6 +9330,7 @@ def advance(base: _Compiler, project: Project, changes: ProjectChanges, readers:
             compiler.records.of[at] = base.records.of[at]
             if (group := base.work.groups.get(at)) is not None:
                 compiler.work.groups[at] = group
+                compiler.work.open.discard(at)
     return compiler
 
 
@@ -9234,6 +9384,17 @@ def _file_readers(
     for at in edges.files.get(file, ()):
         if (part := parts.get(at)) is not None and file in part.reads.files:
             yield at
+
+
+def _holding_readers(
+    edges: PlanEdges, parts: Mapping[tuple[str, str], PlanPart], variant: str, element: str,
+) -> Iterator[tuple[tuple[str, str], HoldingRead, str | AddressProblem]]:
+    """Each step that asked which card of ``variant`` holds ``element``, with what it asked and was told."""
+    for at in edges.holdings.get((variant, element), ()):
+        if (part := parts.get(at)) is not None:
+            for read, card in part.reads.holdings.items():
+                if read.element == element:
+                    yield at, read, card
 
 
 @dataclass(frozen=True)

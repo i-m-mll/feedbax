@@ -5730,12 +5730,22 @@ export type StudioPlanStepFailure = {
   "check": number;
 };
 
+export type StudioPlanStepPart = {
+  "variant": string;
+  "step_id": string;
+  "part": number;
+  "since"?: number | null;
+  "rows"?: Array<string> | null;
+  "same_edges"?: Array<string>;
+};
+
 export type StudioPlanStructure = {
   "revision": string;
   "rows": Array<StudioPlanTrainRow>;
   "window_map": StudioPlanMap;
   "pending"?: Array<StudioPlanStepAddress>;
   "order"?: Array<StudioPlanStepAddress>;
+  "parts"?: Array<StudioPlanStepPart>;
 };
 
 export type StudioPlanSubset = {
@@ -6465,6 +6475,7 @@ export type StudioSavedTrainRuns = {
   "failed"?: Array<StudioPlanStepFailure>;
   "started_check"?: number | null;
   "order"?: Array<StudioPlanStepAddress>;
+  "parts"?: Array<StudioPlanStepPart>;
 };
 
 export type StudioSceneDrawn = SceneRest | ScenePlanned | SceneUnposed | SceneRecorded;
@@ -18052,6 +18063,17 @@ export const StudioPlanStepFailureSchema: z.ZodType<StudioPlanStepFailure> = z.l
   }).strict()
 );
 
+export const StudioPlanStepPartSchema: z.ZodType<StudioPlanStepPart> = z.lazy(() =>
+  z.object({
+    "variant": z.string(),
+    "step_id": z.string(),
+    "part": z.number().int().safe().min(1),
+    "since": z.union([z.number().int().safe().min(1), z.null()]).optional(),
+    "rows": z.union([z.array(z.string()), z.null()]).optional(),
+    "same_edges": z.array(z.string()).optional(),
+  }).strict()
+);
+
 export const StudioPlanStructureSchema: z.ZodType<StudioPlanStructure> = z.lazy(() =>
   z.object({
     "revision": z.string(),
@@ -18059,6 +18081,7 @@ export const StudioPlanStructureSchema: z.ZodType<StudioPlanStructure> = z.lazy(
     "window_map": StudioPlanMapSchema,
     "pending": z.array(StudioPlanStepAddressSchema).optional(),
     "order": z.array(StudioPlanStepAddressSchema).optional(),
+    "parts": z.array(StudioPlanStepPartSchema).optional(),
   }).strict()
 );
 
@@ -18976,6 +18999,7 @@ export const StudioSavedTrainRunsSchema: z.ZodType<StudioSavedTrainRuns> = z.laz
     "failed": z.array(StudioPlanStepFailureSchema).optional(),
     "started_check": z.union([z.number().int().safe(), z.null()]).optional(),
     "order": z.array(StudioPlanStepAddressSchema).optional(),
+    "parts": z.array(StudioPlanStepPartSchema).optional(),
   }).strict()
 );
 
@@ -22209,6 +22233,7 @@ export interface ContractTypeMap {
   StudioPlanStepChecked: StudioPlanStepChecked;
   StudioPlanStepCompiled: StudioPlanStepCompiled;
   StudioPlanStepFailure: StudioPlanStepFailure;
+  StudioPlanStepPart: StudioPlanStepPart;
   StudioPlanStructure: StudioPlanStructure;
   StudioPlanSubset: StudioPlanSubset;
   StudioPlanTrainRow: StudioPlanTrainRow;
@@ -23511,6 +23536,7 @@ export const contractSchemas: { readonly [K in ContractName]: z.ZodType<Contract
   StudioPlanStepChecked: StudioPlanStepCheckedSchema,
   StudioPlanStepCompiled: StudioPlanStepCompiledSchema,
   StudioPlanStepFailure: StudioPlanStepFailureSchema,
+  StudioPlanStepPart: StudioPlanStepPartSchema,
   StudioPlanStructure: StudioPlanStructureSchema,
   StudioPlanSubset: StudioPlanSubsetSchema,
   StudioPlanTrainRow: StudioPlanTrainRowSchema,

@@ -20,7 +20,7 @@ import { declarationHelpId, helpAttributes, type HelpId } from '@/help/studioHel
 import { baseChain, baseOf, documentPayload } from '../documentPayload';
 import { labelOf } from '../memberLabels';
 import { knownRun, pendingRun, type NamedRun } from '../namedRun';
-import { savedRunId } from '../projectWindowPlan';
+import { savedRunId } from '../planShares';
 import { canonicalJsonV2 } from '@/utils/canonicalJsonV2';
 import { Box, House, Search, TriangleAlert, X } from 'lucide-react';
 import { Button, IconButton } from '@/components/ui/Button';

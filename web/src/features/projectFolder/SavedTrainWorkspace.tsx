@@ -102,7 +102,8 @@ import { useStoreCollection } from './storeCollection';
 import type { ProjectEditController } from './projectEditController';
 import { stepSelections } from './authoredInputs';
 import { followedReference, followedValue } from './followedBindings';
-import { axisProblems, bestRankGroups, drawnPlanView, drawnStepPlan, planVariants, savedRunId, savedRunKey, stepSourceRows, unvalued, withAuthoredSteps } from './projectWindowPlan';
+import { axisProblems, bestRankGroups, drawnPlanView, drawnStepPlan, patchedStep, PlanViews, planVariants, savedRunKey, stepSourceRows, unvalued, withAuthoredSteps } from './projectWindowPlan';
+import { savedRunId, sharesOf } from './planShares';
 import { placeField, placeMember, placeView, removeGraphVariation, type Reveal } from './projectWindowProblems';
 import { settledWindowSelection, useProjectWindowSelection } from './projectWindowSelection';
 import { planWithRefusal, problemKey, type GestureFailures, type Refusal } from './refusals';
@@ -374,15 +375,16 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const primaryVariant = shown ? variant !== null && variant === variants[0] : selection.variantId === null;
   /** Whether a command of the primary variant applies: until a plan names the variants it may, and a gesture waits. */
   const variantApplies = shown ? primaryVariant : true;
+  const [planViews] = useState(() => new PlanViews());
   const plan = useMemo(() => {
-    const read = drawnPlanView(plans.drawn, variant);
+    const read = drawnPlanView(plans.drawn, variant, planViews);
     const drawn = withMethodLabels(plans.whole ? read : withAuthoredSteps(read, plans.project, saved), plans.project, authoringCatalog);
     const { pending } = plans.drawn;
     return variant === null || !pending.size ? drawn : { ...drawn, steps: drawn.steps.map((step) => {
       const mark = pending.get(stepAddressId(variant, step.id))?.mark;
-      return mark ? { ...step, pending: mark } : step;
+      return mark ? patchedStep(step, { pending: mark }) : step;
     }) };
-  }, [plans.project, plans.drawn, plans.whole, saved, variant, authoringCatalog]);
+  }, [plans.project, plans.drawn, plans.whole, saved, variant, authoringCatalog, planViews]);
   const shownPlan = useMemo(() => planWithRefusal(planWithRefusal(plan, readRefusal), refusal), [plan, readRefusal, refusal]);
   const activityResultState = useMemo<ActivityResultState>(() => {
     const states = new Map(plan.steps.flatMap(({ runs }) => runs.flatMap(({ state, results }) =>
@@ -441,6 +443,12 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     perform, state: () => latestState.current, select: (next) => selection.select(next), confirmRemoval: runRemoval.confirm,
     ask: (anchor, choices) => askStore(anchor, choices), planStep: (id) => plan.steps.find((planned) => planned.id === id),
   });
+  const axisProblem = (stepId: string, axis: string) => axisProblems(shown, stepId, axis, variant)[0];
+  const axisRefusal = (stepId: string, axis: string) => {
+    if (refusal?.kind === 'axis' && refusal.step === stepId && refusal.axis === axis) return refusal.reason;
+    const problem = axisProblem(stepId, axis);
+    return problem && studioProblemDetail(problem);
+  };
   const axisMenu: AxisMenu = (stepId, axis) => {
     const planned = plan.steps.find(({ id }) => id === stepId);
     const values = planned?.sweeps.find(({ id }) => id === axis)?.values ?? [];
@@ -448,7 +456,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     const subject = planned?.kind === 'evaluate' ? planned.inputs.find(({ id }) => id === 'subject')?.sourceStepId : undefined;
     const model = modelDocumentId(planned?.documentIds) ??
       (subject ? modelDocumentId(plan.steps.find(({ id }) => id === subject)?.documentIds) : undefined);
-    const [problem] = axisProblems(shown?.window_map, stepId, axis, variant);
+    const problem = axisProblem(stepId, axis);
     return {
       picker: sets.axisPicker(stepId, axis),
       open: reads?.kind === 'set' ? () => {
@@ -460,7 +468,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         refused: problem?.code === 'models_differ' ? studioProblemDetail(problem) : undefined,
       }),
       removeValue: (value, label) => sets.removeValue(stepId, axis, value, label),
-      refusal: refusal?.kind === 'axis' && refusal.step === stepId && refusal.axis === axis ? refusal.reason : problem && studioProblemDetail(problem),
+      refusal: axisRefusal(stepId, axis),
     };
   };
   const step = plan.steps.find(({ id }) => id === selection.stepId);
@@ -2061,8 +2069,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     }
     if (sourceStep?.kind === 'analyze' && known) {
       const rows = new Set((source.selection ? selectedRuns(sourceStep, source.selection) : sourceStep.runs).map(({ id }) => id));
-      const figures = (known.window_map?.analysis_elements ?? []).filter(isReportViewSource)
-        .filter(({ key }) => rows.has(savedRunId(key)));
+      const figures = (variant === null ? [] : sharesOf(known).steps.get(stepAddressId(variant, sourceStep.id))?.map.analysis_elements ?? [])
+        .filter(isReportViewSource).filter(({ key }) => rows.has(savedRunId(key)));
       if (!figures.length) return undefined;
       // While the run is pending no figure is named by it; a single figure is still chosen.
       const run = knownRun(namedRun);
@@ -2406,7 +2414,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       }
     },
     onProblems: (step: string, opener: HTMLButtonElement) => setPanel({ kind: 'problems', scope: { step, variant }, opener }),
-    newStepCommand, cardMenuCommands, onChooseStep: chooseMapStep, runMenu, axisMenu,
+    newStepCommand, cardMenuCommands, onChooseStep: chooseMapStep, runMenu, axisMenu, axisRefusal,
     documentScope: activeDocumentScope && activeDocumentScope.users.size > 1 ? activeDocumentScope : undefined,
     reached: activeDocumentScope ? undefined
       : reachedSteps && new Set([...reachedSteps].filter((id) => id !== step?.id)),
