@@ -374,24 +374,31 @@ class RegisteredOperation:
         self, name: str, inputs: Mapping[str, DatasetPort], params: BaseModel,
     ) -> DatasetOutputPort | tuple[ValidationFailure, ...]:
         resolved = self._fitted(name, inputs, params)
-        gathered = [
-            counts for role, port in inputs.items()
+        gathered = {
+            role: tuple(self.gathered(role, params, port.coordinates).values()) for role, port in inputs.items()
             if isinstance(self.definition.inputs.get(role), DatasetInputPort) or self.family_of(role, params)
-            for counts in self.gathered(role, params, port.coordinates).values()
-        ]
-        if isinstance(resolved, tuple) or not gathered:
+        }
+        if isinstance(resolved, tuple) or not any(gathered.values()):
             return resolved
-        if kept := sorted({counts.counted for counts in gathered} & resolved.dimensions):
-            return (ValidationFailure((), (
-                f"{self.definition.label} reads across {', '.join(kept)}, which a resample counts, and keeps it. "
-                "Use an operation that weights by counts."
-            ), "value_error"),)
-        draws = tuple(dict.fromkeys(counts.draws for counts in gathered))
-        return resolved.model_copy(update={"variables": {
-            variable: field.model_copy(update={
-                "dims": (*draws, *(dim for dim in field.dims if dim not in draws)), "inline_values": None,
-            }) for variable, field in resolved.variables.items()
-        }})
+        for role, each in gathered.items():
+            if kept := ", ".join(sorted({counts.counted for counts in each} & resolved.dimensions)):
+                return (ValidationFailure(("inputs", role), (
+                    f"{self.definition.label} reads across {kept}, which a resample counts, and keeps it. "
+                    f"Place it before the Resample, or reduce over {kept}."
+                ), "value_error"),)
+        draws = tuple(dict.fromkeys(counts.draws for each in gathered.values() for counts in each))
+        sizes = {
+            counts.draws: size for role, each in gathered.items() for counts in each
+            if (size := inputs[role].element_sizes.get(counts.draws)) is not None
+        }
+        return resolved.model_copy(update={
+            "variables": {
+                variable: field.model_copy(update={
+                    "dims": (*draws, *(dim for dim in field.dims if dim not in draws)), "inline_values": None,
+                }) for variable, field in resolved.variables.items()
+            },
+            "element_sizes": resolved.element_sizes | sizes,
+        })
 
     def _fitted(
         self, name: str, inputs: Mapping[str, DatasetPort], params: BaseModel,

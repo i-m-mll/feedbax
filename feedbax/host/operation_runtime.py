@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
 
     from feedbax.analysis.operations import RegisteredOperation
+    from feedbax.contracts.operation import DatasetPort
     from feedbax.mapped_call import MappedCall
     from feedbax.contracts.effective_success import Bindings
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -76,6 +77,23 @@ class OperationRefused(Exception):
 
 
 REPLICATE = "replicate"
+
+
+def input_port(operation: RegisteredOperation, role: str, parameters: BaseModel, dataset: Dataset) -> DatasetPort:
+    """The port of ``dataset`` as the input ``role`` of ``operation`` reads it under ``parameters``: each field the
+    operation reads states its type."""
+    port = operation.port(role, parameters)
+    selected = candidate_variables(port, parameters, dataset.descriptor.variables, [
+        setting for setting in port.selected_variables
+        if port.schema_ids == "any" or setting in operation.variable_refusals
+    ])
+    choices = parameters.model_dump(mode="json", by_alias=True) if operation.setting_paths else {}
+    coordinates = selected_coordinates(port, choices, operation.setting_paths) if choices else ()
+    if any(output.fields == "resolved" and output.carries == role for output in operation.definition.outputs.values()):
+        coordinates = tuple(dataset.descriptor.coords)
+    reader = operation.reader(role, parameters)
+    read = (*dataset.descriptor.variables, *dataset.descriptor.coords) if reader is None else tuple(reader.settings_read)
+    return dataset_port(dataset, selected=(*selected, *read), selected_coordinates=(*coordinates, *read))
 
 
 def run_operation(
@@ -181,25 +199,11 @@ def run_operation(
             raise ValueError(f"Dataset input {role!r} has different replicate IDs from the operation inputs")
         mapped[role] = {key: position for position, key in enumerate(coordinates)}
 
-    choices = parameters.model_dump(mode="json", by_alias=True) if operation.value.setting_paths else {}
-
     def begin(inputs) -> tuple[Dataset | Mapping[str, Dataset] | DatasetCall, Callable[[Dataset | Mapping[str, Dataset]], dict[str, Dataset]]]:
-        ports = {}
-        for name, value in inputs.items():
-            if isinstance(value, Dataset):
-                port = operation.value.port(name, parameters)
-                selected = candidate_variables(port, parameters, value.descriptor.variables, [
-                    setting for setting in port.selected_variables
-                    if port.schema_ids == "any" or setting in operation.value.variable_refusals
-                ])
-                coordinates = selected_coordinates(port, choices, operation.value.setting_paths) if choices else ()
-                if any(output.fields == "resolved" and output.carries == name for output in definition.outputs.values()):
-                    coordinates = tuple(value.descriptor.coords)
-                reader = operation.value.reader(name, parameters)
-                read = (*value.descriptor.variables, *value.descriptor.coords) if reader is None else tuple(
-                    reader.settings_read,
-                )
-                ports[name] = dataset_port(value, selected=(*selected, *read), selected_coordinates=(*coordinates, *read))
+        ports = {
+            name: input_port(operation.value, name, parameters, value)
+            for name, value in inputs.items() if isinstance(value, Dataset)
+        }
         fitted = operation.value.resolve_outputs(ports, parameters)
         if isinstance(fitted, tuple):
             raise OperationParametersInvalid(fitted)

@@ -1275,10 +1275,12 @@ class _Lowerer:
                 )
         except ValidationError as error:
             for failure in validation_failures(error):
-                self.problem(f"{path}.{failure.path('params')}", failure.message, name)
+                below = failure.path() if failure.loc[:1] == ("inputs",) else failure.path("params")
+                self.problem(f"{path}.{below}", failure.message, name)
         except OperationParametersInvalid as error:
             for failure in error.failures:
-                self.problem(f"{path}.{failure.path('params')}", failure.message, name)
+                below = failure.path() if failure.loc[:1] == ("inputs",) else failure.path("params")
+                self.problem(f"{path}.{below}", failure.message, name)
         except _ElementIssue as error:
             self.problem(
                 f"{path}.{error.path}" if error.path else path, str(error), name, code=error.code, stated=error.stated,

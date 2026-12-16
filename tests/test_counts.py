@@ -5,7 +5,16 @@ same reduction run on the gathered members."""
 import numpy as np
 import pytest
 
+from typing import Annotated
+
 from feedbax.analysis.operation_inputs import dataset_port
+from feedbax.analysis.operations import DatasetOutput, OperationDeclaration, OperationRegistry
+from feedbax.builtins import summary_operations
+from feedbax.contracts.base import StrictModel
+from feedbax.contracts.dataset import FieldDescriptor
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort
+from feedbax.host.operation_runtime import run_operation
+from feedbax.plugins.declarations import DistributionSource
 from feedbax.builtins.summary_operations import SummaryParameters, summarize
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor, counted
 from feedbax.contracts.effective_success import BoundMember
@@ -165,7 +174,7 @@ def test_a_reduction_that_reads_across_counts_and_keeps_them_is_refused_at_plan(
     difference = light_worker.operation_application().operations.resolve("feedbax.difference").value
     params = difference.parameter_model.model_validate({"baseline": {"coordinate": "replicate", "value": "r0"}})
     planned = difference.resolve_output({"dataset": dataset_port(_data(_values(), _counts()))}, params)
-    assert isinstance(planned, tuple) and "replicate" in planned[0].message
+    assert isinstance(planned, tuple) and planned[0].loc == ("inputs", "dataset") and "Resample" in planned[0].message
 
 
 def test_a_job_with_counts_is_cut_across_the_statistics_dimensions(tmp_path, monkeypatch):
@@ -196,3 +205,73 @@ def test_a_job_with_counts_is_cut_across_the_statistics_dimensions(tmp_path, mon
     assert set(cut_along) == {"cell"} and len(cut_along) == values.shape[2]
     assert descriptor.variables["mean"].dims == ("resample", "cell")
     np.testing.assert_allclose(cut["mean"], whole["mean"], rtol=1e-12)
+
+
+class _Nothing(StrictModel):
+    pass
+
+
+def _twice(
+    dataset: Annotated[Dataset, DatasetInputPort(label="Dataset", schema_ids=("tests.counted",), variables={
+        "speed": FieldDescriptor(dims=("trial", "cell"), dtype="float", label="Speed"),
+    })],
+    params: _Nothing,
+) -> Annotated[Dataset, DatasetOutput("twice", DatasetPort(schema_ids=("tests.twice",), variables={
+    "twice": FieldDescriptor(dims=("trial", "cell"), dtype="float", label="Twice"),
+}), label="Twice", carries="dataset")]:
+    return Dataset.from_arrays(
+        {"twice": Variable(2 * np.asarray(dataset.data("speed")), ("trial", "cell"), dtype="float")},
+        schema_id="tests.twice",
+    )
+
+
+def test_counts_of_the_replicates_survive_an_operation_run_one_replicate_at_a_time(tmp_path):
+    """Caught: counts lost by an operation written for one replicate, whose replicates the runtime maps and restacks."""
+    registry = OperationRegistry()
+    registry.register_declaration(
+        _twice, OperationDeclaration(settings_model=_Nothing), key="tests.twice", source=DistributionSource("t", "t", "0"),
+    )
+    counts = _counts()
+    (output,) = run_operation(
+        registry.resolve("tests.twice"), _Nothing(), {}, {"dataset": _data(_values(), counts)},
+        registry=light_worker.operation_application(), artifacts=ImmutableArtifactBlobProvider(tmp_path),
+    ).values()
+    assert output.descriptor.coords["counts"].counts == "replicate"
+    np.testing.assert_array_equal(output.data("counts"), counts)
+
+
+def test_a_job_whose_output_alone_exceeds_memory_is_refused_with_its_size(tmp_path, monkeypatch):
+    """Caught: an output too large for memory cut into blocks it must be held whole after, or refused without saying
+    which output and how large."""
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    operation = light_worker.operation_application().operations.resolve("feedbax.summarize")
+    request = _request(f"analyze:{'1' * 64}", "feedbax.summarize", _STATES, {"over": ["replicate"], "ddof": 1})
+    step = JobStep(request, operation, {"dataset": (_publish(store, _data(_values(), _counts())),)}, {"summary": True})
+    monkeypatch.setattr(memory, "claim", lambda need, least, **_: memory.Refused(needed=least, budget=1000))
+    (outcome,) = run_job(store, [step], "refused", scratch=_no_scratch).values()
+    assert not isinstance(outcome, Made) and outcome.error["message"].startswith("Its output needs ")
+
+
+def test_a_summary_with_counts_makes_only_the_statistics_its_readers_read(tmp_path, monkeypatch):
+    """Caught: every statistic made for every draw when a reader reads one."""
+    values, counts = _values(), _counts()
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    operation = light_worker.operation_application().operations.resolve("feedbax.summarize")
+    first, second = (f"analyze:{digit * 64}" for digit in "12")
+    steps = [
+        JobStep(_request(second, "feedbax.summarize", ProductRef(request_id=first, role="summary"), {
+            "variable": "mean", "over": ["trial"], "ddof": 0,
+        }), operation, {}, {"summary": True}),
+        JobStep(_request(first, "feedbax.summarize", _STATES, {"variable": "speed", "over": ["replicate"], "ddof": 1}),
+                operation, {"dataset": (_publish(store, _data(values, counts)),)}, {"summary": None}),
+    ]
+    made = []
+    weighted = summary_operations._weighted
+
+    def making(member, statistic, params, weights):
+        made.append((statistic, weights[0].shape[0]))
+        return weighted(member, statistic, params, weights)
+
+    monkeypatch.setattr(summary_operations, "_weighted", making)
+    run_job(store, steps, "read", scratch=_no_scratch)
+    assert {statistic for statistic, draws in made if draws > 1} == {"mean"}
