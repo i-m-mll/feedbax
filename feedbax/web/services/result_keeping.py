@@ -57,6 +57,7 @@ from feedbax.planner.project_plan import (
 from feedbax.studio.selection import StoredEdit
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection
+from feedbax.web.services.analysis_scopes import composed_view, scope_pointer, split_element
 from feedbax.web.services.trial_scope import document_write, lit_steps
 
 
@@ -251,6 +252,36 @@ def _operations(project: Project, regions: StoredRegionResolver, document: str) 
     return operations if isinstance(operations, dict) else {}
 
 
+def _operation_at(
+    project: Project, regions: StoredRegionResolver, document: str, path: str,
+) -> tuple[Mapping[str, object] | None, bool | None]:
+    """The operation at the element path ``path`` of ``document``, inside its composites, and what it keeps when it
+    sets nothing: None for its step's setting, which a top-level operation and a composite's output take unless a
+    composite on the way sets its own; False for an operation inside a composite that is not one of its outputs."""
+    composites, element = split_element(path)
+    if not composites:
+        operation = _operations(project, regions, document).get(element)
+        return (operation if isinstance(operation, dict) else None), None
+    composed = compose_document(project.documents.get, document, regions=regions)
+    if isinstance(composed, ProjectDiagnostic):
+        return None, None
+    try:
+        scope = composed_view(project, composed.payload, regions)
+    except ValueError:
+        return None, None
+    keep: bool | None = None
+    for depth, key in enumerate(composites):
+        placed = scope.get("operations", {}).get(key) if isinstance(scope, dict) else None
+        if not isinstance(placed, dict) or "base" not in placed:
+            return None, None
+        exported = depth == 0 or any(output.get("element") == key for output in scope.get("outputs", {}).values())
+        keep = placed["keep"] if placed.get("keep") is not None else keep if exported else False
+        scope = placed["base"]["inline"]
+    operation = scope.get("operations", {}).get(element)
+    exported = any(output.get("element") == element for output in scope.get("outputs", {}).values())
+    return (operation if isinstance(operation, dict) and "operation" in operation else None), keep if exported else False
+
+
 def _unset_operations(project: Project, regions: StoredRegionResolver, step: str) -> set[str]:
     """The operations of the Analyze step ``step`` that set no keep of their own, and so take the step's."""
     document = analysis_document(project, step)
@@ -324,8 +355,8 @@ class ResultKeeping:
             raise _refused(
                 UnknownResult, f"/steps/{step}", f"{member_name(project.steps, step)} has no Analysis document.",
             )
-        operation = _operations(project, self.folders.regions, document).get(element)
-        if not isinstance(operation, dict):
+        operation, _ = _operation_at(project, self.folders.regions, document, element)
+        if operation is None:
             raise _refused(
                 NotAnOperation, f"/steps/{step}/{element}",
                 f"{element} is not an operation of {member_name(project.steps, step)}; a figure or table is always "
@@ -390,12 +421,16 @@ class ResultKeeping:
                 unkept = {name: _unset_operations(project, self.folders.regions, name) for name in edit.reached}
         else:
             assert document is not None
-            value = None if keep == step_keep(project.steps, step) else keep
+            _, unset = _operation_at(project, self.folders.regions, document, element)
+
+            def default(name: str) -> bool:
+                return step_keep(project.steps, name) if unset is None else unset
+
+            value = None if keep == default(step) else keep
             edit, changed = self._node_edit(project, self.folders.regions, document, element, value, chosen), {}
             if not keep:
                 unkept = {
-                    name: {element} for name in edit.reached
-                    if not (value if value is not None else step_keep(project.steps, name))
+                    name: {element} for name in edit.reached if not (value if value is not None else default(name))
                 }
         self._refuse_heavy_readers(project_id, revision, project, _Node(step, element), unkept)
         if keep or not edit.reached:
@@ -416,13 +451,15 @@ class ResultKeeping:
         project: Project, regions: StoredRegionResolver, document: str, element: str, value: bool | None,
         chosen: Collection[str],
     ) -> StoredEdit:
-        """Write ``value`` as the operation's setting in its Analysis document, for the ``chosen`` steps, by default
-        every step that reads the document or one based on it."""
-        operation = _operations(project, regions, document)[element]
-        assert isinstance(operation, dict)
+        """Write ``value`` as the setting of the operation at the element path ``element`` in its Analysis document,
+        for the ``chosen`` steps, by default every step that reads the document or one based on it. Inside a composite
+        that names a document it is a difference on that placement (`placed_edits`)."""
+        operation, _ = _operation_at(project, regions, document, element)
+        assert operation is not None
         if operation.get("keep") == value:
             return StoredEdit([])
-        path = pointer(("operations", element, "keep"))
+        composites, key = split_element(element)
+        path = pointer((*scope_pointer(composites), "operations", key, "keep"))
         edit = RemoveProjectValue(op="remove", path=path) if value is None else SetProjectValue(op="add", path=path, value=value)
         readers: dict[str, set[str]] = {}
         for name, step in project.steps.items():

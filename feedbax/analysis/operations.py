@@ -11,12 +11,13 @@ from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 
 from feedbax.analysis.operation_inputs import VariableRefusal, selected_variable_failures
 from feedbax.analysis.selector_settings import (
-    ChoicePredicate, SettingPath, dependent_choice_failures, register_choices, stated_step_failures,
+    ChoicePredicate, SettingPath, dependent_choice_failures, register_choices, selected_coordinates,
+    stated_step_failures,
 )
 from feedbax.contracts.base import ValidationFailure
 from feedbax.contracts.dataset_readers import OperationReads
 from feedbax.contracts.dataset_selectors import selector_field_reads
-from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, without_stack_kind
+from feedbax.contracts.dataset import REPLICATE_DIM, Counts, FieldDescriptor, counted, without_coordinate_roles
 from feedbax.contracts.operation import (
     CoordinateValues, DatasetInputPort, DependentDatasetSelector, DatasetOutputPort, DatasetPort, JaxOperation, ModelPort, ObjectiveWhen, OperationDefinition,
     OperationInputPort, TaskPort, WholeDimensions, require_restricted_output, with_coordinate_value_labels,
@@ -102,6 +103,12 @@ class DatasetCall:
         return self.finish(ran.outputs, ran.reductions)
 
 
+type Wanted = Mapping[str, frozenset[str] | None] | None
+"""The variables wanted of each output of an operation, by output name; None for an output, or for all of them,
+wants every variable. An operation takes it as an argument named ``wanted`` that defaults to None, and makes only the
+variables wanted, for its readers in a job; an output kept, held or shown wants every variable."""
+
+
 def computed(result: Dataset | DatasetCall) -> Dataset:
     """An operation's Dataset, running its call when it returned one."""
     return result.dataset() if isinstance(result, DatasetCall) else result
@@ -174,6 +181,8 @@ class RegisteredOperation:
     driven_inputs: DrivenInputs[Any] = ()
     returns_call: bool = False
     """Whether the operation returns a `DatasetCall` in place of its Dataset."""
+    takes_wanted: bool = False
+    """Whether the operation takes the variables wanted of its outputs (`Wanted`)."""
     input_roles: Mapping[str, InputRoles] = field(default_factory=dict)
     reads: SettingReads | None = None
 
@@ -223,21 +232,6 @@ class RegisteredOperation:
             elif (field := fields.get(chosen)) is not None:
                 read.update(field.dims)
         return frozenset(read) & present
-
-    def maps_along(self, role: str, params: BaseModel, dimension: str) -> bool:
-        """Whether the operation is a map along ``dimension`` of the input bound to ``role`` under ``params``, whatever
-        fields that input holds: its declaration does not read across it, and no setting it reads across chooses it
-        or chooses a field, whose dimensions only the input would tell."""
-        expected = self.port(role, params)
-        if (across := expected.reads_across) is None:
-            return dimension == REPLICATE_DIM and not expected.uses_replicate_axis
-        if dimension in across.dimensions:
-            return False
-        data = params.model_dump(mode="json", by_alias=True)
-        return not any(
-            setting in across.settings and (chosen == dimension or not _names_dimensions(expected, setting))
-            for setting, chosen in selector_field_reads(expected, data, self.setting_paths)
-        )
 
     def fields_read(
         self, params: BaseModel, inputs: Mapping[str, DatasetPort], wanted: Mapping[str, Collection[str] | None],
@@ -356,7 +350,80 @@ class RegisteredOperation:
             return failures
         return self._resolved(name, inputs, params)
 
+    def gathered(self, role: str, params: BaseModel, port: DatasetPort) -> dict[str, Counts]:
+        """The counts coordinates of ``port``, the dataset input bound to ``role``, whose counted dimension the
+        operation reads across under ``params`` and does not weight by: it is run once per draw of each, on the members gathered,
+        and its outputs gain their draws in front."""
+        across = self.port(role, params).reads_across
+        if across is not None and across.accepts_counts:
+            return {}
+        return {
+            name: counts for name, counts in counted(port.coordinates).items()
+            if counts.counted in self.reads_across(role, params, port)
+        }
+
     def _resolved(
+        self, name: str, inputs: Mapping[str, DatasetPort], params: BaseModel,
+    ) -> DatasetOutputPort | tuple[ValidationFailure, ...]:
+        """Output ``name``'s port. Where every input states the size of each of its dimensions and lists the values
+        of each coordinate a setting names, as the port an operation reads at run does, an output with
+        a resolver states the size of each of its own and of its working arrays: from an input, from a setting, or from
+        those values. One that
+        does not is a defect of its resolver."""
+        resolved = self._drawn(name, inputs, params)
+        if (
+            not isinstance(resolved, tuple) and name in self.resolvers and self._sized(inputs, params)
+            and (unsized := sorted(
+                {*resolved.dimensions, *(dim for dims in resolved.working for dim in dims)} - resolved.element_sizes.keys()
+            ))
+        ):
+            raise TypeError(f"The resolver of {self.definition.key}'s {name} states no size for {unsized}.")
+        return resolved
+
+    def _sized(self, inputs: Mapping[str, DatasetPort], params: BaseModel) -> bool:
+        """Whether ``inputs`` give a resolver every size it could need."""
+        data = params.model_dump(mode="json", by_alias=True)
+        return all(
+            port.dimensions <= port.element_sizes.keys() and all(
+                field.inline_values is not None
+                for coordinate in selected_coordinates(self.port(role, params), data, self.setting_paths)
+                if (field := port.coordinates.get(coordinate)) is not None
+            )
+            for role, port in inputs.items()
+            if isinstance(self.definition.inputs.get(role), DatasetInputPort) or self.family_of(role, params)
+        )
+
+    def _drawn(
+        self, name: str, inputs: Mapping[str, DatasetPort], params: BaseModel,
+    ) -> DatasetOutputPort | tuple[ValidationFailure, ...]:
+        resolved = self._fitted(name, inputs, params)
+        gathered = {
+            role: tuple(self.gathered(role, params, port).values()) for role, port in inputs.items()
+            if isinstance(self.definition.inputs.get(role), DatasetInputPort) or self.family_of(role, params)
+        }
+        if isinstance(resolved, tuple) or not any(gathered.values()):
+            return resolved
+        for role, each in gathered.items():
+            if kept := ", ".join(sorted({counts.counted for counts in each} & resolved.dimensions)):
+                return (ValidationFailure(("inputs", role), (
+                    f"{self.definition.label} reads across {kept}, which a resample counts, and keeps it. "
+                    f"Place it before the Resample, or reduce over {kept}."
+                ), "value_error"),)
+        draws = tuple(dict.fromkeys(counts.draws for each in gathered.values() for counts in each))
+        sizes = {
+            counts.draws: size for role, each in gathered.items() for counts in each
+            if (size := inputs[role].element_sizes.get(counts.draws)) is not None
+        }
+        return resolved.model_copy(update={
+            "variables": {
+                variable: field.model_copy(update={
+                    "dims": (*draws, *(dim for dim in field.dims if dim not in draws)), "inline_values": None,
+                }) for variable, field in resolved.variables.items()
+            },
+            "element_sizes": resolved.element_sizes | sizes,
+        })
+
+    def _fitted(
         self, name: str, inputs: Mapping[str, DatasetPort], params: BaseModel,
     ) -> DatasetOutputPort | tuple[ValidationFailure, ...]:
         output = self.definition.outputs[name]
@@ -390,11 +457,12 @@ class RegisteredOperation:
                 if declared.dtype is not None and present is not None and present.dtype != declared.dtype:
                     raise TypeError(f"resolved output field {field_name!r} must preserve its declared dtype")
         fitted = output.model_copy(update={
-            "schema_ids": resolved.schema_ids, "variables": without_stack_kind(resolved.variables), "coordinates": resolved.coordinates,
+            "schema_ids": resolved.schema_ids, "variables": without_coordinate_roles(resolved.variables), "coordinates": resolved.coordinates,
             "optional_dimensions": resolved.optional_dimensions, "singleton_dimensions": resolved.singleton_dimensions,
+            "working": resolved.working,
             "element_sizes": resolved.element_sizes if output.fields == "resolved" else self._kept_sizes(
                 resolved, inputs, params,
-            ),
+            ) | resolved.element_sizes,
         })
         source = inputs.get(output.carries) if output.carries is not None else None
         return with_coordinate_value_labels(fitted, source.value_labels) if source is not None else fitted
@@ -508,7 +576,12 @@ class OperationRegistry:
         inputs = {}
         task_parameters = None
         prepared_task = None
+        takes_wanted = "wanted" in parameters
+        if takes_wanted and (annotations.get("wanted") != Wanted or parameters["wanted"].default is not None):
+            raise TypeError("an operation's wanted argument is a Wanted that defaults to None")
         for name, parameter in parameters.items():
+            if name == "wanted":
+                continue
             if (
                 parameter.kind not in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY)
                 or parameter.default is not Parameter.empty
@@ -641,7 +714,7 @@ class OperationRegistry:
                 {output.name: output.resolve for output in outputs if output.resolve is not None},
                 declaration.signal_predicates, declaration.variable_refusals,
                 declaration.choice_predicates, named_settings, setting_paths, declaration.driven_inputs,
-                returns_call=value_type is DatasetCall, input_roles=declaration.input_roles, reads=declaration.reads,
+                returns_call=value_type is DatasetCall, takes_wanted=takes_wanted, input_roles=declaration.input_roles, reads=declaration.reads,
             ),
             renamed_from=declaration.renamed_from,
         )

@@ -664,6 +664,17 @@ _COMPOSED: Recent[tuple, tuple[JsonValue, tuple[str, ...]]] = Recent(1024)
 """Composed payloads of based documents, and the chains they were composed from, by `_Documents.composition_key`."""
 
 
+def compose_placements(
+    read_document: Callable[[str], Document | None], payload: JsonValue, *, regions: StoredRegionResolver | None = None,
+) -> JsonValue | ProjectDiagnostic:
+    """An Analysis payload with each composite composed as a step reads it: its base read, its ``differences`` applied
+    and written as ``{"base": {"inline": ...}}``, so that one path reaches inside an inline or a named composite."""
+    try:
+        return _Documents(Project(), read_document=read_document, regions=regions).composed_elements(payload, "payload")
+    except _Problem as error:
+        return error.diagnostic
+
+
 def compose_document(
     read_document: Callable[[str], Document | None], name: str, *, regions: StoredRegionResolver | None = None,
     use: str = "document",

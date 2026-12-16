@@ -796,6 +796,7 @@ export type DatasetInputPort = {
   "optional_dimensions"?: Array<string>;
   "singleton_dimensions"?: Array<string>;
   "element_sizes"?: Record<string, number>;
+  "working"?: Array<Array<string>>;
   "label": string;
   "kind"?: "dataset";
   "reads_across"?: ReadsAcross | null;
@@ -815,6 +816,7 @@ export type DatasetOutputPort = {
   "optional_dimensions"?: Array<string>;
   "singleton_dimensions"?: Array<string>;
   "element_sizes"?: Record<string, number>;
+  "working"?: Array<Array<string>>;
   "fields"?: "declared" | "input" | "resolved";
   "label": string;
   "carries"?: string | null;
@@ -831,6 +833,7 @@ export type DatasetPort = {
   "optional_dimensions"?: Array<string>;
   "singleton_dimensions"?: Array<string>;
   "element_sizes"?: Record<string, number>;
+  "working"?: Array<Array<string>>;
 };
 
 export type DatasetSelector = DirectDatasetSelector | CoordinateValues | DependentDatasetSelector;
@@ -1196,6 +1199,7 @@ export type FieldDescriptor = {
   "stack_kind"?: StackCoordinateKind | null;
   "levels"?: Array<string> | null;
   "step"?: StepLabel | null;
+  "counts"?: Name | null;
 };
 
 export type FieldElement = {
@@ -11577,6 +11581,7 @@ export const DatasetInputPortSchema: z.ZodType<DatasetInputPort> = z.lazy(() =>
     "optional_dimensions": z.array(z.string()).optional(),
     "singleton_dimensions": z.array(z.string()).optional(),
     "element_sizes": z.record(z.string(), z.number().int().safe()).optional(),
+    "working": z.array(z.array(z.string())).optional(),
     "label": z.string().regex(new RegExp("\\S")),
     "kind": z.literal("dataset").optional(),
     "reads_across": z.union([ReadsAcrossSchema, z.null()]).optional(),
@@ -11598,6 +11603,7 @@ export const DatasetOutputPortSchema: z.ZodType<DatasetOutputPort> = z.lazy(() =
     "optional_dimensions": z.array(z.string()).optional(),
     "singleton_dimensions": z.array(z.string()).optional(),
     "element_sizes": z.record(z.string(), z.number().int().safe()).optional(),
+    "working": z.array(z.array(z.string())).optional(),
     "fields": z.union([z.literal("declared"), z.literal("input"), z.literal("resolved")]).optional(),
     "label": z.string().regex(new RegExp("\\S")),
     "carries": z.union([z.string(), z.null()]).optional(),
@@ -11616,6 +11622,7 @@ export const DatasetPortSchema: z.ZodType<DatasetPort> = z.lazy(() =>
     "optional_dimensions": z.array(z.string()).optional(),
     "singleton_dimensions": z.array(z.string()).optional(),
     "element_sizes": z.record(z.string(), z.number().int().safe()).optional(),
+    "working": z.array(z.array(z.string())).optional(),
   }).strict()
 );
 
@@ -12115,6 +12122,7 @@ export const FieldDescriptorSchema: z.ZodType<FieldDescriptor> = z.lazy(() =>
     "stack_kind": z.union([StackCoordinateKindSchema, z.null()]).optional(),
     "levels": z.union([z.array(z.string()), z.null()]).optional(),
     "step": z.union([StepLabelSchema, z.null()]).optional(),
+    "counts": z.union([NameSchema, z.null()]).optional(),
   }).strict()
 );
 
@@ -16861,7 +16869,7 @@ export const StudioAnalyzeChangeSchema: z.ZodType<StudioAnalyzeChange> = z.lazy(
 export const StudioAnalyzeDeclareSchema: z.ZodType<StudioAnalyzeDeclare> = z.lazy(() =>
   z.object({
     "kind": z.literal("declare"),
-    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*(/[A-Za-z0-9_][A-Za-z0-9_-]*)*$")),
     "role": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "binding": z.union([StepReferenceSchema, DocumentInputReferenceSchema]),
   }).strict()
@@ -16885,7 +16893,7 @@ export const StudioAnalyzeFigureValuesSchema: z.ZodType<StudioAnalyzeFigureValue
 export const StudioAnalyzeGroupSchema: z.ZodType<StudioAnalyzeGroup> = z.lazy(() =>
   z.object({
     "kind": z.literal("group"),
-    "elements": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).min(1),
+    "elements": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*(/[A-Za-z0-9_][A-Za-z0-9_-]*)*$"))).min(1),
     "label": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 );
@@ -16893,7 +16901,7 @@ export const StudioAnalyzeGroupSchema: z.ZodType<StudioAnalyzeGroup> = z.lazy(()
 export const StudioAnalyzeRemoveSchema: z.ZodType<StudioAnalyzeRemove> = z.lazy(() =>
   z.object({
     "kind": z.literal("remove"),
-    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*(/[A-Za-z0-9_][A-Za-z0-9_-]*)*$")),
   }).strict()
 );
 
@@ -16916,7 +16924,7 @@ export const StudioAnalyzeResetSchema: z.ZodType<StudioAnalyzeReset> = z.lazy(()
 export const StudioAnalyzeSaveAsDocumentSchema: z.ZodType<StudioAnalyzeSaveAsDocument> = z.lazy(() =>
   z.object({
     "kind": z.literal("save_as_document"),
-    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*(/[A-Za-z0-9_][A-Za-z0-9_-]*)*$")),
     "label": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 );
@@ -16955,7 +16963,7 @@ export const StudioAnalyzeTableValuesSchema: z.ZodType<StudioAnalyzeTableValues>
 export const StudioAnalyzeUngroupSchema: z.ZodType<StudioAnalyzeUngroup> = z.lazy(() =>
   z.object({
     "kind": z.literal("ungroup"),
-    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*(/[A-Za-z0-9_][A-Za-z0-9_-]*)*$")),
   }).strict()
 );
 
@@ -16978,7 +16986,7 @@ export const StudioAnalyzeValuesRequestSchema: z.ZodType<StudioAnalyzeValuesRequ
 export const StudioAnalyzeWireSchema: z.ZodType<StudioAnalyzeWire> = z.lazy(() =>
   z.object({
     "kind": z.literal("wire"),
-    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*(/[A-Za-z0-9_][A-Za-z0-9_-]*)*$")),
     "role": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "source": z.union([StepInputSchema, OperationDatasetSchema]),
   }).strict()

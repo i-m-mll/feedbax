@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -39,12 +39,13 @@ class Variable:
     trial_time: TrialFigureTime | None = field(default=None, kw_only=True)
     step: StepLabel | None = field(default=None, kw_only=True)
     levels: tuple[str, ...] | None = field(default=None, kw_only=True)
+    counts: str | None = field(default=None, kw_only=True)
 
     @classmethod
     def from_field(cls, data: Array, field: FieldDescriptor, dims: Dimensions) -> Variable:
         return cls(
             data, dims, dtype=field.dtype, units=field.units, quantity=field.quantity, label=field.label, frame=field.frame,
-            space=field.space, trial_time=field.trial_time, step=field.step, levels=field.levels,
+            space=field.space, trial_time=field.trial_time, step=field.step, levels=field.levels, counts=field.counts,
         )
 
 
@@ -167,6 +168,7 @@ class Dataset:
                 trial_time=variable.trial_time,
                 step=variable.step,
                 levels=variable.levels,
+                counts=variable.counts,
                 inline_values=inline_values,
             )
 
@@ -217,18 +219,26 @@ class Dataset:
         except ValueError as error:
             raise ValueError(f"Dataset field {name!r} has an unsupported dtype.") from error
 
-    def inherit_coordinates(self, source: Dataset, *, attrs: Mapping[str, JsonValue] | None = None) -> Dataset:
-        """Bind surviving coordinates lazily, giving local fields precedence."""
+    def inherit_coordinates(
+        self, source: Dataset, *, attrs: Mapping[str, JsonValue] | None = None, names: Collection[str] | None = None,
+    ) -> Dataset:
+        """Bind surviving coordinates lazily, or those of ``names`` that survive, giving local fields precedence. A
+        counts coordinate brings its draws."""
         output = self._descriptor
         inherited = carried_coordinates(source._descriptor.coords, output.dimensions)
         inherited = {name: field for name, field in inherited.items()
-                     if name not in output.coords and name not in output.variables}
+                     if name not in output.coords and name not in output.variables and (names is None or name in names)}
         if not inherited and not attrs:
             return self
+        dimensions = output.dimensions | {
+            dim: source._descriptor.dimensions[dim] for field in inherited.values() for dim in field.dims
+            if dim not in output.dimensions
+        }
         for name in inherited:
-            if source._descriptor.shape(name) != tuple(output.dimensions[dim] for dim in inherited[name].dims):
+            if source._descriptor.shape(name) != tuple(dimensions[dim] for dim in inherited[name].dims):
                 raise ValueError(f"Carried coordinate {name!r} differs in size from the operation result")
         descriptor = output.model_copy(update={
+            "dimensions": dimensions,
             "coords": output.coords | inherited,
             "attrs": output.attrs | dict(attrs or {}),
         })

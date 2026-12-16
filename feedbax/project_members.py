@@ -618,7 +618,7 @@ class Regrouped:
     """An Analysis payload after Group or Ungroup, with what moved in it.
 
     ``outputs`` maps each output ``(element, product)`` that is read under another name afterwards to that name, so a
-    step that reads it through its card can follow. ``paths`` rewrites a path relative to the payload,
+    step that reads it through its card can follow; the payload's own ``outputs`` follow it already. ``paths`` rewrites a path relative to the payload,
     ``operations.<key>...``, to where the value it addresses now is; it raises ValueError for a value that no longer
     exists.
     """
@@ -685,8 +685,12 @@ def group_elements(
 
     interior = {name: _wired(element, inward) for name, element in operations.items() if name in elements}
     rest = {name for family in ELEMENT_FAMILIES for name in payload.get(family, {}) if name not in elements}
+    given = {
+        (output["element"], output["product"]) for output in payload.get("outputs", {}).values()
+        if not output.get("unresolved")
+    }
     exported = sorted(
-        edge for edge in _read_edges(payload, rest) | read if edge[0] in elements
+        edge for edge in _read_edges(payload, rest) | given | read if edge[0] in elements
     )
     outputs: dict[str, _Json] = {}
     moved: dict[_Edge, _Edge] = {}
@@ -715,6 +719,8 @@ def group_elements(
     }
     if "views" in payload:
         regrouped["views"] = {name: _wired(view, outward) for name, view in payload["views"].items()}
+    if "outputs" in payload:
+        regrouped["outputs"] = {name: outward(name, output) for name, output in payload["outputs"].items()}
 
     def paths(path: str) -> str:
         parts = path.split(".")
@@ -778,6 +784,8 @@ def ungroup_element(
     }
     if "views" in payload:
         ungrouped["views"] = {name: _wired(view, reread) for name, view in payload["views"].items()}
+    if "outputs" in payload:
+        ungrouped["outputs"] = {name: reread(name, output) for name, output in payload["outputs"].items()}
     inside = ["operations", key, "base", "inline", "operations"]
 
     def paths(path: str) -> str:

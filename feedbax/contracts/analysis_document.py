@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Annotated, Any, Generic, Literal
 
 from pydantic import (
-    AfterValidator, Discriminator, Field, GetJsonSchemaHandler, JsonValue, Tag, TypeAdapter, ValidationError, field_validator, model_validator,
+    AfterValidator, Discriminator, Field, GetJsonSchemaHandler, JsonValue, StringConstraints, Tag, TypeAdapter, ValidationError, field_validator, model_validator,
 )
 from pydantic.json_schema import JsonSchemaValue
 from typing_extensions import TypeVar
@@ -26,6 +26,10 @@ _LABEL = TypeAdapter(NonemptyText)
 COMPOSITE_SEPARATOR = "/"
 """Joins the keys of the composites an operation is placed through, and its own, into its flat key
 (``reach-frame/align``). No element key contains it."""
+
+
+ElementPath = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_-]*(/[A-Za-z0-9_][A-Za-z0-9_-]*)*$")]
+"""An element of an Analysis named by its path of keys: the composites it is placed through, then its own key."""
 
 
 def check_analysis_labels(payload: JsonValue) -> None:
