@@ -5,8 +5,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial
+from weakref import WeakValueDictionary
 
 import jax
 import numpy as np
@@ -128,6 +129,8 @@ class TrialPair:
     problems: tuple[Problem, ...]
     task_source: TaskSource
     driven_defaults: tuple[tuple[str, np.ndarray], ...]
+    paired_task: PairedTask | None = field(default=None, compare=False, repr=False)
+    """The compiled Task `PAIRED_TASKS` keeps for the pair; None for a Python Task, which is compiled each time."""
 
 
 def resolve_python_task(
@@ -284,12 +287,14 @@ def pair_trial_source(
     if reset_fields is not None:
         reset_fields.extend(interface.reset.fields)
     links: list[Problem] = []
+    paired_task = None
     if isinstance(task, TaskDocument):
         scope = model_measure_scope(model, interface.signals)
         outputs = tuple(name for name in scope.names if _task_model_output(scope.leaves[name.id]))
         compile_paired = compile_paired or partial(_compile_paired_task, sites=task_sites)
-        compiled, link_problems = compile_paired(task, functions, interface, outputs, nominal)
-        links.extend(link_problems)
+        paired_task = compile_paired(task, functions, interface, outputs, nominal)
+        compiled = paired_task.compiled
+        links.extend(paired_task.links)
     else:
         assert template is not None
         compiled = template.prepare(interface, functions)
@@ -310,11 +315,20 @@ def pair_trial_source(
         model_address=issue.address,
     ) for issue in interface.signals.problems)
     limits = _trial_step_problems(lowered, components, compiled.n_steps)
-    return TrialPair(document, interface, compiled, lowered, prototypes, bindings, (*links, *problems, *graph_problems, *limits), task, driven_defaults)
+    return TrialPair(document, interface, compiled, lowered, prototypes, bindings, (*links, *problems, *graph_problems, *limits), task, driven_defaults, paired_task)
 
 
-type PairedTask = tuple[TrialSource | tuple[Problem, ...], tuple[Problem, ...]]
-"""A compiled Task, or the Problems that refuse it, and the Problems of its links to Model fields."""
+@dataclass(frozen=True, eq=False)
+class PairedTask:
+    """A Task compiled for the Models of one interface."""
+
+    interface: ResolvedModelInterface
+    compiled: TrialSource | tuple[Problem, ...]
+    """The compiled Task, or the Problems that refuse it."""
+    links: tuple[Problem, ...]
+    """The Problems of its links to Model fields."""
+
+
 type CompilePaired = Callable[
     [TaskDocument, FunctionRegistry, ResolvedModelInterface, tuple[ScopedValue, ...], bool], PairedTask,
 ]
@@ -331,12 +345,12 @@ def _compile_paired_task(
         task, functions, model=replace(model, inputs=(), outputs=outputs), sites=sites, link_problems=links,
         nominal=nominal, constants=constants,
     )
-    return compiled, tuple(links)
+    return PairedTask(model, compiled, tuple(links))
 
 
-PAIRED_TASKS: Recent[tuple, tuple[ResolvedModelInterface, PairedTask]] = Recent(64)
-"""Compiled Tasks by the Task and the Model interface each was compiled for, with that interface, whose identity names
-it."""
+PAIRED_TASKS: WeakValueDictionary[tuple, PairedTask] = WeakValueDictionary()
+"""Compiled Tasks by the Task and the identity of the Model interface each was compiled for, which it holds. One lasts
+while a pair that uses it does, and a refused one while the compile that made it does."""
 PAIRS: Recent[tuple, TrialPair | tuple[Problem, ...]] = Recent(64)
 """The Models and Tasks paired in this process, so a replan or a later compile pays only for the pairs it changes."""
 
@@ -344,12 +358,13 @@ PAIRS: Recent[tuple, TrialPair | tuple[Problem, ...]] = Recent(64)
 class TrialPairs:
     """One compile's pairing of Models and Tasks. A pair is shared by every caller and never changed.
 
-    A pair is kept in `PAIRS` for every compile, and the Task of one in `PAIRED_TASKS` for every Model with the same
-    interface; the constants a compile evaluates are kept for that compile.
+    A pair is kept in `PAIRS` for every compile, and the Task of each pair alive in `PAIRED_TASKS` for every Model with
+    the same interface; the constants a compile evaluates are kept for that compile.
     """
 
     def __init__(self) -> None:
         self._constants: dict[tuple, np.ndarray | None] = {}
+        self._refused: list[PairedTask] = []
 
     def _compile_paired(
         self, task: TaskDocument, functions: FunctionRegistry, model: ResolvedModelInterface,
@@ -357,9 +372,12 @@ class TrialPairs:
     ) -> PairedTask:
         key = (id(model), content_key(outputs), functions, content_key(task), nominal, jax.config.jax_enable_x64)
         if (kept := PAIRED_TASKS.get(key)) is None:
-            kept = model, _compile_paired_task(task, functions, model, outputs, nominal, constants=self._constants)
-            PAIRED_TASKS.put(key, kept)
-        return kept[1]
+            kept = PAIRED_TASKS[key] = _compile_paired_task(
+                task, functions, model, outputs, nominal, constants=self._constants,
+            )
+            if isinstance(kept.compiled, tuple):
+                self._refused.append(kept)
+        return kept
 
     def pair(
         self,

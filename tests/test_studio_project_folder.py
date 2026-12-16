@@ -1088,7 +1088,8 @@ def test_incremental_plan_matches_fresh_compilation_and_skips_unchanged_work(tmp
         path="/sweep/axes/seed/values",
     )
     reordered, counts = check(first)
-    assert counts["encode_request"] == 1 and reordered.requests == document_edit.requests
+    # The added run has the request of the one it repeats.
+    assert counts["encode_request"] == 0 and reordered.requests == document_edit.requests
     assert [run.key.row for run in reordered.runs if run.key.step == "fit"] == [
         "seed=2", "seed=repeat", "seed=10",
     ]
@@ -1102,9 +1103,9 @@ def test_incremental_plan_matches_fresh_compilation_and_skips_unchanged_work(tmp
 
     count(project_plan, "source_shape")
     updated_authority, counts = check(first)
-    # Nothing is reused: the compile composes the three steps and encodes the five runs, and first's definition
-    # composes fit with its sources.
-    assert counts["encode_request"] == 5 and counts["compose_step"] == 4
+    # Nothing is reused: the compile composes the three steps and encodes the five runs' four requests, and
+    # first's definition composes fit with its sources.
+    assert counts["encode_request"] == 4 and counts["compose_step"] == 4
     assert updated_authority == reordered
 
 
