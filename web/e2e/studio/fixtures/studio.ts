@@ -30,7 +30,7 @@ export const pythonEnvironment = {
 };
 
 /** The backend each Studio instance runs: Studio's own, or a stand-in for it. */
-export type StudioBackend = 'app' | 'remote' | 'held' | 'conditions' | 'timed';
+export type StudioBackend = 'app' | 'remote' | 'held' | 'conditions' | 'timed' | 'aborts' | 'reads';
 
 /** The file whose folder a Studio's folder dialog chooses; with no file, the dialog is cancelled. */
 export function folderChoice(home: string) {
@@ -45,6 +45,8 @@ const backendModules: Record<StudioBackend, string> = {
   held: 'web.e2e.studio.fixtures.held_compile_backend',
   conditions: 'web.e2e.studio.fixtures.step_conditions_backend',
   timed: 'web.e2e.studio.fixtures.timed_backend',
+  aborts: 'web.e2e.studio.fixtures.abort_probe_backend',
+  reads: 'web.e2e.studio.fixtures.read_order_backend',
 };
 
 /**
@@ -61,6 +63,8 @@ export type Studio = {
   /** The origin of the Studio's pages: its home backend's, or Vite's in front of it. */
   origin: string;
   home: string;
+  /** The Service's control socket, which the native client asks for tickets. */
+  control: string;
   /** The session cookie and origin a request from outside the browser sends, as a window's page does. */
   headers: Record<string, string>;
   stopBackend(): Promise<void>;
@@ -231,6 +235,7 @@ export async function launchStudio(backend: StudioBackend, frontend: StudioFront
     const studio: Studio = {
       origin,
       home,
+      control,
       headers: { cookie, origin },
       // The Service starts a killed backend again, so it is paused until `startBackend` to hold the outage open.
       stopBackend: async () => {
@@ -374,6 +379,7 @@ const planRoute = /^\/api\/projects\/([^/]+)\/train-runs$/;
 async function generatedIds(origin: string, project: string, { revision, window_map: map }: StudioSavedTrainRuns) {
   const lists = await Promise.all((map?.steps ?? []).map(async ({ variant, step_id: step }) => {
     const query = new URLSearchParams({ revision, variant, step });
+    for (const { key } of map?.evaluations ?? []) if (key.variant === variant && key.step === step) query.append('row', key.row);
     // A test can leave its Studio stopped, or its project at a later revision than its last plan.
     const response = await fetch(`${origin}/api/projects/${encodeURIComponent(project)}/step-trials?${query}`).catch(() => undefined);
     if (!response?.ok) return [];

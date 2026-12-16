@@ -34,6 +34,7 @@ from feedbax.host.protocol import JsonObject
 from feedbax.job_requests import ResumedRun
 from feedbax.orchestration.delegation import Delegation
 from feedbax.orchestration.session import SessionError
+from feedbax.phases import waiting
 
 if TYPE_CHECKING:
     from feedbax.jobs import JobService
@@ -129,6 +130,10 @@ class RemoteRunsClient:
 
     def _call(self, action: str, body: StrictModel | str | None = None, *, timeout: float = 30) -> Any:
         """``body`` is sent as JSON in UTF-8; a string is sent as it is, for a body that carries a secret."""
+        with waiting("Studio's machines"):
+            return self._answered(action, body, timeout=timeout)
+
+    def _answered(self, action: str, body: StrictModel | str | None, *, timeout: float) -> Any:
         text = body if isinstance(body, str) or body is None else body.model_dump_json()
         connection = _LocalConnection(self.control, timeout=timeout)
         try:

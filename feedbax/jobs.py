@@ -6,7 +6,7 @@ import logging
 import os
 import shutil
 import sys
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from functools import cache, partial
@@ -174,7 +174,7 @@ class InvalidJobRecord:
     project: str
     job_id: str
     label: str | None
-    error: KeyError | ValueError
+    error: Exception
 
     def unreadable(self) -> StudioUnreadableJob:
         return StudioUnreadableJob(
@@ -190,10 +190,93 @@ class ActivityEntry:
     activity: StudioActivityJob | InvalidJobRecord | None
 
 
+class HostRows:
+    """Studio job rows with what the Host says of them, each made an Activity row when it is read, which for a
+    succeeded one reads its result's standing from the Store."""
+
+    def __init__(
+        self, rows: Iterable[dict[str, Any]], *, seen: Collection[str], current: Mapping[tuple[str, str, str], str],
+        retained: Mapping[str, dict[str, Any]], view: Callable[[dict[str, Any]], ResultView | ResultNotKnown],
+    ) -> None:
+        """``seen`` are the jobs marked seen, ``current`` the current request of each address, ``retained`` the jobs
+        whose results the reused ones hold, and ``view`` opens the Store a job's record names."""
+        self._rows = {row["id"]: row for row in rows}
+        self._seen = seen
+        self._current = current
+        self._retained = retained
+        self._view = view
+
+    @property
+    def projects(self) -> dict[str, str]:
+        """The project of each row, by job."""
+        return {job_id: row["project"] for job_id, row in self._rows.items()}
+
+    def split(self) -> tuple[HostRows, HostRows]:
+        """The rows that have not ended or are not marked seen, and the rest."""
+        parts: tuple[list, list] = [], []
+        for row in self._rows.values():
+            parts[row["state"] not in _LIVE_STATES and row["id"] in self._seen].append(row)
+        first, rest = (
+            HostRows(part, seen=self._seen, current=self._current, retained=self._retained, view=self._view)
+            for part in parts
+        )
+        return first, rest
+
+    def read(self, job_ids: Iterable[str] | None = None) -> Iterator[tuple[str, StudioActivityJob | InvalidJobRecord]]:
+        """The Activity rows of ``job_ids``, by default of every row, each read when it is asked for and on its own, so
+        one invalid record fails only itself. Each Store is opened once for them all."""
+        views: dict[str, ResultView | ResultNotKnown] = {}
+
+        def view(job: dict[str, Any]) -> ResultView | ResultNotKnown:
+            root = job["data"]["manifest_root"]
+            if root not in views:
+                views[root] = self._view(job)
+            return views[root]
+
+        for row in self._rows.values() if job_ids is None else map(self._rows.__getitem__, job_ids):
+            yield row["id"], self._activity(row, view)
+
+    def _activity(
+        self, row: dict[str, Any], view: Callable[[dict[str, Any]], ResultView | ResultNotKnown],
+    ) -> StudioActivityJob | InvalidJobRecord:
+        try:
+            key = (row["project"], row["data"].get("manifest_root"), row["data"]["run_key"])
+            request_id = row["request"]
+            reused = row["state"] == "reused"
+            source = self._retained.get(row["outcome"]["retained_attempt"]) if reused else row
+            receipt = source["outcome"]["receipt"] if reused and source is not None else None
+            if source is None:
+                found = recorded_result(view(row), row, _collected_result)
+                intact, receipt = (found, None) if isinstance(found, ResultNotKnown) else found
+            elif source["state"] == "succeeded":
+                intact = recorded_result(view(source), source, result_intact)
+            else:
+                intact = not reused
+            return _project_activity(
+                row,
+                result=intact,
+                reused_receipt=receipt if reused and intact is True else None,
+                seen=row["id"] in self._seen,
+                earlier_definition=self._current.get(key, request_id) != request_id,
+                actor=_submission_actor(row["data"]),
+            )
+        except (KeyError, ValueError) as error:
+            return self.invalid(row["id"], error)
+
+    def invalid(self, job_id: str, error: Exception) -> InvalidJobRecord:
+        """The row of a job whose read failed with ``error``."""
+        row = self._rows[job_id]
+        label = row["data"].get("label")
+        return InvalidJobRecord(row["project"], job_id, label if isinstance(label, str) else None, error)
+
+
 @dataclass(frozen=True, slots=True)
 class ActivitySnapshot:
     cursor: Cursor
     rows: tuple[StudioActivityJob | InvalidJobRecord, ...]
+    """The jobs that have not ended, and the ended ones not yet seen."""
+    earlier: HostRows
+    """The rest, as the Host holds them at ``cursor``; none of their results has been read."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -636,7 +719,10 @@ class PlanJobReader:
                 ) else None,
             )
 
+        from feedbax.planner.compile_session import give_way
+
         for job, known in shown:
+            give_way()
             attempt = project(job, job["id"] in read, job["request"] in asked)
             attempts.setdefault(job["request"], []).append(attempt)
             for address in known:
@@ -743,9 +829,12 @@ class JobService(PlanJobReader):
         quick_duration: timedelta = QUICK_RECEIPT_DURATION,
         runtime: WorkerRuntime | None = None,
         kept_reads: KeptStoreReads | None = None,
+        open_project: Callable[[str, Path], Path | None] | None = None,
     ) -> None:
-        """``runtime`` is what workers run in; by default this process's own environment."""
+        """``runtime`` is what workers run in; by default this process's own environment. ``open_project`` is the
+        folder of a project when this process has opened it and its Store is the one at the path."""
         super().__init__(host, components=registries.components, registries=registries, kept_reads=kept_reads)
+        self._open_project = open_project
         self._automatic_run = automatic_run
         self._quick_duration = quick_duration
         self.registries = registries
@@ -1983,11 +2072,11 @@ class JobService(PlanJobReader):
             return result
 
     def activity_snapshot(self) -> ActivitySnapshot:
-        """Read every Studio row, keeping each invalid record as its own failure."""
+        """Read the rows of the jobs that have not ended and of the ended ones not yet seen, and hold the rest."""
         snapshot = self.host.jobs_snapshot()
+        first, earlier = self._host_rows(snapshot["jobs"]).split()
         return ActivitySnapshot(
-            cursor=host_cursor(snapshot["cursor"]),
-            rows=tuple(self._activity_results(snapshot["jobs"]).values()),
+            cursor=host_cursor(snapshot["cursor"]), rows=tuple(row for _, row in first.read()), earlier=earlier,
         )
 
     def project_venue_activity(
@@ -2387,61 +2476,37 @@ class JobService(PlanJobReader):
         return result
 
     def _activity_results(self, rows: list[dict[str, Any]]) -> dict[str, StudioActivityJob | InvalidJobRecord]:
-        """Project each Studio row on its own, so one invalid record fails only itself."""
+        return dict(self._host_rows(rows).read())
+
+    def _host_rows(self, rows: list[dict[str, Any]]) -> HostRows:
         rows = [row for row in rows if is_studio_job(row)]
         if not rows:
-            return {}
-        seen = self.host.record_get_many(
-            [_seen_key(row["id"]) for row in rows if row["state"] not in _LIVE_STATES]
-        )
+            return HostRows((), seen=(), current={}, retained={}, view=self._recorded_view)
+        ended = {_seen_key(row["id"]): row["id"] for row in rows if row["state"] not in _LIVE_STATES}
+        seen = self.host.record_get_many(list(ended))
         current = self.host.address_requests(sorted({
             (row["project"], root, address) for row in rows
             if isinstance(root := row["data"].get("manifest_root"), str)
             and isinstance(address := row["data"].get("run_key"), str)
         }))
-        result: dict[str, StudioActivityJob | InvalidJobRecord] = {}
         retained_ids = {row["outcome"]["retained_attempt"] for row in rows if row["state"] == "reused"}
         retained = {row["id"]: row for row in rows if row["id"] in retained_ids}
         if missing := retained_ids - retained.keys():
             retained.update({
                 row["id"]: row for row in self.host.jobs_snapshot(job_ids=tuple(missing))["jobs"]
             })
-        views: dict[str, ResultView | ResultNotKnown] = {}
+        return HostRows(
+            rows, seen={ended[key] for key in seen}, current=current, retained=retained, view=self._recorded_view,
+        )
 
-        def view(job: dict[str, Any]) -> ResultView | ResultNotKnown:
-            root = job["data"]["manifest_root"]
-            if root not in views:
-                views[root] = recorded_view(job)
-            return views[root]
-
-        for row in rows:
-            try:
-                key = (row["project"], row["data"].get("manifest_root"), row["data"]["run_key"])
-                request_id = row["request"]
-                reused = row["state"] == "reused"
-                source = retained.get(row["outcome"]["retained_attempt"]) if reused else row
-                receipt = source["outcome"]["receipt"] if reused and source is not None else None
-                if source is None:
-                    found = recorded_result(view(row), row, _collected_result)
-                    intact, receipt = (found, None) if isinstance(found, ResultNotKnown) else found
-                elif source["state"] == "succeeded":
-                    intact = recorded_result(view(source), source, result_intact)
-                else:
-                    intact = not reused
-                result[row["id"]] = _project_activity(
-                    row,
-                    result=intact,
-                    reused_receipt=receipt if reused and intact is True else None,
-                    seen=_seen_key(row["id"]) in seen,
-                    earlier_definition=current.get(key, request_id) != request_id,
-                    actor=_submission_actor(row["data"]),
-                )
-            except (KeyError, ValueError) as error:
-                label = row["data"].get("label")
-                result[row["id"]] = InvalidJobRecord(
-                    row["project"], row["id"], label if isinstance(label, str) else None, error,
-                )
-        return result
+    def _recorded_view(self, job: dict[str, Any]) -> ResultView | ResultNotKnown:
+        """The Store ``job``'s record names, read through the kept reads of its project when that is open here."""
+        view = recorded_view(job)
+        if isinstance(view, ResultView) and self._kept_reads is not None and self._open_project is not None and (
+            root := self._open_project(job["project"], view.store.root)
+        ) is not None:
+            view.keep_in(self._kept_reads.of(view.store.root, root))
+        return view
 
 
 def plan_attempt_key(key: RunKey | ElementKey) -> str:

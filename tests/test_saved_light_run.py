@@ -1242,7 +1242,7 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(inline_h
 
         def step_trials(revision, step):
             return expect(client.get(f"{path}/step-trials", params={
-                "revision": revision, "variant": "default", "step": step,
+                "revision": revision, **key(step),
             }))
 
         def replay(revision, job_id, step, code=200):

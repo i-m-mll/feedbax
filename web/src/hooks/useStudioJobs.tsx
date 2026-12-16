@@ -21,7 +21,7 @@ import {
   warmStudioWorkers,
 } from '@/api/jobs';
 import type {
-  StudioActivityJob, StudioCursor, StudioJobEvent, StudioJobLog, StudioJobSnapshot, StudioRunFrame, StudioTrainMetricHistory,
+  StudioActivityJob, StudioCursor, StudioEarlierJobs, StudioJobEvent, StudioJobLog, StudioJobSnapshot, StudioRunFrame, StudioTrainMetricHistory,
 } from '@/generated/studioContracts';
 import { studioFormat, studioName, studioRunStatus, studioStep } from '@/components/activity/studioVocabulary';
 import { isAfter } from '@/feeds/cursor';
@@ -80,7 +80,8 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
     let port: StudioJobPort | null = null;
     let generation = 0;
     let readBoundary: AbortController | undefined;
-    let buffered: { event: StudioJobEvent; frame: StudioCursor | null }[] | null = null;
+    /** What arrived while a read is in flight, applied in order once it returns. */
+    let buffered: (() => void)[] | null = null;
     /** The last frame this window applied, or its read's cursor: frames at or before it are already held. */
     let through: StudioCursor | null = null;
     let snapshotReady = false;
@@ -95,7 +96,8 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
         if (projectId !== null && projectId !== job.project_id) return [];
         const previous = statuses.get(job.job_id);
         statuses.set(job.job_id, job.status);
-        if (silent || previous === job.status) return [];
+        // A job first met ended and seen is an earlier one, not news.
+        if (silent || previous === job.status || previous === undefined && job.seen) return [];
         const run = [
           projectId === null && job.project_id,
           studioStep(job.kind).name,
@@ -108,11 +110,32 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
       if (updates.length) setAnnouncements((items) => [...items, ...updates].slice(-20));
     }
 
+    /** Moves `through` to `frame`; whether the window does not already hold what the frame carries. */
+    function advances(frame: StudioCursor | null) {
+      if (!frame) return true;
+      if (!through || !isAfter(frame, through)) return false;
+      through = frame;
+      return true;
+    }
+
+    function applyEarlier({ jobs: read, unreadable, earlier }: StudioEarlierJobs, frame: StudioCursor | null) {
+      if (!advances(frame) || !ownsSnapshot) return;
+      cache.setQueryData<StudioJobSnapshot>(jobsKey, (snapshot) => {
+        if (!snapshot) return snapshot;
+        // A job already held is a machine's, whose row says more than this Mac's.
+        const held = new Set(snapshot.jobs.map(({ job_id }) => job_id));
+        // Another window's read may have tried again a job this window holds as unreadable.
+        const arrived = new Set([...read, ...unreadable].map(({ job_id }) => job_id));
+        return {
+          ...snapshot, earlier, jobs: [...read.filter(({ job_id }) => !held.has(job_id)), ...snapshot.jobs],
+          unreadable: [...unreadable, ...snapshot.unreadable.filter(({ job_id }) => !arrived.has(job_id))],
+        };
+      });
+      announce(read.filter(({ job_id }) => !statuses.has(job_id)));
+    }
+
     function apply(event: StudioJobEvent, frame: StudioCursor | null) {
-      if (frame) {
-        if (!through || !isAfter(frame, through)) return;
-        through = frame;
-      }
+      if (!advances(frame)) return;
       const { activity, unreadable } = event;
       if (event.kind === 'frame') void cache.invalidateQueries({ queryKey: frameKey(event.job_id), exact: true });
       if ((activity || unreadable) && ownsSnapshot && !event.venue) {
@@ -129,6 +152,11 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
       const pending = arriving.get(event.job_id);
       if (pending) pending.push(event);
       else cache.setQueryData<StudioJobEvent[]>(runKey(event.job_id), (events) => events && withEvents(events, [event]));
+    }
+
+    function arrive(applied: () => void) {
+      if (buffered) buffered.push(applied);
+      else applied();
     }
 
     async function hydrate() {
@@ -161,7 +189,7 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
         if (current === generation) {
           const arrived = buffered ?? [];
           buffered = null;
-          for (const { event, frame } of arrived) apply(event, frame);
+          for (const applied of arrived) applied();
           if (machineUpdatePending) {
             machineUpdatePending = false;
             void hydrate();
@@ -208,8 +236,10 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
             if (data.state === 'connected' && !snapshotReady && buffered === null) void hydrate();
             break;
           case 'event':
-            if (buffered) buffered.push({ event: data.event, frame: data.frame });
-            else apply(data.event, data.frame);
+            arrive(() => apply(data.event, data.frame));
+            break;
+          case 'earlier-jobs':
+            arrive(() => applyEarlier(data.read, data.frame));
             break;
           case 'machines-changed':
             if (ownsSnapshot) {
@@ -411,19 +441,25 @@ export function useStudioJobLog(jobId: string, live: boolean) {
     })().catch((thrown: unknown) => { if (!signal.aborted) setError(thrown); });
     return () => controller.abort();
   }, [jobId, live, attempt, shown]);
+  const leaving = useRef<AbortController>(null);
+  useEffect(() => {
+    const controller = leaving.current = new AbortController();
+    return () => controller.abort();
+  }, []);
   const earlier = useCallback(async () => {
     const first = read.current;
     if (first === null || first.start === 0 || reading.current || exhausted.current) return;
     reading.current = true;
     const start = Math.max(0, first.start - LOG_PAGE);
+    const { signal } = leaving.current!;
     try {
-      const before = await fetchStudioJobLog(jobId, { start, limit: first.start - start });
+      const before = await fetchStudioJobLog(jobId, { start, limit: first.start - start }, signal);
       // Nothing earlier is held where the log is read from.
       if (before.text === '') exhausted.current = true;
       const current = read.current!;
       if (before.end === current.start) shown({ ...current, text: before.text + current.text, start: before.start });
     } catch (thrown) {
-      setError(thrown);
+      if (!signal.aborted) setError(thrown);
     } finally {
       reading.current = false;
     }

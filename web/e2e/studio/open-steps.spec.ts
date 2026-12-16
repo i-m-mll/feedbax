@@ -21,7 +21,7 @@ test('times each request of steps opened one after another @responsiveness', asy
   const { project, steps: kinds } = JSON.parse(source
     ? await runProjectFixture('web.e2e.studio.fixtures.edit_profile', 'copy', studio.home, source)
     : await runProjectFixture('web.e2e.studio.fixtures.edit_profile', 'seed', studio.home, 'opened')) as { project: string; steps: Record<string, string> };
-  await page.addInitScript(followRequests, false);
+  await page.addInitScript(followRequests, null);
   await page.goto(`/?project=${encodeURIComponent(project)}`);
   await expect(page.locator('[data-map-card]').first()).toBeVisible({ timeout: 90_000 });
   const steps = Object.entries(kinds);

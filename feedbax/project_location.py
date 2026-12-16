@@ -171,6 +171,13 @@ class ProjectLocations:
             raise ProjectFolderInvalid("Invalid project name") from error
         return ProjectFolderLocation.selected(self.root / project_id)
 
+    def opened(self, project_id: str) -> ProjectFolderLocation | None:
+        """The folder of the project ``project_id``, if this process has already located it."""
+        if self._local is not None:
+            return self._local if project_id == self._local.project_id else None
+        with self._lock:
+            return self._known.get(project_id)
+
     def _under_root(self, project_id: str) -> ProjectFolderLocation | None:
         if not self.root.is_dir():
             return None

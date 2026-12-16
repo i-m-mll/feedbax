@@ -144,14 +144,14 @@ def _before(read: SlowRead, window: dict) -> float | None:
     return max(0.0, read.arrived - nearest["asked"])
 
 
-def _table(reads: list[SlowRead], window: dict, start: float) -> None:
+def _table(reads: list[SlowRead], window: dict, start: float | None) -> None:
     print(f"  {'at s':>6} {'took':>6} {'before':>6} {'CPU':>6} {'process':>7} {'not known':>9}  {'':26} request, known waits")
     for read in reads:
         before = _before(read, window)
         waits = ", ".join(f"{what} {seconds:.1f}" for what, seconds in read.waits.items() if what != _UNKNOWN and seconds >= 0.05)
         path = re.sub(r"^/api/(projects/[^/]+/)?", "", read.path)
         print(
-            f"  {read.arrived - start:>6.1f} {read.took:>6.1f} {'' if before is None else f'{before:.1f}':>6} {read.cpu:>6.1f} "
+            f"  {'' if start is None else f'{read.arrived - start:.1f}':>6} {read.took:>6.1f} {'' if before is None else f'{before:.1f}':>6} {read.cpu:>6.1f} "
             f"{read.process:>7.1f} {read.waits.get(_UNKNOWN, 0):>9.1f}  {read.verdict:26} {read.method} {path}"
             + (f" ({waits})" if waits else "")
         )
@@ -168,7 +168,8 @@ def _report(window: dict, reads: list[SlowRead], service: list[SlowRead], again:
         "started for this window." if any(state == "starting" for state, _ in window["states"]) else "already running."
     ))
     print("The Service's states: " + ", ".join(f"{state} {seconds:.1f} s" for state, seconds in window["states"]))
-    print(f"The map was drawn {window['drawn'] - start:.1f} s after the window was asked for.")
+    print(f"The map was drawn {window['drawn'] - start:.1f} s after the window was asked for, and had its last step's plan and status at "
+          f"{window['settled'] - start:.1f} s. They arrive as events, so no read below waits for them.")
     print("Planning again after an update: " + (again[-1] if again else "the logs kept hold no line of it."))
     print(f"\nFirst open: {len(first)} slow reads" + (
         f", the last answered at {max(read.ended for read in first) - start:.1f} s" if first else ""
@@ -183,7 +184,7 @@ def _report(window: dict, reads: list[SlowRead], service: list[SlowRead], again:
     )
     _table(later, window, stepping)
     print(f"\nThe Service: {len(service)} slow requests")
-    _table(service, window, start)
+    _table(service, window, None)  # A held ticket is logged when its window closes, so its line does not say when it came.
     late = [
         each for each in window["asked"]
         if (each.get("sent") or each["asked"]) - each["asked"] > 1

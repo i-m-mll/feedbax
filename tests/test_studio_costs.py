@@ -66,6 +66,7 @@ from feedbax.web.app import create_app
 from feedbax.web.services.figure_choices import figure_port
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import step_trials
+from feedbax.web.services.value_lists import ValueLists
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import job_row, wait_until, stream_start
 from tests.support.object_memo import forget_read_objects, in_host_process
@@ -726,6 +727,168 @@ def test_a_request_being_answered_holds_the_background_compile_and_its_end_resum
     with TestClient(app) as client:
         assert client.get("/answering").json() == 1
     assert _requests.count == 0
+
+
+@pytest.mark.parametrize("gone", (0, 5, 50))
+def test_a_read_whose_client_goes_while_it_is_queued_starts_no_handler_and_a_write_always_runs(gone):
+    """Caught: the reads of pages a window has left run before those of the page it shows; a read that still has its
+    client is dropped; or a write is held behind the reads, or dropped."""
+    import asyncio
+    from threading import Event
+
+    from fastapi import APIRouter, FastAPI
+
+    from feedbax.keeping import READS_AT_ONCE
+    from feedbax.web.boundary import CLIENT_GONE
+    from feedbax.web.reads import StudioRoute, read
+    from tests.support.asgi_client import Asked, until
+
+    app, router, release = FastAPI(), APIRouter(route_class=StudioRoute), Event()
+    started: list[str] = []
+    written: list[str] = []
+
+    @router.get("/read/{name}")
+    @read
+    def reading(name: str) -> None:
+        started.append(name)
+        assert release.wait(HANG_SECONDS)
+
+    @router.post("/write")
+    def write() -> None:
+        written.append("started")
+        assert release.wait(HANG_SECONDS)
+        written.append("done")
+
+    app.include_router(router)
+
+    async def ask() -> None:
+        running = [Asked(app, f"/read/running-{number}") for number in range(READS_AT_ONCE)]
+        await until(lambda: len(started) == READS_AT_ONCE)
+        left = [Asked(app, f"/read/left-{number}") for number in range(gone)]
+        shown = [Asked(app, f"/read/shown-{number}") for number in range(2)]
+        writing = Asked(app, "/write", "POST")
+        await until(lambda: written)
+        for each in (*left, writing):
+            each.leave()
+        assert [await each.ended() for each in left] == [CLIENT_GONE] * gone
+        release.set()
+        assert [await each.ended() for each in (*running, *shown, writing)] == [200] * (READS_AT_ONCE + 3)
+
+    try:
+        asyncio.run(ask())
+    finally:
+        release.set()
+    assert sorted(started) == sorted([*(f"running-{number}" for number in range(READS_AT_ONCE)), "shown-0", "shown-1"])
+    assert written == ["started", "done"]
+
+
+def test_a_batch_of_statuses_starts_once_no_read_computes(tmp_path, monkeypatch):
+    """Caught: the statuses of a whole project are read beside the reads of the page a window shows."""
+    from threading import Event
+
+    from feedbax.keeping import Read
+    from feedbax.web.services import project_plan
+
+    order: list[str] = []
+    held, checked = Event(), Event()
+    wait = project_plan.wait_for_reads
+    monkeypatch.setattr(project_plan, "wait_for_reads", lambda ended: held.set() or wait(ended))
+    check_steps = project_plan.ProjectPlanService._check_steps
+
+    def checking(*args, **kwargs):
+        order.append("statuses")
+        try:
+            check_steps(*args, **kwargs)
+        finally:
+            checked.set()
+
+    monkeypatch.setattr(project_plan.ProjectPlanService, "_check_steps", checking)
+    with studio(tmp_path, SMALL) as (client, _, revision):
+        computing = Read(lambda: None)
+        computing.ask()
+        try:
+            assert client.get(f"{URL}/train-runs", params={"revision": revision}).status_code == 200
+            assert held.wait(HANG_SECONDS)
+            order.append("read")
+        finally:
+            computing.end()
+        assert checked.wait(HANG_SECONDS)
+    assert order[:2] == ["read", "statuses"]
+
+
+def test_a_train_runs_read_dropped_at_any_wait_starts_no_check_and_the_next_read_checks_every_step(tmp_path, monkeypatch):
+    """Caught: a read whose client has gone ends at a wait, of the project's lock or one added later, after it has
+    marked the check as being drained, so no later read starts it and the revision's statuses stay pending for good; or
+    the automatic runs a dropped read asked for are never admitted, or are admitted twice."""
+    from feedbax import keeping, phases
+    from feedbax.jobs import AutomaticRuns
+    from feedbax.web.boundary import CLIENT_GONE
+
+    admitted: list = []
+    waits: list[None] = []
+    leaves_at = 0
+    given_up = phases.permit_given_up
+
+    @contextmanager
+    def leaving(*, drops: bool) -> Iterator[None]:
+        with given_up(drops=drops):
+            if (read := keeping._read.get()) is not None:
+                waits.append(None)
+                if len(waits) == leaves_at:
+                    read.leave()
+            yield
+
+    with studio(tmp_path, SMALL) as (client, _, revision):
+        project = client.get(URL).json()["project_id"]
+        service = client.app.state.project_plan
+        monkeypatch.setattr(service.jobs, "choose_automatic_runs", lambda settled, attempts, reads, steps=None: (
+            AutomaticRuns(tuple(run.key for run in settled.plan.runs_of(steps)))
+        ))
+        monkeypatch.setattr(service.jobs, "admit_automatic", lambda folders, settled, runs: admitted.extend(runs.keys))
+        plan = client.app.state.project_folders.read_plan(project, revision=revision).plan
+        # Only a check that finds compiled steps is marked as being drained by the read.
+        wait_until(lambda: any(set(plan.steps) <= set(kept.published) for kept in service._structures.values()))
+        monkeypatch.setattr(phases, "permit_given_up", leaving)
+
+        def status() -> int:
+            waits.clear()
+            return client.get(f"{URL}/train-runs", params={"revision": revision}).status_code
+
+        # Each read's client goes at one wait later than the last's, until a read ends before that wait: it is answered.
+        leaves_at = 1
+        while (answered := status()) == CLIENT_GONE:
+            assert all(kept.check is None for kept in service._structures.values()), f"wait {leaves_at}"
+            leaves_at += 1
+        assert answered == 200 and leaves_at > 1
+
+        def checked() -> bool:
+            kept = service._shown[project]
+            return bool(kept.order) and set(kept.order) <= kept.checked.keys() and _drained(client)
+
+        wait_until(checked)
+    assert Counter(admitted) == Counter(run.key for run in plan.runs_of(None))
+
+
+def test_the_read_after_an_update_gives_way_before_each_result(tmp_path, monkeypatch, inline_host):
+    """Caught: the read after an update reads every result of a step while a window waits."""
+    from feedbax.desktop.read_again import read_again
+    from feedbax.planner import compile_session
+    from tests.support.commands import backend
+    from tests.support.trained_pairs import NAME as PAIRS, trained_pairs
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    trained_pairs(tmp_path, inline_host, pairs=2, history=False)
+    gave_way: list[None] = []
+    quiet = compile_session.wait_for_quiet
+    monkeypatch.setattr(compile_session, "wait_for_quiet", lambda ended: gave_way.append(None) or quiet(ended))
+    with backend(tmp_path, host=inline_host) as state:
+        state.project_plan.read(PAIRS, revision=None)
+        assert not gave_way, "a read that something asked for waits for nothing"
+        read_again(state, PAIRS)
+    results = steps = 4
+    between_steps = steps + 2
+    assert len(gave_way) >= between_steps + results
 
 
 def test_a_model_field_read_compiles_its_step_and_an_edit_that_asks_for_users_compiles_the_variants(tmp_path, monkeypatch):
@@ -4508,7 +4671,7 @@ def test_a_steps_trials_are_compared_and_named_once_whatever_the_runs_and_result
         ),) for number, row in enumerate(rows)}
         _CountedId.compared = 0
         with counting(trial_labels) as counts:
-            answer = step_trials(plan, rows, PlanJobAttempts(attempts, True), registries.python_tasks)
+            answer = step_trials(plan, rows, registries.python_tasks, rows, PlanJobAttempts(attempts, True))
         compared = _CountedId.compared
         assert [trial.id for trial in answer.conditions] == ids[:-1]
         assert [[trial.id for trial in recorded] for recorded in answer.recorded] == [ids[:-1]]
@@ -4520,6 +4683,47 @@ def test_a_steps_trials_are_compared_and_named_once_whatever_the_runs_and_result
     assert 0 < more_trials[0] <= 2.1 * small[0] and more_trials[1] == small[1], (small, more_trials)
 
 
+def test_a_steps_trials_read_the_saved_results_of_the_runs_asked_alone(tmp_path, monkeypatch):
+    """Caught: a read of a step's trials that reads the saved results of runs the window does not show."""
+    root = tmp_path / "projects"
+    for runs in (4, 8):
+        save_project(root / f"runs-{runs}", shared_rows(runs), name=f"runs-{runs}")
+    read: list[str] = []
+
+    def attempts(*, requests, addresses, **_):
+        def attempt(request):
+            def detail():
+                read.append(request)
+                return EvaluationDetail(None, "ordinary", trials=("trial-0",))
+
+            return PlanJobAttempt(
+                f"job-{request}", JobStatus.SUCCEEDED, None, None, None, object(), output_size_bytes=1,
+                detail=SimpleNamespace(read=detail),
+            )
+
+        return PlanJobAttempts({request: (attempt(request),) for request in requests}, True)
+
+    with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
+        monkeypatch.setattr(client.app.state.job_service, "read_plan_attempts", attempts)
+
+        def details(runs: int, asked: int) -> int:
+            project = f"runs-{runs}"
+            revision = client.get(f"/api/projects/{project}").json()["revision"]
+            plan = client.app.state.project_folders.read_plan(project, revision=revision).plan
+            rows = [row for row in plan.rows if row.key.step == "conditions"]
+            assert len(rows) == runs
+            read.clear()
+            answer = client.get(f"/api/projects/{project}/step-trials", params={
+                "revision": revision, "variant": "default", "step": "conditions",
+                "row": [row.key.row for row in rows[:asked]],
+            })
+            assert answer.status_code == 200, answer.text
+            assert set(answer.json()["results"]) == {f"job-{row.request_id}" for row in rows[:asked]}
+            return len(read)
+
+        assert [details(runs, asked) for runs in (4, 8) for asked in (0, 1, 4)] == [0, 1, 4, 0, 1, 4]
+
+
 def test_a_figures_listed_values_are_compared_once_whatever_their_number():
     """Caught: a port's choices that search the values already listed for each value of a coordinate, as a trial's id."""
     def compared(trials: int) -> int:
@@ -4529,13 +4733,86 @@ def test_a_figures_listed_values_are_compared_once_whatever_their_number():
             schema_ids=("feedbax.test",), coordinates={"trial": field}, value_labels={"trial": {str(id): str(id) for id in ids}},
         )
         _CountedId.compared = 0
-        (choice,) = figure_port(port).selection
+        lists = ValueLists()
+        (choice,) = figure_port(port, lists).selection
         found = _CountedId.compared
-        assert [each.value for each in choice.values.values] == list(ids)
+        assert lists.lists[choice.values.values].values == list(ids)
         return found
 
     small, large = compared(50), compared(100)
     assert large <= 2.1 * small + 10, (small, large)
+
+
+def test_an_analyze_reply_states_each_list_once_whatever_the_ports_that_name_it(tmp_path, monkeypatch):
+    """Caught: the reply to opening an Analyze step states a list of trials again for each port or setting that offers
+    it, or lists and names the trials again for each. Varies the ports and the trials apart."""
+    from feedbax.web.services import analyze_choices, figure_choices
+    from tests.support.evaluate_condition_coordinates import _project
+
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
+    named: Counter[str] = Counter()
+    for module, name in ((figure_choices, "figure_member_label"), (analyze_choices, "_listed_values")):
+        original = getattr(module, name)
+        monkeypatch.setattr(module, name, lambda *args, original=original, name=name: named.update([name]) or original(*args))
+
+    def read(ports: int, trials: int) -> tuple[int, int, Counter[str]]:
+        raw = _project()
+        analysis = raw["documents"]["speed-analysis"]["payload"]
+        analysis["operations"] |= {f"speed-{port}": analysis["operations"]["speed"] for port in range(1, ports)} | {
+            f"change-{port}": {"label": "Change", "operation": "feedbax.difference", "params": {}, "inputs": {
+                "dataset": {"element": f"speed-{port}" if port else "speed", "product": "speed"},
+            }} for port in range(ports)
+        }
+        reach = raw["documents"]["simple-reaches-task"]["payload"]["validation_trials"]["reach"]
+        reach["over"]["length"] = f"linspace(0.25 m, 0.75 m, {trials // 4})"
+        name = f"ports-{ports}-{trials}"
+        save_project(tmp_path / name, Project.model_validate(raw), name=name)
+        with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+            url = f"/api/projects/{name}"
+            revision = client.get(url).json()["revision"]
+            named.clear()
+            response = client.post(f"{url}/authoring/analyze", json={"revision": revision, "key": _row("analyze")})
+        assert response.status_code == 200, response.text
+        reply = response.json()
+        lists = [json.dumps(stated) for stated in reply["value_lists"]]
+        assert len(set(lists)) == len(lists)
+        offered = [
+            next(choice for choice in choices if choice["value"] == "trial")["values"]["values"] for choices in (
+                *(reply["figure_outputs"][f"speed-{port}" if port else "speed"]["speed"]["selection"] for port in range(ports)),
+                *(reply["choices"][f"change-{port}"]["baseline"]["coordinates"] for port in range(ports)),
+            )
+        ]
+        assert len(set(offered)) == 1 and len(reply["value_lists"][offered[0]]["labels"]) == trials
+        return len(response.content), len(lists), named.copy()
+
+    sizes = {(ports, trials): read(ports, trials) for ports in (1, 4) for trials in (100, 10_000)}
+    assert len({lists for _, lists, _ in sizes.values()}) == 1, sizes
+    for trials in (100, 10_000):
+        assert sizes[1, trials][2] == sizes[4, trials][2], sizes
+    more_ports = {trials: sizes[4, trials][0] - sizes[1, trials][0] for trials in (100, 10_000)}
+    assert more_ports[100] == more_ports[10_000], more_ports
+
+
+def test_opening_an_analyze_step_reads_the_attempts_of_the_evaluates_it_stacks_alone(tmp_path, monkeypatch):
+    """Caught: opening an Analyze step reads the attempts of every step of the project. Varies the rest of the project."""
+    from feedbax.jobs import PlanJobReader
+
+    read: list[str] = []
+    original = PlanJobReader.read_plan_attempts
+
+    def counted(self, *, requests, **kwargs):
+        read.extend(requests)
+        return original(self, requests=requests, **kwargs)
+
+    monkeypatch.setattr(PlanJobReader, "read_plan_attempts", counted)
+    for steps in (SMALL, LARGE):
+        with studio(tmp_path / str(steps), steps) as (client, _, revision):
+            plan = client.app.state.project_folders.read_plan(NAME, revision=revision).plan
+            (evaluate,) = (run.request_id for run in plan.runs if run.key.step == "evaluate-0")
+            read.clear()
+            response = client.post(f"{URL}/authoring/analyze", json={"revision": revision, "key": _row("wide-analysis-0")})
+            assert response.status_code == 200, response.text
+            assert read == [evaluate], steps
 
 
 def test_a_window_reads_the_detail_of_the_evaluate_runs_it_shows_and_no_others(tmp_path, monkeypatch, inline_host):

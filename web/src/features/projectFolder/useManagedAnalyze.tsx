@@ -7,6 +7,7 @@ import { baseChain, baseOf, documentPayload, stepDocument } from './documentPayl
 import { ChartLine, Database, Sigma, Table2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from '@/components/activity/StudioRegion';
+import type { DirectSettingChoices } from '@/api/analyzeCatalog';
 import { readStudioAnalyze } from '@/api/studioAnalyze';
 import type { HeldRun } from './namedRun';
 import { studioAccessibleName, studioFormat, studioName, studioProblemDetail, studioRunStatus } from '@/components/activity/studioVocabulary';
@@ -29,7 +30,7 @@ import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
 import {
   AnalysisDocumentSchema, type AnalysisDocument, type InputBinding, type JsonValue, type OperationElement,
   type PresentationPosition, type StudioAnalyzeChange, type StudioAnalyzeDeclare, type StudioProjectSnapshot, type Refusal,
-  type StudioDirectSettingChoices, type StudioJobSubmission, type StudioSavedLightResult, type StudioSavedTrainKey, type SubsetTerms, type TrialMeanSelection,
+  type StudioJobSubmission, type StudioSavedLightResult, type StudioSavedTrainKey, type SubsetTerms, type TrialMeanSelection,
 } from '@/generated/studioContracts';
 import {
   keepCommand, keepsMarkedResults, KeepRow, recompute, removeKept, removeKeptCommand, resultSize, stepKeeps, storeKeep,
@@ -195,6 +196,7 @@ export function useManagedAnalyze({
     enabled: !!document && !!key && !keyPending && key.variant === projection?.window_map?.variants[0]?.id,
     placeholderData: keepPreviousData,
     staleTime: 30_000,
+    structuralSharing: false,
   });
   const catalog = authoring.data?.review;
   /** The document the catalog is of, as its revision stores it. */
@@ -331,7 +333,7 @@ export function useManagedAnalyze({
     if (!run) throw new ProjectEditConflictError();
     const reviewed = await readStudioAnalyze(current.project_id, {
       revision: current.revision, key: run, change, chosen_steps: [...chosen ?? []],
-    });
+    }, editor.signal);
     if (!reviewed.files?.length && !reviewed.created?.length) return reviewed;
     const stored = editor.storeEdit(label, { files: reviewed.files ?? [], created: reviewed.created ?? [] }, {
       reviewedRevision: current.revision,
@@ -664,7 +666,7 @@ export function useManagedAnalyze({
    * The choices the Service offers the selected operation's setting: those under the value of the setting they depend
    * on, and none while it is unset.
    */
-  function settingChoices(setting: string): StudioDirectSettingChoices | undefined {
+  function settingChoices(setting: string): DirectSettingChoices | undefined {
     const choices = selected ? catalog?.choices?.[selected]?.[setting] : undefined;
     if (choices?.kind !== 'by_setting') return choices;
     const chosen = operation?.params?.[choices.setting];

@@ -1,4 +1,5 @@
 import {
+  StudioEarlierJobsSchema,
   StudioEventWatermarkSchema,
   StudioJobEventSchema,
   StudioMachinesChangedSchema,
@@ -8,6 +9,7 @@ import {
   StudioProjectDocumentsChangedSchema,
   StudioProjectReadAgainSchema,
   type StudioCursor,
+  type StudioEarlierJobs,
   type StudioJobEvent,
   type StudioPlanCheckFailed,
   type StudioPlanStepChecked,
@@ -46,6 +48,7 @@ type Broadcast =
   | { type: 'cursor'; cursor: StudioCursor }
   | { type: 'read-again' }
   | { type: 'event'; event: StudioJobEvent; frame: StudioCursor | null }
+  | { type: 'earlier-jobs'; read: StudioEarlierJobs; frame: StudioCursor | null }
   | { type: 'machines-changed' }
   | { type: 'plan-step'; compiled: StudioPlanStepCompiled; frame: StudioCursor | null }
   | { type: 'plan-step-checked'; checked: StudioPlanStepChecked; frame: StudioCursor | null }
@@ -226,6 +229,10 @@ class JobStreamHub {
         if (message.frame) this.cursor = message.frame;
         this.toJobs({ type: 'event', event: message.event, frame: message.frame });
         break;
+      case 'earlier-jobs':
+        if (message.frame) this.cursor = message.frame;
+        this.toJobs(message);
+        break;
       case 'machines-changed':
         this.toJobs({ type: 'machines-changed' });
         break;
@@ -364,6 +371,9 @@ class JobStreamHub {
     stream.onmessage = read((data, frame) => {
       this.publish({ type: 'event', event: StudioJobEventSchema.parse(data), frame });
     });
+    stream.addEventListener('earlier_jobs', read((data, frame) => {
+      this.publish({ type: 'earlier-jobs', read: StudioEarlierJobsSchema.parse(data), frame });
+    }));
     stream.addEventListener('venue_event', read((data) => {
       const event = StudioJobEventSchema.parse(data);
       if (event.venue) this.publish({ type: 'event', event, frame: null });

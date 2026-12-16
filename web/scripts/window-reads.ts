@@ -6,24 +6,30 @@
 import { chromium, type Page } from '@playwright/test';
 import { createInterface } from 'node:readline';
 import { followRequests, openStep } from '../e2e/studio/fixtures/openedSteps';
+import { readPaths } from '../src/generated/studioContracts';
 
 const QUIET_SECONDS = 5;
 const LIMIT_SECONDS = 900;
 const now = () => Date.now() / 1000;
 const say = (text: string) => process.stderr.write(`${text}\n`);
 
-/** Waits until the map has nothing pending and the page has asked for nothing, and waited for nothing, for a while. */
+/**
+ * Waits until the map has nothing pending and the page has asked for nothing, and waited for nothing, for a while; since
+ * when the map has had nothing pending, which no request shows, as the plan's steps arrive as events.
+ */
 async function quiet(page: Page) {
   const state = await page.waitForFunction(([still, limit]) => {
     const { asked } = window.openedSteps;
     const epoch = (performance.timeOrigin + performance.now()) / 1000;
     const pending = document.querySelector('[data-map-card]') === null
       || document.querySelector('[data-map-canvas] [aria-busy="true"]') !== null;
+    if (pending) document.documentElement.dataset.pendingAt = String(epoch);
     const last = asked.map((each) => each.answered ?? each.abandoned ?? epoch);
     if (!pending && epoch - Math.max(...last) > still) return 'quiet';
     return epoch - performance.timeOrigin / 1000 > limit ? 'limit' : false;
   }, [QUIET_SECONDS, LIMIT_SECONDS] as const, { timeout: 0, polling: 250 });
   if (await state.jsonValue() === 'limit') say(`The window was still waiting after ${LIMIT_SECONDS} s; going on.`);
+  return page.evaluate(() => Number(document.documentElement.dataset.pendingAt ?? performance.timeOrigin / 1000));
 }
 
 type Group = { collapsed?: boolean; hidden?: boolean; groups?: Group[] };
@@ -73,16 +79,18 @@ const browser = await chromium.launch({ headless: true, args: ['--use-mock-keych
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   process.stdout.write('ready\n');
-  const line = await new Promise<string>((resolve) => createInterface({ input: process.stdin }).once('line', resolve));
+  const line = await new Promise<string>((resolve, reject) => {
+    createInterface({ input: process.stdin }).once('line', resolve).once('close', () => reject(new Error('No window was given.')));
+  });
   const { origin, ticket, pace } = JSON.parse(line) as { origin: string; ticket: string; pace: number };
-  await page.addInitScript(followRequests, true);
+  await page.addInitScript(followRequests, readPaths);
   await page.addInitScript(() => { window.openedSteps.step = 'first open'; });
   const opened = now();
   await page.goto(`${origin}/_desktop/connect#${ticket}`);
   await page.waitForURL(/\?project=/);
   await page.locator('[data-map-card]').first().waitFor({ timeout: LIMIT_SECONDS * 1000 });
   const drawn = now();
-  await quiet(page);
+  const settled = await quiet(page);
   say('The first open is over; opening it again with its groups expanded.');
   const first = await followed(page);
   const reopened = now();
@@ -107,7 +115,7 @@ try {
   const last = await followed(page);
   await page.close();
   process.stdout.write(`${JSON.stringify({
-    opened, drawn, reopened, stepping, closing, steps: kinds.length,
+    opened, drawn, settled, reopened, stepping, closing, steps: kinds.length,
     asked: [...first.asked, ...last.asked], refused: [...first.refused, ...last.refused],
   })}\n`);
 } finally {

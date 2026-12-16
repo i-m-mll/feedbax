@@ -8,34 +8,36 @@ from feedbax.contracts.figure_document import (
     figure_member_label, layer_bindings, planned_figure_binding,
 )
 from feedbax.contracts.member_stack import MEMBER
-from feedbax.contracts.operation import DatasetPort, with_coordinate_value_labels
+from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.studio_analyze import (
     StudioChoice, StudioCoordinateChoice, StudioFigureBinding, StudioFigureBindingAtRun, StudioFigureBindingName,
     StudioFigureBindingProblem, StudioFigureCoordinateName, StudioFigureCoordinateProblem, StudioFigurePort,
     StudioFigureSelectionCoordinate, StudioListedValues, StudioRunValues,
 )
+from feedbax.web.services.value_lists import UNNAMED, ValueLists
 
 
 def authoring_dataset_port[P: DatasetPort](port: P) -> P:
     """Project the named fields that can be authored from a full planned port."""
-    return with_coordinate_value_labels(port.model_copy(update={"coordinates": {
+    return port.model_copy(update={"coordinates": {
         name: field for name, field in port.coordinates.items() if field.stack_kind != "step_identity"
-    }}), {})
+    }})
 
 
-def _selection_values(field: FieldDescriptor, names: Mapping[str, str]) -> StudioListedValues | StudioRunValues | None:
+def _selection_values(
+    field: FieldDescriptor, names: Mapping[str, str], lists: ValueLists,
+) -> StudioListedValues | StudioRunValues | None:
+    if field.inline_values is None and field.dtype in ("int", "float"):
+        return StudioRunValues(kind="at_run", dtype="integer" if field.dtype == "int" else "real", units=field.units)
+    at = lists.once(_listed_values, field, names)
+    return None if at is None else StudioListedValues(kind="listed", values=at)
+
+
+def _listed_values(field: FieldDescriptor, names: Mapping[str, str]) -> list[StudioChoice]:
     values = field.inline_values
     if values is None:
-        match field.dtype:
-            case "bool":
-                values = (False, True)
-            case "int" | "float":
-                return StudioRunValues(
-                    kind="at_run", dtype="integer" if field.dtype == "int" else "real", units=field.units,
-                )
-            case _:
-                values = tuple(names)
+        values = (False, True) if field.dtype == "bool" else tuple(names)
     listed = {}
     for value in values:
         if value is not None and not isinstance(value, (str, int, float, bool)):
@@ -45,10 +47,10 @@ def _selection_values(field: FieldDescriptor, names: Mapping[str, str]) -> Studi
             label := figure_member_label(field, value, names)
         ) is not None:
             listed[at] = StudioChoice(value=value, label=label)
-    return StudioListedValues(kind="listed", values=list(listed.values())) if listed else None
+    return list(listed.values())
 
 
-def figure_port(port: DatasetPort) -> StudioFigurePort:
+def figure_port(port: DatasetPort, lists: ValueLists) -> StudioFigurePort:
     coords = port.coordinates
     fields = port.variables | coords
 
@@ -62,7 +64,7 @@ def figure_port(port: DatasetPort) -> StudioFigurePort:
         StudioCoordinateChoice(value=name, label=figure_field_label(name, field), values=values)
         for name, field in coords.items()
         if figure_binding_refusal("selection", name, fields, coords) is None
-        and (values := _selection_values(field, port.value_labels.get(name, {}))) is not None
+        and (values := _selection_values(field, port.value_labels.get(name, UNNAMED), lists)) is not None
     ]
     index_selection = names("index_selection")
     naming = {choice.value for choice in [*selection, *index_selection]}
@@ -73,7 +75,7 @@ def figure_port(port: DatasetPort) -> StudioFigurePort:
         if dim in naming or (MEMBER in naming and member is not None and dim in member.dims)
     }
     return StudioFigurePort(
-        fields=fields, dimensions=dimensions, selection=selection, index_selection=index_selection,
+        fields={name: lists.field(field) for name, field in fields.items()}, dimensions=dimensions, selection=selection, index_selection=index_selection,
         group=names("group"), position=names("position"),
         continuous_color=names("continuous_color"), ordinal_color=names("ordinal_color"),
         line_dash=names("line_dash"),

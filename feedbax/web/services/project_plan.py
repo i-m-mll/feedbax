@@ -202,7 +202,7 @@ from feedbax.jobs import (
     stream_events,
 )
 from feedbax.job_status import host_absent
-from feedbax.keeping import underway
+from feedbax.keeping import noted, underway, wait_for_reads
 from feedbax.orchestration.session_jobs import ApprovedRowStatus
 from feedbax.project_folder import KEPT_COMPILE_SESSIONS, PlanProgress, SavedProjectPlans
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -1970,6 +1970,7 @@ class ProjectPlanService:
         """Start no check or batch from now on. A batch that fails from now on, as one whose Host client has closed
         does, ends its check without a word."""
         self._closing.set()
+        noted()
 
     def close(self) -> None:
         """Stop every check between batches, and wait for its thread to end. Close the Host client between `stop` and
@@ -2211,11 +2212,12 @@ class ProjectPlanService:
 
     def _drain(self, kept: _SessionStructure, check: _Check) -> None:
         """Read the steps ``check`` has queued, a batch at a time, until none is left; each batch under the number of
-        the check that was latest when it was taken.
+        the check that was latest when it was taken, and taken while no read holds or waits for a permit.
 
         A batch that fails is recorded as failed and sent to the event connections, and the checks go on.
         """
         while True:
+            wait_for_reads(self._closing.is_set)
             with kept.lock:
                 batch = tuple(dict.fromkeys(check.queue))
                 check.queue.clear()
@@ -2456,16 +2458,23 @@ class ProjectPlanService:
         evaluation_tasks = self.jobs.registries.python_tasks
         return view.response(include_window_map=include_window_map, evaluation_tasks=evaluation_tasks)
 
-    def step_trials(self, project_id: str, *, revision: str, variant: str, step: str) -> StudioStepTrials:
+    def step_trials(
+        self, project_id: str, *, revision: str, variant: str, step: str, rows: Collection[str] = (),
+    ) -> StudioStepTrials:
+        """The trials the step's Tasks state, and those recorded by the result a window draws for each Evaluate run of
+        ``rows``. Reads the attempts of those runs and the detail of those results, and no other run's."""
         settled = self.folders.read_plan(project_id, revision=revision, steps={(variant, step)})
-        rows = [row for row in settled.plan.rows if (row.key.variant, row.key.step) == (variant, step)]
-        evaluates = [row for row in rows if isinstance(row, PlannedRun) and row.kind == "evaluate"]
+        planned = [row for row in settled.plan.rows if (row.key.variant, row.key.step) == (variant, step)]
+        shown = [
+            row for row in planned
+            if row.key.row in rows and isinstance(row, PlannedRun) and row.kind == "evaluate"
+        ]
         jobs = self.jobs.read_plan_attempts(
             project=settled.project_id, store=settled.store_path,
-            requests={run.request_id for run in evaluates},
-            addresses={plan_attempt_key(run.key) for run in evaluates},
-        ) if evaluates else None
-        return step_trials(settled.plan, rows, jobs, self.jobs.registries.python_tasks)
+            requests={run.request_id for run in shown},
+            addresses={plan_attempt_key(run.key) for run in shown},
+        ) if shown else None
+        return step_trials(settled.plan, planned, self.jobs.registries.python_tasks, shown, jobs)
 
     def run_details(self, project_id: str, *, revision: str, keys: Sequence[RunKey]) -> StudioRunDetails:
         """The detail of the saved results of the runs ``keys``, which a window reads for the runs it shows: each
@@ -3465,8 +3474,11 @@ def _named_trials(ids: Sequence[str], names: TrialNameParts) -> list[StudioTrial
 
 
 def step_trials(
-    plan: ProjectPlan, rows: Sequence[PlannedRow], jobs: PlanJobAttempts | None, tasks: PythonTaskRegistry,
+    plan: ProjectPlan, rows: Sequence[PlannedRow], tasks: PythonTaskRegistry,
+    shown: Sequence[PlannedRun] = (), jobs: PlanJobAttempts | None = None,
 ) -> StudioStepTrials:
+    """The trials that the Tasks of a step's ``rows`` state, and those recorded by the result a window draws for each
+    Evaluate run of ``shown``: its current one, else its previous one."""
     conditions = _task_conditions(plan, tasks)
     # Runs of one Task state the same object, so each distinct list is read once, however many runs state it.
     lists = {id(ids): ids for ids in (conditions(row) or () for row in rows)}
@@ -3480,21 +3492,23 @@ def step_trials(
     named: dict[tuple[tuple[str, ...], int | tuple[str, ...]], int] = {}
     """The index of each list of trials already named, by its ids and what named them."""
     results = {}
-    for run in rows:
-        if jobs is None or not isinstance(run, PlannedRun) or run.kind != "evaluate":
+    for run in shown:
+        assert jobs is not None
+        success, previous = _evaluation_successes(run, jobs)
+        if (saved := success or previous) is None:
             continue
-        for shown in _evaluation_successes(run, jobs):
-            if shown is None or not isinstance(detail := (attempt := shown.read()).evaluation_detail(), EvaluationDetail):
-                continue
-            source = detail.trials, id(run.trial_names) if run.trial_names else run.evaluation_trials
-            if (index := named.get(source)) is None:
-                trials = _named_trials(detail.trials, run.trial_names or numbered_trial_parts(run.evaluation_trials))
-                index = named[source] = indices.setdefault(
-                    tuple((trial.id, trial.name) for trial in trials), len(recorded),
-                )
-                if index == len(recorded):
-                    recorded.append(trials)
-            results[attempt.job_id] = index
+        drawn = saved.read()
+        if not isinstance(detail := drawn.evaluation_detail(), EvaluationDetail):
+            continue
+        source = detail.trials, id(run.trial_names) if run.trial_names else run.evaluation_trials
+        if (index := named.get(source)) is None:
+            trials = _named_trials(detail.trials, run.trial_names or numbered_trial_parts(run.evaluation_trials))
+            index = named[source] = indices.setdefault(
+                tuple((trial.id, trial.name) for trial in trials), len(recorded),
+            )
+            if index == len(recorded):
+                recorded.append(trials)
+        results[drawn.job_id] = index
     return StudioStepTrials(conditions=stated, recorded=recorded, results=results)
 
 

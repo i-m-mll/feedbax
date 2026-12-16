@@ -18,6 +18,7 @@ from feedbax.web.api import jobs
 from feedbax.web.services.job_activity import HostEvent
 from feedbax.web.services.plan_step_events import PlanStepEvents
 from tests.support.event_stream import frames_of, frames_until
+from tests.support.hang import HANG_SECONDS
 
 
 _HOST = Cursor("host", 0)
@@ -151,3 +152,20 @@ def test_a_published_step_reaches_the_windows_of_its_folder_with_an_id():
     ))
     (frame,) = [frame for frame in frames if frame.event == "plan_check_failed"]
     assert (frame.id, frame.data) == (_id(sent), failed("training-project").model_dump(mode="json"))
+
+
+def test_a_stream_whose_client_goes_leaves_no_task_pending():
+    """Caught: a connection that is closed while it waits for the journal or the machines leaves its wait pending, which
+    asyncio reports as a destroyed task when the loop ends."""
+    journal = Journal("backend", 64)
+    opened = _job_event(journal, 1)
+
+    async def run() -> int:
+        await frames_until(
+            _app(journal), f"after={_id(opened)}&project=training-project", lambda frames: bool(frames),
+        )
+        left = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
+        _, pending = await asyncio.wait(left, timeout=HANG_SECONDS) if left else (set(), set())
+        return len(pending)
+
+    assert asyncio.run(run()) == 0

@@ -37,7 +37,7 @@ from feedbax.contracts.refusal import (
     DesktopUnauthorised, NoScriptedWindows, ProjectFolderGone, ProjectInvalid, Refused, ServiceStopping,
     TicketNeedsOneChoice, WindowMustReconnect,
 )
-from feedbax.web.boundary import refused_response
+from feedbax.web.boundary import CLIENT_GONE, refused_response
 
 if TYPE_CHECKING:
     from feedbax.desktop.backends import Backends
@@ -427,13 +427,13 @@ class _Transport:
         arrived = perf_counter()
         started: float | None = None
         content: float | None = None
-        events = False
+        unheard = False
 
         async def timed_send(message) -> None:
-            nonlocal started, content, events
+            nonlocal started, content, unheard
             if message["type"] == "http.response.start":
                 started = perf_counter()
-                events = (b"content-type", b"text/event-stream") in (
+                unheard = message["status"] == CLIENT_GONE or (b"content-type", b"text/event-stream") in (
                     (key.lower(), value.split(b";")[0]) for key, value in message["headers"]
                 )
             elif message.get("body"):
@@ -445,7 +445,7 @@ class _Transport:
                 await _OnLoop(self._route(scope, receive, timed_send), request)
             finally:
                 answered = (content if content is not None else perf_counter()) - arrived
-                if answered > _SLOW_SECONDS and not events:
+                if answered > _SLOW_SECONDS and not unheard:
                     unknown = max(0.0, answered - request.cpu - sum(request.waited.values()))
                     waits = [
                         *sorted((wait for wait in request.waited.items() if wait[1] >= 0.01), key=lambda wait: -wait[1]),

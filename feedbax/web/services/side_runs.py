@@ -276,6 +276,7 @@ class SideRuns:
                 request_id=record.request_id, revision=record.revision, run_key=address,
                 status=latest.status if latest is not None else JobStatus.NOT_RUN,
                 job_id=latest.job_id if latest is not None and own else None,
+                allowed_actions=list(latest.allowed_actions) if latest is not None and own else [],
                 progress=latest.progress if latest is not None and own else None,
             ))
         return shown

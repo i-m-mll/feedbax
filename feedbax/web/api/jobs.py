@@ -86,7 +86,8 @@ from feedbax.contracts.refusal import (
 )
 from feedbax.jobs import JobService, stream_events
 from feedbax.web.api.projects import _project_response
-from feedbax.web.services.job_activity import HostEvent, JobActivity, studio_cursor
+from feedbax.web.reads import StudioRoute, read
+from feedbax.web.services.job_activity import EarlierRows, HostEvent, JobActivity, studio_cursor
 from feedbax.web.services.plan_step_events import PlanStepEvent
 from feedbax.web.services.project_plan import (
     MACHINES, VenuesMoved, admit_run_selection, saved_step_guards,
@@ -116,7 +117,7 @@ if TYPE_CHECKING:
     from feedbax.web.services.store_collection import StoreCollection
 
 
-router = APIRouter(prefix="/api", tags=["jobs"])
+router = APIRouter(prefix="/api", tags=["jobs"], route_class=StudioRoute)
 MAX_JOB_LOG_WAIT = 30.0
 """The longest a log read waits for the log to grow, in seconds; each waiting read holds a request thread."""
 _JOURNAL_WAIT = 5.0
@@ -148,6 +149,7 @@ def _held(parts: str | None) -> frozenset[int]:
 
 
 @router.get("/projects/{project_id}/train-runs", response_model=StudioSavedTrainRuns)
+@read
 def saved_train_runs(
     project_id: ProjectName, revision: Sha256, request: Request, response: Response, held: _HeldParts = None,
     start: bool = True, automatic: bool = True,
@@ -161,6 +163,7 @@ def saved_train_runs(
 
 
 @router.get("/projects/{project_id}/jobs/{job_id}/stopped-checkpoint")
+@read
 def stopped_checkpoint(
     project_id: ProjectName, job_id: str, revision: Sha256, request: Request, response: Response,
 ) -> StudioStoppedCheckpoint:
@@ -170,6 +173,7 @@ def stopped_checkpoint(
 
 
 @router.get("/projects/{project_id}/plan-structure", response_model=StudioPlanStructure)
+@read
 def plan_structure(
     project_id: ProjectName, revision: Sha256, request: Request, response: Response, held: _HeldParts = None,
 ) -> _Sent:
@@ -179,6 +183,7 @@ def plan_structure(
 
 
 @router.get("/projects/{project_id}/plan-step", response_model_exclude_unset=True)
+@read
 def plan_step(
     project_id: ProjectName, revision: Sha256, variant: str, step: str, request: Request, response: Response,
 ) -> StudioPlanStepCompiled:
@@ -188,6 +193,7 @@ def plan_step(
 
 
 @router.get("/projects/{project_id}/run-followed", response_model_exclude_unset=True)
+@read
 def run_followed(
     project_id: ProjectName, revision: Sha256, variant: str, step: str, row: str, request: Request, response: Response,
 ) -> StudioRunFollowed:
@@ -198,6 +204,7 @@ def run_followed(
 
 
 @router.get("/projects/{project_id}/step-runs", response_model=StudioSavedTrainRuns)
+@read
 def step_runs(
     project_id: ProjectName, revision: Sha256, variant: str, step: str, request: Request, response: Response,
 ) -> _Sent:
@@ -208,15 +215,19 @@ def step_runs(
 
 
 @router.get("/projects/{project_id}/step-trials")
+@read
 def step_trials(
     project_id: ProjectName, revision: Sha256, variant: str, step: str, request: Request, response: Response,
+    row: Annotated[list[str], Query()] = [],
 ) -> StudioStepTrials:
+    """A step's trials, and those recorded by the results a window shows of its runs ``row``."""
     return _project_response(response, lambda: request.app.state.project_plan.step_trials(
-        project_id, revision=revision, variant=variant, step=step,
+        project_id, revision=revision, variant=variant, step=step, rows=row,
     ))
 
 
 @router.post("/projects/{project_id}/run-details")
+@read
 def run_details(
     project_id: ProjectName, body: StudioRunDetailsRead, request: Request, response: Response,
 ) -> StudioRunDetails:
@@ -258,6 +269,7 @@ def _side_run_response[Result](response: Response, request: Request, operation: 
 
 
 @router.get("/projects/{project_id}/side-runs", response_model_exclude_unset=True)
+@read
 def side_runs(project_id: ProjectName, request: Request, response: Response, step: str | None = None) -> StudioSideRuns:
     """The project's side runs, of ``step`` when it is given, with the status of each one's latest attempt."""
     return _side_run_response(response, request, lambda runs: StudioSideRuns(side_runs=runs.listing(project_id, step)))
@@ -311,6 +323,7 @@ def _keeping_response[Result](
 
 
 @router.post("/projects/{project_id}/result-keeping/edit")
+@read
 def result_keep_edit(
     project_id: ProjectName, body: StudioResultKeepRequest, request: Request, response: Response,
 ) -> StudioResultKeepEdit:
@@ -366,6 +379,7 @@ def result_recompute(
 
 
 @router.post("/projects/{project_id}/result-keeping/planned-outputs")
+@read
 def result_planned_outputs(
     project_id: ProjectName, body: StudioPlannedOutputsRequest, request: Request, response: Response,
 ) -> StudioPlannedOutputs:
@@ -376,6 +390,7 @@ def result_planned_outputs(
 
 
 @router.post("/projects/{project_id}/result-keeping/outputs")
+@read
 def result_outputs(
     project_id: ProjectName, body: StudioRunOutputsRequest, request: Request, response: Response,
 ) -> StudioRunOutputs:
@@ -423,7 +438,8 @@ def _files(removals: Iterable[Removal]) -> StudioStoreFiles:
 
 @router.get("/projects/{project_id}/store/collection")
 def store_collection_plan(project_id: ProjectName, request: Request, response: Response) -> StudioCollectionPlan:
-    """What Remove Past Results removes: the collection plan of the project's Store at its own periods."""
+    """What Remove Past Results removes: the collection plan of the project's Store at its own periods, which the Store
+    keeps."""
     plan = _collection(response, request, project_id, lambda collection, text: collection.plan(text))
     return StudioCollectionPlan(
         plan=plan.id,
@@ -509,6 +525,7 @@ def approve_saved_run(
 
 
 @router.post("/projects/{project_id}/evaluate-replay")
+@read
 def saved_evaluation_replay(
     project_id: ProjectName, body: StudioSavedEvaluationReplayRequest, request: Request, response: Response,
 ) -> StudioTrialReplayResponse:
@@ -518,6 +535,7 @@ def saved_evaluation_replay(
 
 
 @router.get("/projects/{project_id}/light-results/{revision}/{job_id}/{role}/{member:path}")
+@read
 def saved_light_product(
     project_id: ProjectName, revision: Sha256, job_id: str, role: str, member: str, request: Request,
 ) -> Response:
@@ -533,6 +551,7 @@ def saved_light_product(
 
 
 @router.get("/projects/{project_id}/operation-products/{revision}/{job_id}/{role}", response_model_exclude_none=True)
+@read
 def saved_operation_dataset(
     project_id: ProjectName, revision: Sha256, job_id: str, role: str, request: Request, response: Response,
 ) -> DatasetDescriptor:
@@ -542,6 +561,7 @@ def saved_operation_dataset(
 
 
 @router.get("/projects/{project_id}/operation-products/{revision}/{job_id}/{role}/values")
+@read
 def saved_operation_dataset_page(
     project_id: ProjectName, revision: Sha256, job_id: str, role: str, request: Request, response: Response,
     field: Annotated[str, Query(min_length=1)], offset: Annotated[int, Query(ge=0)] = 0,
@@ -564,6 +584,7 @@ def saved_figure_mean(
 
 
 @router.post("/projects/{project_id}/evaluate-objective")
+@read
 def saved_evaluation_objective(
     project_id: ProjectName, body: StudioSavedEvaluationRead, request: Request, response: Response,
 ) -> StudioEvaluationObjectiveSeries:
@@ -573,9 +594,11 @@ def saved_evaluation_objective(
 
 
 @router.get("/jobs")
+@read
 def list_jobs(request: Request, project: str | None = None, machines: bool = False) -> StudioJobSnapshot:
-    """The Activity of this Mac, and with ``machines`` that of the machines, which a window asks for only while it
-    shows them."""
+    """The Activity of this Mac: at first the jobs that have not ended and the ended ones not yet seen, with the count
+    of the rest, which follow as ``earlier_jobs`` events; and with ``machines`` that of the machines, which a window
+    asks for only while it shows them."""
     snapshot = _activity(request).snapshot(project=project)
     remote = request.app.state.remote_runs if machines else None
     return remote.snapshot(snapshot, project=project) if remote is not None else snapshot
@@ -587,6 +610,7 @@ def _on_machine(request: Request, job_id: str) -> bool:
 
 
 @router.get("/jobs/{job_id}/training-metrics", response_model=StudioTrainMetricHistory)
+@read
 def train_metric_history(
     job_id: str,
     project: Annotated[str, Query(min_length=1)],
@@ -612,6 +636,7 @@ def _machine_attempt(host: HostClient, job_id: str) -> str | None:
 
 
 @router.get("/jobs/{job_id}/frame", response_model=StudioRunFrame)
+@read
 def job_frame(job_id: str, request: Request) -> Response:
     """The latest frame of a job: its own or its lineage's, from this Mac's Host; with none, that of the attempt a
     machine ran that it continues, as last observed there."""
@@ -624,6 +649,7 @@ def job_frame(job_id: str, request: Request) -> Response:
 
 
 @router.get("/jobs/{job_id}/log", response_model=StudioJobLog)
+@read
 def job_log(
     job_id: str,
     request: Request,
@@ -792,6 +818,7 @@ def change_run_memory(body: RunMemoryChange, request: Request) -> RunMemory:
 
 
 @router.get("/jobs/{job_id}/events")
+@read
 def run_events(job_id: str, request: Request) -> StudioRunEvents:
     """One run's events. A job a machine ran is answered from its events as kept here, a job of this Mac by its Host."""
     cursor = request.app.state.journal.cursor
@@ -827,9 +854,9 @@ async def job_events(
 ) -> StreamingResponse:
     """The backend's journal after ``after`` (or the browser's ``Last-Event-ID``), one frame per append with the
     backend's cursor as its id, with no end: job events of the named projects (and every Activity row on a machine
-    stream), and the steps and authored files of the named folders. With ``machines``, which a window asks for only
-    while it shows what reads the machines, the stream follows their state while it lasts: a ``machines_changed``
-    frame for each move, and the named projects' events of each venue. A cursor the journal cannot answer from gets
+    stream), the earlier jobs a snapshot counts (``earlier_jobs``), and the steps and authored files of the named
+    folders. With ``machines``, which a window asks for only while it shows what reads the machines, the stream follows
+    their state while it lasts: a ``machines_changed`` frame for each move, and the named projects' events of each venue. A cursor the journal cannot answer from gets
     one ``read_again`` frame and the stream ends; the window reads again and opens at that read's cursor.
 
     A connection that names only folders sends no job events.
@@ -853,6 +880,7 @@ async def job_events(
             cursor = start
             wait = 0.0
             appends: asyncio.Future | None = None
+            waiting: asyncio.Future | None = None
             try:
                 while True:
                     if appends is None:
@@ -903,6 +931,13 @@ async def job_events(
                                 for event in stream_events((value.entry,), projects=projects, machine=machine):
                                     yield f"id: {_frame_id(append.cursor)}\ndata: {event.model_dump_json()}\n\n"
                                     sent = append.cursor
+                            elif isinstance(value, EarlierRows):
+                                if follows_jobs:
+                                    rows = value.sent(projects if projects and not machine else None)
+                                    if remote is not None and rows.jobs:
+                                        rows = await run_in_threadpool(remote.earlier, rows)
+                                    yield f"id: {_frame_id(append.cursor)}\nevent: earlier_jobs\ndata: {rows.model_dump_json()}\n\n"
+                                    sent = append.cursor
                             elif isinstance(value, StudioProjectDocumentsChanged | StudioProjectReadAgain):
                                 if value.project_id in folders:
                                     yield folder_event(value, append.cursor)
@@ -914,8 +949,9 @@ async def job_events(
                     if sent != cursor or not answer.appends:
                         yield _watermark_event("heartbeat", cursor)
             finally:
-                if appends is not None:
-                    appends.cancel()
+                for pending in (appends, waiting):
+                    if pending is not None:
+                        pending.cancel()
 
     return StreamingResponse(
         journal_frames(),

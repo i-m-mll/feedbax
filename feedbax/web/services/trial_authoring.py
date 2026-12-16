@@ -13,7 +13,7 @@ from pydantic_core import to_json
 from feedbax.contracts.document_kinds import document_kind_named, role_schemas
 from feedbax.contracts.step_kinds import STEP_KINDS
 from feedbax.contracts.base import diagnostic_detail, sha256_bytes, validation_failures
-from feedbax.execution.trial_resolution import TrialPair, compile_unpaired_task, pair_trial_source
+from feedbax.execution.trial_resolution import TrialPair, compile_unpaired_task, lower_trial_model, pair_trial_source
 from feedbax.contracts.expression_storage import (
     StoredExpression, StoredTime, lower_expression, rename_expression_references, stored_expression_value, stored_reference, stored_set_reference,
 )
@@ -27,6 +27,7 @@ from feedbax.tasks.structure import restructured_stored, shown_task
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.member_family import ExpandedFamilyMember, FamilyProblem, expand_family
 from feedbax.contracts.studio_scope import StoreKind
+from feedbax.compiler.model_document import complete_model_fields
 from feedbax.compiler.model_reset import ModelResetField
 from feedbax.compiler.model_signals import model_measure_scope
 from feedbax.contracts.stored_members import scoped_set_member_id
@@ -179,8 +180,6 @@ def _project(
     documents, bundle, *, show_objective=True, graph_override=None,
     objective_use: ObjectiveUse = ObjectiveUse.TRAIN,
 ) -> _Projection:
-    from feedbax.compiler.model_document import complete_model_fields
-
     task = documents.task_source
     if isinstance(task, StoredTaskDocument):
         return _project_task_drafts(
@@ -880,9 +879,22 @@ def _evaluate_documents(plan, key, definition, bundle, regions: StoredRegionReso
                 preview_task = task.model_copy(update={"validation_trials": preview_task.validation_trials})
             documents = _with_task(documents, preview_task)
     objective_use = ObjectiveUse.INHERITED if upstream and "objective" not in definition.input_documents else ObjectiveUse.TRAIN
-    projection = _project(documents, bundle, objective_use=objective_use)
-    if projection.pair is None:
-        return documents, projection, None
+    projection = None
+    if first:
+        projection = _project(documents, bundle, objective_use=objective_use)
+        if projection.pair is None:
+            return documents, projection, None
+        source_graph = projection.pair.lowered.graph
+    else:
+        if isinstance(documents.task_source, StoredTaskDocument):
+            return documents, None, None
+        lowered_model = lower_trial_model(
+            complete_model_fields(documents.model, bundle.components), documents.task_source, bundle.components,
+            python_tasks=bundle.python_tasks, input_bindings=documents.input_bindings,
+        )
+        if isinstance(lowered_model, tuple):
+            return documents, None, None
+        source_graph = lowered_model.graph
     try:
         if definition.payload.get("evaluation_type") != ROLLOUT_TYPE:
             raise ValueError("Task authoring requires a saved rollout Evaluate.")
@@ -896,13 +908,14 @@ def _evaluate_documents(plan, key, definition, bundle, regions: StoredRegionReso
         authored_task = _authoring_task(stored_task, first=first) if isinstance(stored_task, StoredTaskDocument) else stored_task
         if isinstance(authored_task, StoredTaskDocument):
             draft = _with_task(documents, authored_task, input_bindings=documents.input_bindings | params.input_bindings)
+            if projection is None:
+                return draft, None, None
             return draft, replace(_project(draft, bundle), task_origins=_task_edit_origins(
                 tuple(authored_variation(params.variation)),
             )), None
         task = authored_task
         authored_bindings = params.input_bindings
         edits = tuple(authored_variation(params.variation))
-        source_graph = projection.pair.lowered.graph
         graph_edits = tuple(patch for _, patch in edits if patch.path.split(".", 1)[0] != "task")
         graph = resolve_evaluation_variant(source_graph, task, graph_edits, components=bundle.components).evaluated if (
             graph_edits
@@ -929,6 +942,8 @@ def _evaluate_documents(plan, key, definition, bundle, regions: StoredRegionReso
                             task = task.model_copy(update={"validation_trials": authored_task.validation_trials})
                 params = settings
     except ValueError as error:
+        if projection is None:
+            return documents, None, None
         return documents, _Projection(
             projection.pair, projection.variables, projection.signals, projection.epochs,
             projection.fields, (*projection.problems, Problem(
@@ -938,6 +953,8 @@ def _evaluate_documents(plan, key, definition, bundle, regions: StoredRegionReso
     documents = _with_task(
         documents, task, input_bindings=documents.input_bindings | authored_bindings | params.input_bindings,
     )
+    if projection is None:
+        return documents, None, graph
     paired = _project(documents, bundle, graph_override=graph, objective_use=objective_use)
     project = plan.variant_projects[key.variant]
     if (
@@ -1162,19 +1179,17 @@ def _set_entry_variable(id: str, item: _SetVariableView) -> Variable:
     })
 
 
-def _pairing(plan, key, bundle, regions: StoredRegionResolver, *, definition=None, first: bool = True):
+def _pairing(plan, key, bundle, regions: StoredRegionResolver, *, definition=None):
     if definition is None:
         definition = _definition(plan, key)
     families = FamilyEditor()
     objective = (
         objective_editor(stored, families, bundle.expression_functions)
-        if first and (stored := _stored_objective_view(plan, key, definition, regions)) is not None else None
+        if (stored := _stored_objective_view(plan, key, definition, regions)) is not None else None
     )
-    if not first and (entry := definition.input_documents.get("objective")) is not None:
-        objective = StoredObjectiveDocument.model_validate(entry.payload).lower()
     step = plan.steps[key.variant, key.step]
     upstream = evaluate_subject(definition) if step.kind == "evaluate" else None
-    uses_trial_sets = first and plan.run_set_fields(key)
+    uses_trial_sets = plan.run_set_fields(key)
     if uses_trial_sets:
         if step.kind == "evaluate":
             documents, stored_task, task_origins = _authored_evaluate_documents(plan, key, definition, bundle, regions, objective)
@@ -1197,26 +1212,26 @@ def _pairing(plan, key, bundle, regions: StoredRegionResolver, *, definition=Non
         projected = replace(projected, stored_task=stored_task, set_condition_variables=condition_variables)
         graph = None
     else:
-        documents, projected, graph = _pairing_documents(plan, key, bundle, regions, definition, first=first, objective=objective)
-        origins = _set_origins(plan, key, definition, projected.task_origins, regions) if first else {}
-    if first:
-        stored_task = projected.stored_task or _stored_task_view(
-            plan, definition, documents.task_source, regions, scopes=_set_spellings(projected.variables),
-        )
-        if isinstance(stored_task, StoredTaskDocument) and _effective_task_payload(plan, definition, regions) is not None:
-            validation_editor(stored_task, families, projected.variables, bundle.expression_functions)
-        fields = {
-            path: with_family_indices(site, families.names.get(path[:3], ()))
-            if path[:2] == ("objective", "terms") else site
-            for path, site in projected.fields.items()
-            if path[:2] != ("task", "validation_trials")
-        }
-        problems = (*map(families.problem, projected.problems), *families.problems)
-        projected = replace(
-            projected, fields=fields | {path: authored.site for path, authored in families.fields.items()},
-            problems=(*problems, *_planned_family_problems(plan, key, families, problems)),
-            family_editor=families, stored_task=stored_task,
-        )
+        documents, projected, graph = _pairing_documents(plan, key, bundle, regions, definition, first=True, objective=objective)
+        assert projected is not None
+        origins = _set_origins(plan, key, definition, projected.task_origins, regions)
+    stored_task = projected.stored_task or _stored_task_view(
+        plan, definition, documents.task_source, regions, scopes=_set_spellings(projected.variables),
+    )
+    if isinstance(stored_task, StoredTaskDocument) and _effective_task_payload(plan, definition, regions) is not None:
+        validation_editor(stored_task, families, projected.variables, bundle.expression_functions)
+    fields = {
+        path: with_family_indices(site, families.names.get(path[:3], ()))
+        if path[:2] == ("objective", "terms") else site
+        for path, site in projected.fields.items()
+        if path[:2] != ("task", "validation_trials")
+    }
+    problems = (*map(families.problem, projected.problems), *families.problems)
+    projected = replace(
+        projected, fields=fields | {path: authored.site for path, authored in families.fields.items()},
+        problems=(*problems, *_planned_family_problems(plan, key, families, problems)),
+        family_editor=families, stored_task=stored_task,
+    )
 
     def member(value: ScopedValue) -> ScopedValue:
         if (item := origins.get(value.id)) is None:
@@ -1304,6 +1319,8 @@ def _authored_producer_documents(kind, definition, bundle, *, first: bool, objec
 
 
 def _pairing_documents(plan, key, bundle, regions: StoredRegionResolver, definition, *, first: bool, objective):
+    """The run's documents, what a view shows of them paired, and the graph its edits evaluate. Unless ``first``, the
+    documents are to be run: none is replaced by its families' first members, and nothing is paired for a view."""
     kind = plan.steps[key.variant, key.step].kind
     if kind == "evaluate":
         return _evaluate_documents(plan, key, definition, bundle, regions, first=first, objective=objective)
@@ -1319,7 +1336,7 @@ def _pairing_documents(plan, key, bundle, regions: StoredRegionResolver, definit
                 documents = spec.trial_documents.model_copy(update={
                     "task": _with_authored_task_details(task, documents.task), "objective": documents.objective,
                 })
-    return documents, _project(documents, bundle), None
+    return documents, _project(documents, bundle) if first else None, None
 
 
 def read_run_trial_sample(
@@ -1337,7 +1354,11 @@ def read_run_trial_sample(
                 documents = _with_task(documents, run.train.task)
             return documents, None
     try:
-        documents, _, graph = _pairing(plan, key, bundle, folders.regions, definition=definition, first=False)
+        objective = definition.input_documents.get("objective")
+        documents, _, graph = _pairing_documents(
+            plan, key, bundle, folders.regions, definition, first=False,
+            objective=StoredObjectiveDocument.model_validate(objective.payload).lower() if objective is not None else None,
+        )
         if isinstance(documents.task_source, StoredTaskDocument):
             documents.task_source.lower()
     except (ValueError, TypeError, KeyError) as error:

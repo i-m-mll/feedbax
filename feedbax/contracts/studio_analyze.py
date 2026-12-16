@@ -6,11 +6,11 @@ from pydantic import Field, JsonValue
 
 from feedbax.contracts.analysis_document import DatasetSource
 from feedbax.contracts.base import StrictModel
-from feedbax.contracts.dataset import DimensionSize, FieldDescriptor, Name
+from feedbax.contracts.dataset import DimensionSize, FieldDType, Name, StackCoordinateKind, TrialFigureTime
 from feedbax.contracts.figure_document import ContinuousPalette, OrdinalPalette, StoredFigureDocument, StoredFigureLayer
 from feedbax.contracts.refusal import AnyRefusal
 from feedbax.contracts.jobs import StudioSavedTrainKey
-from feedbax.contracts.operation import DatasetOutputPort, DatasetPort, OperationDefinition, SelectorSetting
+from feedbax.contracts.operation import OperationDefinition, SelectorSetting
 from feedbax.contracts.project import DocumentEdit, Pointer, Sha256
 from feedbax.contracts.project_inputs import DocumentInputReference, NonemptyText, ProjectName, StepReference
 from feedbax.contracts.stored_members import StoredMemberKey
@@ -127,9 +127,45 @@ class StudioNameChoices(StrictModel):
     choices: list[StudioChoice]
 
 
+class StudioValueList(StrictModel):
+    """An ordered list of values, which the reply's other members name by its index."""
+
+    values: list[JsonValue]
+    labels: list[NonemptyText] | None = Field(default=None, exclude_if=lambda labels: labels is None)
+    """Each value's label, where the list is one of choices."""
+
+
+type ValueListIndex = Annotated[int, Field(ge=0)]
+"""The index of a list in the reply's ``value_lists``."""
+
+
+class StudioPortField(StrictModel):
+    """A field of a planned dataset, as the page reads it."""
+
+    dims: tuple[Name, ...]
+    dtype: FieldDType | None = Field(default=None, exclude_if=lambda value: value is None)
+    label: str | None = None
+    trial_time: TrialFigureTime | None = Field(default=None, exclude_if=lambda value: value is None)
+    stack_kind: StackCoordinateKind | None = Field(default=None, exclude_if=lambda value: value is None)
+    values: ValueListIndex | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The field's planned values. The list's labels need not be this field's: ``value_labels`` names those."""
+
+
+class StudioDatasetPort(StrictModel):
+    """The fields of one planned dataset."""
+
+    variables: dict[Name, StudioPortField]
+    selected_variables: dict[Name, StudioPortField] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    coordinates: dict[Name, StudioPortField]
+    value_labels: dict[Name, ValueListIndex] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """The members of each coordinate that Plan names, with their names."""
+
+
 class StudioListedValues(StrictModel):
+    """Values the plan knows, each a choice by its label."""
+
     kind: Literal["listed"]
-    values: list[StudioChoice]
+    values: ValueListIndex
 
 
 class StudioRunValues(StrictModel):
@@ -149,7 +185,7 @@ class StudioCoordinateChoice(StrictModel):
 class StudioFigurePort(StrictModel):
     """The fields and binding choices a figure can author on one planned dataset source."""
 
-    fields: dict[Name, FieldDescriptor]
+    fields: dict[Name, StudioPortField]
     dimensions: dict[Name, Name]
     """The coordinate that names each selectable dimension."""
     position: list[StudioChoice]
@@ -244,9 +280,12 @@ class StudioAnalyzeAuthoring(StrictModel):
     revision: Sha256
     document: ProjectName
     operations: list[OperationDefinition]
-    states: DatasetPort | None
+    value_lists: list[StudioValueList]
+    """Each distinct list of a coordinate's values, with their labels where they are choices, once. The ports and the
+    choices name it by its index."""
+    states: StudioDatasetPort | None
     """The port of the step's ``states`` input, including the coordinates of its member stack."""
-    operation_outputs: dict[ProjectName, dict[ProjectName, DatasetOutputPort]] = Field(default_factory=dict)
+    operation_outputs: dict[ProjectName, dict[ProjectName, StudioDatasetPort]] = Field(default_factory=dict)
     """The ports of the run's operation outputs, by element and product, including carried or mapped stack coordinates."""
     sources: dict[ProjectName, dict[ProjectName, list[SourceVerdict]]]
     """Every input and output each role of a plannable element could read, with the reason for each that does not fit,

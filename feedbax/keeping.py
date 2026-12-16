@@ -1,14 +1,30 @@
-"""How what a backend derived is kept on disk for a later process: written by one thread once nothing is being
-answered, as pickles in which a value known by a name elsewhere is written as that name.
+"""The order of a backend's work, and how what it derived is kept on disk for a later process.
+
+Every thread that computes takes part in one order:
+
+1. What a window or a command asked for. A read computes only while it holds one of `READS_AT_ONCE` permits. It gives
+   its permit up wherever it waits (`feedbax.phases.waiting`) and takes one back as the wait ends, without waiting for
+   it: the thread may hold a lock that a read with a permit waits for. So while reads end their waits together, more
+   than `READS_AT_ONCE` compute, and no other starts until fewer do. A read names what its window shows by staying
+   connected: one whose client has gone is never given a permit, and one that has waited ends there (`ReadGone`).
+   Nothing else stops part-way, and what it shares with others, a compile's step or a kept read of the Store, is
+   finished. A write takes no permit and is never dropped.
+2. What a window will show: a compile's background steps start while no request is answered, and a batch of statuses
+   while no read holds or waits for a permit (`wait_for_reads`).
+3. What nobody asked for, the read after an update and the `Writer`, waits for quiet.
+
+What is kept is written by one thread, as pickles in which a value known by a name elsewhere is written as that name.
 
 Only the code that wrote a file reads it, so a pickle has no format to keep stable.
 """
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from contextvars import ContextVar
 import io
 import logging
 import operator
@@ -20,15 +36,19 @@ from typing import Any
 from pydantic import BaseModel
 
 _LOG = logging.getLogger(__name__)
+READS_AT_ONCE = 3
 
 
 class _Answers:
-    """What the process is answering, and how many calls wait for its writes to finish whatever is being answered."""
+    """What the process is answering, the reads that hold and wait for a permit, and how many calls wait for its writes
+    to finish whatever is being answered."""
 
     def __init__(self) -> None:
         self.changed = Condition()
         self.underway = 0
         self.finishing = 0
+        self.computing = 0
+        self.queued: deque[Read] = deque()
 
 
 _answers = _Answers()
@@ -51,6 +71,123 @@ def wait_until_quiet(also: Callable[[], bool]) -> None:
     """Wait until nothing is `underway` and ``also`` holds, which is asked again after each `noted`."""
     with _answers.changed:
         _answers.changed.wait_for(lambda: not _answers.underway and also())
+
+
+class ReadGone(BaseException):
+    """The client of the read this thread computes has gone. Not an error of the read, so no handler of errors takes
+    it."""
+
+
+class Read:
+    """One read in the order. ``turn`` is called once, on any thread, when it has a permit or its client has gone."""
+
+    def __init__(self, turn: Callable[[], None]) -> None:
+        self.gone = False
+        self._turn = turn
+        self._computing = False
+        self._woken: Callable[[], None] | None = None
+
+    def ask(self) -> None:
+        """Wait for a permit, after the reads that wait for one now."""
+        with _answers.changed:
+            _answers.queued.append(self)
+            _start_reads()
+
+    def leave(self) -> None:
+        """The client has gone."""
+        with _answers.changed:
+            self.gone = True
+            if self in _answers.queued:
+                _answers.queued.remove(self)
+                self._turn()
+                _answers.changed.notify_all()
+            woken = self._woken
+        if woken is not None:
+            woken()
+
+    def end(self) -> None:
+        with _answers.changed:
+            if self in _answers.queued:
+                _answers.queued.remove(self)
+            self._release()
+
+    @contextmanager
+    def computed(self) -> Iterator[None]:
+        """The block, and each thread that runs in its context, computes this read."""
+        token = _read.set(self)
+        try:
+            yield
+        finally:
+            _read.reset(token)
+
+    def _take(self) -> None:
+        self._computing = True
+        _answers.computing += 1
+
+    def _release(self) -> None:
+        if self._computing:
+            self._computing = False
+            _answers.computing -= 1
+            _start_reads()
+        _answers.changed.notify_all()
+
+
+def _start_reads() -> None:
+    """Give the permits that are free to the reads that wait, in order. Called holding the order's lock."""
+    while _answers.queued and _answers.computing < READS_AT_ONCE:
+        read = _answers.queued.popleft()
+        read._take()
+        read._turn()
+
+
+_read: ContextVar[Read | None] = ContextVar("read", default=None)
+
+
+def read_gone() -> bool:
+    """Whether the client of the read this context computes, if any, has gone."""
+    return (read := _read.get()) is not None and read.gone
+
+
+@contextmanager
+def permit_given_up(*, drops: bool) -> Iterator[None]:
+    """The block only waits: the read this context computes, if any, holds no permit in it. With ``drops``, `ReadGone`
+    ends the block if the client has gone by its end."""
+    read = _read.get()
+    if read is None or not read._computing:
+        yield
+        return
+    with _answers.changed:
+        read._release()
+    try:
+        yield
+    finally:
+        with _answers.changed:
+            read._take()
+    if drops and read.gone:
+        raise ReadGone
+
+
+@contextmanager
+def woken_when_gone(wake: Callable[[], None]) -> Iterator[None]:
+    """``wake`` is called if the client of the read this context computes goes during the block, which then asks
+    `read_gone`."""
+    read = _read.get()
+    if read is None:
+        yield
+        return
+    with _answers.changed:
+        read._woken = wake
+    try:
+        yield
+    finally:
+        with _answers.changed:
+            read._woken = None
+
+
+def wait_for_reads(ended: Callable[[], bool]) -> None:
+    """Wait until no read holds or waits for a permit, or ``ended`` holds, which is asked again after each `noted`."""
+    with _answers.changed:
+        _answers.changed.wait_for(lambda: ended() or not (_answers.computing or _answers.queued))
 
 
 def noted() -> None:

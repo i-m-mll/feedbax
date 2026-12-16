@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+from collections import Counter
+from contextlib import contextmanager
+from copy import deepcopy
 import json
 import os
 import subprocess
 import sys
 
+import jax
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -18,12 +22,19 @@ from tests.support.trial_replay import trial_rows
 from tests.support.document_task_parity import model_payload, pair_model, example
 from feedbax.contracts.expression_values import LENGTH, CallValue, NameValue, ValueBase, ValueType
 from feedbax.contracts.model_address import ModelAddress
-from feedbax.contracts.objective_document import ObjectiveDocument, ObjectiveTerm
+from feedbax.contracts.objective_document import ObjectiveDocument, ObjectiveTerm, StoredObjectiveDocument
+from feedbax.contracts.project import Project
 from feedbax.contracts.stored_model import StoredModelDocument
-from feedbax.contracts.task_document import StoredTaskDocument
+from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID, StoredTaskDocument
 from feedbax.contracts.window import Window, WindowEpoch
+from feedbax.execution.trial_draw import DRAWS
+from feedbax.execution.trial_resolution import PAIRS, pair_trial_source
 from feedbax.expression_builtins import register_builtins
 from feedbax.contracts.expression_registry import FunctionRegistry
+from feedbax.planner.compile_counts import counting
+from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.checked_runs import whole_train_runs
+from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.saved_project import save_project
 
 
@@ -81,46 +92,67 @@ from fastapi.testclient import TestClient
 
 from feedbax.web.app import create_studio_app
 
-backend = "/jax/core/compile/backend_compile_duration"
-load = "/jax/compilation_cache/cache_retrieval_time_sec"
 events = Counter()
-
-def record(name, _seconds, **_):
-    events[name] += 1
-
-jax.monitoring.register_event_duration_secs_listener(record)
-payload = json.load(sys.stdin)
+cache = "/jax/compilation_cache/"
+jax.monitoring.register_event_listener(lambda name, **_: events.update([name]))
+drawn = []
 with TestClient(create_studio_app()) as studio:
-    def draw(seed):
-        events.clear()
-        response = studio.post("/api/execution/task-trials/sample", json=payload | {"seed": seed})
-        response.raise_for_status()
-        trial = response.json()["drawn"]["trials"][0]
-        # JAX times both compilation and cache retrieval under the backend event.
-        return trial["variables"]["start"], events[backend] - events[load]
-
-    first, cold_compiles = draw(17)
-    next_start, warm_compiles = draw(41)
-    assert first != next_start, (first, next_start)
-    assert cold_compiles > 0 and warm_compiles == 0, (cold_compiles, warm_compiles, events)
+    for payload in json.load(sys.stdin):
+        for seed in (17, 41):
+            events.clear()
+            response = studio.post("/api/execution/task-trials/sample", json=payload | {"seed": seed})
+            response.raise_for_status()
+            drawn.append({
+                "trials": response.json()["drawn"],
+                **{name: events[cache + event] for name, event in (
+                    ("programs", "compile_requests_use_cache"), ("hits", "cache_hits"), ("misses", "cache_misses"),
+                )},
+            })
+print(json.dumps(drawn))
 """
 
 
-def test_served_previews_reuse_executables_across_seeds(tmp_path, expression_functions):
-    """A new seed must draw different samples without repeating slow backend compilations."""
+@pytest.mark.real_process("A new process must find the programs an earlier one compiled in JAX's cache on disk.")
+def test_a_draw_is_compiled_once_for_every_seed_and_process(tmp_path, expression_functions):
+    """Caught: a draw compiled again for another seed, or in a new process, because its program differs between
+    processes or is not kept on disk."""
     cache = tmp_path / "cache"
-    env = os.environ | {
-        "FEEDBAX_WEB_DATA": str(tmp_path / "web"),
-        "FEEDBAX_HOST_ROOT": str(tmp_path / "host"),
-        JAX_CACHE_ENV: str(cache),
-    }
-    result = subprocess.run(
-        [sys.executable, "-c", _SAMPLE_WITH_MONITORING],
-        input=json.dumps(authored_preview("delayed", expression_functions)),
-        env=env, capture_output=True, text=True, timeout=HANG_SECONDS,
+    project = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    trial = project["steps"]["train"]["base"]["inline"]["trial_documents"]
+    model, task, objective = (
+        project["documents"][trial[role]["document"]]["payload"] for role in ("model", "task", "objective")
     )
-    assert result.returncode == 0, result.stderr
-    assert any(cache.glob("*-cache"))
+    list(task["epochs"].values())[-1]["end"] = {
+        "kind": "until", "condition": "norm(outputs.command) > 1e9", "limit": "20 st",
+    }
+    until = {
+        "model": StoredModelDocument.model_validate(model).lower().model_dump(mode="json"),
+        "task": StoredTaskDocument.model_validate(task).lower().model_dump(mode="json"),
+        "objective": StoredObjectiveDocument.model_validate(objective).lower().model_dump(mode="json"),
+        "input_bindings": trial.get("input_bindings", {}), "count": 4,
+    }
+
+    def drawn(process: int):
+        result = subprocess.run(
+            [sys.executable, "-c", _SAMPLE_WITH_MONITORING],
+            input=json.dumps([authored_preview("delayed", expression_functions), until]),
+            env=os.environ | {
+                "FEEDBAX_WEB_DATA": str(tmp_path / f"web-{process}"),
+                "FEEDBAX_HOST_ROOT": str(tmp_path / f"host-{process}"),
+                JAX_CACHE_ENV: str(cache), "PYTHONHASHSEED": str(process),
+            },
+            capture_output=True, text=True, timeout=HANG_SECONDS,
+        )
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout.splitlines()[-1])
+
+    first, again = drawn(1), drawn(2)
+    for made, loaded in ((first[index], again[index]) for index in (0, 2)):
+        assert made["misses"] and made["programs"] == made["hits"] + made["misses"], made
+        assert (loaded["misses"], loaded["hits"]) == (0, made["programs"]), loaded
+    assert all(draw["programs"] == 0 for draws in (first, again) for draw in draws[1::2])
+    assert [draw["trials"] for draw in again] == [draw["trials"] for draw in first]
+    assert first[0]["trials"] != first[1]["trials"]
 
 
 # Catches an aggregate that counts every trial as in an epoch whose end is drawn (or none), and percentiles taken over
@@ -167,9 +199,6 @@ def test_preview_returns_active_samples_at_the_source_intervention_address(clien
 
 
 def test_a_saved_evaluate_sample_uses_its_own_window(tmp_path):
-    from feedbax.contracts.project import Project
-    from feedbax.web.services.project_folder import ProjectFolderService
-    from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
     from tests.support.model_documents import read_changed_model
 
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -321,3 +350,61 @@ def test_term_preview_distinguishes_compile_problem_from_empty_window(client, ex
             assert problem["code"] == "unit_mismatch"
             assert problem["path"][:4] == ["objective", "terms", "bad-measure", "measure"]
             assert absent["problems"] == []
+
+
+@contextmanager
+def drawing():
+    """Count the traces and XLA compiles made while the block runs, and the Models and Tasks paired."""
+    counts = Counter()
+
+    def record(event, _seconds, **_):
+        if event in ("/jax/core/compile/jaxpr_trace_duration", "/jax/core/compile/backend_compile_duration"):
+            counts[event.rsplit("/", 1)[-1]] += 1
+
+    jax.monitoring.register_event_duration_secs_listener(record)
+    try:
+        with counting(pair_trial_source) as paired:
+            yield counts
+    finally:
+        jax.monitoring.unregister_event_duration_listener(record)
+    if pairs := paired["pair_trial_source"].calls:
+        counts["pairs"] = pairs
+
+
+@pytest.mark.parametrize("reads_model", [False, True], ids=["fixed", "until"])
+@pytest.mark.parametrize("controls", [{"nominal": True}, {"seed": 3, "count": 2}], ids=["nominal", "drawn"])
+def test_steps_that_share_a_task_draw_it_for_the_traces_of_one(tmp_path, reads_model, controls):
+    """Caught: a sample traced or compiled again for a repeat, or for another step of the same Task, Model and Objective,
+    or one request that pairs its Model and Task more than once."""
+    raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    (task,) = (document for document in raw["documents"].values() if document["schema"] == STORED_TASK_DOCUMENT_SCHEMA_ID)
+    if reads_model:
+        epoch = list(task["payload"]["epochs"].values())[-1]
+        epoch["end"] = {"kind": "until", "condition": "norm(outputs.command) > 1e9", "limit": "20 st"}
+    for number, rate in enumerate((0.002, 0.003)):
+        other = raw["steps"][f"train-{number}"] = deepcopy(raw["steps"]["train"])
+        other["base"]["inline"]["settings"]["optimizer"]["learning_rate"] = {"type": "constant_schedule", "value": rate}
+    raw["steps"]["evaluate"] = managed_evaluation_step("train")
+    save_project(ProjectFolderService(tmp_path, application_registries()).root / "shared", Project.model_validate(raw))
+    with TestClient(create_app(projects_dir=tmp_path)) as studio:
+        revision = studio.get("/api/projects/shared").json()["revision"]
+        whole_train_runs(studio, "shared", revision)
+
+        def draw(step):
+            with drawing() as counts:
+                response = studio.post("/api/execution/task-trials/sample", json={
+                    "project_id": "shared", "revision": revision,
+                    "run": {"variant": "default", "step": step, "row": "default"}, **controls,
+                })
+            assert response.status_code == 200, response.text
+            assert response.json()["drawn"]["kind"] == "trials", response.json()["drawn"]
+            return response.json()["drawn"], counts
+
+        DRAWS.clear()
+        PAIRS.clear()
+        first, cold = draw("train")
+        assert cold["pairs"] == 1 and cold["jaxpr_trace_duration"] and cold["backend_compile_duration"], cold
+        for step in ("train", "train-0", "train-1"):
+            assert draw(step) == (first, Counter())
+        PAIRS.clear()
+        assert draw("evaluate")[1]["pairs"] == 1

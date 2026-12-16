@@ -34,11 +34,11 @@ class _ReadAgain(StrictModel):
 def read_again(state: State, project_id: str, ended: Callable[[], bool] = lambda: False) -> None:
     """Compile every step of the project and read its results, as `feedbax status` does, and return once both are kept.
 
-    Nobody asked for it: each step waits until the process makes nothing that a window or a command asked for, it
+    Nobody asked for it: each step, and each result of a step, waits until the process makes nothing that a window or a command asked for, it
     admits no run, and a read that arrives meanwhile shares the project's compile and goes first. It starts over, on
     what is already made, when the project's files change, and stops between steps once ``ended``."""
     started, steps = time.monotonic(), 0
-    with unasked():
+    with unasked(ended):
         while True:
             wait_for_quiet(ended)
             if ended():

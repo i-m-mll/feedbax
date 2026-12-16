@@ -53,7 +53,9 @@ it('opens once through an alias and binds the window to the returned project', a
   );
   expect(await screen.findByText('Reaching')).toBeTruthy();
   await waitFor(() => expect(window.location.search).toBe('?project=opened-project&another=value'));
-  expect(openProjectFolder).toHaveBeenCalledExactlyOnceWith('archive');
+  // StrictMode mounts the window twice, and the first mount's read is aborted.
+  const kept = vi.mocked(openProjectFolder).mock.calls.filter(([, signal]) => !signal.aborted);
+  expect(kept.map(([id]) => id)).toEqual(['archive']);
   expect(new Set(bindJobs.mock.calls.flat())).toEqual(new Set(['opened-project']));
 });
 

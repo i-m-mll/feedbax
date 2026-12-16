@@ -639,7 +639,7 @@ class _Lowerer:
             if (read := opened.get(id(held))) is None:
                 read = opened[id(held)] = self.share(
                     ("opened items", id(held), tuple(names)),
-                    lambda: (held, items := held.read(names), held.unopened(items)),
+                    lambda held=held: (held, items := held.read(names), held.unopened(items)),
                 )
                 hidden |= {name: source.labels.get(name, name) for name in read[2]}
             bindings.append(replace(binding, items=read[1]))

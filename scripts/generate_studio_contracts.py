@@ -34,7 +34,7 @@ from feedbax.contracts.document_kinds import document_kinds
 from feedbax.contracts.step_kinds import STEP_KINDS
 from feedbax.contracts.graph import ComponentSpec, GraphMetadata, StudioValueSpec
 from feedbax.contracts.jobs import (
-    GPU_COMPUTE_SLOTS, StudioEventWatermark, StudioMachinesChanged, StudioPlanCheckFailed, StudioPlanStepChecked,
+    GPU_COMPUTE_SLOTS, StudioEarlierJobs, StudioEventWatermark, StudioMachinesChanged, StudioPlanCheckFailed, StudioPlanStepChecked,
     StudioTrainMetricInterval,
 )
 from feedbax.contracts.expression_registry import FunctionInfo
@@ -66,6 +66,7 @@ from feedbax.desktop.preferences import PLAN_AFTER_UPDATE, register_preferences
 from feedbax.studio.library import first_train_task
 from feedbax.validity.admission import LONG_RUN_THRESHOLD
 from feedbax.web.app import create_app
+from feedbax.web.reads import StudioRoute
 from scripts.studio_json_schema import emit_contracts
 
 OUTPUT = REPO_ROOT / "web" / "src" / "generated" / "studioContracts.ts"
@@ -78,7 +79,7 @@ HAND_WRITTEN = frozenset({"JsonValue"})
 # body, every declared refusal, authored documents the page reads from files, the rules process's records, and the
 # specs the refinement helpers below name.
 ROOT_MODELS: tuple[type[BaseModel], ...] = (
-    StudioEventWatermark, StudioMachinesChanged, StudioPlanCheckFailed, StudioPlanStepChecked,
+    StudioEarlierJobs, StudioEventWatermark, StudioMachinesChanged, StudioPlanCheckFailed, StudioPlanStepChecked,
     StudioProjectDocumentsChanged, StudioProjectReadAgain, StudioProjectRevision, StudioTrainMetricInterval, StudioFieldView, TrialRecord,
     AnalysisDocument, SetDocument, SetInterventionKey, ReportDocument, LoadedModelDocument, FigureProduct,
     TableContent, TableProduct, FieldTextResult, FunctionInfo, StudioRemovedName,
@@ -242,6 +243,11 @@ def served_app() -> FastAPI:
     return app
 
 
+def _read_paths(app: FastAPI) -> list[str]:
+    """The paths of the POST routes of ``app`` that only read, each parameter in braces."""
+    return [route.path for route in app.routes if isinstance(route, StudioRoute) and route.is_read and "POST" in route.methods]
+
+
 def _models_in(annotation: Any, aliases: frozenset[TypeAliasType] = frozenset()) -> Iterable[type[BaseModel]]:
     """The models an annotation names, through aliases (a recursive one read once), generics, unions and metadata."""
     if isinstance(annotation, TypeAliasType):
@@ -283,7 +289,8 @@ def model_closure(roots: Iterable[type[BaseModel]]) -> tuple[type[BaseModel], ..
 
 
 def generate() -> str:
-    roots = contract_roots(served_app())
+    app = served_app()
+    roots = contract_roots(app)
     _, schema = models_json_schema([(model, "validation") for model in roots])
     definitions = {name: definition for name, definition in schema["$defs"].items() if name not in HAND_WRITTEN}
     refined = {model.__name__: model for model in model_closure(roots) if model.__name__ in CROSS_FIELD_REFINEMENTS}
@@ -361,6 +368,8 @@ def generate() -> str:
         f"export const gpuComputeSlots = {GPU_COMPUTE_SLOTS};\n\n"
         f"export const defaultLongRunThreshold = {LONG_RUN_THRESHOLD.total_seconds():g};\n"
         f"export const defaultPlanAfterUpdate = {PLAN_AFTER_UPDATE / timedelta(days=1):g};\n\n"
+        "/** The paths of the POST requests that only read, as each route declares itself. */\n"
+        f"export const readPaths: readonly string[] = {json.dumps(_read_paths(app), indent=2)};\n\n"
         f"export const projectWindowViews = {json.dumps(get_args(ProjectWindowView.__value__))} as const;\n\n"
         f"export const firstTrainTask: Document = {json.dumps(first_train_task(StoredRegionRegistries(load_application().bundle)).model_dump(mode='json', by_alias=True), indent=2)};\n\n"
         f"{REFINEMENT_HELPERS}\n"
