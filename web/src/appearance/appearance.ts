@@ -15,6 +15,8 @@ export const appearanceChoices = {
   },
   /** How the map draws the wires between groups: one for each pair of groups, or each by itself. */
   wires: { initial: 'group', commands: { group: 'groupWires', each: 'drawEachWire' } },
+  /** Which router draws the canvases' wires; offered only in a development build, which alone carries libavoid. */
+  router: { initial: 'studio', commands: { studio: 'useStudioRouter', libavoid: 'useLibavoidRouter' } },
 } as const;
 
 type Choices = typeof appearanceChoices;
@@ -24,7 +26,10 @@ export type AppearanceCommandId = {
   [Choice in AppearanceChoice]: Choices[Choice]['commands'][keyof Choices[Choice]['commands']]
 }[AppearanceChoice];
 
-const choiceNames = Object.keys(appearanceChoices) as AppearanceChoice[];
+/** The choices this build offers. */
+export const appearanceChoiceNames = (Object.keys(appearanceChoices) as AppearanceChoice[])
+  .filter((choice) => choice !== 'router' || __STUDIO_DEVELOPMENT__);
+const choiceNames = appearanceChoiceNames;
 const darkScheme = '(prefers-color-scheme: dark)';
 
 function valid<Choice extends AppearanceChoice>(choice: Choice, value: unknown): value is AppearanceValue<Choice> {
