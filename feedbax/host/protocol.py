@@ -58,13 +58,72 @@ STORE_KINDS = (StoreRoot, StoreAt, AdmissionItems)
 
 # Ends a hung exchange with the Host, and only that: no wait that load can stretch may reach it.
 HANG_SECONDS = 60
-# The operations a client sends that the Host runs on its writer thread, one after another. `ping` reports the write
-# running there; a client waits for the answer to one of these for as long as the Host answers and is writing.
-WRITES = frozenset({
-    "session_epoch", "adopt_session", "recover_session_close", "claim_session_close", "acknowledge_collection",
-    "retire_runtime", "admit", "warm", "policy", "memory", "stop", "mark_satisfied",
-    "record_put", "hold_output", "keep_success",
-})
+type Session = Literal["none", "controller", "open"]
+"""What a Host operation asks of its caller's session: nothing, being the venue's current controller, or that and an
+open session."""
+
+
+@dataclass(frozen=True, slots=True)
+class Operation:
+    """How the Host answers one operation a client sends."""
+
+    session: Session = "open"
+    writes: bool = False
+    """Run on the Host's writer thread, one after another. `ping` reports the write running there; a client waits for
+    the answer for as long as the Host answers and is writing, and does not ask again when the Host closed it."""
+    venue: bool = False
+    """Acts on the session the Host owns, and is refused by a Host that owns none."""
+    keyed: bool = False
+    """Returns rows by id or cursor, deriving nothing from a Store, so it has reader threads of its own."""
+    waits: bool = False
+    """May wait for what it returns, so its time is not reported as slow."""
+
+
+_READ = Operation(session="controller")
+_KEYED = Operation(session="controller", keyed=True)
+_WRITE = Operation(writes=True)
+
+# Every operation a client sends to the Host. A write that the Host does not answer itself (`feedbax.host.daemon`) runs
+# the Store method of its name, and so does a read it does not answer itself.
+OPERATIONS: dict[str, Operation] = {
+    "ping": _READ,
+    "events": Operation(session="controller", waits=True),
+    "shutdown": Operation(waits=True),
+    "session_status": Operation(session="controller", venue=True),
+    "session_epoch": Operation(session="none", writes=True, venue=True),
+    "adopt_session": Operation(session="none", writes=True, venue=True),
+    "recover_session_close": Operation(session="none", writes=True, venue=True),
+    "claim_session_close": Operation(session="controller", writes=True, venue=True),
+    "acknowledge_collection": Operation(writes=True, venue=True),
+    "retire_runtime": _WRITE,
+    "admit": _WRITE,
+    "warm": _WRITE,
+    "policy": _WRITE,
+    "memory": _WRITE,
+    "stop": _WRITE,
+    "mark_satisfied": _WRITE,
+    "record_put": _WRITE,
+    "hold_output": _WRITE,
+    "keep_success": _WRITE,
+    "jobs_snapshot": _READ,
+    "jobs": _READ,
+    "submissions": _READ,
+    "output_facts": _READ,
+    "held_totals": _READ,
+    "stopped_checkpoint": _READ,
+    "checkpoint_for_export": _READ,
+    "continuation": _READ,
+    "job_frame": _READ,
+    "job_log": Operation(session="controller", waits=True),
+    "touched_requests": _KEYED,
+    "address_requests": _KEYED,
+    "record_get": _KEYED,
+    "record_get_many": _KEYED,
+    "bindings": Operation(),
+    "live_projects": Operation(),
+    "job_events": Operation(),
+}
+WRITES = frozenset(op for op, operation in OPERATIONS.items() if operation.writes)
 LIGHT_ENTRYPOINT = "feedbax.host.light_worker:main"
 TRAINING_ENTRYPOINT = "feedbax.host.training_worker:main"
 EVALUATE_ENTRYPOINT = "feedbax.host.evaluate_worker:main"

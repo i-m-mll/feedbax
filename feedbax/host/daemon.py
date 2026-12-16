@@ -42,7 +42,7 @@ from feedbax.host.io import OWNER_ENV, encode, private_directory, socket_path, w
 from feedbax.host.executor import Executor, ProcessExecutor
 from feedbax.host.platform import FileChanges, ProcessExit, local_filesystem
 from feedbax.host.protocol import (
-    HANG_SECONDS, LIGHT_ENTRYPOINT, LIVE_STATES, MAX_RPC_BYTES, STORE_KINDS, VERSION, WRITES, JsonObject, MalformedCall,
+    HANG_SECONDS, LIGHT_ENTRYPOINT, LIVE_STATES, MAX_RPC_BYTES, OPERATIONS, STORE_KINDS, VERSION, JsonObject, MalformedCall,
     TERMINAL_STATES, SessionCloseClaim, SessionStatus, store_roots,
 )
 from feedbax.host.session import SessionFence
@@ -58,30 +58,16 @@ TERM_GRACE = 2
 SHUTDOWN_MODES = ("defer", "checkpoint", "force", "interrupt")
 RESERVE_BYTES = 2 * 1024 * 1024
 SLOW_OPERATION_SECONDS = 1.0
-_WAITING_OPERATIONS = {"events", "job_log", "shutdown"}
 # Threads that answer reads, each with its own read-only connection: those of rows by id or cursor have threads of
 # their own, so that none waits behind reads that derive what they return from a Store or from many jobs.
 READERS = 4
 KEYED_READERS = 2
-_KEYED_READS = {"touched_requests", "record_get", "record_get_many", "address_requests"}
-_READS = {
-    "jobs_snapshot", "touched_requests", "jobs", "submissions", "address_requests", "record_get", "record_get_many",
-    "output_facts", "bindings", "held_totals", "live_projects",
-    "stopped_checkpoint", "checkpoint_for_export", "continuation", "job_events", "job_frame", "job_log",
-}
-# Session operations answered before the caller authenticates.
-_UNAUTHENTICATED = {"session_epoch", "adopt_session", "recover_session_close"}
-_SESSION_READS = {
-    "ping", "events", "jobs_snapshot", "touched_requests", "stopped_checkpoint", "output_facts", "jobs", "submissions",
-    "address_requests", "record_get", "record_get_many", "checkpoint_for_export", "continuation", "job_frame",
-    "job_log", "held_totals",
-}
 
 
 @cache
 def _store_parameters(op: str) -> tuple[tuple[str, object], ...]:
     """Each parameter of the Host's operation ``op`` that names Stores, with the type by which it names them."""
-    target = getattr(Store, op, None) if op in _READS or op in WRITES else None
+    target = getattr(Store, op, None) if op in OPERATIONS else None
     if not callable(target):
         return ()
     found = []
@@ -99,7 +85,7 @@ def _named_roots(op: str, message: dict) -> set[str]:
 
 def _is_keyed(op: str, message: dict) -> bool:
     """Whether a read returns rows by id or cursor, deriving nothing from a Store."""
-    return op in _KEYED_READS or (
+    return OPERATIONS[op].keyed or (
         op in {"jobs", "jobs_snapshot"} and bool(message.get("job_ids") or message.get("job_id"))
         and not _named_roots(op, message)
     )
@@ -1296,23 +1282,22 @@ class Host:
         access = message.pop("session", None)
         fence = self.session
         permit = None
+        if (operation := OPERATIONS.get(op)) is None:
+            raise MalformedCall(f"Unknown host operation: {op}")
         if fence is None:
-            if access is not None or op in {
-                "session_epoch", "adopt_session", "session_status", "acknowledge_collection", "claim_session_close",
-                "recover_session_close",
-            }:
+            if access is not None or operation.venue:
                 raise Refused(VenueUninitialized())
         elif op == "ping" and access is None:
             return {"stopping": self.exiting}
-        elif op not in _UNAUTHENTICATED:
+        elif operation.session != "none":
             permit = partial(_permit, fence, access, op, message)
             permit()
             if op == "session_status":
                 return await self._read(lambda store: self._session_status(store, fence))
         for root in _named_roots(op, message):
             await self._settle_conversion(root)
-        if op in WRITES:
-            write = _WRITERS[op](self, message, fence)
+        if operation.writes:
+            write = _WRITERS[op](self, message, fence) if op in _WRITERS else partial(self._store_write, op, message)
 
             def permitted():
                 # An adoption or a close can run between the request's arrival and its turn on the writer.
@@ -1321,13 +1306,11 @@ class Host:
                 return write()
 
             return await self._write(op, permitted)
-        if op == "job_frame":
-            return await self._read(lambda store: frames.latest(store.db, self.frames, **message))
-        if op == "job_log":
-            return await self._job_log(**message)
-        if op in _READS:
-            return await self._read(lambda store: getattr(store, op)(**message), keyed=_is_keyed(op, message))
         match op:
+            case "job_frame":
+                return await self._read(lambda store: frames.latest(store.db, self.frames, **message))
+            case "job_log":
+                return await self._job_log(**message)
             case "ping":
                 identity: JsonObject = {"stream_id": self.store.instance}
                 if message.get("include_runtime") is True:
@@ -1343,7 +1326,7 @@ class Host:
             case "shutdown":
                 return await self._shutdown(**message)
             case _:
-                raise MalformedCall(f"Unknown host operation: {op}")
+                return await self._read(lambda store: getattr(store, op)(**message), keyed=_is_keyed(op, message))
 
     async def _settle_conversion(self, root: str) -> None:
         """Settle the conversion of the Store at ``root`` before a call reads or writes it, when its record is not the
@@ -1449,7 +1432,7 @@ class Host:
                 exiting = isinstance(value, dict) and value.get("status") == "exiting" and self.exiting
                 encoded = encode(reply)
                 if (seconds := time.monotonic() - received) >= SLOW_OPERATION_SECONDS and (
-                    timing.op not in _WAITING_OPERATIONS
+                    not ((operation := OPERATIONS.get(timing.op)) and operation.waits)
                 ):
                     _log.warning("%s", timing.report(raw, reply, encoded, seconds))
             with contextlib.suppress(OSError):
@@ -1557,7 +1540,7 @@ def _permit(fence: SessionFence, access: object, op: str, message: dict) -> None
     policy_read = (op == "policy" and all(message.get(slot) is None for slot in ("compute", "light"))) or (
         op == "memory" and message.get("limit") is None and not message.get("default")
     )
-    if op not in _SESSION_READS and op not in ("session_status", "claim_session_close") and not policy_read:
+    if OPERATIONS[op].session == "open" and not policy_read:
         fence.require_open()
 
 
@@ -1568,7 +1551,8 @@ def _fenced(fence: SessionFence | None) -> SessionFence:
 
 type _Writer = Callable[[Host, dict, SessionFence | None], Callable[[], object]]
 
-# What each operation in `WRITES` runs on the writer thread, given the Host, the request and the Host's session.
+# What each write the Host answers itself runs on the writer thread, given the Host, the request and the Host's session.
+# Any other write runs the Store method of its name.
 _WRITERS: dict[str, _Writer] = {
     "session_epoch": lambda host, message, fence: partial(_fenced(fence).epoch, **message),
     "adopt_session": lambda host, message, fence: partial(_fenced(fence).adopt, **message),
@@ -1582,11 +1566,4 @@ _WRITERS: dict[str, _Writer] = {
     "admit": lambda host, message, fence: partial(
         host._admit, message, session_id=fence.state.session_id if fence is not None else None,
     ),
-    **{
-        op: lambda host, message, fence, op=op: partial(host._store_write, op, message)
-        for op in (
-            "policy", "memory", "stop", "mark_satisfied", "record_put", "hold_output", "keep_success",
-        )
-    },
 }
-assert _WRITERS.keys() == WRITES, "every operation in WRITES has a writer, and only those"
