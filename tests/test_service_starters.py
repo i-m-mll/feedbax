@@ -21,6 +21,7 @@ from feedbax.help import PENDING_FILE, PENDING_VARIABLE, save_pending_help
 from feedbax.host import HostClient, require_matching_host
 from feedbax.host.python import same_python_argv
 from feedbax.host.source import host_source
+from tests.support.bytecode_store import share_store
 from tests.support.environment_project import environment_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.home_service import end_service
@@ -197,7 +198,7 @@ def _backends(paths: AppPaths) -> dict[Path, BackendRecord]:
     "A real Service must start a real backend for each environment a real command's project uses, and start no rules"
     " process or application of its own."
 )
-def test_the_service_starts_only_the_backend_a_project_needs_and_the_home_backend_serves_the_rest(tmp_path):
+def test_the_service_starts_only_the_backend_a_project_needs_and_the_home_backend_serves_the_rest(tmp_path, shared_bytecode_store):
     """Caught: the Service still builds Studio's application or its rules process, a command for an environment project
     also starts the home backend, or the Start window or a project with no environment is served by another process
     than the home backend.
@@ -208,6 +209,7 @@ def test_the_service_starts_only_the_backend_a_project_needs_and_the_home_backen
     used = environment_project(tmp_path / "repository")
     declaration = _project(tmp_path / "project")
     with _home() as paths:
+        share_store(paths, shared_bytecode_store)
         _command(paths, used)
         (environment,) = _backends(paths).values()
         assert [folder.path for folder in environment.folders] == [used]
