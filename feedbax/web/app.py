@@ -128,6 +128,7 @@ def create_app(
             automatic_run=automatic_run, quick_duration=quick_duration,
             kept_reads=KeptStoreReads(cache / "store-reads", folders.compiles.code_key, folders.compiles.writer)
             if cache is not None and folders.compiles is not None else None,
+            open_project=folders.opened_with_store,
         )
         app.state.job_activity = JobActivity(app.state.job_service, app.state.journal)
         remote = ProjectRemoteRuns(remote_runs) if remote_runs is not None else None
